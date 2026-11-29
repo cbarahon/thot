@@ -124,6 +124,17 @@ fn item_columns(reports: &[Value]) -> Vec<String> {
         .collect()
 }
 
+fn delivery_names(report: &Value) -> String {
+    match report["deliverables"].as_array() {
+        Some(deliveries) if !deliveries.is_empty() => deliveries
+            .iter()
+            .map(|delivery| value_string(&delivery["name"]))
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => value_string(&report["deliverable"]["name"]),
+    }
+}
+
 fn render_csv(reports: &[Value]) -> Result<String, Box<dyn std::error::Error>> {
     let items = item_columns(reports);
     let mut output = Vec::new();
@@ -142,7 +153,7 @@ fn render_csv(reports: &[Value]) -> Result<String, Box<dyn std::error::Error>> {
     for report in reports {
         let mut row = vec![
             value_string(&report["student_id"]),
-            value_string(&report["deliverable"]["name"]),
+            delivery_names(report),
             value_string(&report["assessment_status"]),
             value_string(&report["grade"]),
             value_string(&report["scale"]),
@@ -178,7 +189,7 @@ fn render_table(reports: &[Value]) -> String {
         output.push_str(&format!(
             "{}\t{}\t{}\t{}/{}\t{}",
             value_string(&report["student_id"]),
-            value_string(&report["deliverable"]["name"]),
+            delivery_names(report),
             value_string(&report["assessment_status"]),
             value_string(&report["grade"]),
             value_string(&report["scale"]),
@@ -216,7 +227,7 @@ fn render_html(reports: &[Value]) -> String {
         output.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}/{}</td><td>{}</td>",
             html_escape(&value_string(&report["student_id"])),
-            html_escape(&value_string(&report["deliverable"]["name"])),
+            html_escape(&delivery_names(report)),
             html_escape(&value_string(&report["assessment_status"])),
             html_escape(&value_string(&report["grade"])),
             html_escape(&value_string(&report["scale"])),

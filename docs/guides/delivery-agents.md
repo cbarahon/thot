@@ -118,10 +118,36 @@ thot assignments get
 ```
 
 Guessing reads the roster and the same delivery inventory as
-`thot deliveries list`. It emits a draft and reports students without a
-unique match on stderr. Import requires one valid selection per student
-and replaces the configured assignments file atomically. Drive matches
-use provider IDs. The commands run as the professor and use their token cache.
+`thot deliveries list`. It proposes a recipient for each file using the
+student ID, email username, or a given name and surname together. Ambiguous
+files are left out of the draft. A student can have several proposed files.
+Review the first file in each list before importing. Guesses put OVAs first
+and common document formats last. Drive matches use provider IDs.
+
+Import requires one nonempty delivery set for every student and replaces the
+configured assignments file atomically. Use `student_ids` for an explicit
+group that shares the same ordered set:
+
+```yaml
+assignments:
+  - student_ids: [student1, student2]
+    deliverables:
+      - deliverable: team.ova
+      - deliverable_id: DRIVE_ID_FOR_TEAM_REPORT
+  - student_id: student3
+    deliverable: individual.ova
+```
+
+Use names or provider IDs from the project's configured source. Every group
+member appears in the roster and in exactly one assignment. The runner
+evaluates each student separately with the assigned set. The first file goes
+to the configured `student-deliverable` destination, such as
+`/work/submission.ova`. Additional files are available at
+`/work/.thot/deliveries/2`, `/work/.thot/deliveries/3`, and so on, without
+filename extensions. Test authors can refer to these paths directly. The
+result's `deliverables` list records each file and its guest paths. Thot
+stages and releases each file in turn and applies the delivery limits to
+the whole set.
 
 For daemon projects, `assignments guess/get/import` keep the existing API
 and assignment format. The daemon lists OVA candidates through the configured

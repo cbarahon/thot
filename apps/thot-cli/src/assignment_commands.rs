@@ -150,31 +150,49 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
             result?;
             input
         } else {
+            let students = students["students"]
+                .as_sequence()
+                .ok_or("students file must contain a students list")?;
+            let mut matches = vec![Vec::new(); students.len()];
+            for delivery in &inventory {
+                if let Some(index) = unique_recipient(&delivery.name, students) {
+                    matches[index].push(delivery);
+                }
+            }
             let mut assignments = Vec::new();
             let mut unmatched = Vec::new();
-            for student in students["students"]
-                .as_sequence()
-                .ok_or("students file must contain a students list")?
-            {
+            for (student, mut deliveries) in students.iter().zip(matches) {
                 let id = student["student_id"]
                     .as_str()
                     .ok_or("each student must have a student_id")?;
-                let matched = thot_engine::assignments::guess_filename(
-                    id,
-                    student["name"].as_str().unwrap_or_default(),
-                    student["surname"].as_str(),
-                    student["email"].as_str().unwrap_or_default(),
-                    inventory.iter().map(|info| info.name.as_str()),
-                );
-                if let Some(item) = matched.map(|(index, _)| &inventory[index]) {
-                    assignments.push(match &item.provider_id {
-                        Some(provider_id) => {
-                            json!({"student_id": id, "deliverable_id": provider_id})
-                        }
-                        None => json!({"student_id": id, "deliverable": item.name}),
-                    });
-                } else {
-                    unmatched.push(id);
+                deliveries.sort_by_key(|item| {
+                    match Path::new(&item.name)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "ova" => 0,
+                        "pdf" | "doc" | "docx" | "odt" => 2,
+                        _ => 1,
+                    }
+                });
+                let selectors = deliveries
+                    .iter()
+                    .map(|item| match &item.provider_id {
+                        Some(provider_id) => json!({"deliverable_id": provider_id}),
+                        None => json!({"deliverable": item.name}),
+                    })
+                    .collect::<Vec<_>>();
+                match selectors.as_slice() {
+                    [] => unmatched.push(id),
+                    [single] => {
+                        let mut row = single.clone();
+                        row["student_id"] = json!(id);
+                        assignments.push(row);
+                    }
+                    _ => assignments.push(json!({"student_id": id, "deliverables": selectors})),
                 }
             }
             if !unmatched.is_empty() {
@@ -189,4 +207,70 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         print_yaml(&response)?;
     }
     Ok(())
+}
+
+/// Guess ownership per file. Require a unique account ID or a given-name and
+/// surname combination. A first name or fuzzy match alone cannot assign a file.
+fn unique_recipient(filename: &str, students: &[serde_yaml::Value]) -> Option<usize> {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    fn normalize(value: &str) -> String {
+        value
+            .nfd()
+            .filter(|ch| !is_combining_mark(*ch))
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    fn compact(value: &str) -> String {
+        normalize(value)
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .collect()
+    }
+
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(filename);
+    let normalized = normalize(stem);
+    let filename_tokens = normalized
+        .split(|ch: char| !ch.is_alphanumeric())
+        .collect::<Vec<_>>();
+    let joined = filename_tokens.concat();
+    let mut best = None;
+    let mut rank = 0;
+    for (index, student) in students.iter().enumerate() {
+        let field = |key: &str| student[key].as_str().unwrap_or_default();
+        let (email_user, _) = field("email").split_once('@').unwrap_or(("", ""));
+        let account_match = [field("student_id"), email_user].into_iter().any(|value| {
+            let id = compact(value);
+            id.chars().count() >= 3 && (joined == id || filename_tokens.contains(&id.as_str()))
+        });
+        let name = field("name");
+        let (first, remaining) = name.split_once(char::is_whitespace).unwrap_or((name, ""));
+        let first = compact(first);
+        let surname = field("surname")
+            .split_whitespace()
+            .next()
+            .or_else(|| remaining.split_whitespace().next())
+            .map(compact)
+            .unwrap_or_default();
+        let name_match = first.chars().count() >= 2
+            && surname.chars().count() >= 3
+            && (joined.contains(&format!("{first}{surname}"))
+                || joined.contains(&format!("{surname}{first}")));
+        let score = if account_match {
+            2
+        } else if name_match {
+            1
+        } else {
+            0
+        };
+        if score > rank {
+            rank = score;
+            best = Some(index);
+        } else if score == rank {
+            best = None;
+        }
+    }
+    best
 }

@@ -123,5 +123,50 @@ sandbox_platforms:
         serde_json::from_slice(&invoke(&["assignments", "guess", "--json"])).unwrap();
     assert_eq!(guessed_from_csv, proposed);
     invoke(&["assignments", "import", "draft.json"]);
+
+    fs::write(project.join("submissions/student1.pdf"), b"documentation").unwrap();
+    // A shared first name must not cause a file to be assigned twice.
+    fs::write(project.join("submissions/Jan.pdf"), b"ambiguous").unwrap();
+    fs::write(
+        project.join("students.csv"),
+        "Nom,Cognoms,student_id,Adreça electrònica\nJan,Canet Cortés,student1,student1@example.test\nJan,Giralt,student2,student2@example.test\n",
+    ).unwrap();
+    let guess: serde_json::Value =
+        serde_json::from_slice(&invoke(&["assignments", "guess", "--json"])).unwrap();
+    assert_eq!(
+        guess["assignments"],
+        serde_json::json!([{
+            "student_id": "student1",
+            "deliverables": [{"deliverable": "student1.ova"}, {"deliverable": "student1.pdf"}],
+        }])
+    );
+    let group = serde_json::json!({"assignments": [{
+        "student_ids": ["student1", "student2"],
+        "deliverables": guess["assignments"][0]["deliverables"],
+    }]});
+    fs::write(project.join("group.json"), group.to_string()).unwrap();
+    invoke(&["assignments", "import", "group.json"]);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&invoke(&["assignments", "get", "--json"])).unwrap();
+    assert_eq!(saved, group);
+
+    let mut duplicate = group.clone();
+    duplicate["assignments"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "student_id": "student1", "deliverable": "Jan.pdf",
+        }));
+    fs::write(project.join("duplicate.json"), duplicate.to_string()).unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_thot"))
+        .args(["assignments", "import", "duplicate.json"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown or duplicated"));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&invoke(&["assignments", "get", "--json"])).unwrap();
+    assert_eq!(saved, group);
     fs::remove_dir_all(project).unwrap();
 }

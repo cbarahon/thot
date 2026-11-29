@@ -445,50 +445,33 @@ fn execute_project(
         }),
     )?;
     let mut domain_names = std::collections::HashSet::new();
+    let mut delivery_digests = std::collections::HashMap::new();
     let total = roster.len();
-    for (index, (id, selector)) in roster.into_iter().enumerate() {
+    for (index, (id, selections)) in roster.into_iter().enumerate() {
+        let declared_bytes = selections.iter().fold(0u64, |total, item| {
+            total.saturating_add(item.info.size_bytes)
+        });
+        if declared_bytes > config.delivery_limits.max_bytes {
+            return Err(format!(
+                "{id}: assigned deliveries exceed the configured byte limit"
+            ));
+        }
+        if selections.len() > 1
+            && p.inputs.iter().any(|input| {
+                let destination = input.copy_to.replace("{student_id}", &id);
+                let normalized = Path::new(&destination).components().collect::<PathBuf>();
+                let reserved = Path::new("/work/.thot/deliveries");
+                normalized.starts_with(reserved) || reserved.starts_with(&normalized)
+            })
+        {
+            return Err(format!(
+                "{id}: configured input destination overlaps /work/.thot/deliveries"
+            ));
+        }
         progress(format!(
-            "Student {}/{} ({id}): acquiring deliverable",
+            "Student {}/{} ({id}): preparing delivery set",
             index + 1,
             total
-        ));
-        let intake = TemporaryDirectory::create()?;
-        let acquired = match &selector {
-            DeliverySelector::Name(name) => {
-                delivery_agent.get_for_execution(name, &intake.0.join("submission"))
-            }
-            DeliverySelector::ProviderId(provider_id) => {
-                delivery_agent.get_by_id_for_execution(provider_id, &intake.0.join("submission"))
-            }
-        }
-        .map_err(|error| error.to_string())?;
-        let source_kind = match config.delivery_agent.as_ref() {
-            Some(DeliveryAgentConfig::Gdrive { .. }) => "gdrive",
-            _ => "local",
-        };
-        let selector_value = match &selector {
-            DeliverySelector::Name(name) => name.clone(),
-            DeliverySelector::ProviderId(provider_id) => provider_id.clone(),
-        };
-        let acquired_at = chrono::Utc::now().to_rfc3339();
-        let provenance = thot_core::sandbox_contracts::DeliveryProvenance {
-            source_kind: source_kind.into(),
-            selector: selector_value,
-            provider_id: acquired.info.provider_id.clone(),
-            revision: acquired.info.revision.clone(),
-            name: acquired.info.name.clone(),
-            mime_type: acquired.info.mime_type.clone(),
-            source_checksum: acquired.info.source_checksum.clone(),
-            source_checksum_algorithm: acquired.info.source_checksum_algorithm.clone(),
-            size_bytes: acquired.info.size_bytes,
-            created_at: acquired.info.created_at.clone(),
-            modified_at: acquired.info.modified_at.clone(),
-            acquired_at: acquired_at.clone(),
-            sha256: acquired.sha256.clone(),
-        };
-        progress(format!(
-            "{id}: verified staged delivery ({} bytes, sha256 {})",
-            acquired.info.size_bytes, acquired.sha256
         ));
         let domain = format!(
             "{}-{}",
@@ -653,33 +636,114 @@ fn execute_project(
             config.delivery_limits.max_files.saturating_add(100),
             runtime.transfer_timeout_seconds,
         );
-        for input in &p.inputs {
-            let source_path = if input.role == "student-deliverable" {
-                acquired.path.clone()
-            } else {
-                let source = input
-                    .path_template
-                    .as_ref()
-                    .map(|template| template.replace("{student_id}", &id))
-                    .or(input.path.clone())
-                    .ok_or("input missing source path")?;
-                project_input(&project, &source)?
-            };
-            if input.role == "student-deliverable" || input.path_template.is_some() {
-                stage_input(
-                    &mut stream,
-                    &source_path,
-                    &input.copy_to.replace("{student_id}", &id),
-                    &mut staging_budget,
-                )?;
-            } else {
-                stage_input(
-                    &mut stream,
-                    &source_path,
-                    &input.copy_to,
-                    &mut staging_budget,
-                )?;
+        let mut delivery_budget = StagingBudget::new(
+            config.delivery_limits.max_bytes,
+            config.delivery_limits.max_files,
+            runtime.transfer_timeout_seconds,
+        );
+        let mut provenances = Vec::with_capacity(selections.len());
+        for (position, selected) in selections.iter().enumerate() {
+            let intake = TemporaryDirectory::create()?;
+            let destination = intake.0.join("submission");
+            let acquired = match &selected.selector {
+                DeliverySelector::Name(name) => {
+                    delivery_agent.get_for_execution(name, &destination)
+                }
+                DeliverySelector::ProviderId(id) => {
+                    delivery_agent.get_by_id_for_execution(id, &destination)
+                }
             }
+            .map_err(|error| error.to_string())?;
+            let result = (|| {
+                if acquired.info != selected.info {
+                    return Err(format!(
+                        "{id}: delivery {:?} changed after inventory",
+                        selected.info.name
+                    ));
+                }
+                let expected_digest = delivery_digests
+                    .entry(selected.selector.clone())
+                    .or_insert_with(|| acquired.sha256.clone());
+                if *expected_digest != acquired.sha256 {
+                    return Err(format!(
+                        "{id}: shared delivery {:?} changed since its first acquisition",
+                        selected.info.name
+                    ));
+                }
+                let mut guest_paths = if position == 0 {
+                    p.inputs
+                        .iter()
+                        .filter(|input| input.role == "student-deliverable")
+                        .map(|input| input.copy_to.replace("{student_id}", &id))
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![format!("/work/.thot/deliveries/{}", position + 1)]
+                };
+                if guest_paths.is_empty() && selections.len() > 1 {
+                    guest_paths.push("/work/.thot/deliveries/1".into());
+                }
+                delivery_budget.deadline =
+                    Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
+                for path in &guest_paths {
+                    stage_input(&mut stream, &acquired.path, path, &mut delivery_budget)?;
+                }
+                let provenance = DeliveryProvenance {
+                    source_kind: match config.delivery_agent.as_ref() {
+                        Some(DeliveryAgentConfig::Gdrive { .. }) => "gdrive",
+                        _ => "local",
+                    }
+                    .into(),
+                    selector: match &selected.selector {
+                        DeliverySelector::Name(value) | DeliverySelector::ProviderId(value) => {
+                            value.clone()
+                        }
+                    },
+                    provider_id: acquired.info.provider_id.clone(),
+                    revision: acquired.info.revision.clone(),
+                    name: acquired.info.name.clone(),
+                    mime_type: acquired.info.mime_type.clone(),
+                    source_checksum: acquired.info.source_checksum.clone(),
+                    source_checksum_algorithm: acquired.info.source_checksum_algorithm.clone(),
+                    size_bytes: acquired.info.size_bytes,
+                    created_at: acquired.info.created_at.clone(),
+                    modified_at: acquired.info.modified_at.clone(),
+                    acquired_at: chrono::Utc::now().to_rfc3339(),
+                    sha256: acquired.sha256.clone(),
+                };
+                Ok((provenance, guest_paths))
+            })();
+            let released = delivery_agent.release(&acquired);
+            let (provenance, guest_paths) = result?;
+            released.map_err(|error| format!("could not release delivery for {id}: {error}"))?;
+            let mut record = serde_json::to_value(provenance).map_err(|error| error.to_string())?;
+            record["guest_paths"] = serde_json::json!(guest_paths);
+            provenances.push(record);
+            progress(format!(
+                "{id}: verified staged delivery {:?} ({} bytes, sha256 {})",
+                acquired.info.name, acquired.info.size_bytes, acquired.sha256
+            ));
+        }
+        staging_budget.deadline =
+            Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
+        staging_budget.bytes = delivery_budget.bytes;
+        staging_budget.files = delivery_budget.files;
+        for input in p
+            .inputs
+            .iter()
+            .filter(|input| input.role != "student-deliverable")
+        {
+            let source = input
+                .path_template
+                .as_ref()
+                .map(|template| template.replace("{student_id}", &id))
+                .or(input.path.clone())
+                .ok_or("input missing source path")?;
+            stage_input(
+                &mut stream,
+                &project_input(&project, &source)?,
+                &input.copy_to.replace("{student_id}", &id),
+                &mut staging_budget,
+            )?;
         }
         let mut staged_modules = std::collections::HashSet::new();
         for module in test_modules.values() {
@@ -842,12 +906,6 @@ fn execute_project(
             test_json.push(serde_json::json!({"test_id":test.id,"result":v}));
             test_results.push((test.id.clone(), passed, v));
         }
-        // The guest has its own copy by this point. Release the acquired
-        // staging file before grading/report work; the enclosing temporary
-        // directory remains a fallback cleanup if an earlier step failed.
-        delivery_agent
-            .release(&acquired)
-            .map_err(|error| format!("could not remove staged deliverable for {id}: {error}"))?;
         let checks = p
             .evaluation
             .checks
@@ -904,7 +962,10 @@ fn execute_project(
             let item_results = evaluated.iter().map(|item| serde_json::json!({"id":item.id,"title":item.title,"status":match item.status {SandboxItemStatus::Complete => "complete", SandboxItemStatus::Pending => "pending"},"grade":item.grade,"scale":item.scale,"criteria":item.criteria.iter().map(|criterion| serde_json::json!({"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points})).collect::<Vec<_>>()})).collect::<Vec<_>>();
             (grade, grade_scale, earned, item_results, grade_pending)
         };
-        let provenance = serde_json::to_value(provenance).map_err(|error| error.to_string())?;
+        let mut primary_provenance = provenances[0].clone();
+        if let Some(fields) = primary_provenance.as_object_mut() {
+            fields.remove("guest_paths");
+        }
         let result_path = result_dir.join(format!("{id}.json"));
         let seed_path = root.join(format!("seed-{id}.iso"));
         let work_path = root.join(format!("seed-{id}"));
@@ -919,7 +980,7 @@ fn execute_project(
             "student.cleanup_verified",
             serde_json::json!({"student_unit_id": id, "cleanup_status": cleanup_status}),
         )?;
-        let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":provenance,"tests":test_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending});
+        let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending});
         thot_engine::test_result_store::persist_report(&result_path, &report)
             .map_err(|error| error.to_string())?;
         run_repository.append_event(
@@ -1495,7 +1556,7 @@ fn load_roster(
     config: &SandboxProject,
     student_domain_prefix: &str,
     deliveries: &[DeliveryInfo],
-) -> Result<Vec<(String, DeliverySelector)>, String> {
+) -> Result<Vec<(String, Vec<SelectedDelivery>)>, String> {
     let students = read_students_file(project, &config.students_file)?;
     let assignments = read_roster_file(project, &config.assignments_file)?;
     validate_assignments(&students, &assignments, student_domain_prefix, deliveries)
@@ -1556,7 +1617,7 @@ pub fn validate_assignments(
     assignments: &serde_yaml::Value,
     student_domain_prefix: &str,
     deliveries: &[DeliveryInfo],
-) -> Result<Vec<(String, DeliverySelector)>, String> {
+) -> Result<Vec<(String, Vec<SelectedDelivery>)>, String> {
     let student_list = students
         .get("students")
         .and_then(serde_yaml::Value::as_sequence)
@@ -1594,59 +1655,88 @@ pub fn validate_assignments(
     }
     let mut assignment_map = std::collections::HashMap::new();
     for assignment in assignment_list {
-        let id = assignment
-            .get("student_id")
-            .and_then(serde_yaml::Value::as_str)
-            .ok_or("each assignment must have a student_id")?;
-        let name = assignment
-            .get("deliverable")
-            .and_then(serde_yaml::Value::as_str);
-        let provider_id = assignment
-            .get("deliverable_id")
-            .and_then(serde_yaml::Value::as_str);
-        let selector = match (name, provider_id) {
-            (Some(_), Some(_)) | (None, None) => {
+        let members = match (assignment.get("student_id"), assignment.get("student_ids")) {
+            (Some(id), None) => vec![id],
+            (None, Some(group)) => group
+                .as_sequence()
+                .filter(|group| !group.is_empty())
+                .ok_or("student_ids must be a nonempty list")?
+                .iter()
+                .collect(),
+            _ => return Err("each assignment must specify student_id or student_ids".into()),
+        };
+        let entries = match assignment.get("deliverables") {
+            Some(list)
+                if assignment.get("deliverable").is_none()
+                    && assignment.get("deliverable_id").is_none() =>
+            {
+                list.as_sequence()
+                    .filter(|list| !list.is_empty())
+                    .ok_or("deliverables must be a nonempty list")?
+                    .iter()
+                    .collect()
+            }
+            Some(_) => return Err("use either deliverables or a single delivery selector".into()),
+            None => vec![assignment],
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut selections = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let (field, info) = match (entry.get("deliverable"), entry.get("deliverable_id")) {
+                (Some(name), None) => ("deliverable", name),
+                (None, Some(id)) => ("deliverable_id", id),
+                _ => {
+                    return Err(
+                        "each delivery selector must specify deliverable or deliverable_id".into(),
+                    );
+                }
+            };
+            let value = info
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| format!("{field} must be a nonempty string"))?;
+            let mut matches = deliveries.iter().enumerate().filter(|(_, info)| {
+                if field == "deliverable" {
+                    info.name == value
+                } else {
+                    info.provider_id.as_deref() == Some(value)
+                }
+            });
+            let (index, info) = matches.next().ok_or_else(|| {
+                format!("{field} `{value}` was not found in the configured delivery source")
+            })?;
+            if matches.next().is_some() {
                 return Err(format!(
-                    "assignment for `{id}` must specify exactly one of deliverable or deliverable_id"
+                    "{field} `{value}` is ambiguous; use a unique provider ID"
                 ));
             }
-            (Some(name), None) => {
-                let matches = deliveries
-                    .iter()
-                    .filter(|delivery| delivery.name == name)
-                    .count();
-                if matches == 0 {
-                    return Err(format!(
-                        "deliverable `{name}` assigned to `{id}` was not found in the configured delivery source"
-                    ));
-                }
-                if matches > 1 {
-                    return Err(format!(
-                        "deliverable name `{name}` is ambiguous; specify deliverable_id from the inventory"
-                    ));
-                }
-                DeliverySelector::Name(name.to_owned())
+            if !seen.insert(index) {
+                return Err(format!(
+                    "delivery {:?} occurs more than once in the assignment",
+                    info.name
+                ));
             }
-            (None, Some(provider_id)) => {
-                if !deliveries
-                    .iter()
-                    .any(|delivery| delivery.provider_id.as_deref() == Some(provider_id))
-                {
-                    return Err(format!(
-                        "deliverable_id `{provider_id}` assigned to `{id}` was not found in the configured delivery source"
-                    ));
-                }
-                DeliverySelector::ProviderId(provider_id.to_owned())
-            }
-        };
-        if !ids.contains(id) || assignment_map.insert(id.to_owned(), selector).is_some() {
-            return Err(format!("assignment for `{id}` is unknown or duplicated"));
+            let selector = match &info.provider_id {
+                Some(id) => DeliverySelector::ProviderId(id.clone()),
+                None => DeliverySelector::Name(info.name.clone()),
+            };
+            selections.push(SelectedDelivery {
+                selector,
+                info: info.clone(),
+            });
         }
-    }
-    if assignment_map.len() != ids.len() {
-        return Err(
-            "assignments file must contain exactly one deliverable for each student".into(),
-        );
+        for member in members {
+            let id = member
+                .as_str()
+                .ok_or("each group member must be a student ID")?;
+            if !ids.contains(id)
+                || assignment_map
+                    .insert(id.to_owned(), selections.clone())
+                    .is_some()
+            {
+                return Err(format!("assignment for `{id}` is unknown or duplicated"));
+            }
+        }
     }
     student_list
         .iter()
@@ -1664,7 +1754,13 @@ pub fn validate_assignments(
 }
 
 #[derive(Debug, Clone)]
-pub enum DeliverySelector {
+pub struct SelectedDelivery {
+    selector: DeliverySelector,
+    info: DeliveryInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DeliverySelector {
     Name(String),
     ProviderId(String),
 }
