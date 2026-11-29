@@ -1496,12 +1496,51 @@ fn load_roster(
     student_domain_prefix: &str,
     deliveries: &[DeliveryInfo],
 ) -> Result<Vec<(String, DeliverySelector)>, String> {
-    let students = read_roster_file(project, &config.students_file)?;
+    let students = read_students_file(project, &config.students_file)?;
     let assignments = read_roster_file(project, &config.assignments_file)?;
     validate_assignments(&students, &assignments, student_domain_prefix, deliveries)
 }
 
+pub fn read_students_file(project: &Path, relative: &str) -> Result<serde_yaml::Value, String> {
+    if !Path::new(relative)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+    {
+        return read_roster_file(project, relative);
+    }
+    let bytes = read_roster_bytes(project, relative)?;
+    let contents = std::str::from_utf8(&bytes)
+        .map_err(|error| format!("invalid UTF-8 in `{relative}`: {error}"))?;
+    let (students, malformed) = thot_engine::parse_students_csv(contents)
+        .map_err(|error| format!("invalid `{relative}`: {error}"))?;
+    if let Some((row, error)) = malformed.first() {
+        return Err(format!("invalid `{relative}` at row {row}: {error}"));
+    }
+    let students = students
+        .into_iter()
+        .map(|student| {
+            let row = student.source_row.unwrap_or_default();
+            let id = student
+                .external_id
+                .ok_or_else(|| format!("missing student_id in `{relative}` at row {row}"))?;
+            Ok(serde_json::json!({
+                "student_id": id,
+                "name": student.name,
+                "surname": student.surname,
+                "email": student.email,
+            }))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    serde_yaml::to_value(serde_json::json!({"students": students}))
+        .map_err(|error| error.to_string())
+}
+
 pub fn read_roster_file(project: &Path, relative: &str) -> Result<serde_yaml::Value, String> {
+    let bytes = read_roster_bytes(project, relative)?;
+    serde_yaml::from_slice(&bytes).map_err(|error| format!("invalid `{relative}`: {error}"))
+}
+
+fn read_roster_bytes(project: &Path, relative: &str) -> Result<Vec<u8>, String> {
     let path = project_input(project, relative)?;
     let bytes = fs::read(&path).map_err(|error| error.to_string())?;
     if bytes.len() > 1024 * 1024 {
@@ -1509,7 +1548,7 @@ pub fn read_roster_file(project: &Path, relative: &str) -> Result<serde_yaml::Va
             "project metadata file `{relative}` exceeds the 1 MiB limit"
         ));
     }
-    serde_yaml::from_slice(&bytes).map_err(|error| format!("invalid `{relative}`: {error}"))
+    Ok(bytes)
 }
 
 pub fn validate_assignments(

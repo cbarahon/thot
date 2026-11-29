@@ -108,5 +108,20 @@ sandbox_platforms:
     let saved: serde_json::Value =
         serde_json::from_slice(&invoke(&["assignments", "get", "--json"])).unwrap();
     assert_eq!(saved, proposed);
+
+    fs::rename(
+        project.join("students.yaml"),
+        project.join("original-roster.yaml"),
+    )
+    .unwrap();
+    fs::write(
+        project.join("students.csv"),
+        "Nom,Cognoms,student_id,Adreça electrònica\nJan,Canet Cortés,student1,student1@example.test\n",
+    )
+    .unwrap();
+    let guessed_from_csv: serde_json::Value =
+        serde_json::from_slice(&invoke(&["assignments", "guess", "--json"])).unwrap();
+    assert_eq!(guessed_from_csv, proposed);
+    invoke(&["assignments", "import", "draft.json"]);
     fs::remove_dir_all(project).unwrap();
 }

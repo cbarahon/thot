@@ -20,6 +20,7 @@ pub mod sandbox_repository;
 pub mod stats;
 pub mod storage;
 mod student_csv;
+pub use student_csv::parse_students_csv;
 mod students;
 pub mod test_execution;
 pub mod test_executor;

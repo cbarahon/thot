@@ -94,14 +94,14 @@ fn read_input(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
 }
 
 pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    use thot_kvm_alpine::{read_roster_file, validate_assignments};
+    use thot_kvm_alpine::{read_roster_file, read_students_file, validate_assignments};
     let (action, input_path, json_output) = parse_args(args)?;
     let project = std::env::current_dir()?.canonicalize()?;
     let (config, _) = thot_kvm_alpine::settings::load(&project)?;
     let response = if action == "get" {
         serde_json::to_value(read_roster_file(&project, &config.assignments_file)?)?
     } else {
-        let students = read_roster_file(&project, &config.students_file)?;
+        let students = read_students_file(&project, &config.students_file)?;
         let inventory = crate::delivery_agent_commands::sandbox_agent(&project, &config)?.list()?;
         if let Some(input_path) = input_path {
             let input = read_input(Path::new(&input_path))?;

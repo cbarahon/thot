@@ -129,8 +129,14 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
     {
         return Err("storage_root and temp_dir must be absolute paths".into());
     }
+    let default_roster =
+        if !project.join("students.yaml").exists() && project.join("students.csv").exists() {
+            "students.csv"
+        } else {
+            "students.yaml"
+        };
     for (key, value) in [
-        ("students_file", "students.yaml"),
+        ("students_file", default_roster),
         ("assignments_file", "assignments.yaml"),
     ] {
         mapping.entry(Value::from(key)).or_insert(value.into());

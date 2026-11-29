@@ -101,7 +101,14 @@ sudo thot sandbox run ./course-project
 - HTTP responses are downloaded with bounded size and request timeouts. Retry/backoff, resumable downloads and shared-drive drive-ID selection remain future work. Assignments can disambiguate by provider ID, but standalone `deliveries get` accepts names only.
 ## Assignment and execution integration
 
-For a sandbox project, run these commands from the project directory:
+The sandbox roster can be YAML or CSV. Set `students_file: students.csv` in
+`configuration.thot.yaml` to select a CSV roster explicitly. If no roster file
+is configured, Thot uses `students.yaml` when present and falls back to
+`students.csv`. CSV rosters need a student ID, name and email column. For
+example, `Nom,Cognoms,student_id,Adreça electrònica` is a supported header.
+
+To review and save assignment suggestions, run these commands from the project
+directory:
 
 ```sh
 thot assignments guess > proposed-assignments.yaml
