@@ -244,6 +244,18 @@ command selects by name and cannot disambiguate by ID. For an initial test,
 use distinct names. Do not edit the module or preparation scripts: the project
 pins their contents and changes require updating their hashes.
 
+You can also ask Thot to suggest assignments from the configured Drive folder:
+
+```sh
+thot assignments guess > proposed-assignments.yaml
+```
+
+Review the draft and fill in any missing rows before running
+`thot assignments import proposed-assignments.yaml`. For the bundled
+example's placeholder student, the filename may not resemble the student's
+name or ID. Keep the supplied assignment if it already points to the right
+file.
+
 ## 8. Run and review
 
 Confirm there is sufficient free space, the computer will remain powered on,

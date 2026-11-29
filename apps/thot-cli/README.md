@@ -217,7 +217,16 @@ plus one numeric result column per check, rubric, or evaluation item. Optional
 `descriptions` maps column names to descriptions. A matching existing result
 is replaced for the student or delivery group matched by that row.
 
-`thot assignments guess` indexes the current project's delivery folder and
+For sandbox projects, `thot assignments guess` prints a draft based on the
+configured delivery agent and roster. Review it and fill in any missing rows
+before running `thot assignments import FILE`. Import validates every selection
+against the inventory and writes the project's assignments file. Use
+`thot assignments get` to print that file.
+
+For daemon projects, the commands below use the daemon's delivery agent and
+retain their API and database behavior.
+
+`thot assignments guess` indexes the current project's OVA inventory and
 compares student names, surnames, email usernames,
 external IDs, and student IDs with delivery filenames. It replaces current
 assignments with its best non-ambiguous matches; one delivery may be matched to

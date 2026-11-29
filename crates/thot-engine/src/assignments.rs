@@ -14,7 +14,7 @@ use std::{
 use thiserror::Error;
 
 use crate::{
-    delivery_run_service::{self, register_delivery},
+    delivery_run_service::register_delivery,
     project_context::{self, ProjectContext, ProjectContextError},
     students::import_project_students,
     vm_activity,
@@ -148,31 +148,13 @@ impl AssignmentService {
 
         let mut suggestions = Vec::new();
         for student in students {
-            let mut scored = deliveries
-                .iter()
-                .map(|delivery| {
-                    (
-                        delivery,
-                        score_student_filename(&student, &delivery.original_filename),
-                    )
-                })
-                .filter(|(_, score)| *score >= MINIMUM_MATCH_SCORE)
-                .collect::<Vec<_>>();
-            scored.sort_by(|left, right| {
-                right
-                    .1
-                    .total_cmp(&left.1)
-                    .then_with(|| left.0.delivery_id.cmp(&right.0.delivery_id))
-            });
-            let best = scored.first().copied();
-            let ambiguous = match (best, scored.get(1)) {
-                (Some((_, best_score)), Some((_, second_score))) => {
-                    best_score - second_score < AMBIGUOUS_MATCH_MARGIN
-                }
-                _ => false,
-            };
-            if let Some((delivery, score)) = best.filter(|_| !ambiguous) {
-                suggestions.push((student.id, delivery.delivery_id.clone(), score));
+            if let Some((index, score)) = best_filename_match(
+                &student,
+                deliveries
+                    .iter()
+                    .map(|delivery| delivery.original_filename.as_str()),
+            ) {
+                suggestions.push((student.id, deliveries[index].delivery_id.clone(), score));
             }
         }
 
@@ -194,7 +176,7 @@ impl AssignmentService {
         }
         transaction.commit().await?;
         self.persist_project_assignment_file(&project).await?;
-        self.get(None).await
+        self.inventory_response(project).await
     }
 
     /// Returns one row per student and the deliveries not assigned to anyone.
@@ -204,6 +186,13 @@ impl AssignmentService {
     ) -> Result<AssignmentsResponse, AssignmentError> {
         let project = project_context::resolve(&self.pool, requested_project_path).await?;
         self.refresh_project_inventory(&project).await?;
+        self.inventory_response(project).await
+    }
+
+    async fn inventory_response(
+        &self,
+        project: ProjectContext,
+    ) -> Result<AssignmentsResponse, AssignmentError> {
         let rows = sqlx::query_as::<_, AssignmentViewRow>(
             r#"SELECT s.id, ps.name, ps.surname, ps.email, ps.external_id,
                       a.delivery_id, d.original_filename,
@@ -285,7 +274,7 @@ impl AssignmentService {
                 .await?;
         persist_project_assignments(&self.pool, &project.project_id, &resolved.rows).await?;
         self.persist_project_assignment_file(&project).await?;
-        let assignments = self.get(None).await?;
+        let assignments = self.inventory_response(project).await?;
         Ok(AssignmentImportResponse {
             assignments,
             imported_records: resolved.imported_records,
@@ -365,17 +354,18 @@ impl AssignmentService {
                 tracing::warn!(project_id = %project.project_id, malformed_rows = malformed.len(), rejected_rows = rejected.len(), "some project roster rows were not imported");
             }
         }
-        let delivery_directory = delivery_run_service::resolve_directory(
-            Path::new(&snapshot.configuration.delivery_folder),
-            Some(&snapshot.archive_parent),
+        let source = crate::delivery_source::DeliverySource::new(
+            &snapshot.configuration,
+            &snapshot.archive_parent,
+            None,
+            u64::MAX,
         )
         .map_err(AssignmentError::Invalid)?;
-        let deliveries = vm_activity::discover_deliveries(&delivery_directory, u64::MAX)
-            .map_err(AssignmentError::Invalid)?;
+        let deliveries = source.inventory().await.map_err(AssignmentError::Invalid)?;
         let mut inventory = Vec::with_capacity(deliveries.len());
-        for delivery in &deliveries {
-            let delivery_id = register_delivery(&self.pool, delivery).await?;
-            inventory.push((delivery_id, delivery.filename.clone()));
+        for delivery in deliveries {
+            let delivery_id = register_delivery(&self.pool, &delivery.input).await?;
+            inventory.push((delivery_id, delivery.input.filename));
         }
         replace_project_deliveries(&self.pool, &project.project_id, &inventory).await?;
         Ok(())
@@ -770,6 +760,45 @@ struct UnassignedDeliveryRow {
     delivery_id: String,
     original_filename: String,
     assignment_count: i64,
+}
+
+/// Suggest a unique filename match for a project roster entry.
+pub fn guess_filename<'a>(
+    external_id: &str,
+    name: &str,
+    surname: Option<&str>,
+    email: &str,
+    filenames: impl IntoIterator<Item = &'a str>,
+) -> Option<(usize, f64)> {
+    let student = StudentMatchRow {
+        id: 0,
+        name: name.into(),
+        surname: surname.map(str::to_owned),
+        email: email.into(),
+        external_id: Some(external_id.into()),
+    };
+    best_filename_match(&student, filenames)
+}
+
+fn best_filename_match<'a>(
+    student: &StudentMatchRow,
+    filenames: impl IntoIterator<Item = &'a str>,
+) -> Option<(usize, f64)> {
+    let mut scores = filenames
+        .into_iter()
+        .enumerate()
+        .map(|(index, filename)| (index, score_student_filename(student, filename)))
+        .filter(|(_, score)| *score >= MINIMUM_MATCH_SCORE)
+        .collect::<Vec<_>>();
+    scores.sort_by(|left, right| right.1.total_cmp(&left.1));
+    let best = *scores.first()?;
+    if scores
+        .get(1)
+        .is_some_and(|second| best.1 - second.1 < AMBIGUOUS_MATCH_MARGIN)
+    {
+        return None;
+    }
+    Some(best)
 }
 
 fn score_student_filename(student: &StudentMatchRow, filename: &str) -> f64 {

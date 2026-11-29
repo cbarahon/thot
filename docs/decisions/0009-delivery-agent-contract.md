@@ -20,6 +20,8 @@ Google Drive uses an installed-app OAuth flow with a loopback callback and a one
 - The same assignment format works with local folders and Google Drive.
 - Professors can inspect an inventory before matching students and retrieve an individual item through CLI commands.
 - Google Drive API calls require network access and a user-authorized OAuth client. The requested read-only scope is broad across the professor's Drive; Google Drive native documents, nested folders, and shortcuts are currently excluded.
-- The CLI's sandbox workflow uses the abstraction; the separate legacy daemon `thot run create` intake still uses local `delivery_folder` and needs a later migration.
+- Sandbox and daemon workflows both select their source through the delivery agent factory. The migration keeps the legacy OVA and assignment contracts at the daemon boundary.
+- Assignment services consume metadata only and use the same filename matcher. Sandbox commands produce a draft and validate it before import. The daemon indexes stable submission selectors and acquires only assigned files during execution.
+- The daemon adapter verifies that acquired metadata still matches the inventory, retains the verified OVA for follow-up tests, and closes temporary staging. Add future providers to the delivery agent factory and implement metadata, acquisition and release there.
 - Assignments with duplicate remote names cannot be resolved by name; the professor must select a provider ID.
 - Large-file download is streaming but not resumable; there is not yet a reserved project-wide disk quota or end-to-end large OVA qualification.

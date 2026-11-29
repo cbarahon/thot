@@ -47,7 +47,7 @@ fn default_delivery_max_files() -> usize {
     10_000
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum DeliveryAgentConfig {
     Local {

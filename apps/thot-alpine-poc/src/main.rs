@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256, Sha512};
 use std::{
     fs,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
@@ -1496,18 +1496,28 @@ fn load_roster(
     student_domain_prefix: &str,
     deliveries: &[DeliveryInfo],
 ) -> Result<Vec<(String, DeliverySelector)>, String> {
-    let read_yaml = |relative: &str| -> Result<serde_yaml::Value, String> {
-        let path = project_input(project, relative)?;
-        let bytes = fs::read(&path).map_err(|error| error.to_string())?;
-        if bytes.len() > 1024 * 1024 {
-            return Err(format!(
-                "project metadata file `{relative}` exceeds the 1 MiB limit"
-            ));
-        }
-        serde_yaml::from_slice(&bytes).map_err(|error| format!("invalid `{relative}`: {error}"))
-    };
-    let students = read_yaml(&config.students_file)?;
-    let assignments = read_yaml(&config.assignments_file)?;
+    let students = read_roster_file(project, &config.students_file)?;
+    let assignments = read_roster_file(project, &config.assignments_file)?;
+    validate_assignments(&students, &assignments, student_domain_prefix, deliveries)
+}
+
+pub fn read_roster_file(project: &Path, relative: &str) -> Result<serde_yaml::Value, String> {
+    let path = project_input(project, relative)?;
+    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(format!(
+            "project metadata file `{relative}` exceeds the 1 MiB limit"
+        ));
+    }
+    serde_yaml::from_slice(&bytes).map_err(|error| format!("invalid `{relative}`: {error}"))
+}
+
+pub fn validate_assignments(
+    students: &serde_yaml::Value,
+    assignments: &serde_yaml::Value,
+    student_domain_prefix: &str,
+    deliveries: &[DeliveryInfo],
+) -> Result<Vec<(String, DeliverySelector)>, String> {
     let student_list = students
         .get("students")
         .and_then(serde_yaml::Value::as_sequence)
@@ -1615,7 +1625,7 @@ fn load_roster(
 }
 
 #[derive(Debug, Clone)]
-enum DeliverySelector {
+pub enum DeliverySelector {
     Name(String),
     ProviderId(String),
 }

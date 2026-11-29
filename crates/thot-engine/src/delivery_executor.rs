@@ -183,7 +183,8 @@ pub async fn execute_delivery(
     let failed = report["test_results"].as_array().is_some_and(|rows| {
         rows.iter()
             .any(|row| !matches!(row["status"].as_str(), Some("passed" | "skipped")))
-    }) || report.get("orchestration_error").is_some()
+    }) || input.validation_error.is_some()
+        || report.get("orchestration_error").is_some()
         || report["cleanup"]["status"] != "passed";
     report["overall_status"] = json!(if failed {
         "completed_with_errors"

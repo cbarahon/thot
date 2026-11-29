@@ -5,6 +5,7 @@ pub mod checks;
 pub mod csv_import;
 pub mod delivery_executor;
 pub mod delivery_run_service;
+pub mod delivery_source;
 pub mod evaluation;
 pub mod maintenance;
 pub mod maintenance_plan;

@@ -12,7 +12,10 @@ pub const LABELED_GREP_FILTER_PREFIX: &str = "\0THOT_GREP_LABELS_V1\0";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VMActivityProject {
     pub activity_name: String,
+    #[serde(default = "default_delivery_folder")]
     pub delivery_folder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_agent: Option<crate::sandbox_project::DeliveryAgentConfig>,
     pub concurrency: usize,
     pub timeout: u64,
     pub tests: Vec<ProjectTest>,
@@ -28,6 +31,10 @@ pub struct VMActivityProject {
     pub evaluation_multiplier: f64,
     #[serde(default)]
     pub not_delivered_mark: Option<f64>,
+}
+
+fn default_delivery_folder() -> String {
+    "delivery".into()
 }
 
 fn default_multiplier() -> f64 {

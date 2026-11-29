@@ -99,4 +99,29 @@ sudo thot sandbox run ./course-project
 - Google Drive credentials are user credentials, not a service-account credential. Access is limited to read-only OAuth permission, but `drive.readonly` grants the application read access to all files visible to that professor's Google account. A narrower scope that can read a pre-existing instructor-selected folder is not currently available with this simple installed-app flow.
 - OAuth token revocation, expired/revoked consent, account changes, network loss, and Google API quota errors are reported as intake failures and do not create a grade.
 - HTTP responses are downloaded with bounded size and request timeouts. Retry/backoff, resumable downloads and shared-drive drive-ID selection remain future work. Assignments can disambiguate by provider ID, but standalone `deliveries get` accepts names only.
-- The feature currently integrates with the local `kvm-alpine` professor CLI. Legacy daemon run creation still reads its configured local `delivery_folder`; migrating that API workflow to this agent contract is a separate integration task.
+## Assignment and execution integration
+
+For a sandbox project, run these commands from the project directory:
+
+```sh
+thot assignments guess > proposed-assignments.yaml
+# Review the draft and fill in any missing student assignments.
+thot assignments import proposed-assignments.yaml
+thot assignments get
+```
+
+Guessing reads the roster and the same delivery inventory as
+`thot deliveries list`. It emits a draft and reports students without a
+unique match on stderr. Import requires one valid selection per student
+and replaces the configured assignments file atomically. Drive matches
+use provider IDs. The commands run as the professor and use their token cache.
+
+For daemon projects, `assignments guess/get/import` keep the existing API
+and assignment format. The daemon lists OVA candidates through the configured
+agent and acquires each assigned OVA during execution. The existing
+`delivery_folder` remains the local default, and an explicit run directory
+override selects a local source. Relative local paths in archived daemon
+projects resolve against the archive's containing directory. Legacy
+executions keep the acquired OVA in the artifact store for later test
+operations. The daemon needs access to the project and its own provisioned
+Drive token cache. See the [deployment guide](../../deploy/README.md).

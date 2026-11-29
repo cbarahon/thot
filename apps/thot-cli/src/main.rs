@@ -79,6 +79,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 extra.first().map(String::as_str),
             )
         }
+        [cmd, args @ ..] if cmd == "assignments" && jobs::is_sandbox(Path::new("."))? => {
+            assignment_commands::handle_sandbox(args)
+        }
         [cmd, args @ ..] if cmd == "deliveries" => delivery_agent_commands::handle(args),
         _ => run(options),
     }

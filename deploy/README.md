@@ -39,6 +39,15 @@ The private token cache is outside the project. Initial consent currently uses a
 browser and a localhost callback; headless use requires the documented manual
 cache transfer. Workspace policies can still block institutional accounts.
 
+For daemon runs and assignment API calls, authorize with the CLI using the
+same OAuth client, then securely provision the token cache for the `thotd`
+service account. Set `THOT_GDRIVE_TOKEN_FILE` in `/etc/thot/thotd.env` to
+the private cache path. The service user must own the file (mode `0600`)
+and be able to write its parent directory to refresh the cache. Keep this
+cache outside projects and guest storage. The daemon reports an authorization
+error when it needs fresh consent. Its Drive identity and project filesystem
+access are shared by requests handled by that daemon.
+
 ## Configure the VirtualBox agent
 
 Edit `/etc/thot/thot-virtualbox-agent.config.yaml`. Set `ssh.host`, `ssh.user`, `ssh.port`, `ssh.known_hosts`, the remote `ssh.vbox_user_home`, and the exact qualified `ssh.expected_vbox_version`. Configure `allowed_output_roots`, `allowed_delivery_roots`, and `allowed_vm_storage_roots` to contain only approved paths. The sample maps engine paths `/srv/thot-projects`, `/var/lib/thot/artifacts`, and `/var/lib/thot/vms` to `/srv/thot-projects`, `/srv/thot-artifacts`, and `/srv/thot-vms` on the VirtualBox host. Mount or copy the project and retained OVA into those remote paths, and create `/srv/thot-vms` writable by the SSH account. Adjust both roots and mappings when your host uses different mounts. The engine and agent must both access each test output folder so agent evidence is available to the engine.

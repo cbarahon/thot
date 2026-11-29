@@ -92,3 +92,101 @@ fn read_input(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     }
     Ok(value)
 }
+
+pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use thot_kvm_alpine::{read_roster_file, validate_assignments};
+    let (action, input_path, json_output) = parse_args(args)?;
+    let project = std::env::current_dir()?.canonicalize()?;
+    let (config, _) = thot_kvm_alpine::settings::load(&project)?;
+    let response = if action == "get" {
+        serde_json::to_value(read_roster_file(&project, &config.assignments_file)?)?
+    } else {
+        let students = read_roster_file(&project, &config.students_file)?;
+        let inventory = crate::delivery_agent_commands::sandbox_agent(&project, &config)?.list()?;
+        if let Some(input_path) = input_path {
+            let input = read_input(Path::new(&input_path))?;
+            for platform in &config.sandbox_platforms {
+                validate_assignments(
+                    &students,
+                    &serde_yaml::to_value(&input)?,
+                    &platform.lifecycle.student_clone.name_prefix,
+                    &inventory,
+                )?;
+            }
+            let path = Path::new(&config.assignments_file);
+            if path
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                return Err("assignments_file must be a safe project-relative path".into());
+            }
+            let parent = project
+                .join(path.parent().ok_or("invalid assignments_file")?)
+                .canonicalize()?;
+            if !parent.starts_with(&project) {
+                return Err("assignments_file escapes the project directory".into());
+            }
+            let destination = parent.join(path.file_name().ok_or("invalid assignments_file")?);
+            let bytes = if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                serde_json::to_vec_pretty(&input)?
+            } else {
+                serde_yaml::to_string(&input)?.into_bytes()
+            };
+            let temporary = parent.join(format!(".thot-assignments-{}", uuid::Uuid::new_v4()));
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            let result = file
+                .write_all(&bytes)
+                .and_then(|()| fs::rename(&temporary, destination));
+            if result.is_err() {
+                let _ = fs::remove_file(&temporary);
+            }
+            result?;
+            input
+        } else {
+            let mut assignments = Vec::new();
+            let mut unmatched = Vec::new();
+            for student in students["students"]
+                .as_sequence()
+                .ok_or("students file must contain a students list")?
+            {
+                let id = student["student_id"]
+                    .as_str()
+                    .ok_or("each student must have a student_id")?;
+                let matched = thot_engine::assignments::guess_filename(
+                    id,
+                    student["name"].as_str().unwrap_or_default(),
+                    student["surname"].as_str(),
+                    student["email"].as_str().unwrap_or_default(),
+                    inventory.iter().map(|info| info.name.as_str()),
+                );
+                if let Some(item) = matched.map(|(index, _)| &inventory[index]) {
+                    assignments.push(match &item.provider_id {
+                        Some(provider_id) => {
+                            json!({"student_id": id, "deliverable_id": provider_id})
+                        }
+                        None => json!({"student_id": id, "deliverable": item.name}),
+                    });
+                } else {
+                    unmatched.push(id);
+                }
+            }
+            if !unmatched.is_empty() {
+                eprintln!("No unique delivery match for: {}", unmatched.join(", "));
+            }
+            json!({"schema_version":"thot.dev/v2","assignments":assignments})
+        }
+    };
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&response)?);
+    } else {
+        print_yaml(&response)?;
+    }
+    Ok(())
+}

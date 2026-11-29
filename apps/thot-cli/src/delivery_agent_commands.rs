@@ -1,4 +1,8 @@
-use std::{error::Error, path::PathBuf};
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+};
 use thot_delivery::{build_agent, default_student_input_root};
 
 pub fn handle(args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -56,15 +60,7 @@ pub fn handle(args: &[String]) -> Result<(), Box<dyn Error>> {
         ),
     };
     let project_dir = project_dir.canonicalize()?;
-    let (config, _) = thot_kvm_alpine::settings::load(&project_dir)?;
-    let input_root = default_student_input_root(&config);
-    let mut agent = build_agent(
-        config.delivery_agent.as_ref(),
-        &project_dir,
-        config.delivery_folder.as_deref(),
-        input_root.as_deref(),
-        &config.delivery_limits,
-    )?;
+    let mut agent = project_agent(&project_dir)?;
     match name {
         None => {
             println!("NAME\tID\tREVISION\tSIZE\tCREATED\tMODIFIED");
@@ -115,4 +111,32 @@ pub fn handle(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn project_agent(
+    project: &Path,
+) -> Result<Box<dyn thot_delivery::DeliveryAgent>, Box<dyn Error>> {
+    if crate::jobs::is_sandbox(project)? {
+        let (config, _) = thot_kvm_alpine::settings::load(project)?;
+        return Ok(sandbox_agent(project, &config)?);
+    }
+    let path = thot_engine::project_config::configuration_file(project)?;
+    let config = thot_engine::project_config::parse_configuration(&fs::read(path)?)?;
+    let source =
+        thot_engine::delivery_source::DeliverySource::new(&config, project, None, u64::MAX)?;
+    Ok(source.agent(true)?)
+}
+
+pub(crate) fn sandbox_agent(
+    project: &Path,
+    config: &thot_core::sandbox_project::SandboxProject,
+) -> Result<Box<dyn thot_delivery::DeliveryAgent>, thot_delivery::DeliveryError> {
+    let input_root = default_student_input_root(config);
+    build_agent(
+        config.delivery_agent.as_ref(),
+        project,
+        config.delivery_folder.as_deref(),
+        input_root.as_deref(),
+        &config.delivery_limits,
+    )
 }

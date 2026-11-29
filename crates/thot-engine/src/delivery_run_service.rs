@@ -383,15 +383,14 @@ impl DeliveryRunService {
                 tracing::warn!(project_id = %snapshot.project_id, row = ?rejected.row, %rejected.reason, "rejected project student record");
             }
         }
-        let selected = if let Some(override_path) = delivery_directory {
-            resolve_directory(Path::new(&override_path), None).map_err(ServiceError::Invalid)?
-        } else {
-            resolve_directory(
-                Path::new(&snapshot.configuration.delivery_folder),
-                Some(&snapshot.archive_parent),
-            )
-            .map_err(ServiceError::Invalid)?
-        };
+        let source = crate::delivery_source::DeliverySource::new(
+            &snapshot.configuration,
+            &snapshot.archive_parent,
+            delivery_directory.as_deref().map(Path::new),
+            self.runtime.max_ova_bytes,
+        )
+        .map_err(ServiceError::Invalid)?;
+        let selected = source.label().to_owned();
         let uses_vm_ports = snapshot.configuration.tests.iter().any(|test| {
             test.test_ref.starts_with("VirtualBox/") || test.test_ref == "ssh/get_host_info"
         });
@@ -400,8 +399,7 @@ impl DeliveryRunService {
                 "concurrency greater than one is not supported for projects using shared VirtualBox or SSH forwarding ports".into(),
             ));
         }
-        let mut inputs = vm_activity::discover_deliveries(&selected, self.runtime.max_ova_bytes)
-            .map_err(ServiceError::Invalid)?;
+        let mut inputs = source.inventory().await.map_err(ServiceError::Invalid)?;
         let uses_virtualbox_agent = snapshot
             .configuration
             .tests
@@ -437,9 +435,9 @@ impl DeliveryRunService {
         };
         let mut inventory = Vec::with_capacity(inputs.len());
         for input in &mut inputs {
-            let delivery_id = register_delivery(&self.pool, input).await?;
-            input.delivery_id = delivery_id.clone();
-            inventory.push((delivery_id, input.filename.clone()));
+            let delivery_id = register_delivery(&self.pool, &input.input).await?;
+            input.input.delivery_id = delivery_id.clone();
+            inventory.push((delivery_id, input.input.filename.clone()));
         }
         crate::assignments::replace_project_deliveries(
             &self.pool,
@@ -568,7 +566,7 @@ impl DeliveryRunService {
                 .await?;
         }
         sqlx::query("INSERT INTO vm_activity_runs(run_id,project_id,delivery_directory,status,expedient_ids,created_at) VALUES(?,?,?,?,?,?)")
-            .bind(&run_id).bind(&snapshot.project_id).bind(selected.display().to_string()).bind("queued").bind(exp_data).bind(&created_at).execute(&mut *transaction).await?;
+            .bind(&run_id).bind(&snapshot.project_id).bind(selected.clone()).bind("queued").bind(exp_data).bind(&created_at).execute(&mut *transaction).await?;
         for work in &student_work {
             sqlx::query("INSERT INTO vm_activity_expedients(expedient_id,run_id,delivery_id,student_id,report_path,status) VALUES(?,?,?,?,?,?)")
                 .bind(&work.expedient_id)
@@ -597,7 +595,7 @@ impl DeliveryRunService {
             run_id: run_id.clone(),
             project_id: snapshot.project_id.clone(),
             created_at: created_at.clone(),
-            delivery_directory: selected.display().to_string(),
+            delivery_directory: selected.clone(),
             status: "queued".into(),
             expedient_ids,
             expedients,
@@ -619,11 +617,12 @@ impl DeliveryRunService {
             "project_snapshot_sha256": snapshot.sha256,
             "engine_version": env!("CARGO_PKG_VERSION"),
             "agent": agent_manifest,
-            "submissions": inputs.iter().map(|input| serde_json::json!({
-                "submission_id": input.delivery_id,
-                "filename": input.filename,
-                "sha256": input.sha256,
-                "size_bytes": input.size,
+            "submissions": inputs.iter().map(|candidate| serde_json::json!({
+                "submission_id": candidate.input.delivery_id,
+                "filename": candidate.input.filename,
+                "sha256": candidate.input.sha256,
+                "size_bytes": candidate.input.size,
+                "delivery": candidate.info,
             })).collect::<Vec<_>>(),
             "expedient_ids": record.expedient_ids.clone(),
             "tests_root": "tests",
@@ -641,7 +640,7 @@ impl DeliveryRunService {
                     run_root,
                     snapshot,
                     vbox_version,
-                    inputs,
+                    (source, inputs),
                     student_work,
                 )
                 .await;
@@ -655,7 +654,10 @@ impl DeliveryRunService {
         run_root: PathBuf,
         project: ProjectSnapshot,
         vbox_version: String,
-        inputs: Vec<DeliveryInput>,
+        (source, inputs): (
+            crate::delivery_source::DeliverySource,
+            Vec<crate::delivery_source::Candidate>,
+        ),
         students: Vec<StudentExpedientWork>,
     ) {
         let _ = sqlx::query(
@@ -672,13 +674,14 @@ impl DeliveryRunService {
         }
         struct DeliveryWork {
             input: DeliveryInput,
+            info: thot_delivery::DeliveryInfo,
             students: Vec<StudentExpedientWork>,
             report_dir: PathBuf,
             skipped_tests: std::collections::HashSet<String>,
         }
         let mut inputs_by_id = inputs
             .into_iter()
-            .map(|input| (input.delivery_id.clone(), input))
+            .map(|candidate| (candidate.input.delivery_id.clone(), candidate))
             .collect::<HashMap<_, _>>();
         let mut students_by_delivery = BTreeMap::<String, Vec<StudentExpedientWork>>::new();
         let mut unassigned_students = Vec::new();
@@ -743,17 +746,19 @@ impl DeliveryRunService {
                 }
             };
             work_items.push(DeliveryWork {
-                input,
+                input: input.input,
+                info: input.info,
                 students: assigned_students,
                 report_dir,
                 skipped_tests,
             });
         }
         had_errors |= work_items.len() != expected_delivery_count;
-        let concurrency = project.configuration.concurrency.max(1) as usize;
+        let concurrency = project.configuration.concurrency.max(1);
         let outcomes = stream::iter(work_items)
             .map(|mut work| {
                 let service = self;
+                let source = source.clone();
                 let run_id = run_id.clone();
                 let project = project.clone();
                 let vbox_version = vbox_version.clone();
@@ -767,10 +772,23 @@ impl DeliveryRunService {
                     tracing::error!(%error, delivery_id = %work.input.delivery_id, "could not mark student expedients running");
                     return true;
                 }
-                if work.input.validation_error.is_none() {
-                    match vm_activity::retain_source(&service.runtime, &work.input).await {
-                        Ok(source) => work.input.source = source,
-                        Err(error) => work.input.validation_error = Some(error),
+                let retained = async {
+                    if work.info.size_bytes == 0 || work.info.size_bytes > service.runtime.max_ova_bytes {
+                        return Err(format!("OVA size {} is outside the configured limit", work.info.size_bytes));
+                    }
+                    let acquired = source.acquire(work.info.clone(), &work.report_dir).await?;
+                    work.input.source = acquired.delivery.path.clone();
+                    work.input.sha256 = Some(acquired.delivery.sha256.clone());
+                    work.input.estimated_import_bytes = vm_activity::inspect_ova(
+                        &work.input.source, work.input.size, service.runtime.max_ova_bytes,
+                    )?;
+                    vm_activity::retain_source(&service.runtime, &work.input).await
+                }.await;
+                match retained {
+                    Ok(path) => work.input.source = path,
+                    Err(error) => {
+                        work.input.source = work.input.original_source.clone();
+                        work.input.validation_error = Some(error);
                     }
                 }
                 let execution_expedient_id = work.students[0].expedient_id.clone();
@@ -799,6 +817,7 @@ impl DeliveryRunService {
                         "email": student.student_email,
                         "external_id": student.student_external_id
                     });
+                    student_report["source"]["delivery"] = serde_json::json!(work.info);
                     student_report["delivery_id"] = serde_json::json!(student.delivery_id);
                     student_report["delivery_filename"] = serde_json::json!(student.delivery_filename);
                     student_report["shared_delivery_execution"] = serde_json::json!(work.students.len() > 1);
@@ -2029,11 +2048,27 @@ pub(crate) async fn register_delivery(
         .display()
         .to_string();
     let source_ref = input.original_source.display().to_string();
-    let content_sha256 = input.sha256.clone().unwrap_or_default();
-    sqlx::query("INSERT OR IGNORE INTO vm_activity_deliveries(delivery_id,collection_ref,source_ref,content_sha256,original_filename,byte_size) VALUES(?,?,?,?,?,?)")
-        .bind(&input.delivery_id).bind(&collection_ref).bind(&source_ref).bind(&content_sha256).bind(&input.filename).bind(input.size as i64).execute(pool).await?;
-    sqlx::query_scalar("SELECT delivery_id FROM vm_activity_deliveries WHERE collection_ref=? AND source_ref=? AND content_sha256=?")
-        .bind(collection_ref).bind(source_ref).bind(content_sha256).fetch_one(pool).await
+    let mut transaction = pool.begin().await?;
+    sqlx::query("INSERT OR IGNORE INTO vm_activity_deliveries(delivery_id,collection_ref,source_ref,content_sha256,original_filename,byte_size)
+                 SELECT ?,?,?,'',?,? WHERE NOT EXISTS (
+                   SELECT 1 FROM vm_activity_deliveries WHERE collection_ref=? AND source_ref=?
+                 )")
+        .bind(&input.delivery_id).bind(&collection_ref).bind(&source_ref).bind(&input.filename)
+        .bind(input.size as i64).bind(&collection_ref).bind(&source_ref)
+        .execute(&mut *transaction).await?;
+    let delivery_id: String = sqlx::query_scalar(
+        "SELECT delivery_id FROM vm_activity_deliveries WHERE collection_ref=? AND source_ref=? ORDER BY content_sha256 = '' DESC, rowid DESC LIMIT 1",
+    ).bind(&collection_ref).bind(&source_ref).fetch_one(&mut *transaction).await?;
+    sqlx::query(
+        "UPDATE vm_activity_deliveries SET original_filename=?, byte_size=? WHERE delivery_id=?",
+    )
+    .bind(&input.filename)
+    .bind(input.size as i64)
+    .bind(&delivery_id)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(delivery_id)
 }
 
 #[cfg(test)]

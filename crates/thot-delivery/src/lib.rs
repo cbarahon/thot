@@ -71,7 +71,7 @@ pub struct RetrievedDelivery {
 }
 
 /// Both delivery backends expose the same minimal, read-only list/get contract.
-pub trait DeliveryAgent {
+pub trait DeliveryAgent: Send {
     fn list(&mut self) -> Result<Vec<DeliveryInfo>, DeliveryError>;
     fn get(&mut self, name: &str, destination: &Path) -> Result<RetrievedDelivery, DeliveryError>;
 
@@ -116,9 +116,29 @@ pub fn build_agent(
     student_input_root: Option<&str>,
     limits: &DeliveryLimits,
 ) -> Result<Box<dyn DeliveryAgent>, DeliveryError> {
+    build_agent_with_interaction(
+        config,
+        project_root,
+        legacy_delivery_folder,
+        student_input_root,
+        limits,
+        true,
+    )
+}
+
+pub fn build_agent_with_interaction(
+    config: Option<&DeliveryAgentConfig>,
+    project_root: &Path,
+    legacy_delivery_folder: Option<&str>,
+    student_input_root: Option<&str>,
+    limits: &DeliveryLimits,
+    interactive: bool,
+) -> Result<Box<dyn DeliveryAgent>, DeliveryError> {
     match config {
         Some(DeliveryAgentConfig::Gdrive { folder_url }) => {
-            Ok(Box::new(GoogleDriveAgent::with_limits(folder_url, limits)?))
+            let mut agent = GoogleDriveAgent::with_limits(folder_url, limits)?;
+            agent.interactive = interactive;
+            Ok(Box::new(agent))
         }
         Some(DeliveryAgentConfig::Local { path }) => {
             let path = path
@@ -554,6 +574,7 @@ fn system_time_string(value: SystemTime) -> Option<String> {
 
 pub struct GoogleDriveAgent {
     folder_id: String,
+    interactive: bool,
     credentials: DriveCredentials,
     client: Client,
     limits: DeliveryLimits,
@@ -576,6 +597,7 @@ impl GoogleDriveAgent {
             .map_err(|error| DeliveryError::Remote(error.to_string()))?;
         Ok(Self {
             folder_id,
+            interactive: true,
             credentials,
             client,
             limits: limits.clone(),
@@ -615,6 +637,11 @@ impl GoogleDriveAgent {
                 }
                 return Ok(self.credentials.access_token.clone());
             }
+        }
+        if !self.interactive {
+            return Err(DeliveryError::Authorization(
+                "authorize Drive interactively first and configure the service user's private token cache (THOT_GDRIVE_TOKEN_FILE)".into(),
+            ));
         }
         self.credentials = oauth_authorize(&self.client, &client_id, &client_secret)?;
         self.credentials.save()?;

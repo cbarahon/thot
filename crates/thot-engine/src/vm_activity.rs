@@ -61,13 +61,11 @@ pub async fn load_project(
         let configuration_bytes = fs::read(&config_path)
             .map_err(|e| format!("cannot read project configuration.yaml: {e}"))?;
         let configuration = crate::project_config::parse_configuration(&configuration_bytes)?;
-        let delivery_path = resolve_project_delivery(&path, &configuration.delivery_folder)?;
-        // Runs live inside project roots. Exclude them to keep snapshots finite and reproducible.
-        crate::project_archive::snapshot_project_directory(
-            &path,
-            &extracted_root,
-            &[delivery_path, path.join("runs")],
-        )?;
+        let mut excluded = vec![path.join("runs")];
+        if let Some(local) = crate::delivery_source::local_path(&configuration) {
+            excluded.push(resolve_project_delivery(&path, local)?);
+        }
+        crate::project_archive::snapshot_project_directory(&path, &extracted_root, &excluded)?;
         let sha256 = hash_project_directory(&extracted_root)?;
         (
             path.clone(),
@@ -361,82 +359,20 @@ pub struct DeliveryInput {
     pub validation_error: Option<String>,
 }
 
-pub fn discover_deliveries(directory: &Path, max_size: u64) -> Result<Vec<DeliveryInput>, String> {
-    let mut entries = fs::read_dir(directory)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    entries.sort_by_key(|entry| entry.file_name());
-    let mut found = Vec::new();
-    for entry in entries {
-        let path = entry.path();
-        if path.extension().and_then(|v| v.to_str()) != Some("ova") {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        let mut error = None;
-        let mut estimated_import_bytes = 0;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            error = Some("OVA must be a regular file, not a symlink".into());
-        }
-        let size = metadata.len();
-        if error.is_none() && (size == 0 || size > max_size) {
-            error = Some(format!("OVA size {size} is outside the configured limit"));
-        }
-        let digest = if !metadata.file_type().is_symlink() && metadata.is_file() {
-            let mut hasher = Sha256::new();
-            let mut file = File::open(&path).map_err(|e| e.to_string())?;
-            let mut buffer = [0u8; 128 * 1024];
-            loop {
-                let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
-                if count == 0 {
-                    break;
-                }
-                hasher.update(&buffer[..count]);
-            }
-            Some(format!("{:x}", hasher.finalize()))
-        } else {
-            None
-        };
-        if error.is_none() {
-            let mut file = File::open(&path).map_err(|e| e.to_string())?;
-            let mut header = [0u8; 512];
-            if file.read(&mut header).unwrap_or(0) < 512 || &header[257..262] != b"ustar" {
-                error = Some("file does not contain a recognizable OVA tar header".into());
-            } else {
-                match estimate_ova_disk_bytes(&path, size) {
-                    Ok(Some(bytes)) => estimated_import_bytes = bytes,
-                    Ok(None) => error = Some("OVA archive contains no virtual disk image".into()),
-                    Err(reason) => error = Some(reason),
-                }
-            }
-        }
-        let stable = format!(
-            "{:x}",
-            Sha256::digest(
-                format!(
-                    "{}\0{}\0{}\0{}",
-                    directory.display(),
-                    name,
-                    digest.as_deref().unwrap_or("rejected"),
-                    size
-                )
-                .as_bytes()
-            )
-        );
-        found.push(DeliveryInput {
-            delivery_id: format!("delivery-{}", &stable[..16]),
-            source: path.clone(),
-            original_source: path,
-            filename: name,
-            size,
-            estimated_import_bytes,
-            sha256: digest,
-            validation_error: error,
-        });
+pub(crate) fn inspect_ova(path: &Path, size: u64, max_size: u64) -> Result<u64, String> {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err("OVA must be a regular file, not a symlink".into());
     }
-    Ok(found)
+    if size == 0 || size > max_size {
+        return Err(format!("OVA size {size} is outside the configured limit"));
+    }
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut header = [0u8; 512];
+    if file.read_exact(&mut header).is_err() || &header[257..262] != b"ustar" {
+        return Err("file does not contain a recognizable OVA tar header".into());
+    }
+    estimate_ova_disk_bytes(path, size)?
+        .ok_or_else(|| "OVA archive contains no virtual disk image".into())
 }
 
 fn estimate_ova_disk_bytes(path: &Path, archive_len: u64) -> Result<Option<u64>, String> {
@@ -513,7 +449,7 @@ pub async fn retain_source(
         .ok_or_else(|| "rejected source is not copied into the retained OVA store".to_string())?;
     let root = runtime.artifact_root.join("sources");
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let target = root.join(format!("{}.ova", input.delivery_id));
+    let target = root.join(format!("{}-{digest}.ova", input.delivery_id));
     if target.exists() {
         let target_meta = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
         if target_meta.file_type().is_symlink() || !target_meta.is_file() {
@@ -540,8 +476,12 @@ pub async fn retain_source(
     if available < input.size.saturating_add(runtime.free_space_reserve) {
         return Err("artifact storage does not have room for the immutable source OVA and configured free-space reserve".into());
     }
-    let temp = root.join(format!(".{}.{}.tmp", input.delivery_id, std::process::id()));
-    tokio::fs::copy(&input.original_source, &temp)
+    let temp = root.join(format!(
+        ".{}.{}.tmp",
+        input.delivery_id,
+        uuid::Uuid::new_v4()
+    ));
+    tokio::fs::copy(&input.source, &temp)
         .await
         .map_err(|e| format!("could not copy source OVA into immutable artifact storage: {e}"))?;
     let mut file = File::open(&temp).map_err(|e| e.to_string())?;

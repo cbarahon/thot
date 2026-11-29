@@ -346,6 +346,12 @@ fn add_orphan_sources(
         let Some(id) = name.strip_suffix(".ova") else {
             continue;
         };
+        let id = id
+            .rsplit_once('-')
+            .filter(|(_, digest)| {
+                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .map_or(id, |(delivery_id, _)| delivery_id);
         if !deliveries.contains(id) && managed_candidate(root, &path)?.is_some() {
             out.insert(path);
         }
