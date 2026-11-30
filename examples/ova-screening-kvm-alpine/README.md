@@ -237,9 +237,9 @@ assignments:
     deliverable: "student-two.ova"
 ```
 
-If Drive contains duplicate names, replace `deliverable` with
-`deliverable_id: "FILE_ID"` using the ID shown in the inventory. Specify
-exactly one of these selectors per student. The standalone `deliveries get`
+If Drive contains duplicate names, keep `deliverable` and add
+`deliverable_id: "FILE_ID"` using the ID shown in the inventory. If you change
+the filename, update or remove the old ID. The standalone `deliveries get`
 command selects by name and cannot disambiguate by ID. For an initial test,
 use distinct names. Do not edit the module or preparation scripts: the project
 pins their contents and changes require updating their hashes.

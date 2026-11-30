@@ -1682,32 +1682,42 @@ pub fn validate_assignments(
         let mut seen = std::collections::HashSet::new();
         let mut selections = Vec::with_capacity(entries.len());
         for entry in entries {
-            let (field, info) = match (entry.get("deliverable"), entry.get("deliverable_id")) {
-                (Some(name), None) => ("deliverable", name),
-                (None, Some(id)) => ("deliverable_id", id),
-                _ => {
-                    return Err(
-                        "each delivery selector must specify deliverable or deliverable_id".into(),
-                    );
+            let field = |key| {
+                entry
+                    .get(key)
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .filter(|value| !value.is_empty())
+                            .ok_or_else(|| format!("{key} must be a nonempty string"))
+                    })
+                    .transpose()
+            };
+            let name = field("deliverable")?;
+            let provider_id = field("deliverable_id")?;
+            let description = match (name, provider_id) {
+                (Some(name), Some(id)) => format!("deliverable `{name}` with ID `{id}`"),
+                (Some(name), None) => format!("deliverable `{name}`"),
+                (None, Some(id)) => format!("deliverable_id `{id}`"),
+                (None, None) => {
+                    return Err("each delivery selector needs a deliverable name or ID".into());
                 }
             };
-            let value = info
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| format!("{field} must be a nonempty string"))?;
             let mut matches = deliveries.iter().enumerate().filter(|(_, info)| {
-                if field == "deliverable" {
-                    info.name == value
-                } else {
-                    info.provider_id.as_deref() == Some(value)
-                }
+                name.is_none_or(|name| info.name == name)
+                    && provider_id.is_none_or(|id| info.provider_id.as_deref() == Some(id))
             });
             let (index, info) = matches.next().ok_or_else(|| {
-                format!("{field} `{value}` was not found in the configured delivery source")
+                let fix = if name.is_some() && provider_id.is_some() {
+                    ". If you changed the name, update or remove deliverable_id"
+                } else {
+                    ""
+                };
+                format!("{description} was not found in the configured delivery source{fix}")
             })?;
             if matches.next().is_some() {
                 return Err(format!(
-                    "{field} `{value}` is ambiguous; use a unique provider ID"
+                    "{description} is ambiguous. Specify a unique deliverable_id."
                 ));
             }
             if !seen.insert(index) {
@@ -2272,6 +2282,42 @@ fn dependency_has_pending_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assignment_accepts_a_filename_and_matching_drive_id() {
+        let students = serde_yaml::from_str("students: [{student_id: student1}]").unwrap();
+        let deliveries = [
+            ("first", "report.pdf"),
+            ("second", "report.pdf"),
+            ("third", "other.pdf"),
+        ]
+        .map(|(id, name)| {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "size_bytes": 42, "provider_id": id,
+            }))
+            .unwrap()
+        });
+        let assign = |selector: &str| {
+            let assignments = serde_yaml::from_str(&format!(
+                "assignments: [{{student_id: student1, {selector}}}]"
+            ))
+            .unwrap();
+            validate_assignments(&students, &assignments, "test", &deliveries)
+        };
+        let selected = assign("deliverable: report.pdf, deliverable_id: second").unwrap();
+        assert_eq!(selected[0].1[0].info.provider_id.as_deref(), Some("second"));
+        assert!(
+            assign("deliverable: report.pdf")
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        assert!(
+            assign("deliverable: report.pdf, deliverable_id: third")
+                .unwrap_err()
+                .contains("update or remove")
+        );
+        assert!(assign("deliverable_id: second").is_ok());
+    }
 
     #[test]
     fn bundled_project_uses_the_shared_v2_schema_and_passes_validation() {

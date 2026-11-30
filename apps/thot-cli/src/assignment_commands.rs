@@ -154,6 +154,10 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 .as_sequence()
                 .ok_or("students file must contain a students list")?;
             let mut matches = vec![Vec::new(); students.len()];
+            let mut name_counts = std::collections::HashMap::new();
+            for delivery in &inventory {
+                *name_counts.entry(delivery.name.as_str()).or_insert(0usize) += 1;
+            }
             for delivery in &inventory {
                 if let Some(index) = unique_recipient(&delivery.name, students) {
                     matches[index].push(delivery);
@@ -180,10 +184,7 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 });
                 let selectors = deliveries
                     .iter()
-                    .map(|item| match &item.provider_id {
-                        Some(provider_id) => json!({"deliverable_id": provider_id}),
-                        None => json!({"deliverable": item.name}),
-                    })
+                    .filter_map(|item| draft_selector(item, name_counts[item.name.as_str()] > 1))
                     .collect::<Vec<_>>();
                 match selectors.as_slice() {
                     [] => unmatched.push(id),
@@ -207,6 +208,14 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         print_yaml(&response)?;
     }
     Ok(())
+}
+
+fn draft_selector(item: &thot_delivery::DeliveryInfo, duplicate_name: bool) -> Option<Value> {
+    if duplicate_name {
+        let id = item.provider_id.as_deref()?;
+        return Some(json!({"deliverable": item.name, "deliverable_id": id}));
+    }
+    Some(json!({"deliverable": item.name}))
 }
 
 /// Guess ownership per file. Require a unique account ID or a given-name and
@@ -273,4 +282,28 @@ fn unique_recipient(filename: &str, students: &[serde_yaml::Value]) -> Option<us
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_drafts_show_the_filename_and_disambiguate_duplicates() {
+        let item: thot_delivery::DeliveryInfo = serde_json::from_value(json!({
+            "name": "student.ova", "size_bytes": 42, "provider_id": "drive-file-id",
+        }))
+        .unwrap();
+        assert_eq!(
+            draft_selector(&item, false),
+            Some(json!({"deliverable": "student.ova"}))
+        );
+        assert_eq!(
+            draft_selector(&item, true),
+            Some(json!({
+                "deliverable": "student.ova",
+                "deliverable_id": "drive-file-id",
+            }))
+        );
+    }
 }

@@ -122,7 +122,10 @@ Guessing reads the roster and the same delivery inventory as
 student ID, email username, or a given name and surname together. Ambiguous
 files are left out of the draft. A student can have several proposed files.
 Review the first file in each list before importing. Guesses put OVAs first
-and common document formats last. Drive matches use provider IDs.
+and common document formats last. Drafts show filenames in `deliverable`.
+When a filename is duplicated, the draft also shows `deliverable_id` to
+distinguish the files. Both fields must refer to the same file. If you edit a
+filename, remove the old ID or replace it with the new file's ID.
 
 Import requires one nonempty delivery set for every student and replaces the
 configured assignments file atomically. Use `student_ids` for an explicit
@@ -133,7 +136,7 @@ assignments:
   - student_ids: [student1, student2]
     deliverables:
       - deliverable: team.ova
-      - deliverable_id: DRIVE_ID_FOR_TEAM_REPORT
+      - deliverable: team-report.pdf
   - student_id: student3
     deliverable: individual.ova
 ```

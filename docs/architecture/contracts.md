@@ -27,9 +27,12 @@ delivery_limits:
   max_files: 10000
 ```
 
-When `deliverable_id` is used in an assignment, it must exactly match the
-`provider_id` displayed by `thot deliveries list`; the professor should retain
-that project assignment snapshot with the evaluation record.
+Assignments normally select a delivery by its exact filename from
+`thot deliveries list`. When filenames are duplicated, add `deliverable_id` to
+disambiguate; it must exactly match that delivery's `provider_id`. If both
+fields are present, they must identify the same delivery. Sources without
+provider IDs require unique filenames. The professor should retain the project
+assignment snapshot with the evaluation record.
 
 The Alpine smoke CLI accepts the strict `thot.dev/v2` schema and the explicit
 `thot.dev/v3` evaluation-item extension in
