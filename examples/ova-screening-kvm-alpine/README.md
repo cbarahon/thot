@@ -256,6 +256,23 @@ example's placeholder student, the filename may not resemble the student's
 name or ID. Keep the supplied assignment if it already points to the right
 file.
 
+You can assign one OVA and its PDF documentation to the same student:
+
+```yaml
+assignments:
+  - student_id: student1
+    deliverables:
+      - deliverable: "student-one.ova"
+      - deliverable: "student-one-report.pdf"
+```
+
+The bundled tests select OVA filenames, regardless of case. Assign exactly
+one OVA per student for the import test. The OVA can appear anywhere in the
+list. Thot leaves the PDF unstaged until a test selects it. To add a PDF
+test later, set `deliverable_filter: '(?i).*\.pdf'` and include
+`'{deliverables}'` as a separate entry in `argv`. See the
+[delivery guide](../../docs/guides/delivery-agents.md#filter-deliveries-for-a-test).
+
 ## 8. Run and review
 
 Confirm there is sufficient free space, the computer will remain powered on,

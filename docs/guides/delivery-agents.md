@@ -147,10 +147,33 @@ evaluates each student separately with the assigned set. The first file goes
 to the configured `student-deliverable` destination, such as
 `/work/submission.ova`. Additional files are available at
 `/work/.thot/deliveries/2`, `/work/.thot/deliveries/3`, and so on, without
-filename extensions. Test authors can refer to these paths directly. The
-result's `deliverables` list records each file and its guest paths. Thot
-stages and releases each file in turn and applies the delivery limits to
-the whole set.
+filename extensions. These paths retain their assignment positions when a
+filter excludes an earlier file.
+
+### Filter deliveries for a test
+
+Set `deliverable_filter` on a sandbox test to match a regular expression
+against the entire original filename. For example, `'(?i).*\.pdf'` selects
+PDF filenames regardless of extension case, and `'report-.*\.pdf'` requires
+the prefix `report-`. Use single quotes around the expression in YAML.
+
+```yaml
+- id: review-pdf
+  deliverable_filter: '(?i).*\.pdf'
+  argv: [review-pdf, '{deliverables}']
+```
+
+In `argv`, the standalone `'{deliverables}'` argument expands to one guest
+path per matching delivery in assignment order. The paths can differ from
+the original filenames. A test without matching deliveries is skipped and
+its checks earn no points. Omitting the filter selects all assigned
+deliveries and keeps existing commands working.
+
+Thot stages only the files selected by at least one test, applying the delivery
+limits to that set and recording its guest paths in the result's
+`deliverables` list. Tests for the same student share the guest. The filter
+controls which paths Thot passes in the command arguments and keeps files
+that no test needs out of the guest.
 
 For daemon projects, `assignments guess/get/import` keep the existing API
 and assignment format. The daemon lists OVA candidates through the configured

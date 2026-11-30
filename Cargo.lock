@@ -2407,7 +2407,7 @@ dependencies = [
 
 [[package]]
 name = "thot-alpine-agent"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "libc",
  "serde",
@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "thot-api"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "axum",
  "serde",
@@ -2437,7 +2437,7 @@ dependencies = [
 
 [[package]]
 name = "thot-cli"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "axum",
  "flate2",
@@ -2459,9 +2459,10 @@ dependencies = [
 
 [[package]]
 name = "thot-core"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "chrono",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2471,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "thot-delivery"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2488,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "thot-engine"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "chrono",
  "flate2",
@@ -2516,7 +2517,7 @@ dependencies = [
 
 [[package]]
 name = "thot-kvm-alpine"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2537,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "thot-runner"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "async-trait",
  "libc",
@@ -2552,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "thot-service"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "axum",
  "tokio",
@@ -2560,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "thot-virtualbox-agent"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "axum",
  "chrono",
@@ -2579,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "thotd"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "axum",
  "thot-api",

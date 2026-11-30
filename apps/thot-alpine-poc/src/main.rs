@@ -78,6 +78,11 @@ fn execute_project(
         .map_err(|e| e.to_string())?
         .into_bytes();
     let p = &config.sandbox_platforms[0];
+    let delivery_matchers = p
+        .tests
+        .iter()
+        .map(SandboxTest::delivery_matcher)
+        .collect::<Result<Vec<_>, _>>()?;
     let preparation_scripts = resolve_preparation_scripts(&project, p)?;
     let test_modules = resolve_test_modules(&project, p)?;
     let input_root = default_student_input_root(&config);
@@ -448,9 +453,23 @@ fn execute_project(
     let mut delivery_digests = std::collections::HashMap::new();
     let total = roster.len();
     for (index, (id, selections)) in roster.into_iter().enumerate() {
-        let declared_bytes = selections.iter().fold(0u64, |total, item| {
-            total.saturating_add(item.info.size_bytes)
-        });
+        let test_deliveries = delivery_matchers
+            .iter()
+            .map(|matcher| {
+                matching_deliveries(&selections, |name| {
+                    matcher.as_ref().is_none_or(|regex| regex.is_match(name))
+                })
+            })
+            .collect::<Vec<_>>();
+        let needed: std::collections::HashSet<_> =
+            test_deliveries.iter().flatten().copied().collect();
+        let declared_bytes = selections
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| needed.contains(position))
+            .fold(0u64, |total, (_, item)| {
+                total.saturating_add(item.info.size_bytes)
+            });
         if declared_bytes > config.delivery_limits.max_bytes {
             return Err(format!(
                 "{id}: assigned deliveries exceed the configured byte limit"
@@ -642,7 +661,11 @@ fn execute_project(
             runtime.transfer_timeout_seconds,
         );
         let mut provenances = Vec::with_capacity(selections.len());
+        let mut delivery_paths = vec![String::new(); selections.len()];
         for (position, selected) in selections.iter().enumerate() {
+            if !needed.contains(&position) {
+                continue;
+            }
             let intake = TemporaryDirectory::create()?;
             let destination = intake.0.join("submission");
             let acquired = match &selected.selector {
@@ -670,7 +693,7 @@ fn execute_project(
                         selected.info.name
                     ));
                 }
-                let mut guest_paths = if position == 0 {
+                let guest_paths = if position == 0 {
                     p.inputs
                         .iter()
                         .filter(|input| input.role == "student-deliverable")
@@ -679,9 +702,6 @@ fn execute_project(
                 } else {
                     vec![format!("/work/.thot/deliveries/{}", position + 1)]
                 };
-                if guest_paths.is_empty() && selections.len() > 1 {
-                    guest_paths.push("/work/.thot/deliveries/1".into());
-                }
                 delivery_budget.deadline =
                     Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
                 for path in &guest_paths {
@@ -715,6 +735,7 @@ fn execute_project(
             let released = delivery_agent.release(&acquired);
             let (provenance, guest_paths) = result?;
             released.map_err(|error| format!("could not release delivery for {id}: {error}"))?;
+            delivery_paths[position].clone_from(&guest_paths[0]);
             let mut record = serde_json::to_value(provenance).map_err(|error| error.to_string())?;
             record["guest_paths"] = serde_json::json!(guest_paths);
             provenances.push(record);
@@ -768,7 +789,7 @@ fn execute_project(
         let mut test_results: Vec<(String, bool, serde_json::Value)> = Vec::new();
         let mut test_json = Vec::new();
         let mut infrastructure_pending = false;
-        for test in &p.tests {
+        for (test, matching_positions) in p.tests.iter().zip(test_deliveries) {
             progress(format!("{id}: checking {}", test.id));
             let blocked = test.requires.iter().any(|dependency| {
                 !test_results
@@ -792,6 +813,20 @@ fn execute_project(
                 test_results.push((test.id.clone(), false, skipped));
                 continue;
             }
+            if test.deliverable_filter.is_some() && matching_positions.is_empty() {
+                let skipped = serde_json::json!({
+                    "status": "skipped",
+                    "assessment": "skipped",
+                    "reason": "no assigned delivery matched deliverable_filter"
+                });
+                progress(format!(
+                    "{id}: {} skipped because no delivery matched",
+                    test.id
+                ));
+                test_json.push(serde_json::json!({"test_id":test.id,"result":skipped}));
+                test_results.push((test.id.clone(), false, skipped));
+                continue;
+            }
             let module_launch = test_modules.get(&test.id).map(|module| ModuleLaunch {
                 module_id: module.reference.module_id.clone(),
                 version: module.reference.version.clone(),
@@ -804,7 +839,7 @@ fn execute_project(
                 run_id: run_id.clone(),
                 student_unit_id: unit_id.clone(),
                 working_dir: "/work".into(),
-                argv: test.argv.clone(),
+                argv: delivery_arguments(&test.argv, &matching_positions, &delivery_paths),
                 limits: ExecutionLimits {
                     cpu_time_limit: 0,
                     memory_limit: 0,
@@ -962,7 +997,10 @@ fn execute_project(
             let item_results = evaluated.iter().map(|item| serde_json::json!({"id":item.id,"title":item.title,"status":match item.status {SandboxItemStatus::Complete => "complete", SandboxItemStatus::Pending => "pending"},"grade":item.grade,"scale":item.scale,"criteria":item.criteria.iter().map(|criterion| serde_json::json!({"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points})).collect::<Vec<_>>()})).collect::<Vec<_>>();
             (grade, grade_scale, earned, item_results, grade_pending)
         };
-        let mut primary_provenance = provenances[0].clone();
+        let mut primary_provenance = provenances
+            .first()
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         if let Some(fields) = primary_provenance.as_object_mut() {
             fields.remove("guest_paths");
         }
@@ -1775,6 +1813,29 @@ enum DeliverySelector {
     ProviderId(String),
 }
 
+fn matching_deliveries(
+    selections: &[SelectedDelivery],
+    matches: impl Fn(&str) -> bool,
+) -> Vec<usize> {
+    selections
+        .iter()
+        .enumerate()
+        .filter_map(|(position, selection)| matches(&selection.info.name).then_some(position))
+        .collect()
+}
+
+fn delivery_arguments(argv: &[String], positions: &[usize], paths: &[String]) -> Vec<String> {
+    let mut arguments = Vec::new();
+    for arg in argv {
+        if arg == "{deliverables}" {
+            arguments.extend(positions.iter().map(|&position| paths[position].clone()));
+        } else {
+            arguments.push(arg.clone());
+        }
+    }
+    arguments
+}
+
 fn read_project_file(project: &std::path::Path, relative: &str) -> Result<Vec<u8>, String> {
     let path = project_input(project, relative)?;
     let metadata =
@@ -2282,6 +2343,56 @@ fn dependency_has_pending_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ova_and_pdf_tests_receive_only_their_matching_paths() {
+        let project =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+        let (project, _) = settings::load(&project).unwrap();
+        let students = serde_yaml::from_str("students: [{student_id: student1}]").unwrap();
+        let assignments = serde_yaml::from_str(
+            "assignments: [{student_id: student1, deliverables: [{deliverable_id: pdf}, {deliverable_id: ova}]}]",
+        ).unwrap();
+        let inventory =
+            [("pdf", "Student Report.pdf"), ("ova", "Student VM.OVA")].map(|(id, name)| {
+                serde_json::from_value(serde_json::json!({
+                    "provider_id": id, "name": name, "size_bytes": 42
+                }))
+                .unwrap()
+            });
+        let roster = validate_assignments(&students, &assignments, "test", &inventory).unwrap();
+        let selections = &roster[0].1;
+        let [import, ..] = project.sandbox_platforms[0].tests.as_slice() else {
+            panic!("OVA example must declare an import test");
+        };
+        let paths = [
+            "/work/submission.ova".into(),
+            "/work/.thot/deliveries/2".into(),
+        ];
+        let ova = import.delivery_matcher().unwrap().unwrap();
+        assert_eq!(
+            delivery_arguments(
+                &import.argv,
+                &matching_deliveries(selections, |name| ova.is_match(name)),
+                &paths
+            )[2],
+            paths[1]
+        );
+        let mut pdf_test = import.clone();
+        pdf_test.deliverable_filter = Some(r"(?i).*\.pdf".into());
+        let pdf = pdf_test.delivery_matcher().unwrap().unwrap();
+        assert_eq!(
+            matching_deliveries(selections, |name| pdf.is_match(name)),
+            vec![0]
+        );
+        assert_eq!(
+            delivery_arguments(&["review".into(), "{deliverables}".into()], &[0], &paths),
+            ["review", "/work/submission.ova"]
+        );
+        assert!(matching_deliveries(selections, |name| name.ends_with(".txt")).is_empty());
+        pdf_test.deliverable_filter = Some("[".into());
+        assert!(pdf_test.delivery_matcher().is_err());
+    }
 
     #[test]
     fn assignment_accepts_a_filename_and_matching_drive_id() {

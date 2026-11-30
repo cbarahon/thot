@@ -194,6 +194,9 @@ pub struct SandboxTest {
     #[serde(default)]
     pub requires: Vec<String>,
     pub argv: Vec<String>,
+    /// Regular expression matched against the complete delivery filename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverable_filter: Option<String>,
     pub timeout_seconds: u32,
     pub expect_exit_code: i32,
     #[serde(default)]
@@ -215,6 +218,22 @@ pub struct SandboxTestModule {
     pub manifest: String,
     /// Project-relative POSIX shell script whose bytes match package_sha256.
     pub package: String,
+}
+
+impl SandboxTest {
+    pub fn delivery_matcher(&self) -> Result<Option<regex::Regex>, String> {
+        self.deliverable_filter
+            .as_ref()
+            .map(|pattern| {
+                regex::Regex::new(&format!(r"\A(?:{pattern})\z")).map_err(|error| {
+                    format!(
+                        "test `{}` has an invalid deliverable_filter: {error}",
+                        self.id
+                    )
+                })
+            })
+            .transpose()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -454,9 +473,11 @@ impl SandboxProject {
             }
             let mut test_ids = std::collections::HashSet::new();
             for test in &platform.tests {
+                test.delivery_matcher()?;
                 if !valid_id(&test.id)
                     || !test_ids.insert(test.id.as_str())
                     || test.argv.is_empty()
+                    || test.argv.first().is_some_and(|arg| arg == "{deliverables}")
                     || !matches!(test.action.as_str(), "exec" | "module")
                     || (test.action == "exec" && test.module.is_some())
                     || (test.action == "module" && test.module.is_none())
