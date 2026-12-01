@@ -1,8 +1,8 @@
 {
   "manifest_version": 1,
   "module_id": "thot.libvirt.ova-vm",
-  "version": "1.0.0",
-  "package_sha256": "db42a707d7a8b6466b37b9b83c37f0a3e85a8f3c7e3c16e96c1d0335afb22110",
+  "version": "1.0.1",
+  "package_sha256": "d00e938efa133e9380eb0163dfde8191672a5abf4efa0f475fb87df30b42dd52",
   "capabilities": [
     {
       "id": "process.argv",

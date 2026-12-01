@@ -410,12 +410,18 @@ def import_ova(ova, name, max_vcpus, max_memory_mib):
     for path in extracted:
         if path.is_file() and path.suffix.lower() in (".vmdk", ".vdi", ".ovf", ".mf", ".nvram"):
             path.unlink()
+    staged_ova_removed = True
     try:
         Path(ova).unlink()
+    except PermissionError:
+        # Additional deliveries can live in an agent-owned directory.
+        # The disposable evaluation VM will clean up the staged archive.
+        staged_ova_removed = False
     except OSError as error:
         fail("cannot remove staged OVA after disk conversion",
              path=str(ova), detail=str(error), infrastructure=True)
     summary["ova_size_bytes"] = ova_bytes
+    summary["staged_ova_removed"] = staged_ova_removed
     summary["verified_manifest"] = verified_manifest
     summary["converted_disks"] = [str(path) for path in converted]
     summary["network_isolated"] = True
