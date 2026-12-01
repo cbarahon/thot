@@ -21,3 +21,7 @@ ollama:
   timeout_seconds: 1200
   url: http://192.168.1.106:11434
   model: qwen3.5.32K:9B
+
+worker:
+  reasoning_level: false
+
