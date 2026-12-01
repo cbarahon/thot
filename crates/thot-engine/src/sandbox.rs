@@ -29,6 +29,7 @@ pub struct SandboxEvaluationItemResult {
 pub enum SandboxTestAssessment {
     Passed,
     Failed,
+    NotDelivered,
     Skipped,
     Pending,
 }
@@ -221,5 +222,12 @@ mod tests {
         assert_eq!(results[1].grade, None);
         assert_eq!(results[1].status, SandboxItemStatus::Pending);
         assert!(results[1].criteria[0].pending);
+
+        let mut assessments = assessments;
+        assessments.insert("boot-windows".into(), SandboxTestAssessment::NotDelivered);
+        let results = evaluate_sandbox_items(&checks, &assessments, &items).unwrap();
+        assert_eq!(results[0].grade, Some(10));
+        assert_eq!(results[1].grade, Some(0));
+        assert_eq!(results[1].status, SandboxItemStatus::Complete);
     }
 }

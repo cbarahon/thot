@@ -135,6 +135,33 @@ fn delivery_names(report: &Value) -> String {
     }
 }
 
+fn test_outcomes(report: &Value) -> impl Iterator<Item = &Value> {
+    report["tests"].as_array().into_iter().flatten()
+}
+
+fn missing_tests(report: &Value) -> String {
+    test_outcomes(report)
+        .filter(|test| test["result"]["assessment"] == "not_delivered")
+        .filter_map(|test| test["test_id"].as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn summary(reports: &[Value]) -> String {
+    let unassigned = reports
+        .iter()
+        .filter(|report| report["delivery_status"] == "not_delivered")
+        .count();
+    let failed = reports
+        .iter()
+        .filter(|report| test_outcomes(report).any(|test| test["result"]["assessment"] == "failed"))
+        .count();
+    format!(
+        "{} student(s), {unassigned} with no assigned deliveries, {failed} with failed tests",
+        reports.len()
+    )
+}
+
 fn render_csv(reports: &[Value]) -> Result<String, Box<dyn std::error::Error>> {
     let items = item_columns(reports);
     let mut output = Vec::new();
@@ -145,6 +172,7 @@ fn render_csv(reports: &[Value]) -> Result<String, Box<dyn std::error::Error>> {
         "grade".into(),
         "scale".into(),
         "cleanup_status".into(),
+        "not_delivered_tests".into(),
     ];
     for item in &items {
         headers.extend([format!("{item}_grade"), format!("{item}_status")]);
@@ -158,6 +186,7 @@ fn render_csv(reports: &[Value]) -> Result<String, Box<dyn std::error::Error>> {
             value_string(&report["grade"]),
             value_string(&report["scale"]),
             value_string(&report["cleanup_status"]),
+            missing_tests(report),
         ];
         for id in &items {
             let item = report["evaluation_items"].as_array().and_then(|values| {
@@ -180,20 +209,24 @@ fn render_csv(reports: &[Value]) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 fn render_table(reports: &[Value]) -> String {
-    let mut output = String::from("Student\tDeliverable\tStatus\tGrade\tCleanup");
+    let mut output = format!(
+        "{}\nStudent\tDeliverable\tStatus\tGrade\tCleanup\tNot delivered (tests)",
+        summary(reports)
+    );
     for id in item_columns(reports) {
         output.push_str(&format!("\t{id}"));
     }
     output.push('\n');
     for report in reports {
         output.push_str(&format!(
-            "{}\t{}\t{}\t{}/{}\t{}",
+            "{}\t{}\t{}\t{}/{}\t{}\t{}",
             value_string(&report["student_id"]),
             delivery_names(report),
             value_string(&report["assessment_status"]),
             value_string(&report["grade"]),
             value_string(&report["scale"]),
-            value_string(&report["cleanup_status"])
+            value_string(&report["cleanup_status"]),
+            missing_tests(report)
         ));
         for id in item_columns(reports) {
             let item = report["evaluation_items"].as_array().and_then(|values| {
@@ -216,8 +249,9 @@ fn render_table(reports: &[Value]) -> String {
 
 fn render_html(reports: &[Value]) -> String {
     let items = item_columns(reports);
-    let mut output = String::from(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Thot assessment report</title><h1>Thot assessment report</h1><table><thead><tr><th>Student</th><th>Deliverable</th><th>Status</th><th>Grade</th><th>Cleanup</th>",
+    let mut output = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Thot assessment report</title><h1>Thot assessment report</h1><p>{}</p><table><thead><tr><th>Student</th><th>Deliverable</th><th>Status</th><th>Grade</th><th>Cleanup</th><th>Not delivered (tests)</th>",
+        html_escape(&summary(reports)),
     );
     for id in &items {
         output.push_str(&format!("<th>{}</th>", html_escape(id)));
@@ -225,13 +259,14 @@ fn render_html(reports: &[Value]) -> String {
     output.push_str("</tr></thead><tbody>");
     for report in reports {
         output.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}/{}</td><td>{}</td>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}/{}</td><td>{}</td><td>{}</td>",
             html_escape(&value_string(&report["student_id"])),
             html_escape(&delivery_names(report)),
             html_escape(&value_string(&report["assessment_status"])),
             html_escape(&value_string(&report["grade"])),
             html_escape(&value_string(&report["scale"])),
-            html_escape(&value_string(&report["cleanup_status"]))
+            html_escape(&value_string(&report["cleanup_status"])),
+            html_escape(&missing_tests(report))
         ));
         for id in &items {
             let item = report["evaluation_items"].as_array().and_then(|values| {

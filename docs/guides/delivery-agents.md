@@ -112,7 +112,7 @@ directory:
 
 ```sh
 thot assignments guess > proposed-assignments.yaml
-# Review the draft and fill in any missing student assignments.
+# Review the draft and add any deliveries the guess missed.
 thot assignments import proposed-assignments.yaml
 thot assignments get
 ```
@@ -127,8 +127,9 @@ When a filename is duplicated, the draft also shows `deliverable_id` to
 distinguish the files. Both fields must refer to the same file. If you edit a
 filename, remove the old ID or replace it with the new file's ID.
 
-Import requires one nonempty delivery set for every student and replaces the
-configured assignments file atomically. Use `student_ids` for an explicit
+Import replaces the configured assignments file atomically and reports how
+many roster students have no assigned deliveries. Omit unassigned students
+or use `assignments: []` if nobody has an assignment. Use `student_ids` for an explicit
 group that shares the same ordered set:
 
 ```yaml
@@ -165,8 +166,10 @@ the prefix `report-`. Use single quotes around the expression in YAML.
 
 In `argv`, the standalone `'{deliverables}'` argument expands to one guest
 path per matching delivery in assignment order. The paths can differ from
-the original filenames. A test without matching deliveries is skipped and
-its checks earn no points. Omitting the filter selects all assigned
+the original filenames. A test without matching deliveries is recorded as **Not delivered**, with
+empty output. Checks that require it earn zero points. The report still
+includes the student, and Thot skips VM creation for students with no
+matching files. Omitting the filter selects all assigned
 deliveries and keeps existing commands working.
 
 Thot stages only the files selected by at least one test, applying the delivery

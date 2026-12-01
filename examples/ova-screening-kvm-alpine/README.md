@@ -250,11 +250,12 @@ You can also ask Thot to suggest assignments from the configured Drive folder:
 thot assignments guess > proposed-assignments.yaml
 ```
 
-Review the draft and fill in any missing rows before running
+Review the draft and add any deliveries the guess missed before running
 `thot assignments import proposed-assignments.yaml`. For the bundled
 example's placeholder student, the filename may not resemble the student's
 name or ID. Keep the supplied assignment if it already points to the right
-file.
+file. Students with no assigned OVA still receive a report. Their OVA tests
+show **Not delivered**, and evaluation continues for the rest of the roster.
 
 You can assign one OVA and its PDF documentation to the same student:
 

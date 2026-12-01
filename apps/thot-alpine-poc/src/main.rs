@@ -101,30 +101,44 @@ fn execute_project(
         p.lifecycle.student_clone.name_prefix.as_str(),
         &delivery_inventory,
     )?;
-    for input in &p.inputs {
-        if let Some(path) = &input.path {
-            let _ = project_input(&project, path)?;
+    let needs_vm = roster.iter().any(|(_, selections)| {
+        selections.iter().any(|selected| {
+            delivery_matchers.iter().any(|matcher| {
+                matcher
+                    .as_ref()
+                    .is_none_or(|regex| regex.is_match(&selected.info.name))
+            })
+        })
+    });
+    let agent = if needs_vm {
+        for input in &p.inputs {
+            if let Some(path) = &input.path {
+                let _ = project_input(&project, path)?;
+            }
         }
-    }
-    progress("Checking KVM host tools, memory and libvirt network");
-    preflight_host(p.lifecycle.template_vm.memory_mib)?;
-    let agent = agent_path
-        .canonicalize()
-        .map_err(|error| format!("guest agent binary unavailable: {error}"))?;
-    progress("Checking the installed guest agent");
-    let agent_version = host_command(&agent)
-        .arg("--version")
-        .output()
-        .map_err(|error| format!("cannot execute the Alpine guest agent: {error}"))?;
-    if !agent_version.status.success()
-        || String::from_utf8_lossy(&agent_version.stdout).trim()
-            != format!("{} protocol=2", p.lifecycle.agent.version)
-    {
-        return Err(format!(
-            "guest agent version mismatch; project requires {} protocol=2",
-            p.lifecycle.agent.version
-        ));
-    }
+        progress("Checking KVM host tools, memory and libvirt network");
+        preflight_host(p.lifecycle.template_vm.memory_mib)?;
+        let agent = agent_path
+            .canonicalize()
+            .map_err(|error| format!("guest agent binary unavailable: {error}"))?;
+        progress("Checking the installed guest agent");
+        let agent_version = host_command(&agent)
+            .arg("--version")
+            .output()
+            .map_err(|error| format!("cannot execute the Alpine guest agent: {error}"))?;
+        if !agent_version.status.success()
+            || String::from_utf8_lossy(&agent_version.stdout).trim()
+                != format!("{} protocol=2", p.lifecycle.agent.version)
+        {
+            return Err(format!(
+                "guest agent version mismatch; project requires {} protocol=2",
+                p.lifecycle.agent.version
+            ));
+        }
+        Some(agent)
+    } else {
+        None
+    };
     let evaluation_id = id.to_string();
     let snapshot_files = vec![
         ("configuration.thot.yaml".to_owned(), config_bytes),
@@ -176,282 +190,47 @@ fn execute_project(
         )?;
     }
     let root = runtime.storage_root;
-    fs::create_dir_all(&root)
-        .map_err(|e| format!("cannot create storage {}: {e}", root.display()))?;
-    let temp_dir = runtime.temp_dir.unwrap_or_else(|| root.join("tmp"));
-    fs::create_dir_all(&temp_dir)
-        .map_err(|e| format!("cannot create {}: {e}", temp_dir.display()))?;
-    TEMP_DIR.with(|v| *v.borrow_mut() = Some(temp_dir.clone()));
-    let _lock = RunLock::acquire(root.join(".thot-alpine.lock"))?;
-    let removed = clean_stale_delivery_temps(&temp_dir)?;
-    if removed > 0 {
-        let unit = if removed == 1 {
-            "directory"
-        } else {
-            "directories"
-        };
-        progress(format!(
-            "Removed {removed} abandoned delivery staging {unit}"
-        ));
-    }
-    check_disk_capacity(&root)?;
-    let image = root.join(format!(
-        "alpine-{}.qcow2",
-        p.lifecycle.template_image.release
-    ));
-    progress("Verifying Alpine image and preparing the project VM");
-    ensure_image(
-        &image,
-        &p.lifecycle.template_image.image_url,
-        &p.lifecycle.template_image.sha512,
-    )?;
-    let template_disk = root.join(format!("{}.qcow2", p.lifecycle.template_name));
     let baseline_disk = root.join(format!("{}.qcow2", p.lifecycle.project_clone.name));
-    let base_manifest = format!(
-        "thot-template:v1:{}:{}:{}:{}",
-        p.lifecycle.template_image.release,
-        p.lifecycle.template_image.architecture,
-        p.lifecycle.template_image.sha512,
-        p.lifecycle.template_vm.disk_gib
-    );
-    let manifest_path = root.join(format!("{}.manifest", p.lifecycle.template_name));
-    if template_disk.exists() {
-        let current = fs::read_to_string(&manifest_path).map_err(|_| {
-            format!(
-                "refusing to adopt unowned template disk `{}`",
-                template_disk.display()
-            )
-        })?;
-        if current != base_manifest {
-            return Err(format!(
-                "template `{}` already exists with different provenance; choose a new template_name or remove it after review",
-                p.lifecycle.template_name
+    let _lock = if needs_vm {
+        fs::create_dir_all(&root)
+            .map_err(|e| format!("cannot create storage {}: {e}", root.display()))?;
+        let temp_dir = runtime.temp_dir.unwrap_or_else(|| root.join("tmp"));
+        fs::create_dir_all(&temp_dir)
+            .map_err(|e| format!("cannot create {}: {e}", temp_dir.display()))?;
+        TEMP_DIR.with(|v| *v.borrow_mut() = Some(temp_dir.clone()));
+        let lock = RunLock::acquire(root.join(".thot-alpine.lock"))?;
+        let removed = clean_stale_delivery_temps(&temp_dir)?;
+        if removed > 0 {
+            let unit = if removed == 1 {
+                "directory"
+            } else {
+                "directories"
+            };
+            progress(format!(
+                "Removed {removed} abandoned delivery staging {unit}"
             ));
         }
-    } else {
-        let temporary = template_disk.with_extension(format!("pending-{}", uuid::Uuid::new_v4()));
-        fs::copy(&image, &temporary).map_err(|e| e.to_string())?;
-        run(&[
-            "qemu-img",
-            "resize",
-            temporary.to_str().unwrap(),
-            &format!("{}G", p.lifecycle.template_vm.disk_gib),
-        ])?;
-        fs::rename(&temporary, &template_disk).map_err(|e| e.to_string())?;
-        atomic_write(&manifest_path, base_manifest.as_bytes())?;
-    }
-    let template_info = run(&[
-        "qemu-img",
-        "info",
-        "--output=json",
-        template_disk.to_str().unwrap(),
-    ])?;
-    let virtual_size = serde_json::from_str::<serde_json::Value>(&template_info)
-        .map_err(|e| e.to_string())?["virtual-size"]
-        .as_u64()
-        .unwrap_or(0);
-    if virtual_size < (p.lifecycle.template_vm.disk_gib as u64) * 1024 * 1024 * 1024 {
-        run(&[
-            "qemu-img",
-            "resize",
-            template_disk.to_str().unwrap(),
-            &format!("{}G", p.lifecycle.template_vm.disk_gib),
-        ])?;
-    }
-    let baseline_manifest = root.join(format!("{}.manifest", p.lifecycle.project_clone.name));
-    let preparation_identity = serde_json::to_vec(&serde_json::json!({
-        "project_id": config.project_id,
-        "platform_id": p.id,
-        "template": base_manifest,
-        "vcpu": p.lifecycle.template_vm.vcpu,
-        "memory_mib": p.lifecycle.template_vm.memory_mib,
-        "packages": p.lifecycle.preparation.packages,
-        "scripts": preparation_scripts.iter().map(|script| (&script.path, &script.sha256, script.timeout_seconds)).collect::<Vec<_>>(),
-        "network": p.network.preparation
-    }))
-    .map_err(|error| error.to_string())?;
-    let prep_key = format!("{:x}", Sha256::digest(preparation_identity));
-    let desired_manifest = format!("thot-alpine-baseline:v1:{prep_key}");
-    let mut baseline_ready = false;
-    if baseline_disk.exists() {
-        let current = fs::read_to_string(&baseline_manifest).map_err(|_| {
-            format!(
-                "refusing to adopt unowned baseline disk `{}`",
-                baseline_disk.display()
-            )
-        })?;
-        if current == desired_manifest || current == format!("thot-alpine-preparing:v1:{prep_key}")
-        {
-            baseline_ready = run(&[
-                "guestfish",
-                "--ro",
-                "-a",
-                baseline_disk.to_str().unwrap(),
-                "-i",
-                "cat",
-                "/var/lib/thot-preparation-complete",
-            ])
-            .is_ok();
-            if baseline_ready && current != desired_manifest {
-                atomic_write(&baseline_manifest, desired_manifest.as_bytes())?;
-            }
-        }
-        if !baseline_ready {
-            if !current.starts_with("thot-alpine-baseline:v1:")
-                && !current.starts_with("thot-alpine-preparing:v1:")
-            {
-                return Err(format!(
-                    "refusing to overwrite baseline with unrecognized manifest `{}`",
-                    baseline_manifest.display()
-                ));
-            }
-            if disk_in_use(&baseline_disk)? {
-                return Err(format!(
-                    "baseline `{}` is attached to a VM and cannot be replaced",
-                    baseline_disk.display()
-                ));
-            }
-            fs::remove_file(&baseline_disk).map_err(|e| e.to_string())?;
-            fs::remove_file(&baseline_manifest).map_err(|e| e.to_string())?;
-        }
-    }
-    if !baseline_ready {
-        atomic_write(
-            &baseline_manifest,
-            format!("thot-alpine-preparing:v1:{prep_key}").as_bytes(),
-        )?;
-        let _baseline_domain = OwnedDomainCleanup {
-            name: p.lifecycle.project_clone.name.clone(),
-            disk: baseline_disk.clone(),
-        };
-        run(&[
-            "qemu-img",
-            "create",
-            "-f",
-            "qcow2",
-            "-F",
-            "qcow2",
-            "-b",
-            template_disk.to_str().unwrap(),
-            baseline_disk.to_str().unwrap(),
-        ])?;
-        let cloud = root.join("baseline-cloud-init");
-        fs::create_dir_all(&cloud).map_err(|e| e.to_string())?;
-        let mut preparation_script = String::from(
-            "#!/bin/sh\nset -u\nmkdir -p /var/lib/thot-preparation\n: > /var/lib/thot-preparation/apk.stdout\n: > /var/lib/thot-preparation/apk.stderr\n",
-        );
-        if !p.lifecycle.preparation.packages.is_empty() {
-            preparation_script.push_str("if ! apk add --no-progress");
-            for package in &p.lifecycle.preparation.packages {
-                preparation_script.push(' ');
-                preparation_script.push_str(package);
-            }
-            preparation_script.push_str(" > /var/lib/thot-preparation/apk.stdout 2> /var/lib/thot-preparation/apk.stderr; then\n  head -c 1048576 /var/lib/thot-preparation/apk.stdout > /var/lib/thot-preparation/apk.stdout.cap && mv /var/lib/thot-preparation/apk.stdout.cap /var/lib/thot-preparation/apk.stdout\n  head -c 1048576 /var/lib/thot-preparation/apk.stderr > /var/lib/thot-preparation/apk.stderr.cap && mv /var/lib/thot-preparation/apk.stderr.cap /var/lib/thot-preparation/apk.stderr\n  echo package-install-failed > /var/lib/thot-preparation-failed\n  sync\n  poweroff\n  exit 1\nfi\n");
-        }
-        let mut script_files = String::new();
-        for (index, script) in preparation_scripts.iter().enumerate() {
-            let guest_script = format!("/var/lib/thot-preparation/script-{index:03}.sh");
-            let stdout_path = format!("/var/lib/thot-preparation/script-{index:03}.stdout");
-            let stderr_path = format!("/var/lib/thot-preparation/script-{index:03}.stderr");
-            let status_path = format!("/var/lib/thot-preparation/script-{index:03}.exit");
-            script_files.push_str(&format!(
-                "\n  - path: {guest_script}\n    permissions: '0700'\n    encoding: b64\n    content: {}",
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &script.bytes)
-            ));
-            preparation_script.push_str(&format!(
-                "if /bin/busybox timeout -s KILL {} /bin/sh {guest_script} > {stdout_path} 2> {stderr_path}; then\n  rc=0\nelse\n  rc=$?\nfi\nhead -c 1048576 {stdout_path} > {stdout_path}.cap && mv {stdout_path}.cap {stdout_path}\nhead -c 1048576 {stderr_path} > {stderr_path}.cap && mv {stderr_path}.cap {stderr_path}\nprintf '%s\\n' \"$rc\" > {status_path}\nif [ \"$rc\" -ne 0 ]; then\n  touch /var/lib/thot-preparation-failed\n  sync\n  poweroff\n  exit \"$rc\"\nfi\n",
-                script.timeout_seconds
-            ));
-        }
-        preparation_script.push_str("head -c 1048576 /var/lib/thot-preparation/apk.stdout > /var/lib/thot-preparation/apk.stdout.cap && mv /var/lib/thot-preparation/apk.stdout.cap /var/lib/thot-preparation/apk.stdout\nhead -c 1048576 /var/lib/thot-preparation/apk.stderr > /var/lib/thot-preparation/apk.stderr.cap && mv /var/lib/thot-preparation/apk.stderr.cap /var/lib/thot-preparation/apk.stderr\napk info -v > /var/lib/thot-preparation/packages.txt\ntouch /var/lib/thot-preparation-complete\nsync\npoweroff\n");
-        let encoded_script = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            preparation_script,
-        );
-        let userdata = format!(
-            "#cloud-config\nwrite_files:\n  - path: /var/lib/thot-prepare.sh\n    permissions: '0700'\n    encoding: b64\n    content: {encoded_script}{script_files}\nruncmd:\n  - [/bin/sh, /var/lib/thot-prepare.sh]\n"
-        );
-        fs::write(cloud.join("user-data"), userdata).map_err(|e| e.to_string())?;
-        fs::write(
-            cloud.join("meta-data"),
-            "instance-id: thot-alpine-poc-baseline\nlocal-hostname: thot-alpine-poc-baseline\n",
-        )
-        .map_err(|e| e.to_string())?;
-        let seed = root.join("baseline-seed.iso");
-        run(&[
-            "cloud-localds",
-            seed.to_str().unwrap(),
-            cloud.join("user-data").to_str().unwrap(),
-            cloud.join("meta-data").to_str().unwrap(),
-        ])?;
-        let seed_disk = format!("{},device=cdrom", seed.display());
-        run(&[
-            "virt-install",
-            "--name",
-            &p.lifecycle.project_clone.name,
-            "--import",
-            "--osinfo",
-            "generic",
-            "--memory",
-            &p.lifecycle.template_vm.memory_mib.to_string(),
-            "--vcpus",
-            &p.lifecycle.template_vm.vcpu.to_string(),
-            "--cpu",
-            "host-passthrough",
-            "--disk",
-            baseline_disk.to_str().unwrap(),
-            "--disk",
-            &seed_disk,
-            "--network",
-            "network=default",
-            "--graphics",
-            "none",
-            "--noautoconsole",
-            "--transient",
-            "--wait=0",
-        ])?;
-        wait_for_domain_shutdown(
-            &p.lifecycle.project_clone.name,
+        check_disk_capacity(&root)?;
+        prepare_baseline(
+            &root,
             &baseline_disk,
-            p.lifecycle.preparation.timeout_seconds,
+            p,
+            &config.project_id,
+            &preparation_scripts,
+            run_repository,
         )?;
-        if run(&[
-            "guestfish",
-            "--ro",
-            "-a",
-            baseline_disk.to_str().unwrap(),
-            "-i",
-            "cat",
-            "/var/lib/thot-preparation-complete",
-        ])
-        .is_err()
-        {
-            return Err("project preparation did not create its success marker; see guest cloud-init diagnostics".into());
-        }
-        atomic_write(&baseline_manifest, desired_manifest.as_bytes())?;
-    }
-    persist_preparation_record(
-        run_repository,
-        &baseline_disk,
-        &p.lifecycle.preparation.packages,
-        &preparation_scripts,
-    )?;
-    run_repository.append_event(
-        "platform.baseline_ready",
-        serde_json::json!({
-            "platform_id": p.id,
-            "provider": p.kind,
-            "template_name": p.lifecycle.template_name,
-            "template_manifest_sha256": format!("{:x}", Sha256::digest(base_manifest.as_bytes())),
-            "baseline_name": p.lifecycle.project_clone.name,
-            "baseline_manifest_sha256": format!("{:x}", Sha256::digest(desired_manifest.as_bytes())),
-            "image_release": p.lifecycle.template_image.release,
-            "guest_agent_version": p.lifecycle.agent.version
-        }),
-    )?;
+        Some(lock)
+    } else {
+        None
+    };
     let mut domain_names = std::collections::HashSet::new();
     let mut delivery_digests = std::collections::HashMap::new();
     let total = roster.len();
+    let unassigned = roster
+        .iter()
+        .filter(|(_, deliveries)| deliveries.is_empty())
+        .count();
+    let mut students_with_failed_tests = 0;
     for (index, (id, selections)) in roster.into_iter().enumerate() {
         let test_deliveries = delivery_matchers
             .iter()
@@ -463,6 +242,31 @@ fn execute_project(
             .collect::<Vec<_>>();
         let needed: std::collections::HashSet<_> =
             test_deliveries.iter().flatten().copied().collect();
+        let has_assignments = !selections.is_empty();
+        if needed.is_empty() {
+            let results = p
+                .tests
+                .iter()
+                .map(|test| (test.id.clone(), false, not_delivered(test)))
+                .collect();
+            persist_student_result(
+                run_repository,
+                p,
+                StudentResult {
+                    id: &id,
+                    run_id: &evaluation_id,
+                    has_assignments,
+                    results,
+                    provenances: Vec::new(),
+                    cleanup_status: "not_required",
+                    infrastructure_pending: false,
+                },
+            )?;
+            continue;
+        }
+        let agent = agent
+            .as_ref()
+            .ok_or("guest agent unavailable for runnable tests")?;
         let declared_bytes = selections
             .iter()
             .enumerate()
@@ -542,7 +346,7 @@ fn execute_project(
         let listener = vsock_listener(port)?;
         let work = root.join(format!("seed-{id}"));
         fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-        let agent_bytes = fs::read(&agent).map_err(|e| e.to_string())?;
+        let agent_bytes = fs::read(agent).map_err(|e| e.to_string())?;
         let mut user = String::from(
             "#cloud-config\nusers:\n  - default\n  - name: thot-student\n    uid: 1001\n    primary_group: thot-student\n    groups: [thot-student]\n    shell: /bin/ash\n    lock_passwd: true\n    sudo: []\nwrite_files:\n  - path: /usr/local/bin/thot-alpine-agent\n    permissions: '0755'\n    encoding: b64\n    content: ",
         );
@@ -786,11 +590,15 @@ fn execute_project(
                 )?;
             }
         }
-        let mut test_results: Vec<(String, bool, serde_json::Value)> = Vec::new();
-        let mut test_json = Vec::new();
+        let mut test_results: Vec<TestResult> = Vec::new();
         let mut infrastructure_pending = false;
         for (test, matching_positions) in p.tests.iter().zip(test_deliveries) {
             progress(format!("{id}: checking {}", test.id));
+            if matching_positions.is_empty() {
+                progress(format!("{id}: {} not delivered", test.id));
+                test_results.push((test.id.clone(), false, not_delivered(test)));
+                continue;
+            }
             let blocked = test.requires.iter().any(|dependency| {
                 !test_results
                     .iter()
@@ -809,21 +617,6 @@ fn execute_project(
                     ("skipped", "skipped", "required test did not pass")
                 };
                 let skipped = serde_json::json!({"status":execution_status,"assessment":assessment,"reason":reason});
-                test_json.push(serde_json::json!({"test_id":test.id,"result":skipped}));
-                test_results.push((test.id.clone(), false, skipped));
-                continue;
-            }
-            if test.deliverable_filter.is_some() && matching_positions.is_empty() {
-                let skipped = serde_json::json!({
-                    "status": "skipped",
-                    "assessment": "skipped",
-                    "reason": "no assigned delivery matched deliverable_filter"
-                });
-                progress(format!(
-                    "{id}: {} skipped because no delivery matched",
-                    test.id
-                ));
-                test_json.push(serde_json::json!({"test_id":test.id,"result":skipped}));
                 test_results.push((test.id.clone(), false, skipped));
                 continue;
             }
@@ -938,73 +731,8 @@ fn execute_project(
                 !result.truncated,
             )?;
             let v = serde_json::json!({"status":execution_status_name(result.status),"assessment":assessment,"exit_code":result.exit_code,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"duration_ms":result.elapsed_ms,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
-            test_json.push(serde_json::json!({"test_id":test.id,"result":v}));
             test_results.push((test.id.clone(), passed, v));
         }
-        let checks = p
-            .evaluation
-            .checks
-            .iter()
-            .map(|(name, check)| (name.clone(), check.tests.clone()))
-            .collect::<std::collections::HashMap<_, _>>();
-        let test_passed = test_results
-            .iter()
-            .map(|(test_id, passed, _)| (test_id.clone(), *passed))
-            .collect::<std::collections::HashMap<_, _>>();
-        let (grade, grade_scale, earned, item_results, grade_pending) = if let Some(rubric) =
-            &p.evaluation.rubric
-        {
-            let criteria = rubric
-                .criteria
-                .iter()
-                .map(|criterion| (criterion.check.clone(), criterion.points))
-                .collect::<Vec<_>>();
-            let evaluated =
-                thot_engine::sandbox::evaluate_sandbox_rubric(&checks, &test_passed, &criteria)?;
-            let calculated_grade = evaluated
-                .iter()
-                .map(|criterion| criterion.earned_points)
-                .sum::<u32>();
-            let grade = (!infrastructure_pending).then_some(calculated_grade);
-            let earned = evaluated.iter().map(|criterion| serde_json::json!({"check":criterion.check,"points":criterion.earned_points,"maximum":criterion.maximum_points})).collect::<Vec<_>>();
-            (grade, rubric.scale, earned, Vec::new(), grade.is_none())
-        } else {
-            use thot_engine::sandbox::{SandboxItemStatus, SandboxTestAssessment};
-            let assessments = test_results
-                .iter()
-                .map(|(test_id, _, result)| {
-                    let assessment = match result["assessment"].as_str().unwrap_or("pending") {
-                        "passed" => SandboxTestAssessment::Passed,
-                        "failed" => SandboxTestAssessment::Failed,
-                        "skipped" => SandboxTestAssessment::Skipped,
-                        _ => SandboxTestAssessment::Pending,
-                    };
-                    (test_id.clone(), assessment)
-                })
-                .collect::<std::collections::HashMap<_, _>>();
-            let evaluated = thot_engine::sandbox::evaluate_sandbox_items(
-                &checks,
-                &assessments,
-                &p.evaluation.items,
-            )?;
-            let grade_pending = evaluated
-                .iter()
-                .any(|item| item.status == SandboxItemStatus::Pending);
-            let calculated_grade = evaluated.iter().filter_map(|item| item.grade).sum::<u32>();
-            let grade_scale = evaluated.iter().map(|item| item.scale).sum::<u32>();
-            let grade = (!grade_pending).then_some(calculated_grade);
-            let earned = evaluated.iter().flat_map(|item| item.criteria.iter().map(|criterion| serde_json::json!({"item_id":item.id,"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points}))).collect::<Vec<_>>();
-            let item_results = evaluated.iter().map(|item| serde_json::json!({"id":item.id,"title":item.title,"status":match item.status {SandboxItemStatus::Complete => "complete", SandboxItemStatus::Pending => "pending"},"grade":item.grade,"scale":item.scale,"criteria":item.criteria.iter().map(|criterion| serde_json::json!({"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-            (grade, grade_scale, earned, item_results, grade_pending)
-        };
-        let mut primary_provenance = provenances
-            .first()
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        if let Some(fields) = primary_provenance.as_object_mut() {
-            fields.remove("guest_paths");
-        }
-        let result_path = result_dir.join(format!("{id}.json"));
         let seed_path = root.join(format!("seed-{id}.iso"));
         let work_path = root.join(format!("seed-{id}"));
         progress(format!("{id}: removing the disposable student VM"));
@@ -1014,42 +742,438 @@ fn execute_project(
             && !seed_path.exists()
             && !work_path.exists();
         let cleanup_status = if cleanup_clean { "clean" } else { "failed" };
-        run_repository.append_event(
-            "student.cleanup_verified",
-            serde_json::json!({"student_unit_id": id, "cleanup_status": cleanup_status}),
-        )?;
-        let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending});
-        thot_engine::test_result_store::persist_report(&result_path, &report)
-            .map_err(|error| error.to_string())?;
-        run_repository.append_event(
-            "student.result_persisted",
-            serde_json::json!({"student_unit_id": id, "result_path": format!("{id}.json"), "grade": grade}),
-        )?;
-        if let (Some(uid), Some(gid)) = (
-            std::env::var("SUDO_UID")
-                .ok()
-                .and_then(|x| x.parse::<u32>().ok()),
-            std::env::var("SUDO_GID")
-                .ok()
-                .and_then(|x| x.parse::<u32>().ok()),
-        ) {
-            change_owner(&result_path, uid, gid)?;
+        if test_results
+            .iter()
+            .any(|(_, _, result)| result["assessment"] == "failed")
+        {
+            students_with_failed_tests += 1;
         }
+        persist_student_result(
+            run_repository,
+            p,
+            StudentResult {
+                id: &id,
+                run_id: &run_id,
+                has_assignments,
+                results: test_results,
+                provenances,
+                cleanup_status,
+                infrastructure_pending,
+            },
+        )?;
         if !cleanup_clean {
             return Err(format!(
                 "cleanup failed for `{id}`; run was left incomplete and no later delivery was started"
             ));
         }
-        if let Some(grade) = grade {
-            println!("{id}: {grade}/{grade_scale}");
-        } else {
-            println!("{id}: pending infrastructure review");
-        }
     }
     let result_paths = roster_result_paths(&result_dir)?;
     run_repository.commit_revision("initial-evaluation", result_paths)?;
     run_repository.verify_journal()?;
+    println!(
+        "{total} student(s), {unassigned} with no assigned deliveries, {students_with_failed_tests} with failed tests"
+    );
     println!("Results: {}", result_dir.display());
+    Ok(())
+}
+
+type TestResult = (String, bool, serde_json::Value);
+
+struct StudentResult<'a> {
+    id: &'a str,
+    run_id: &'a str,
+    has_assignments: bool,
+    results: Vec<TestResult>,
+    provenances: Vec<serde_json::Value>,
+    cleanup_status: &'static str,
+    infrastructure_pending: bool,
+}
+
+fn not_delivered(test: &SandboxTest) -> serde_json::Value {
+    let reason = match &test.deliverable_filter {
+        Some(pattern) => format!("No assigned delivery matched the filename filter `{pattern}`."),
+        None => "No delivery was assigned to this student.".into(),
+    };
+    serde_json::json!({
+        "status": "skipped", "assessment": "not_delivered", "reason": reason,
+        "stdout": "", "stderr": "", "exit_code": null
+    })
+}
+
+fn persist_student_result(
+    run_repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
+    p: &SandboxPlatform,
+    result: StudentResult<'_>,
+) -> Result<(), String> {
+    let StudentResult {
+        id,
+        run_id,
+        has_assignments,
+        results: test_results,
+        provenances,
+        cleanup_status,
+        infrastructure_pending,
+    } = result;
+    let cleanup_clean = cleanup_status != "failed";
+    let result_path = run_repository.run_dir().join(format!("{id}.json"));
+    let checks = p
+        .evaluation
+        .checks
+        .iter()
+        .map(|(name, check)| (name.clone(), check.tests.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let test_passed = test_results
+        .iter()
+        .map(|(test_id, passed, _)| (test_id.clone(), *passed))
+        .collect::<std::collections::HashMap<_, _>>();
+    let (grade, grade_scale, earned, item_results, grade_pending) = if let Some(rubric) =
+        &p.evaluation.rubric
+    {
+        let criteria = rubric
+            .criteria
+            .iter()
+            .map(|criterion| (criterion.check.clone(), criterion.points))
+            .collect::<Vec<_>>();
+        let evaluated =
+            thot_engine::sandbox::evaluate_sandbox_rubric(&checks, &test_passed, &criteria)?;
+        let calculated_grade = evaluated
+            .iter()
+            .map(|criterion| criterion.earned_points)
+            .sum::<u32>();
+        let grade = (!infrastructure_pending).then_some(calculated_grade);
+        let earned = evaluated.iter().map(|criterion| serde_json::json!({"check":criterion.check,"points":criterion.earned_points,"maximum":criterion.maximum_points})).collect::<Vec<_>>();
+        (grade, rubric.scale, earned, Vec::new(), grade.is_none())
+    } else {
+        use thot_engine::sandbox::{SandboxItemStatus, SandboxTestAssessment};
+        let assessments = test_results
+            .iter()
+            .map(|(test_id, _, result)| {
+                let assessment = match result["assessment"].as_str().unwrap_or("pending") {
+                    "passed" => SandboxTestAssessment::Passed,
+                    "failed" => SandboxTestAssessment::Failed,
+                    "skipped" => SandboxTestAssessment::Skipped,
+                    "not_delivered" => SandboxTestAssessment::NotDelivered,
+                    _ => SandboxTestAssessment::Pending,
+                };
+                (test_id.clone(), assessment)
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let evaluated = thot_engine::sandbox::evaluate_sandbox_items(
+            &checks,
+            &assessments,
+            &p.evaluation.items,
+        )?;
+        let grade_pending = evaluated
+            .iter()
+            .any(|item| item.status == SandboxItemStatus::Pending);
+        let calculated_grade = evaluated.iter().filter_map(|item| item.grade).sum::<u32>();
+        let grade_scale = evaluated.iter().map(|item| item.scale).sum::<u32>();
+        let grade = (!grade_pending).then_some(calculated_grade);
+        let earned = evaluated.iter().flat_map(|item| item.criteria.iter().map(|criterion| serde_json::json!({"item_id":item.id,"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points}))).collect::<Vec<_>>();
+        let item_results = evaluated.iter().map(|item| serde_json::json!({"id":item.id,"title":item.title,"status":match item.status {SandboxItemStatus::Complete => "complete", SandboxItemStatus::Pending => "pending"},"grade":item.grade,"scale":item.scale,"criteria":item.criteria.iter().map(|criterion| serde_json::json!({"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points})).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        (grade, grade_scale, earned, item_results, grade_pending)
+    };
+    let mut primary_provenance = provenances
+        .first()
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if let Some(fields) = primary_provenance.as_object_mut() {
+        fields.remove("guest_paths");
+    }
+    run_repository.append_event(
+        "student.cleanup_verified",
+        serde_json::json!({"student_unit_id": id, "cleanup_status": cleanup_status}),
+    )?;
+    let test_json: Vec<_> = test_results
+        .into_iter()
+        .map(|(test_id, _, result)| serde_json::json!({"test_id":test_id,"result":result}))
+        .collect();
+    let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
+    thot_engine::test_result_store::persist_report(&result_path, &report)
+        .map_err(|error| error.to_string())?;
+    run_repository.append_event(
+            "student.result_persisted",
+            serde_json::json!({"student_unit_id": id, "result_path": format!("{id}.json"), "grade": grade}),
+        )?;
+    if let (Some(uid), Some(gid)) = (
+        std::env::var("SUDO_UID")
+            .ok()
+            .and_then(|x| x.parse::<u32>().ok()),
+        std::env::var("SUDO_GID")
+            .ok()
+            .and_then(|x| x.parse::<u32>().ok()),
+    ) {
+        change_owner(&result_path, uid, gid)?;
+    }
+    if let Some(grade) = grade {
+        println!("{id}: {grade}/{grade_scale}");
+    } else {
+        println!("{id}: pending infrastructure review");
+    }
+    Ok(())
+}
+
+fn prepare_baseline(
+    root: &Path,
+    baseline_disk: &Path,
+    p: &SandboxPlatform,
+    project_id: &str,
+    preparation_scripts: &[ResolvedPreparationScript],
+    run_repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
+) -> Result<(), String> {
+    let image = root.join(format!(
+        "alpine-{}.qcow2",
+        p.lifecycle.template_image.release
+    ));
+    progress("Verifying Alpine image and preparing the project VM");
+    ensure_image(
+        &image,
+        &p.lifecycle.template_image.image_url,
+        &p.lifecycle.template_image.sha512,
+    )?;
+    let template_disk = root.join(format!("{}.qcow2", p.lifecycle.template_name));
+    let base_manifest = format!(
+        "thot-template:v1:{}:{}:{}:{}",
+        p.lifecycle.template_image.release,
+        p.lifecycle.template_image.architecture,
+        p.lifecycle.template_image.sha512,
+        p.lifecycle.template_vm.disk_gib
+    );
+    let manifest_path = root.join(format!("{}.manifest", p.lifecycle.template_name));
+    if template_disk.exists() {
+        let current = fs::read_to_string(&manifest_path).map_err(|_| {
+            format!(
+                "refusing to adopt unowned template disk `{}`",
+                template_disk.display()
+            )
+        })?;
+        if current != base_manifest {
+            return Err(format!(
+                "template `{}` already exists with different provenance; choose a new template_name or remove it after review",
+                p.lifecycle.template_name
+            ));
+        }
+    } else {
+        let temporary = template_disk.with_extension(format!("pending-{}", uuid::Uuid::new_v4()));
+        fs::copy(&image, &temporary).map_err(|e| e.to_string())?;
+        run(&[
+            "qemu-img",
+            "resize",
+            temporary.to_str().unwrap(),
+            &format!("{}G", p.lifecycle.template_vm.disk_gib),
+        ])?;
+        fs::rename(&temporary, &template_disk).map_err(|e| e.to_string())?;
+        atomic_write(&manifest_path, base_manifest.as_bytes())?;
+    }
+    let template_info = run(&[
+        "qemu-img",
+        "info",
+        "--output=json",
+        template_disk.to_str().unwrap(),
+    ])?;
+    let virtual_size = serde_json::from_str::<serde_json::Value>(&template_info)
+        .map_err(|e| e.to_string())?["virtual-size"]
+        .as_u64()
+        .unwrap_or(0);
+    if virtual_size < (p.lifecycle.template_vm.disk_gib as u64) * 1024 * 1024 * 1024 {
+        run(&[
+            "qemu-img",
+            "resize",
+            template_disk.to_str().unwrap(),
+            &format!("{}G", p.lifecycle.template_vm.disk_gib),
+        ])?;
+    }
+    let baseline_manifest = root.join(format!("{}.manifest", p.lifecycle.project_clone.name));
+    let preparation_identity = serde_json::to_vec(&serde_json::json!({
+        "project_id": project_id,
+        "platform_id": p.id,
+        "template": base_manifest,
+        "vcpu": p.lifecycle.template_vm.vcpu,
+        "memory_mib": p.lifecycle.template_vm.memory_mib,
+        "packages": p.lifecycle.preparation.packages,
+        "scripts": preparation_scripts.iter().map(|script| (&script.path, &script.sha256, script.timeout_seconds)).collect::<Vec<_>>(),
+        "network": p.network.preparation
+    }))
+    .map_err(|error| error.to_string())?;
+    let prep_key = format!("{:x}", Sha256::digest(preparation_identity));
+    let desired_manifest = format!("thot-alpine-baseline:v1:{prep_key}");
+    let mut baseline_ready = false;
+    if baseline_disk.exists() {
+        let current = fs::read_to_string(&baseline_manifest).map_err(|_| {
+            format!(
+                "refusing to adopt unowned baseline disk `{}`",
+                baseline_disk.display()
+            )
+        })?;
+        if current == desired_manifest || current == format!("thot-alpine-preparing:v1:{prep_key}")
+        {
+            baseline_ready = run(&[
+                "guestfish",
+                "--ro",
+                "-a",
+                baseline_disk.to_str().unwrap(),
+                "-i",
+                "cat",
+                "/var/lib/thot-preparation-complete",
+            ])
+            .is_ok();
+            if baseline_ready && current != desired_manifest {
+                atomic_write(&baseline_manifest, desired_manifest.as_bytes())?;
+            }
+        }
+        if !baseline_ready {
+            if !current.starts_with("thot-alpine-baseline:v1:")
+                && !current.starts_with("thot-alpine-preparing:v1:")
+            {
+                return Err(format!(
+                    "refusing to overwrite baseline with unrecognized manifest `{}`",
+                    baseline_manifest.display()
+                ));
+            }
+            if disk_in_use(baseline_disk)? {
+                return Err(format!(
+                    "baseline `{}` is attached to a VM and cannot be replaced",
+                    baseline_disk.display()
+                ));
+            }
+            fs::remove_file(baseline_disk).map_err(|e| e.to_string())?;
+            fs::remove_file(&baseline_manifest).map_err(|e| e.to_string())?;
+        }
+    }
+    if !baseline_ready {
+        atomic_write(
+            &baseline_manifest,
+            format!("thot-alpine-preparing:v1:{prep_key}").as_bytes(),
+        )?;
+        let _baseline_domain = OwnedDomainCleanup {
+            name: p.lifecycle.project_clone.name.clone(),
+            disk: baseline_disk.to_path_buf(),
+        };
+        run(&[
+            "qemu-img",
+            "create",
+            "-f",
+            "qcow2",
+            "-F",
+            "qcow2",
+            "-b",
+            template_disk.to_str().unwrap(),
+            baseline_disk.to_str().unwrap(),
+        ])?;
+        let cloud = root.join("baseline-cloud-init");
+        fs::create_dir_all(&cloud).map_err(|e| e.to_string())?;
+        let mut preparation_script = String::from(
+            "#!/bin/sh\nset -u\nmkdir -p /var/lib/thot-preparation\n: > /var/lib/thot-preparation/apk.stdout\n: > /var/lib/thot-preparation/apk.stderr\n",
+        );
+        if !p.lifecycle.preparation.packages.is_empty() {
+            preparation_script.push_str("if ! apk add --no-progress");
+            for package in &p.lifecycle.preparation.packages {
+                preparation_script.push(' ');
+                preparation_script.push_str(package);
+            }
+            preparation_script.push_str(" > /var/lib/thot-preparation/apk.stdout 2> /var/lib/thot-preparation/apk.stderr; then\n  head -c 1048576 /var/lib/thot-preparation/apk.stdout > /var/lib/thot-preparation/apk.stdout.cap && mv /var/lib/thot-preparation/apk.stdout.cap /var/lib/thot-preparation/apk.stdout\n  head -c 1048576 /var/lib/thot-preparation/apk.stderr > /var/lib/thot-preparation/apk.stderr.cap && mv /var/lib/thot-preparation/apk.stderr.cap /var/lib/thot-preparation/apk.stderr\n  echo package-install-failed > /var/lib/thot-preparation-failed\n  sync\n  poweroff\n  exit 1\nfi\n");
+        }
+        let mut script_files = String::new();
+        for (index, script) in preparation_scripts.iter().enumerate() {
+            let guest_script = format!("/var/lib/thot-preparation/script-{index:03}.sh");
+            let stdout_path = format!("/var/lib/thot-preparation/script-{index:03}.stdout");
+            let stderr_path = format!("/var/lib/thot-preparation/script-{index:03}.stderr");
+            let status_path = format!("/var/lib/thot-preparation/script-{index:03}.exit");
+            script_files.push_str(&format!(
+                "\n  - path: {guest_script}\n    permissions: '0700'\n    encoding: b64\n    content: {}",
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &script.bytes)
+            ));
+            preparation_script.push_str(&format!(
+                "if /bin/busybox timeout -s KILL {} /bin/sh {guest_script} > {stdout_path} 2> {stderr_path}; then\n  rc=0\nelse\n  rc=$?\nfi\nhead -c 1048576 {stdout_path} > {stdout_path}.cap && mv {stdout_path}.cap {stdout_path}\nhead -c 1048576 {stderr_path} > {stderr_path}.cap && mv {stderr_path}.cap {stderr_path}\nprintf '%s\\n' \"$rc\" > {status_path}\nif [ \"$rc\" -ne 0 ]; then\n  touch /var/lib/thot-preparation-failed\n  sync\n  poweroff\n  exit \"$rc\"\nfi\n",
+                script.timeout_seconds
+            ));
+        }
+        preparation_script.push_str("head -c 1048576 /var/lib/thot-preparation/apk.stdout > /var/lib/thot-preparation/apk.stdout.cap && mv /var/lib/thot-preparation/apk.stdout.cap /var/lib/thot-preparation/apk.stdout\nhead -c 1048576 /var/lib/thot-preparation/apk.stderr > /var/lib/thot-preparation/apk.stderr.cap && mv /var/lib/thot-preparation/apk.stderr.cap /var/lib/thot-preparation/apk.stderr\napk info -v > /var/lib/thot-preparation/packages.txt\ntouch /var/lib/thot-preparation-complete\nsync\npoweroff\n");
+        let encoded_script = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            preparation_script,
+        );
+        let userdata = format!(
+            "#cloud-config\nwrite_files:\n  - path: /var/lib/thot-prepare.sh\n    permissions: '0700'\n    encoding: b64\n    content: {encoded_script}{script_files}\nruncmd:\n  - [/bin/sh, /var/lib/thot-prepare.sh]\n"
+        );
+        fs::write(cloud.join("user-data"), userdata).map_err(|e| e.to_string())?;
+        fs::write(
+            cloud.join("meta-data"),
+            "instance-id: thot-alpine-poc-baseline\nlocal-hostname: thot-alpine-poc-baseline\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let seed = root.join("baseline-seed.iso");
+        run(&[
+            "cloud-localds",
+            seed.to_str().unwrap(),
+            cloud.join("user-data").to_str().unwrap(),
+            cloud.join("meta-data").to_str().unwrap(),
+        ])?;
+        let seed_disk = format!("{},device=cdrom", seed.display());
+        run(&[
+            "virt-install",
+            "--name",
+            &p.lifecycle.project_clone.name,
+            "--import",
+            "--osinfo",
+            "generic",
+            "--memory",
+            &p.lifecycle.template_vm.memory_mib.to_string(),
+            "--vcpus",
+            &p.lifecycle.template_vm.vcpu.to_string(),
+            "--cpu",
+            "host-passthrough",
+            "--disk",
+            baseline_disk.to_str().unwrap(),
+            "--disk",
+            &seed_disk,
+            "--network",
+            "network=default",
+            "--graphics",
+            "none",
+            "--noautoconsole",
+            "--transient",
+            "--wait=0",
+        ])?;
+        wait_for_domain_shutdown(
+            &p.lifecycle.project_clone.name,
+            baseline_disk,
+            p.lifecycle.preparation.timeout_seconds,
+        )?;
+        if run(&[
+            "guestfish",
+            "--ro",
+            "-a",
+            baseline_disk.to_str().unwrap(),
+            "-i",
+            "cat",
+            "/var/lib/thot-preparation-complete",
+        ])
+        .is_err()
+        {
+            return Err("project preparation did not create its success marker; see guest cloud-init diagnostics".into());
+        }
+        atomic_write(&baseline_manifest, desired_manifest.as_bytes())?;
+    }
+    persist_preparation_record(
+        run_repository,
+        baseline_disk,
+        &p.lifecycle.preparation.packages,
+        preparation_scripts,
+    )?;
+    run_repository.append_event(
+        "platform.baseline_ready",
+        serde_json::json!({
+            "platform_id": p.id,
+            "provider": p.kind,
+            "template_name": p.lifecycle.template_name,
+            "template_manifest_sha256": format!("{:x}", Sha256::digest(base_manifest.as_bytes())),
+            "baseline_name": p.lifecycle.project_clone.name,
+            "baseline_manifest_sha256": format!("{:x}", Sha256::digest(desired_manifest.as_bytes())),
+            "image_release": p.lifecycle.template_image.release,
+            "guest_agent_version": p.lifecycle.agent.version
+        }),
+    )?;
     Ok(())
 }
 
@@ -1793,9 +1917,7 @@ pub fn validate_assignments(
                 .get("student_id")
                 .and_then(serde_yaml::Value::as_str)
                 .ok_or("student missing student_id")?;
-            let selector = assignment_map
-                .remove(id)
-                .ok_or_else(|| format!("student `{id}` has no deliverable"))?;
+            let selector = assignment_map.remove(id).unwrap_or_default();
             Ok((id.to_owned(), selector))
         })
         .collect()
@@ -2392,6 +2514,103 @@ mod tests {
         assert!(matching_deliveries(selections, |name| name.ends_with(".txt")).is_empty());
         pdf_test.deliverable_filter = Some("[".into());
         assert!(pdf_test.delivery_matcher().is_err());
+    }
+
+    #[test]
+    fn all_unassigned_run_persists_zero_grades_without_a_guest_agent() {
+        let template =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+        fn copy_tree(source: &Path, target: &Path) {
+            fs::create_dir_all(target).unwrap();
+            for entry in fs::read_dir(source).unwrap() {
+                let entry = entry.unwrap();
+                let destination = target.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_tree(&entry.path(), &destination);
+                } else {
+                    fs::copy(entry.path(), destination).unwrap();
+                }
+            }
+        }
+        let scratch = TemporaryDirectory::create().unwrap();
+        copy_tree(&template, &scratch.0);
+        fs::write(scratch.0.join("assignments.yaml"), "assignments: []").unwrap();
+        fs::write(
+            scratch.0.join("students.yaml"),
+            "students: [{student_id: first}, {student_id: second}]",
+        )
+        .unwrap();
+
+        let id = uuid::Uuid::new_v4();
+        run_with_id(&scratch.0, &scratch.0.join("absent-agent"), id, None).unwrap();
+        let run_dir = scratch.0.join("results").join(id.to_string());
+        for student in ["first", "second"] {
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(run_dir.join(format!("{student}.json"))).unwrap())
+                    .unwrap();
+            assert_eq!(report["grade"], 0);
+            assert_eq!(report["scale"], 10);
+            assert_eq!(report["assessment_status"], "complete");
+            assert_eq!(report["cleanup_status"], "not_required");
+            assert_eq!(report["delivery_status"], "not_delivered");
+            let tests = report["tests"].as_array().unwrap();
+            assert_eq!(tests.len(), 4);
+            for test in tests {
+                assert_eq!(test["result"]["status"], "skipped");
+                assert_eq!(test["result"]["assessment"], "not_delivered");
+                assert_eq!(test["result"]["stdout"], "");
+                assert_eq!(test["result"]["stderr"], "");
+                assert!(test["result"]["exit_code"].is_null());
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_roster_keeps_unassigned_students_and_resolves_group_deliveries() {
+        let students = serde_yaml::from_str("students: [{student_id: missing}, {student_id: both}, {student_id: teammate}, {student_id: ova}, {student_id: pdf}]").unwrap();
+        let assignments = serde_yaml::from_str(
+            r#"
+assignments:
+  - student_ids: [both, teammate]
+    deliverables: [{deliverable: vm.ova}, {deliverable: report.pdf}]
+  - {student_id: ova, deliverable: vm.ova}
+  - {student_id: pdf, deliverable_id: drive-pdf}
+"#,
+        )
+        .unwrap();
+        let inventory = ["vm.ova", "report.pdf"].map(|name| {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "size_bytes": 1,
+                "provider_id": (name == "report.pdf").then_some("drive-pdf")
+            }))
+            .unwrap()
+        });
+        let roster = validate_assignments(&students, &assignments, "test", &inventory).unwrap();
+        assert_eq!(roster[0].0, "missing");
+        for ((_, selections), expected) in
+            roster.iter().zip([(0, 0), (1, 1), (1, 1), (1, 0), (0, 1)])
+        {
+            assert_eq!(
+                (
+                    matching_deliveries(selections, |name| name.ends_with(".ova")).len(),
+                    matching_deliveries(selections, |name| name.ends_with(".pdf")).len()
+                ),
+                expected
+            );
+        }
+        assert!(
+            validate_assignments(&students, &assignments, "test", &inventory[..1])
+                .unwrap_err()
+                .contains("report.pdf")
+        );
+        let unavailable =
+            serde_yaml::from_str("assignments: [{student_id: pdf, deliverable_id: drive-pdf}]")
+                .unwrap();
+        assert!(
+            validate_assignments(&students, &unavailable, "test", &inventory[..1])
+                .unwrap_err()
+                .contains("drive-pdf")
+        );
     }
 
     #[test]

@@ -105,13 +105,18 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         let inventory = crate::delivery_agent_commands::sandbox_agent(&project, &config)?.list()?;
         if let Some(input_path) = input_path {
             let input = read_input(Path::new(&input_path))?;
+            let mut unassigned = 0;
             for platform in &config.sandbox_platforms {
-                validate_assignments(
+                let roster = validate_assignments(
                     &students,
                     &serde_yaml::to_value(&input)?,
                     &platform.lifecycle.student_clone.name_prefix,
                     &inventory,
                 )?;
+                unassigned = roster
+                    .iter()
+                    .filter(|(_, deliveries)| deliveries.is_empty())
+                    .count();
             }
             let path = Path::new(&config.assignments_file);
             if path
@@ -148,6 +153,7 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 let _ = fs::remove_file(&temporary);
             }
             result?;
+            eprintln!("{unassigned} roster student(s) have no assigned deliveries.");
             input
         } else {
             let students = students["students"]
