@@ -1,5 +1,7 @@
 # Implementation status
 
+The [native test migration plan](planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
+
 | Workflow | Available today | Evidence and limits |
 |---|---|---|
 | Local KVM Alpine CLI | Runs ordered instructor tests in a disposable Alpine guest, stages each local or Drive deliverable, and saves a run journal plus per-student JSON. | The Bash fixture still scores 10/10, 2/10 and 0/10. The portable libvirt OVA module now passes import/start/stop/destroy with a synthetic OVA (10/10); the real 8.49 GB OVA still awaits a sufficiently large host. See the [implementation record](implementation/kvm-alpine.md) and [screening guide](guides/ova-screening.md). |

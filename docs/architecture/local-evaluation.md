@@ -1,5 +1,7 @@
 # Local evaluation architecture
 
+The [native test migration plan](../planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
+
 Status: selected migration target; implementation is partial. The CLI background worker, compact Alpine profile/default resolution, guest heartbeats and directory input persistence have initial implementations. Cancellation, service-manager supervision for KVM runs, complete operation progress/deadlines and native executable modules remain planned. See [implementation status](../status.md), [ADR-0017](../decisions/0017-local-evaluation-cli.md), the [migration backlog](../planning/local-evaluation-migration.md) and the [CLI reference](../../apps/thot-cli/README.md).
 
 This document takes precedence over older target-design passages concerning command entry points, local service lifetime, configuration defaults, module packaging and the ordinary classroom threat model. Existing v2/v3 parsers, protocol v2, archived results and accepted assessment semantics remain unchanged until explicit migration.

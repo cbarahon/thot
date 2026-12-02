@@ -1,5 +1,7 @@
 # Local evaluation migration backlog
 
+The [native test migration plan](native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
+
 Status: in progress. Initial S1, S2 and S3 work is present; S4 is partial. This backlog implements the [local evaluation architecture](../architecture/local-evaluation.md) and [ADR-0017](../decisions/0017-local-evaluation-cli.md). It is not a declaration that P0–P7 or multiboot qualification are complete.
 
 ## Product outcome and working method

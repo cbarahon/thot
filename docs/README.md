@@ -1,5 +1,7 @@
 # Thot documentation
 
+The [native test migration plan](planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
+
 Start with [implementation status](status.md) to see which workflows run today, what has been tested, and which features are planned.
 
 ## Install and run Thot

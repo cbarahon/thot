@@ -1,5 +1,7 @@
 # Try OVA screening with deliveries in Google Drive
 
+The [native test migration plan](../../docs/planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
+
 This guide takes you from a fresh Debian 13 computer to an initial evaluation
 of one student's OVA file stored in your Google Drive. It assumes you can sign
 in to the computer as an administrator and use a web browser on that computer.
