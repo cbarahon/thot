@@ -2,6 +2,12 @@
 
 **Status: proposed implementation, December 2026.** The selected [local evaluation architecture](../architecture/local-evaluation.md) and [ADR-0017](../decisions/0017-local-evaluation-cli.md) govern execution. The [VM activity reference](../implementation/vm-activity-reference.md) defines the compatibility cases. Signatures and message names below are proposed interfaces. The existing public command for an evaluation remains `thot run`.
 
+## Implementation progress
+
+The shared request types and `thot-test-sdk` implement an initial JSON process interface. A project can opt in by declaring `module.native-json@1` alongside `module.linux-x86_64-elf@1` in its existing pinned module manifest. Set the test's `argv` to an operation reference followed by a JSON object encoded as one string. The Alpine runner constructs the request and gates execution on the advertised capability. The agent sends the request on stdin, validates buffered events and projects the terminal observation into the existing result record. This uses the existing protocol 2 staging and requires a matching upgraded Alpine agent.
+
+The catalogue, protocol 3 transfer negotiation, common staged input and resource references, live module events, and test family ports below remain pending. The OVA screening example still uses its existing module.
+
 ## Boundaries and starting points
 
 The engine chooses tests, resolves assignments and dependencies, controls repetitions, applies output filters, and grades saved evidence. The provider prepares a baseline, owns each disposable clone and its cleanup, and relays authenticated messages. The sandbox agent launches a bounded process per test. Stateful operations in a sequence share the same unit, platform, clone and resource registry. A student VM imported by a test is a child of that sandbox. The engine never receives its management socket.

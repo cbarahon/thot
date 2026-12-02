@@ -627,12 +627,43 @@ fn execute_project(
                 package_path: module.guest_path.clone().into(),
                 capabilities: module.reference.capabilities.clone(),
             });
+            let mut argv = delivery_arguments(&test.argv, &matching_positions, &delivery_paths);
+            if module_launch.as_ref().is_some_and(|module| {
+                module
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1)
+            }) {
+                let [operation, parameters] = argv.as_slice() else {
+                    return Err(format!(
+                        "{}: native module requires operation and JSON parameters",
+                        test.id
+                    ));
+                };
+                let request = thot_core::native_test::TestRequest {
+                    schema_version: thot_core::native_test::VERSION,
+                    key: thot_core::native_test::AttemptKey {
+                        run_id: run_id.clone(),
+                        unit_id: unit_id.clone(),
+                        platform_id: p.id.clone(),
+                        test_id: test.id.clone(),
+                        repetition: 1,
+                        attempt: 1,
+                    },
+                    operation: operation.clone(),
+                    parameters: serde_json::from_str(parameters).map_err(|error| {
+                        format!("{}: invalid native parameters: {error}", test.id)
+                    })?,
+                };
+                request.validate().map_err(str::to_owned)?;
+                argv = vec![serde_json::to_string(&request).map_err(|error| error.to_string())?];
+            }
             let request = ExecuteTaskRequest {
                 task_id: uuid::Uuid::new_v4().to_string(),
                 run_id: run_id.clone(),
                 student_unit_id: unit_id.clone(),
                 working_dir: "/work".into(),
-                argv: delivery_arguments(&test.argv, &matching_positions, &delivery_paths),
+                argv,
                 limits: ExecutionLimits {
                     cpu_time_limit: 0,
                     memory_limit: 0,
@@ -1654,6 +1685,20 @@ fn resolve_test_modules(
             .capabilities
             .iter()
             .any(|c| c.id == "module.linux-x86_64-elf" && c.version == 1);
+        if manifest
+            .capabilities
+            .iter()
+            .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1)
+            && (!native
+                || !matches!(test.argv.as_slice(), [operation, parameters]
+                if !operation.is_empty()
+                    && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(parameters).is_ok()))
+        {
+            return Err(format!(
+                "test `{}` requires a native ELF module with argv [operation, JSON object]",
+                test.id
+            ));
+        }
         if native != declares_native
             || (native
                 && (!package_bytes.starts_with(b"\x7fELF\x02\x01")

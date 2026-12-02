@@ -7,6 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command as StdCommand, Stdio},
 };
+use thot_core::native_test;
 use thot_core::sandbox_contracts::PlatformCapability;
 use thot_core::sandbox_protocol::{
     ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, InstallPackageRequest,
@@ -14,7 +15,7 @@ use thot_core::sandbox_protocol::{
     SyncResult,
 };
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     time::{Duration, Instant, timeout},
 };
@@ -41,6 +42,42 @@ pub async fn execute_task(
         },
         None => (PathBuf::from(&task.argv[0]), task.argv[1..].to_vec()),
     };
+    let native = task.module.as_ref().is_some_and(|module| {
+        module
+            .capabilities
+            .iter()
+            .any(|cap| cap.id == native_test::CAPABILITY && cap.version == 1)
+    });
+    let (args, input) = if native {
+        let [json] = task.argv.as_slice() else {
+            return Ok(early_result(
+                &task,
+                ExecutionStatus::PlatformError,
+                "expected one native request",
+            ));
+        };
+        let request = match serde_json::from_str::<native_test::TestRequest>(json) {
+            Ok(request)
+                if json.len() <= native_test::MAX_REQUEST_BYTES
+                    && request.validate().is_ok()
+                    && request.key.run_id == task.run_id
+                    && request.key.unit_id == task.student_unit_id
+                    && !task.is_preparation =>
+            {
+                request
+            }
+            _ => {
+                return Ok(early_result(
+                    &task,
+                    ExecutionStatus::PlatformError,
+                    "invalid native request",
+                ));
+            }
+        };
+        (vec!["run".to_owned()], Some(serde_json::to_vec(&request)?))
+    } else {
+        (args, None)
+    };
     let module = task.module.clone();
     let supplementary_gids =
         match tokio::task::spawn_blocking(move || module_supplementary_gids(module.as_ref()))
@@ -66,7 +103,11 @@ pub async fn execute_task(
         .current_dir(cwd)
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .stdin(Stdio::null())
+        .stdin(if native {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -104,12 +145,21 @@ pub async fn execute_task(
         }
         Err(e) => return Err(e.into()),
     };
+    let writer = input.map(|bytes| {
+        let mut stdin = child.stdin.take().expect("native stdin is piped");
+        tokio::spawn(async move { stdin.write_all(&bytes).await })
+    });
     let stdout = child.stdout.take().ok_or("stdout pipe unavailable")?;
     let stderr = child.stderr.take().ok_or("stderr pipe unavailable")?;
     let out_limit = task.stdout_limit.min(task.limits.output_limits.stdout);
     let err_limit = task.stderr_limit.min(task.limits.output_limits.stderr);
     let process_group = child.id();
-    let out = tokio::spawn(read_capped(stdout, out_limit));
+    let output_limit = if native {
+        native_test::MAX_REQUEST_BYTES
+    } else {
+        out_limit
+    };
+    let out = tokio::spawn(read_capped(stdout, output_limit));
     let err = tokio::spawn(read_capped(stderr, err_limit));
     let (status, timed_out) =
         match timeout(Duration::from_secs(task.timeout as u64), child.wait()).await {
@@ -147,11 +197,54 @@ pub async fn execute_task(
             None
         }
     });
-    let diagnostic = if timed_out {
+    let mut diagnostic = if timed_out {
         format!("command exceeded {} second timeout", task.timeout)
     } else {
         String::new()
     };
+    let mut execution = execution_status(timed_out, task.module.is_some(), exit_code);
+    let mut exit_code = exit_code;
+    let (mut stdout, mut stderr, mut truncated) =
+        (stdout, stderr, stdout_truncated || stderr_truncated);
+    if let Some(mut writer) = writer {
+        let delivered = matches!(
+            timeout(Duration::from_secs(1), &mut writer).await,
+            Ok(Ok(Ok(())))
+        );
+        writer.abort();
+        let terminal = if delivered && !timed_out && !stdout_truncated && exit_code == Some(0) {
+            native_test::decode_output(&stdout)
+        } else {
+            Err("native test process did not complete its protocol")
+        };
+        exit_code = None;
+        match terminal {
+            Ok(Ok(observation)) => {
+                execution = ExecutionStatus::Completed;
+                exit_code = Some(observation.exit_code);
+                stdout = observation.stdout;
+                diagnostic = std::mem::replace(&mut stderr, observation.stderr);
+            }
+            failure => {
+                stdout.clear();
+                if !timed_out {
+                    execution = ExecutionStatus::PlatformError;
+                    diagnostic = match failure {
+                        Ok(Err(
+                            native_test::ModuleError::Infrastructure { message }
+                            | native_test::ModuleError::InvalidRequest { message },
+                        )) => message,
+                        Err(message) => message.into(),
+                        Ok(Ok(_)) => unreachable!(),
+                    };
+                }
+            }
+        }
+        // Reserve room for JSON escaping in the one-MiB agent frame.
+        truncated |= cap_text(&mut stdout, out_limit.min(48 * 1024));
+        truncated |= cap_text(&mut stderr, err_limit.min(48 * 1024));
+        truncated |= cap_text(&mut diagnostic, 8 * 1024);
+    }
     Ok(ExecuteTaskResult {
         task_id: task.task_id,
         run_id: task.run_id,
@@ -162,15 +255,22 @@ pub async fn execute_task(
         stderr,
         diagnostics: diagnostic,
         elapsed_ms: started.elapsed().as_millis(),
-        status: execution_status(timed_out, task.module.is_some(), exit_code),
+        status: execution,
         timed_out,
         resource_exceeded: false,
-        platform_error: execution_status(timed_out, task.module.is_some(), exit_code)
-            == ExecutionStatus::PlatformError,
+        platform_error: execution == ExecutionStatus::PlatformError,
         cancelled: false,
         interrupted: false,
-        truncated: stdout_truncated || stderr_truncated,
+        truncated,
     })
+}
+
+fn cap_text(value: &mut String, limit: usize) -> bool {
+    if value.len() <= limit {
+        return false;
+    }
+    value.truncate(value.floor_char_boundary(limit));
+    true
 }
 
 fn execution_status(timed_out: bool, is_module: bool, exit_code: Option<i32>) -> ExecutionStatus {
@@ -218,6 +318,20 @@ fn validate_module_launch_at(
                 ),
             ));
         }
+    }
+    if module
+        .capabilities
+        .iter()
+        .any(|cap| cap.id == native_test::CAPABILITY)
+        && !module
+            .capabilities
+            .iter()
+            .any(|cap| cap.id == "module.linux-x86_64-elf" && cap.version == 1)
+    {
+        return Err((
+            ExecutionStatus::Unsupported,
+            "native JSON ABI requires an ELF module".into(),
+        ));
     }
     let path = &module.package_path;
     if !path.starts_with(module_root) || path == module_root {
@@ -293,6 +407,10 @@ fn early_result(
 
 pub fn capabilities() -> Vec<PlatformCapability> {
     let mut available = vec![
+        PlatformCapability {
+            id: native_test::CAPABILITY.into(),
+            version: 1,
+        },
         PlatformCapability {
             id: "module.linux-x86_64-elf".into(),
             version: 1,

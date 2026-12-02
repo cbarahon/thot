@@ -2560,6 +2560,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thot-test-sdk"
+version = "0.1.54"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thot-core",
+]
+
+[[package]]
 name = "thot-virtualbox-agent"
 version = "0.1.54"
 dependencies = [
