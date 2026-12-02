@@ -1,5 +1,9 @@
 # `libvirt-vm` instructor module
 
+The current example uses the Thot installed Rust module. This package is
+retained for older projects that pin its digest.
+
+
 This portable Thot module implements four sequential actions for an OVA:
 
 1. `import_ova <name> <path> [--max-vcpus N] [--max-memory-mib N]`

@@ -1,0 +1,30 @@
+[package]
+name = "thot-test-modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "thot-test-libvirt"
+path = "src/libvirt.rs"
+
+[[bin]]
+name = "thot-test-stats"
+path = "src/stats.rs"
+
+[dependencies]
+thot-core = { path = "../../crates/thot-core" }
+thot-test-sdk = { path = "../../crates/thot-test-sdk" }
+thot-test-logic = { path = "../../crates/thot-test-logic" }
+serde_yaml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sha1 = "0.10"
+tar = "0.4"
+flate2 = "1"
+roxmltree = "0.21"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,10 @@
+{
+  "module_id": "thot.stats",
+  "package": "thot-test-stats",
+  "capabilities": [],
+  "prior_results_parameter": "tests",
+  "operations": {
+    "stats/regex_extract": null,
+    "stats/yaml_extract": null
+  }
+}

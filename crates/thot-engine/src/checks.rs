@@ -10,6 +10,9 @@ use std::{
     time::Instant,
 };
 use thot_core::{ProjectCheck, ProjectTest};
+pub(crate) use thot_test_logic::properties::{
+    parse_document, parse_finite_number, property_text, property_value,
+};
 
 /// Evaluate every configured check and return the report rows to store in an expedient.
 pub fn evaluate_checks(
@@ -338,25 +341,6 @@ fn yaml_match_check(
     Ok(1)
 }
 
-pub(crate) fn parse_document(value: &Value, property: &str) -> Result<Value, String> {
-    match value {
-        Value::String(document) => match serde_json::from_str(document) {
-            Ok(json) => Ok(json),
-            Err(json_error) => {
-                let yaml = serde_yaml::from_str::<serde_yaml::Value>(document).map_err(|yaml_error| {
-                    format!(
-                        "test result property {property:?} is neither valid JSON nor YAML (JSON: {json_error}; YAML: {yaml_error})"
-                    )
-                })?;
-                serde_json::to_value(yaml).map_err(|error| {
-                    format!("cannot convert YAML property {property:?} to JSON: {error}")
-                })
-            }
-        },
-        structured => Ok(structured.clone()),
-    }
-}
-
 fn regex_extract_check(
     check: &ProjectCheck,
     test: &ProjectTest,
@@ -437,29 +421,6 @@ pub(crate) fn expected_test_ids(test: &ProjectTest) -> Vec<String> {
             }
         })
         .collect()
-}
-
-pub(crate) fn property_value<'a>(root: &'a Value, property: &str) -> Option<&'a Value> {
-    let mut value = root;
-    for component in property.split('.') {
-        value = if let Some(object) = value.as_object() {
-            object.get(component)?
-        } else if let (Some(array), Ok(index)) = (value.as_array(), component.parse::<usize>()) {
-            array.get(index)?
-        } else {
-            return None;
-        };
-    }
-    Some(value)
-}
-
-pub(crate) fn property_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) => Some(value.clone()),
-        Value::Number(value) => Some(value.to_string()),
-        Value::Bool(value) => Some(value.to_string()),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-    }
 }
 
 pub(crate) fn compare_captured(
@@ -606,16 +567,6 @@ fn compare_scalar(
         "contains" => Err("condition contains is only supported for text".into()),
         other => Err(format!("unsupported check condition {other:?}")),
     }
-}
-
-pub(crate) fn parse_finite_number(value: &str, label: &str) -> Result<f64, String> {
-    let number = value
-        .parse::<f64>()
-        .map_err(|error| format!("{label} is not a number: {error}"))?;
-    if !number.is_finite() {
-        return Err(format!("{label} must be a finite number"));
-    }
-    Ok(number)
 }
 
 fn passed_test_result(test: &ProjectTest, report: &Value) -> Result<u8, String> {

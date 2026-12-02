@@ -1,0 +1,11 @@
+{
+  "module_id": "thot.libvirt.ova-vm",
+  "package": "thot-test-libvirt",
+  "capabilities": ["libvirt.system"],
+  "operations": {
+    "libvirt/import_ova": "ova",
+    "libvirt/start_vm": null,
+    "libvirt/stop_vm": null,
+    "libvirt/destroy_vm": null
+  }
+}

@@ -6,7 +6,33 @@
 
 The shared request types and `thot-test-sdk` implement an initial JSON process interface. A project can opt in by declaring `module.native-json@1` alongside `module.linux-x86_64-elf@1` in its existing pinned module manifest. Set the test's `argv` to an operation reference followed by a JSON object encoded as one string. The Alpine runner constructs the request and gates execution on the advertised capability. The agent sends the request on stdin, validates buffered events and projects the terminal observation into the existing result record. This uses the existing protocol 2 staging and requires a matching upgraded Alpine agent.
 
-The catalogue, protocol 3 transfer negotiation, common staged input and resource references, live module events, and test family ports below remain pending. The OVA screening example still uses its existing module.
+The Alpine runner also resolves `builtin: family/operation` from the installed Linux x86-64 catalogue. It pins the manifest and exact executable bytes in the run and stages them once per clone. The release builder creates that catalogue from the module specs under `packaging/native-tests`. The current entries cover the four libvirt lifecycle operations and both statistics extractors. The OVA screening example selects those entries, while the installed Alpine preparation script configures the nested libvirt services.
+
+Protocol 3 transfer negotiation, generalized staged input and resource references, live module events, the daemon transition, and the other test family ports remain pending.
+
+### Adding an operation to the current Alpine catalogue
+
+Add an operation handler to a Rust binary under `apps/thot-test-modules` and
+dispatch it through `thot_test_sdk::serve`. Deserialize named parameters
+into a type with `#[serde(deny_unknown_fields)]`. Use observation exit codes
+for assessment results and `ModuleError` for invalid requests or missing
+infrastructure. The SDK handles stdin, CLI context files, and JSON output.
+
+Register the operation in the binary's spec in `packaging/native-tests`.
+A spec can bind one matching delivery to a named parameter. The runner
+supplies that path after delivery filtering. For an operation without a
+delivery argument, set the binding to null. The current runner still selects
+tests per assigned delivery. A spec can name a prior result selector parameter. The runner validates that
+the selectors name earlier tests and sends only the selected evidence from
+the same evaluation unit. This initial implementation sends bounded
+observations with the request. Capabilities in the spec must be supported by
+the target agent. An operation that reuses existing capabilities needs no
+agent dispatch code. A new binary also needs a build target and a release
+and installer entry.
+
+Select the operation in a project with `builtin: family/operation` and an
+optional `parameters` mapping. Use the existing test dependency, timeout,
+filter and rubric fields to control assessment.
 
 ## Boundaries and starting points
 

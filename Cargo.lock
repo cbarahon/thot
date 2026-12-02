@@ -523,6 +523,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "fax"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1757,6 +1763,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2366,6 +2381,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2509,6 +2537,7 @@ dependencies = [
  "thot-core",
  "thot-delivery",
  "thot-runner",
+ "thot-test-logic",
  "tokio",
  "tracing",
  "uuid",
@@ -2557,6 +2586,36 @@ version = "0.1.54"
 dependencies = [
  "axum",
  "tokio",
+]
+
+[[package]]
+name = "thot-test-logic"
+version = "0.1.54"
+dependencies = [
+ "chrono",
+ "regex",
+ "serde_json",
+ "serde_json_path",
+ "serde_yaml",
+]
+
+[[package]]
+name = "thot-test-modules"
+version = "0.1.54"
+dependencies = [
+ "flate2",
+ "libc",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha1",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thot-core",
+ "thot-test-logic",
+ "thot-test-sdk",
 ]
 
 [[package]]

@@ -193,6 +193,11 @@ pub struct SandboxTest {
     pub action: String,
     #[serde(default)]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub parameters: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
     pub argv: Vec<String>,
     /// Regular expression matched against the complete delivery filename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -476,9 +481,20 @@ impl SandboxProject {
                 test.delivery_matcher()?;
                 if !valid_id(&test.id)
                     || !test_ids.insert(test.id.as_str())
-                    || test.argv.is_empty()
+                    || (test.builtin.is_none() && test.argv.is_empty())
+                    || (test.builtin.is_none() && !test.parameters.is_empty())
+                    || (test.builtin.is_some()
+                        && (test.action != "builtin"
+                            || !test.argv.is_empty()
+                            || test.module.is_some()))
+                    || (test.action == "builtin"
+                        && test.builtin.as_ref().is_none_or(|name| {
+                            name.split_once('/').is_none_or(|(family, operation)| {
+                                !valid_id(family) || !valid_id(operation)
+                            })
+                        }))
                     || test.argv.first().is_some_and(|arg| arg == "{deliverables}")
-                    || !matches!(test.action.as_str(), "exec" | "module")
+                    || !matches!(test.action.as_str(), "exec" | "module" | "builtin")
                     || (test.action == "exec" && test.module.is_some())
                     || (test.action == "module" && test.module.is_none())
                     || test.timeout_seconds == 0

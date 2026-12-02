@@ -25,6 +25,9 @@ pub struct TestRequest {
     pub key: AttemptKey,
     pub operation: String,
     pub parameters: Map<String, Value>,
+    /// Earlier observations selected by the engine from this unit and platform.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_results: Vec<Value>,
 }
 
 impl TestRequest {

@@ -15,6 +15,7 @@ fn root(project: &Path) -> PathBuf {
 pub fn validate_project(project: &Path, show_effective: bool) -> Result<()> {
     let project = project.canonicalize()?;
     let (config, runtime) = thot_kvm_alpine::settings::load(&project)?;
+    thot_kvm_alpine::validate_builtins(&project, &config)?;
     if show_effective {
         println!("project:\n{}", serde_yaml::to_string(&config)?);
         println!("runtime defaults:\n{}", serde_yaml::to_string(&runtime)?);

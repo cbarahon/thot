@@ -208,6 +208,18 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
         if let Some(tests) = expanded["tests"].as_sequence_mut() {
             for test in tests {
                 let mut settings = test_defaults.clone();
+                if test
+                    .get("builtin")
+                    .is_some_and(|builtin| !builtin.is_null())
+                {
+                    if test.get("module").is_some_and(|module| !module.is_null()) {
+                        return Err("a built-in test cannot also specify a project module".into());
+                    }
+                    settings["action"] = "builtin".into();
+                    if let Some(mapping) = settings.as_mapping_mut() {
+                        mapping.remove("module");
+                    }
+                }
                 merge(&mut settings, std::mem::take(test));
                 *test = settings;
             }
@@ -291,7 +303,7 @@ mod tests {
             platform
                 .tests
                 .iter()
-                .all(|t| t.module.is_some() && t.expect_exit_code == 0)
+                .all(|t| t.builtin.is_some() && t.expect_exit_code == 0)
         );
         assert_eq!(platform.evaluation.rubric.as_ref().unwrap().scale, 10);
         assert_eq!(platform.lifecycle.agent.version, env!("CARGO_PKG_VERSION"));

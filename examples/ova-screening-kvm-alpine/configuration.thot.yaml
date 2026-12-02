@@ -15,8 +15,6 @@ sandbox_platforms:
     preparation:
       timeout_seconds: 900
       packages:
-        - bash
-        - python3
         - dbus
         - dbus-openrc
         - polkit
@@ -30,27 +28,32 @@ sandbox_platforms:
         - qemu-system-x86_64
         - ovmf
       scripts:
-        - path: extern/preparation/install-libvirt.sh
+        - path: builtin/alpine-libvirt.sh
           sha256: bf4f0518895e231bba301594a5e2739f2995f5976b42bb0d48c0bc732a902bbe
           timeout_seconds: 180
     tests:
       - id: libvirt-import-ova
         deliverable_filter: '(?i).*\.ova'
-        argv: [import_ova, archlinux-dualboot, '{deliverables}', --max-vcpus, '2', --max-memory-mib, '2048']
+        builtin: libvirt/import_ova
+        parameters: {name: archlinux-dualboot, max_vcpus: 2, max_memory_mib: 2048}
         timeout_seconds: 3600
       - id: libvirt-start-vm
         deliverable_filter: '(?i).*\.ova'
         requires: [libvirt-import-ova]
-        argv: [start_vm, archlinux-dualboot]
+        builtin: libvirt/start_vm
+        parameters: {name: archlinux-dualboot}
         timeout_seconds: 180
       - id: libvirt-stop-vm
         deliverable_filter: '(?i).*\.ova'
         requires: [libvirt-start-vm]
-        argv: [stop_vm, archlinux-dualboot]
+        builtin: libvirt/stop_vm
+        parameters: {name: archlinux-dualboot}
+        timeout_seconds: 180
       - id: libvirt-destroy-vm
         deliverable_filter: '(?i).*\.ova'
         requires: [libvirt-import-ova]
-        argv: [destroy_vm, archlinux-dualboot]
+        builtin: libvirt/destroy_vm
+        parameters: {name: archlinux-dualboot}
     evaluation:
       import_check:
         tests: [libvirt-import-ova]

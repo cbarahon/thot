@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/thot-core",
   "crates/thot-test-sdk",
+  "crates/thot-test-logic",
   "crates/thot-engine",
   "crates/thot-api",
   "crates/thot-service",
@@ -13,6 +14,7 @@ members = [
   "apps/thot-virtualbox-agent",
   "apps/thot-alpine-agent",
   "apps/thot-alpine-poc",
+  "apps/thot-test-modules",
 ]
 
 [workspace.package]

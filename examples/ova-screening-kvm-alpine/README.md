@@ -18,8 +18,9 @@ evidence. Record any difficulty using the checklist at the end.
 
 The example checks whether Thot can import an OVA and start, stop and remove its
 virtual machine. It does **not** check installed operating systems, partitions,
-boot menus or shared data. Starting a virtual machine is not proof that its
-operating system booted correctly.
+boot menus or shared data. The start action queries
+libvirt for the running state after launch. A running VM may still be at the
+firmware screen or have encountered a guest boot error.
 
 ## 1. Prepare the computer
 
@@ -70,7 +71,7 @@ test VMs have no network device.
 ## 2. Install Thot and obtain this example
 
 Install a published x86-64 release that includes the KVM-Alpine provider,
-Google Drive delivery agent and `alpine-ova` profile. The installer also
+Google Drive delivery agent, `alpine-ova` profile, and installed native libvirt test catalogue. The installer also
 installs service components; this example uses the local CLI. It verifies the
 release archive checksum.
 
@@ -243,8 +244,10 @@ If Drive contains duplicate names, keep `deliverable` and add
 `deliverable_id: "FILE_ID"` using the ID shown in the inventory. If you change
 the filename, update or remove the old ID. The standalone `deliveries get`
 command selects by name and cannot disambiguate by ID. For an initial test,
-use distinct names. Do not edit the module or preparation scripts: the project
-pins their contents and changes require updating their hashes.
+use distinct names. The four `builtin` actions resolve to a Rust executable installed with Thot.
+The runner transfers the pinned executable into the disposable Alpine VM.
+Thot also ships the separate preparation script that sets up guest-local
+libvirt and its permissions before any student tests.
 
 You can also ask Thot to suggest assignments from the configured Drive folder:
 

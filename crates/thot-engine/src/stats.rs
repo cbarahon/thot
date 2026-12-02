@@ -1,17 +1,13 @@
 //! Purpose: Evaluates run-wide statistical checks using one sample per tested deliverable.
-use chrono::{DateTime, NaiveDate};
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::Value;
 use serde_json_path::JsonPath;
 use std::{cmp::Ordering, collections::BTreeMap};
 use thot_core::{ProjectCheck, ProjectTest};
 
 use crate::checks;
-
-const STATISTICS: &[&str] = &[
-    "max", "min", "avg", "freq", "p1", "p5", "p10", "p20", "p30", "p40", "p50", "p60", "p70",
-    "p80", "p90", "p95", "p99", "var", "std",
-];
+pub(crate) use thot_test_logic::statistics::valid_statistic;
+use thot_test_logic::statistics::{calculate_statistic, parse_scalar};
 
 pub(crate) struct StatsCheckResult {
     pub passed: u8,
@@ -22,33 +18,6 @@ pub(crate) struct StatsCheckResult {
 
 pub(crate) fn is_stats_check(check_ref: &str) -> bool {
     matches!(check_ref, "stats/regex_extract" | "stats/yaml_extract")
-}
-
-pub(crate) fn valid_statistic(statistic: &str) -> bool {
-    STATISTICS.contains(&statistic)
-}
-
-/// Calculate every statistic available for the selected scalar data type.
-pub(crate) fn summarize_values(values: &[String], data_type: &str) -> Result<Value, String> {
-    if values.is_empty() {
-        return Err("no extracted values are available for statistical summary".into());
-    }
-    let samples = values
-        .iter()
-        .map(|value| parse_scalar(value, data_type, "extracted value"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut summary = serde_json::Map::new();
-    summary.insert("count".into(), json!(samples.len()));
-    for name in STATISTICS {
-        if data_type != "number" && matches!(*name, "avg" | "var" | "std")
-            || data_type != "number" && name.starts_with('p')
-        {
-            continue;
-        }
-        let value = calculate_statistic(&samples, name, data_type)?;
-        summary.insert((*name).into(), value.to_json());
-    }
-    Ok(Value::Object(summary))
 }
 
 /// Compare this delivery's extracted test value with a statistic over unique delivery reports.
@@ -194,156 +163,6 @@ fn report_delivery_key(report: &Value) -> String {
         .map(str::to_owned)
         .or_else(|| report["expedient_id"].as_str().map(str::to_owned))
         .unwrap_or_else(|| format!("report:{:p}", report))
-}
-
-#[derive(Clone, Debug)]
-enum Scalar {
-    Number(f64),
-    Text(String),
-    Date(NaiveDate),
-    DateTime(DateTime<chrono::FixedOffset>),
-}
-
-impl Scalar {
-    fn compare(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Number(left), Self::Number(right)) => {
-                left.partial_cmp(right).unwrap_or(Ordering::Equal)
-            }
-            (Self::Text(left), Self::Text(right)) => left.cmp(right),
-            (Self::Date(left), Self::Date(right)) => left.cmp(right),
-            (Self::DateTime(left), Self::DateTime(right)) => left.cmp(right),
-            _ => Ordering::Equal,
-        }
-    }
-
-    fn as_text(&self) -> String {
-        match self {
-            Self::Number(value) => value.to_string(),
-            Self::Text(value) => value.clone(),
-            Self::Date(value) => value.format("%Y-%m-%d").to_string(),
-            Self::DateTime(value) => value.to_rfc3339(),
-        }
-    }
-
-    fn to_json(&self) -> Value {
-        match self {
-            Self::Number(value) => json!(value),
-            _ => json!(self.as_text()),
-        }
-    }
-}
-
-fn parse_scalar(value: &str, data_type: &str, label: &str) -> Result<Scalar, String> {
-    match data_type {
-        "number" => checks::parse_finite_number(value, label).map(Scalar::Number),
-        "text" => Ok(Scalar::Text(value.to_owned())),
-        "date" => NaiveDate::parse_from_str(value, "%Y-%m-%d")
-            .map(Scalar::Date)
-            .map_err(|error| format!("{label} is not a YYYY-MM-DD date: {error}")),
-        "datetime" => DateTime::parse_from_rfc3339(value)
-            .map(Scalar::DateTime)
-            .map_err(|error| format!("{label} is not an RFC 3339 datetime: {error}")),
-        other => Err(format!("unsupported statistical data_type {other:?}")),
-    }
-}
-
-fn calculate_statistic(samples: &[Scalar], name: &str, data_type: &str) -> Result<Scalar, String> {
-    let numeric = || -> Result<Vec<f64>, String> {
-        if data_type != "number" {
-            return Err(format!("statistic {name:?} requires data_type number"));
-        }
-        samples
-            .iter()
-            .map(|sample| match sample {
-                Scalar::Number(value) => Ok(*value),
-                _ => Err("numeric statistic received a non-number sample".into()),
-            })
-            .collect()
-    };
-
-    match name {
-        "max" => samples
-            .iter()
-            .max_by(|left, right| left.compare(right))
-            .cloned()
-            .ok_or_else(|| "cannot calculate max without samples".into()),
-        "min" => samples
-            .iter()
-            .min_by(|left, right| left.compare(right))
-            .cloned()
-            .ok_or_else(|| "cannot calculate min without samples".into()),
-        "freq" => {
-            let mut sorted = samples.to_vec();
-            sorted.sort_by(Scalar::compare);
-            let mut best: Option<(Scalar, usize)> = None;
-            let mut index = 0;
-            while index < sorted.len() {
-                let value = sorted[index].clone();
-                let mut end = index + 1;
-                while end < sorted.len() && sorted[end].compare(&value) == Ordering::Equal {
-                    end += 1;
-                }
-                if best.as_ref().is_none_or(|(_, count)| end - index > *count) {
-                    best = Some((value, end - index));
-                }
-                index = end;
-            }
-            best.map(|(value, _)| value)
-                .ok_or_else(|| "cannot calculate freq without samples".into())
-        }
-        "avg" => {
-            let values = numeric()?;
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            finite_statistic(mean, name)
-        }
-        "var" | "std" => {
-            let values = numeric()?;
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            let variance = values
-                .iter()
-                .map(|value| (value - mean).powi(2))
-                .sum::<f64>()
-                / values.len() as f64;
-            finite_statistic(
-                if name == "var" {
-                    variance
-                } else {
-                    variance.sqrt()
-                },
-                name,
-            )
-        }
-        percentile => {
-            let Some(percent) = percentile
-                .strip_prefix('p')
-                .and_then(|value| value.parse::<u32>().ok())
-            else {
-                return Err(format!("unknown statistical measure {name:?}"));
-            };
-            if !valid_statistic(percentile) {
-                return Err(format!("unknown statistical measure {name:?}"));
-            }
-            let mut values = numeric()?;
-            values.sort_by(f64::total_cmp);
-            let position = (values.len() - 1) as f64 * f64::from(percent) / 100.0;
-            let lower = position.floor() as usize;
-            let upper = position.ceil() as usize;
-            let fraction = position - lower as f64;
-            finite_statistic(
-                values[lower] + (values[upper] - values[lower]) * fraction,
-                name,
-            )
-        }
-    }
-}
-
-fn finite_statistic(value: f64, name: &str) -> Result<Scalar, String> {
-    if value.is_finite() {
-        Ok(Scalar::Number(value))
-    } else {
-        Err(format!("statistic {name:?} is not finite"))
-    }
 }
 
 fn required_parameter<'a>(

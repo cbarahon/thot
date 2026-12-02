@@ -84,7 +84,6 @@ fn execute_project(
         .map(SandboxTest::delivery_matcher)
         .collect::<Result<Vec<_>, _>>()?;
     let preparation_scripts = resolve_preparation_scripts(&project, p)?;
-    let test_modules = resolve_test_modules(&project, p)?;
     let input_root = default_student_input_root(&config);
     let mut delivery_agent = build_agent(
         config.delivery_agent.as_ref(),
@@ -110,6 +109,11 @@ fn execute_project(
             })
         })
     });
+    let test_modules = if needs_vm || p.tests.iter().all(|test| test.builtin.is_none()) {
+        resolve_test_modules(&project, p)?
+    } else {
+        Default::default()
+    };
     let agent = if needs_vm {
         for input in &p.inputs {
             if let Some(path) = &input.path {
@@ -582,10 +586,12 @@ fn execute_project(
                 {
                     return Err("submission, instructor inputs and module packages exceed the configured staging budget".into());
                 }
-                stage_path(
+                stage_stream(
                     &mut stream,
-                    &module.source_path,
+                    module.package_bytes.as_slice(),
                     &module.guest_path,
+                    module.package_bytes.len() as u64,
+                    &module.reference.package_sha256,
                     staging_budget.deadline,
                 )?;
             }
@@ -628,6 +634,28 @@ fn execute_project(
                 capabilities: module.reference.capabilities.clone(),
             });
             let mut argv = delivery_arguments(&test.argv, &matching_positions, &delivery_paths);
+            let resolved = test_modules.get(&test.id);
+            if let Some(operation) = &test.builtin {
+                let mut parameters = test.parameters.clone();
+                if let Some(parameter) = resolved.and_then(|m| m.delivery_parameter.as_ref()) {
+                    let [position] = matching_positions.as_slice() else {
+                        test_results.push((
+                            test.id.clone(),
+                            false,
+                            serde_json::json!({
+                                "status":"completed","assessment":"failed","exit_code":1,
+                                "diagnostics":"built-in test requires exactly one matching delivery"
+                            }),
+                        ));
+                        continue;
+                    };
+                    parameters.insert(parameter.clone(), delivery_paths[*position].clone().into());
+                }
+                argv = vec![
+                    operation.clone(),
+                    serde_json::to_string(&parameters).map_err(|e| e.to_string())?,
+                ];
+            }
             if module_launch.as_ref().is_some_and(|module| {
                 module
                     .capabilities
@@ -640,6 +668,17 @@ fn execute_project(
                         test.id
                     ));
                 };
+                let parameters: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(parameters).map_err(|error| {
+                        format!("{}: invalid native parameters: {error}", test.id)
+                    })?;
+                let prior_results = resolved
+                    .and_then(|m| m.prior_results_parameter.as_ref())
+                    .map(|parameter| {
+                        select_native_prior_results(parameters.get(parameter), &test_results)
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 let request = thot_core::native_test::TestRequest {
                     schema_version: thot_core::native_test::VERSION,
                     key: thot_core::native_test::AttemptKey {
@@ -651,9 +690,8 @@ fn execute_project(
                         attempt: 1,
                     },
                     operation: operation.clone(),
-                    parameters: serde_json::from_str(parameters).map_err(|error| {
-                        format!("{}: invalid native parameters: {error}", test.id)
-                    })?,
+                    parameters,
+                    prior_results,
                 };
                 request.validate().map_err(str::to_owned)?;
                 argv = vec![serde_json::to_string(&request).map_err(|error| error.to_string())?];
@@ -1519,7 +1557,12 @@ fn resolve_preparation_scripts(
     let mut total_bytes = 0usize;
     let mut resolved = Vec::new();
     for script in &platform.lifecycle.preparation.scripts {
-        let bytes = read_project_file_bounded(project, &script.path, 1024 * 1024)?;
+        let bytes = match script.path.as_str() {
+            "builtin/alpine-libvirt.sh" => {
+                include_bytes!("../../../deploy/native/alpine-libvirt.sh").to_vec()
+            }
+            path => read_project_file_bounded(project, path, 1024 * 1024)?,
+        };
         total_bytes = total_bytes.saturating_add(bytes.len());
         if bytes.len() > 1024 * 1024 || total_bytes > 8 * 1024 * 1024 {
             return Err("preparation scripts exceed the 1 MiB each / 8 MiB total limit".into());
@@ -1557,7 +1600,8 @@ struct ResolvedTestModule {
     reference: TestModuleReference,
     manifest_bytes: Vec<u8>,
     package_bytes: Vec<u8>,
-    source_path: PathBuf,
+    delivery_parameter: Option<String>,
+    prior_results_parameter: Option<String>,
     guest_path: String,
 }
 
@@ -1659,43 +1703,173 @@ fn read_prepared_guest_file(
     Ok(output.stdout)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledOperation {
+    manifest: String,
+    package: String,
+    delivery_parameter: Option<String>,
+    prior_results_parameter: Option<String>,
+}
+
+type InstalledCatalogue = std::collections::BTreeMap<String, InstalledOperation>;
+
+fn load_installed_catalogue() -> Result<(PathBuf, InstalledCatalogue), String> {
+    let root = std::env::var_os("THOT_NATIVE_MODULE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from("/usr/local/share/thot/modules").join(env!("CARGO_PKG_VERSION"))
+        });
+    let root = root.canonicalize().map_err(|error| {
+        format!(
+            "cannot open installed module catalogue {}: {error}",
+            root.display()
+        )
+    })?;
+    let bytes = read_project_file_bounded(&root, "catalogue.json", 1024 * 1024)?;
+    let operations = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid installed catalogue: {error}"))?;
+    Ok((root, operations))
+}
+
+fn native_result_selectors(input: Option<&serde_json::Value>) -> Result<Vec<&str>, String> {
+    use serde_json::Value;
+    let selectors: Vec<_> = match input {
+        Some(Value::String(value)) => value.split(',').map(str::trim).collect(),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .ok_or("test selector must be a string")
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err("native test requires earlier test selectors".into()),
+    };
+    if selectors.is_empty() || selectors.iter().any(|name| name.is_empty()) {
+        return Err("native test selectors must be nonempty".into());
+    }
+    Ok(selectors)
+}
+
+fn select_native_prior_results(
+    selector: Option<&serde_json::Value>,
+    results: &[TestResult],
+) -> Result<Vec<serde_json::Value>, String> {
+    let selectors = native_result_selectors(selector)?;
+    Ok(results
+        .iter()
+        .filter(|(name, _, _)| selectors.contains(&name.as_str()))
+        .map(|(name, _, result)| {
+            serde_json::json!({
+                "test_id": name,
+                "status": result["assessment"],
+                "exit_code": result["exit_code"],
+                "stdout": result["stdout"],
+                "stderr": result["stderr"],
+                "diagnostics": result["diagnostics"],
+            })
+        })
+        .collect())
+}
+
+pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), String> {
+    for platform in &config.sandbox_platforms {
+        if platform.tests.iter().any(|test| test.builtin.is_some()) {
+            resolve_test_modules(project, platform)?;
+        }
+    }
+    Ok(())
+}
+
 fn resolve_test_modules(
     project: &std::path::Path,
     platform: &SandboxPlatform,
 ) -> Result<std::collections::BTreeMap<String, ResolvedTestModule>, String> {
     let mut modules = std::collections::BTreeMap::new();
-    for test in &platform.tests {
-        let Some(configured) = &test.module else {
+    let mut catalogue = None;
+    for (position, test) in platform.tests.iter().enumerate() {
+        let (
+            root,
+            manifest_path,
+            package_path,
+            native,
+            delivery_parameter,
+            prior_results_parameter,
+        ) = if let Some(reference) = &test.builtin {
+            let (root, entries) = match &catalogue {
+                Some(loaded) => loaded,
+                None => catalogue.insert(load_installed_catalogue()?),
+            };
+            let entry = entries
+                .get(reference)
+                .ok_or_else(|| format!("no installed Alpine module for {reference}"))?;
+            if entry
+                .delivery_parameter
+                .as_ref()
+                .is_some_and(|parameter| test.parameters.contains_key(parameter))
+            {
+                return Err(format!(
+                    "test {} supplies an agent-bound delivery parameter",
+                    test.id
+                ));
+            }
+            if let Some(parameter) = &entry.prior_results_parameter {
+                let selections = native_result_selectors(test.parameters.get(parameter))
+                    .map_err(|error| format!("test {}: {error}", test.id))?;
+                if selections.iter().any(|name| {
+                    !platform.tests[..position]
+                        .iter()
+                        .any(|earlier| earlier.id == *name)
+                }) {
+                    return Err(format!("test {} must select only earlier tests", test.id));
+                }
+            }
+            (
+                root.as_path(),
+                entry.manifest.as_str(),
+                entry.package.as_str(),
+                true,
+                entry.delivery_parameter.clone(),
+                entry.prior_results_parameter.clone(),
+            )
+        } else if let Some(configured) = &test.module {
+            (
+                project,
+                configured.manifest.as_str(),
+                configured.package.as_str(),
+                configured.runtime == "linux-x86_64-elf-v1",
+                None,
+                None,
+            )
+        } else {
             continue;
         };
-        let manifest_bytes = read_project_file_bounded(project, &configured.manifest, 1024 * 1024)?;
+        let manifest_bytes = read_project_file_bounded(root, manifest_path, 1024 * 1024)?;
         let manifest = parse_test_module_manifest(&manifest_bytes)
             .map_err(|error| format!("test `{}` module manifest is invalid: {error}", test.id))?;
         if !manifest.assets.is_empty() {
-            return Err(format!(
-                "test `{}` module manifest declares assets; current posix-shell-script-v1 package supports one script file only",
-                test.id
-            ));
+            return Err(format!("test `{}` module assets are unsupported", test.id));
         }
-        let source_path = project_input(project, &configured.package)?;
-        let package_bytes =
-            read_project_file_bounded(project, &configured.package, 32 * 1024 * 1024)?;
-        let native = configured.runtime == "linux-x86_64-elf-v1";
+        let package_bytes = read_project_file_bounded(root, package_path, 32 * 1024 * 1024)?;
         let declares_native = manifest
             .capabilities
             .iter()
             .any(|c| c.id == "module.linux-x86_64-elf" && c.version == 1);
-        if manifest
+        let json_abi = manifest
             .capabilities
             .iter()
-            .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1)
-            && (!native
-                || !matches!(test.argv.as_slice(), [operation, parameters]
-                if !operation.is_empty()
-                    && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(parameters).is_ok()))
+            .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1);
+        if (test.builtin.is_some() && !json_abi)
+            || (json_abi
+                && (!native
+                    || (test.builtin.is_none()
+                        && !matches!(test.argv.as_slice(), [operation, parameters]
+                    if !operation.is_empty() && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(parameters).is_ok()))))
         {
             return Err(format!(
-                "test `{}` requires a native ELF module with argv [operation, JSON object]",
+                "test `{}` requires a native ELF module with a JSON request",
                 test.id
             ));
         }
@@ -1733,7 +1907,8 @@ fn resolve_test_modules(
             reference,
             manifest_bytes,
             package_bytes,
-            source_path,
+            delivery_parameter,
+            prior_results_parameter,
             guest_path,
         };
         if modules.insert(test.id.clone(), module).is_some() {
@@ -2424,7 +2599,25 @@ fn stage_path(
         hasher.update(&buffer[..count]);
     }
     let digest = format!("{:x}", hasher.finalize());
-    let mut input = open_staging_source(source)?;
+    stage_stream(
+        stream,
+        open_staging_source(source)?,
+        destination,
+        file_size,
+        &digest,
+        deadline,
+    )
+}
+
+fn stage_stream(
+    stream: &mut std::fs::File,
+    mut input: impl Read,
+    destination: &str,
+    file_size: u64,
+    digest: &str,
+    deadline: Instant,
+) -> Result<(), String> {
+    let mut buffer = vec![0u8; 64 * 1024];
     let transfer_id = uuid::Uuid::new_v4().to_string();
     let mut last_update = Instant::now();
     let mut chunk_index = 0u64;
@@ -2445,7 +2638,7 @@ fn stage_path(
             task_id: transfer_id.clone(),
             file_path: destination.to_string(),
             total_size: file_size,
-            expected_sha256: digest.clone(),
+            expected_sha256: digest.to_owned(),
             chunk_index,
             final_chunk,
             bytes: buffer[..count].to_vec(),
@@ -2457,7 +2650,7 @@ fn stage_path(
             AgentResponse::StageFileChunkResult(r)
                 if r.task_id == task_id
                     && r.complete == final_chunk
-                    && (!final_chunk || r.sha256.as_deref() == Some(digest.as_str())) => {}
+                    && (!final_chunk || r.sha256.as_deref() == Some(digest)) => {}
             _ => return Err("unexpected staging response".into()),
         }
         if last_update.elapsed() >= Duration::from_secs(10) || final_chunk {
@@ -2473,8 +2666,7 @@ fn stage_path(
     }
     if sent != file_size {
         return Err(format!(
-            "input `{}` changed size during transfer",
-            source.display()
+            "staged input `{destination}` changed size during transfer"
         ));
     }
     Ok(())
@@ -2512,6 +2704,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_ova_example_resolves_shipped_preparation() {
+        let project =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+        let (config, _) = settings::load(&project).unwrap();
+        let scripts = resolve_preparation_scripts(&project, &config.sandbox_platforms[0]).unwrap();
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0].path, "builtin/alpine-libvirt.sh");
+        assert!(scripts[0].bytes.starts_with(b"#!/bin/sh\n"));
+    }
+
+    #[test]
     fn ova_and_pdf_tests_receive_only_their_matching_paths() {
         let project =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
@@ -2537,13 +2740,10 @@ mod tests {
             "/work/.thot/deliveries/2".into(),
         ];
         let ova = import.delivery_matcher().unwrap().unwrap();
+        assert_eq!(import.builtin.as_deref(), Some("libvirt/import_ova"));
         assert_eq!(
-            delivery_arguments(
-                &import.argv,
-                &matching_deliveries(selections, |name| ova.is_match(name)),
-                &paths
-            )[2],
-            paths[1]
+            matching_deliveries(selections, |name| ova.is_match(name)),
+            vec![1]
         );
         let mut pdf_test = import.clone();
         pdf_test.deliverable_filter = Some(r"(?i).*\.pdf".into());

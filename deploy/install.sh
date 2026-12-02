@@ -38,7 +38,7 @@ awk -v asset="${ASSET}" '$2 == asset { print; count++ } END { if (count != 1) ex
 (cd "${temporary_dir}" && sha256sum --check --status asset-checksum) || fail "release archive checksum verification failed"
 
 tar -tzf "${temporary_dir}/${ASSET}" | awk '
-    $0 !~ /^(thot|thotd|thotd\.socket|thot-virtualbox-agent\.socket|sandbox-defaults\.yaml|thotd\.service|thotd\.env\.example|thot-virtualbox-agent|thot-alpine-agent|thot-virtualbox-agent\.service|thot-virtualbox-agent\.config\.yaml\.example|VERSION)$/ { bad=1 }
+    $0 !~ /^(thot|thotd|thotd\.socket|thot-virtualbox-agent\.socket|sandbox-defaults\.yaml|thotd\.service|thotd\.env\.example|thot-virtualbox-agent|thot-alpine-agent|thot-virtualbox-agent\.service|thot-virtualbox-agent\.config\.yaml\.example|thot-test-libvirt|thot-test-libvirt\.json|thot-test-stats|thot-test-stats\.json|catalogue\.json|VERSION)$/ { bad=1 }
     END { exit bad }
 ' || fail "release archive contains an unexpected path"
 tar -xzf "${temporary_dir}/${ASSET}" -C "${temporary_dir}"
@@ -84,6 +84,18 @@ mv -f "${INSTALL_ROOT}/bin/thot.new" "${INSTALL_ROOT}/bin/thot"
 mv -f "${INSTALL_ROOT}/bin/thot-alpine-agent.new" "${INSTALL_ROOT}/bin/thot-alpine-agent"
 mv -f "${INSTALL_ROOT}/sbin/thotd.new" "${INSTALL_ROOT}/sbin/thotd"
 mv -f "${INSTALL_ROOT}/sbin/thot-virtualbox-agent.new" "${INSTALL_ROOT}/sbin/thot-virtualbox-agent"
+# Older verifiable releases have no native catalogue.
+if [[ -f "${temporary_dir}/catalogue.json" ]]; then
+    read -r module_version < "${temporary_dir}/VERSION"
+    [[ "${module_version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid module version"
+    module_dir="${INSTALL_ROOT}/share/thot/modules/${module_version#v}"
+    install -d -o root -g root -m 0755 "${module_dir}"
+    install -o root -g root -m 0755 "${temporary_dir}/thot-test-libvirt" "${module_dir}/thot-test-libvirt"
+    install -o root -g root -m 0644 "${temporary_dir}/thot-test-libvirt.json" "${module_dir}/thot-test-libvirt.json"
+    install -o root -g root -m 0755 "${temporary_dir}/thot-test-stats" "${module_dir}/thot-test-stats"
+    install -o root -g root -m 0644 "${temporary_dir}/thot-test-stats.json" "${module_dir}/thot-test-stats.json"
+    install -o root -g root -m 0644 "${temporary_dir}/catalogue.json" "${module_dir}/catalogue.json"
+fi
 install -o root -g root -m 0644 "${temporary_dir}/VERSION" "${INSTALL_ROOT}/share/thot/VERSION"
 install -o root -g root -m 0644 "${temporary_dir}/thotd.service" /etc/systemd/system/thotd.service
 install -o root -g root -m 0644 "${temporary_dir}/thot-virtualbox-agent.service" /etc/systemd/system/thot-virtualbox-agent.service

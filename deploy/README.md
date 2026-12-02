@@ -71,3 +71,13 @@ thot run delete <run-id>
 ```
 
 Deleting a finished run removes its run folder and database records. Project files and original deliveries remain. Test VM integration requires an SSH-accessible VirtualBox host with the pinned version, a dedicated empty profile, approved storage paths, and shared output/delivery access. A local workspace `cargo check --workspace` does not validate that host integration.
+
+### Native Alpine test modules
+
+New Linux releases install the built-in test catalogue and its executable
+packages under `/usr/local/share/thot/modules/<version>/`. The workspace build
+uses the Linux x86-64 musl target for the Alpine agent and test executables. The
+release workflow hashes the executables after building them. For a development
+installation, place the musl binaries in a private directory and generate the
+catalogue with `python3 packaging/native-tests/catalogue.py DIRECTORY VERSION`.
+Set `THOT_NATIVE_MODULE_DIR` to that directory when launching the CLI.
