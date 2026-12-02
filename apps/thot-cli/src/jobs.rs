@@ -153,6 +153,37 @@ fn running(dir: &Path) -> Result<bool> {
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
+
+fn print_aligned_table(headers: &[&str], rows: &[Vec<String>]) -> io::Result<()> {
+    let widths = (0..headers.len())
+        .map(|column| {
+            rows.iter()
+                .filter_map(|row| row.get(column))
+                .map(|value| value.chars().count())
+                .fold(headers[column].chars().count(), usize::max)
+        })
+        .collect::<Vec<_>>();
+    let mut output = io::stdout().lock();
+    writeln!(output)?;
+    for row in std::iter::once(headers.iter().map(|value| *value).collect::<Vec<_>>()).chain(
+        rows.iter()
+            .map(|row| row.iter().map(String::as_str).collect()),
+    ) {
+        for (column, value) in row.iter().enumerate() {
+            if column > 0 {
+                write!(output, "  ")?;
+            }
+            if column + 1 == headers.len() {
+                write!(output, "{value}")?;
+            } else {
+                write!(output, "{value:<width$}", width = widths[column])?;
+            }
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
 pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Result<()> {
     let id = selected(project, id)?;
     let dir = root(project).join(id.to_string());
@@ -226,9 +257,16 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
         .rev()
         .find(|line| line.contains(": checking ") || line.contains(" running in Alpine"))
         .unwrap_or("");
-    println!(
-        "\nStudent\tState\tStarted\tFinished\tTests passed/total\tInfra failures\tCurrent test"
-    );
+    let headers = [
+        "Student",
+        "State",
+        "Started",
+        "Finished",
+        "Tests passed/total",
+        "Infra failures",
+        "Current test",
+    ];
+    let mut rows = Vec::with_capacity(reports.len());
     for report in reports {
         let tests = report["tests"].as_array().cloned().unwrap_or_default();
         let passed = tests
@@ -250,8 +288,17 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
             .filter(|(who, _)| *who == student)
             .map(|(_, what)| what)
             .unwrap_or("-");
-        println!("{student}\t✓\t-\t{finished}\t{passed}/{total}\t{infra}\t{test}");
+        rows.push(vec![
+            student.to_owned(),
+            "✓".to_owned(),
+            "-".to_owned(),
+            finished.to_owned(),
+            format!("{passed}/{total}"),
+            infra.to_string(),
+            test.to_owned(),
+        ]);
     }
+    print_aligned_table(&headers, &rows)?;
     if active
         && let Ok(age) = fs::metadata(dir.join("worker.heartbeat"))
             .and_then(|m| m.modified())
