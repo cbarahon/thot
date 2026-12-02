@@ -247,7 +247,12 @@ command selects by name and cannot disambiguate by ID. For an initial test,
 use distinct names. The four `builtin` actions resolve to a Rust executable installed with Thot.
 The runner transfers the pinned executable into the disposable Alpine VM.
 Thot also ships the separate preparation script that sets up guest-local
-libvirt and its permissions before any student tests.
+libvirt and its permissions before any student tests. The KVM-Alpine platform
+also persists `no-kvmapf` in Alpine's extlinux source configuration, rebuilds
+the boot menu, and records the effective kernel command line in preparation
+evidence. This disables paravirtualized asynchronous page faults in the Alpine
+guest that hosts nested KVM; it does not change the host kernel or student's
+imported OS. See the [runtime policy](../../docs/implementation/kvm-alpine-runtime.md).
 
 You can also ask Thot to suggest assignments from the configured Drive folder:
 

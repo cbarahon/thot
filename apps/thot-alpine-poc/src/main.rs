@@ -9,6 +9,35 @@ use std::{
 };
 use thot_core::{sandbox_contracts::*, sandbox_project::*, sandbox_protocol::*};
 use thot_delivery::{DeliveryInfo, build_agent, default_student_input_root};
+
+// KVM's asynchronous page-fault path can leave nested guest vCPUs stuck in
+// kvm_async_pf_task_wait_schedule on some hosts. This is a platform-owned
+// boot policy for the Alpine guest that runs nested KVM, not the OVA guest.
+const KVM_ALPINE_PREPARATION_REVISION: u32 = 2;
+const KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS: &[&str] = &["no-kvmapf"];
+const KVM_ALPINE_KERNEL_ARGUMENT_SETUP: &str = r#"
+# Keep Thot's nested-KVM workaround in Alpine's source configuration so
+# update-extlinux preserves it when kernel packages are upgraded.
+if [ ! -f /etc/update-extlinux.conf ] || ! grep -q '^default_kernel_opts="' /etc/update-extlinux.conf; then
+  echo 'Alpine extlinux kernel options are unavailable' >&2
+  exit 1
+fi
+if ! grep -Eq '^default_kernel_opts="([^"]* )?no-kvmapf([[:space:]]|")' /etc/update-extlinux.conf; then
+  if ! sed -i '/^default_kernel_opts="/ s/"$/ no-kvmapf"/' /etc/update-extlinux.conf; then
+    echo 'cannot persist no-kvmapf in update-extlinux.conf' >&2
+    exit 1
+  fi
+fi
+if ! update-extlinux; then
+  echo 'cannot regenerate Alpine extlinux configuration' >&2
+  exit 1
+fi
+if ! grep -Eq '^[[:space:]]*APPEND[[:space:]].*[[:space:]]no-kvmapf([[:space:]]|$)' /boot/extlinux.conf; then
+  echo 'no-kvmapf is missing from generated Alpine kernel command line' >&2
+  exit 1
+fi
+grep -E '^[[:space:]]*APPEND[[:space:]]' /boot/extlinux.conf > /var/lib/thot-preparation/kernel-command-line.txt || exit 1
+"#;
 thread_local! {
     static TEMP_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static HOST_TIMEOUT: std::cell::Cell<u32> = const { std::cell::Cell::new(300) };
@@ -1080,6 +1109,8 @@ fn prepare_baseline(
     let preparation_identity = serde_json::to_vec(&serde_json::json!({
         "project_id": project_id,
         "platform_id": p.id,
+        "platform_preparation_revision": KVM_ALPINE_PREPARATION_REVISION,
+        "required_kernel_arguments": KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS,
         "template": base_manifest,
         "vcpu": p.lifecycle.template_vm.vcpu,
         "memory_mib": p.lifecycle.template_vm.memory_mib,
@@ -1181,6 +1212,9 @@ fn prepare_baseline(
                 script.timeout_seconds
             ));
         }
+        // Enforce platform boot policy after professor preparation scripts so
+        // those scripts cannot accidentally remove the nested-KVM workaround.
+        preparation_script.push_str(KVM_ALPINE_KERNEL_ARGUMENT_SETUP);
         preparation_script.push_str("head -c 1048576 /var/lib/thot-preparation/apk.stdout > /var/lib/thot-preparation/apk.stdout.cap && mv /var/lib/thot-preparation/apk.stdout.cap /var/lib/thot-preparation/apk.stdout\nhead -c 1048576 /var/lib/thot-preparation/apk.stderr > /var/lib/thot-preparation/apk.stderr.cap && mv /var/lib/thot-preparation/apk.stderr.cap /var/lib/thot-preparation/apk.stderr\napk info -v > /var/lib/thot-preparation/packages.txt\ntouch /var/lib/thot-preparation-complete\nsync\npoweroff\n");
         let encoded_script = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
@@ -1649,6 +1683,14 @@ fn persist_preparation_record(
         "text/plain; charset=utf-8",
         true,
     )?;
+    let kernel_command_line = repository.put_artifact(
+        &read_prepared_guest_file(
+            baseline_disk,
+            "/var/lib/thot-preparation/kernel-command-line.txt",
+        )?,
+        "text/plain; charset=utf-8",
+        true,
+    )?;
     let mut script_results = Vec::new();
     for (index, script) in scripts.iter().enumerate() {
         let prefix = format!("/var/lib/thot-preparation/script-{index:03}");
@@ -1698,6 +1740,8 @@ fn persist_preparation_record(
             "installed_package_inventory": inventory_artifact,
             "package_stdout": apk_stdout,
             "package_stderr": apk_stderr,
+            "required_kernel_arguments": KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS,
+            "kernel_command_line": kernel_command_line,
             "scripts": script_results
         }),
     )
@@ -2827,6 +2871,16 @@ fn dependency_has_pending_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_kvm_kernel_workaround_is_platform_owned_and_upgrade_persistent() {
+        assert_eq!(KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS, &["no-kvmapf"]);
+        assert!(KVM_ALPINE_PREPARATION_REVISION > 1);
+        assert!(KVM_ALPINE_KERNEL_ARGUMENT_SETUP.contains("/etc/update-extlinux.conf"));
+        assert!(KVM_ALPINE_KERNEL_ARGUMENT_SETUP.contains("update-extlinux"));
+        assert!(KVM_ALPINE_KERNEL_ARGUMENT_SETUP.contains("/boot/extlinux.conf"));
+        assert!(KVM_ALPINE_KERNEL_ARGUMENT_SETUP.contains("kernel-command-line.txt"));
+    }
 
     #[test]
     fn native_ova_example_resolves_shipped_preparation() {

@@ -26,6 +26,7 @@ Read the [architecture overview](architecture/overview.md) for the engine, provi
 | Question | Reference |
 |---|---|
 | How does the Alpine implementation work and what passed on hardware? | [KVM Alpine implementation record](implementation/kvm-alpine.md) |
+| Which boot settings does the current nested-KVM Alpine runtime enforce? | [KVM Alpine runtime policy](implementation/kvm-alpine-runtime.md) |
 | How can I review, archive, import, and export a sandbox run? | `thot sandbox report`, `export`, and `import` — see the [CLI guide](../apps/thot-cli/README.md#thot-command-line-client) and [ADR-0014](decisions/0014-portable-sandbox-run-archives.md) |
 | Is the platform viable for nested OVA work, and what security gates remain? | [P0 viability evidence and threat register](planning/platform-p0-viability.md) |
 | What preparation and test-module flow has been exercised on KVM Alpine? | [P3 implementation and host smoke evidence](planning/evidence/platform-p3-alpine-20261123.md) · [P3 decision](decisions/0012-alpine-preparation-and-posix-test-modules.md) |
