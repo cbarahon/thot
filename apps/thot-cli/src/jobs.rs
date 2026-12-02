@@ -205,6 +205,52 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
             );
         }
     }
+    let reports_dir = project.join("results").join(id.to_string());
+    let mut reports = fs::read_dir(&reports_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| {
+            entry.path().extension().is_some_and(|ext| ext == "json")
+                && entry.file_name() != "run.json"
+        })
+        .filter_map(|entry| fs::read(entry.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .collect::<Vec<_>>();
+    reports.sort_by_key(|row| row["student_id"].as_str().unwrap_or("").to_owned());
+    let log_text = String::from_utf8_lossy(&tail);
+    let current = log_text
+        .lines()
+        .rev()
+        .find(|line| line.contains(": checking ") || line.contains(" running in Alpine"))
+        .unwrap_or("");
+    println!(
+        "\nStudent\tState\tStarted\tFinished\tTests passed/total\tInfra failures\tCurrent test"
+    );
+    for report in reports {
+        let tests = report["tests"].as_array().cloned().unwrap_or_default();
+        let passed = tests
+            .iter()
+            .filter(|test| test["result"]["assessment"] == "passed")
+            .count();
+        let infra = tests
+            .iter()
+            .filter(|test| test["result"]["assessment"] == "pending")
+            .count();
+        let total = tests.len();
+        let student = report["student_id"].as_str().unwrap_or("?");
+        let finished = report["assessment_status"]
+            .as_str()
+            .map(|_| "yes")
+            .unwrap_or("-");
+        let test = current
+            .split_once(": ")
+            .filter(|(who, _)| *who == student)
+            .map(|(_, what)| what)
+            .unwrap_or("-");
+        println!("{student}\t✓\t-\t{finished}\t{passed}/{total}\t{infra}\t{test}");
+    }
     if active
         && let Ok(age) = fs::metadata(dir.join("worker.heartbeat"))
             .and_then(|m| m.modified())
@@ -218,12 +264,13 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
 pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
     let selected_id = selected(project, id)?;
     loop {
+        print!("\x1b[2J\x1b[H");
         inspect(project, Some(&selected_id.to_string()), false, false)?;
+        io::stdout().flush()?;
         if !running(&root(project).join(selected_id.to_string()))? {
             break;
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
-        println!();
     }
     Ok(())
 }
