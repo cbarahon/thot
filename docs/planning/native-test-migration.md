@@ -4,11 +4,21 @@
 
 ## Implementation progress
 
-The shared request types and `thot-test-sdk` implement an initial JSON process interface. A project can opt in by declaring `module.native-json@1` alongside `module.linux-x86_64-elf@1` in its existing pinned module manifest. Set the test's `argv` to an operation reference followed by a JSON object encoded as one string. The Alpine runner constructs the request and gates execution on the advertised capability. The agent sends the request on stdin, validates buffered events and projects the terminal observation into the existing result record. This uses the existing protocol 2 staging and requires a matching upgraded Alpine agent.
+The shared request types and `thot-test-sdk` implement an initial JSON process interface. A project can opt in by declaring `module.native-json@1` alongside `module.linux-x86_64-elf@1` in its existing pinned module manifest. Set the test's `argv` to an operation reference followed by a JSON object encoded as one string. The Alpine runner constructs the request and gates execution on the advertised capability. The agent sends the request on stdin, validates buffered events and projects the terminal observation into the existing result record. Project-provided native modules can use the protocol 2 compatibility path.
 
 The Alpine runner also resolves `builtin: family/operation` from the installed Linux x86-64 catalogue. It pins the manifest and exact executable bytes in the run and stages them once per clone. The release builder creates that catalogue from the module specs under `packaging/native-tests`. The current entries cover the four libvirt lifecycle operations and both statistics extractors. The OVA screening example selects those entries, while the installed Alpine preparation script configures the nested libvirt services.
 
-Protocol 3 transfer negotiation, generalized staged input and resource references, live module events, the daemon transition, and the other test family ports remain pending.
+Alpine built-in plans use protocol 3. After the authenticated handshake,
+the runner offers its pinned operations and the agent requests missing
+executable digests. The runner sends only those binaries using the existing
+bounded file transfer. The agent verifies the file hashes when sealing the
+offer and restricts native execution to the sealed test and operation in
+that clone. It rejects duplicate starts within the same connection. Old
+projects without built-ins can still negotiate protocol 2.
+
+Durable result acknowledgement and replay, independent cancellation,
+generalized staged input and resource references, live module events, the
+daemon transition, and the other test family ports remain pending.
 
 ### Adding an operation to the current Alpine catalogue
 

@@ -19,6 +19,8 @@ pub enum ExecutionStatus {
 pub enum AgentRequest {
     Handshake(HandshakeRequest),
     StageFileChunk(StageFileChunkRequest),
+    OfferModules(ModuleOffer),
+    SealModules { plan_sha256: String },
     InstallPackage(InstallPackageRequest),
     ExecuteTask(ExecuteTaskRequest),
     ExecuteTaskWithProgress(ExecuteTaskRequest),
@@ -29,6 +31,13 @@ pub enum AgentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentResponse {
     Handshake(HandshakeResponse),
+    ModuleNeed {
+        plan_sha256: String,
+        missing: Vec<String>,
+    },
+    ModulesReady {
+        plan_sha256: String,
+    },
     InstallPackageResult(InstallPackageResult),
     StageFileChunkResult(StageFileChunkResult),
     ExecuteTaskResult(ExecuteTaskResult),
@@ -60,6 +69,50 @@ pub struct HandshakeResponse {
     /// Versioned operations/runtime features implemented by this guest agent.
     #[serde(default)]
     pub capabilities: Vec<PlatformCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_target: Option<String>,
+}
+
+pub const ALPINE_NATIVE_TARGET: &str = "x86_64-unknown-linux-musl";
+pub const MAX_NATIVE_MODULE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_NATIVE_PLAN_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleOffer {
+    pub run_id: String,
+    pub unit_id: String,
+    pub target: String,
+    pub process_abi: u32,
+    pub operations: Vec<OfferedOperation>,
+}
+
+impl ModuleOffer {
+    pub fn digest(&self) -> Result<String, serde_json::Error> {
+        use sha2::{Digest, Sha256};
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferedOperation {
+    pub test_id: String,
+    pub operation: String,
+    pub module_id: String,
+    pub version: String,
+    pub manifest_sha256: String,
+    pub executable_sha256: String,
+    pub length: u64,
+    pub capabilities: Vec<PlatformCapability>,
+}
+
+impl OfferedOperation {
+    pub fn guest_path(&self) -> PathBuf {
+        PathBuf::from("/work/.thot/modules")
+            .join(&self.executable_sha256)
+            .join("module")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,7 +252,8 @@ pub struct ProtocolErrorResponse {
     pub error_message: String,
 }
 
-pub const ALPINE_PROTOCOL_VERSION: u32 = 2;
+pub const ALPINE_LEGACY_PROTOCOL_VERSION: u32 = 2;
+pub const ALPINE_PROTOCOL_VERSION: u32 = 3;
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, data: &T) -> Result<(), ProtocolError> {

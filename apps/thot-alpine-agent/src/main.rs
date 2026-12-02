@@ -1,10 +1,11 @@
 use std::{env, fs, process};
 use thot_core::sandbox_protocol::{
-    ALPINE_PROTOCOL_VERSION, AcknowledgeResult, AgentRequest, AgentResponse, HandshakeResponse,
-    read_frame, write_frame,
+    ALPINE_LEGACY_PROTOCOL_VERSION, ALPINE_NATIVE_TARGET, ALPINE_PROTOCOL_VERSION,
+    AcknowledgeResult, AgentRequest, AgentResponse, HandshakeResponse, read_frame, write_frame,
 };
 
 mod executor;
+mod native_plan;
 mod vsock;
 
 #[tokio::main]
@@ -41,12 +42,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let unit_id = args[5].clone();
     let mut stream = vsock::connect_to_vsock(host_cid, port)?;
     let mut staging = executor::StageStore::new();
+    let mut negotiated = None;
+    let mut plan = native_plan::NativePlan::default();
 
     loop {
         let request: AgentRequest = read_frame(&mut stream)?;
+        if negotiated.is_none() && !matches!(&request, AgentRequest::Handshake(_)) {
+            return Err("agent request before authentication".into());
+        }
+        let v3 = negotiated == Some(ALPINE_PROTOCOL_VERSION);
         let response = match request {
             AgentRequest::Handshake(handshake) => {
-                if handshake.protocol_version != ALPINE_PROTOCOL_VERSION
+                if negotiated.is_some()
+                    || !matches!(
+                        handshake.protocol_version,
+                        ALPINE_LEGACY_PROTOCOL_VERSION | ALPINE_PROTOCOL_VERSION
+                    )
                     || handshake.run_id != run_id
                     || handshake.student_unit_id != unit_id
                     || handshake.expected_peer_cid != "2"
@@ -54,15 +65,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return Err("invalid or out-of-scope handshake".into());
                 }
+                negotiated = Some(handshake.protocol_version);
                 AgentResponse::Handshake(HandshakeResponse {
-                    protocol_version: ALPINE_PROTOCOL_VERSION,
-                    supported_versions: vec![ALPINE_PROTOCOL_VERSION],
+                    protocol_version: handshake.protocol_version,
+                    supported_versions: vec![
+                        ALPINE_LEGACY_PROTOCOL_VERSION,
+                        ALPINE_PROTOCOL_VERSION,
+                    ],
                     nonce: handshake.nonce,
                     secret: String::new(),
                     capabilities: executor::capabilities(),
+                    native_target: (handshake.protocol_version == ALPINE_PROTOCOL_VERSION)
+                        .then(|| ALPINE_NATIVE_TARGET.into()),
                 })
             }
+            AgentRequest::OfferModules(offer) if v3 => {
+                match plan.offer(offer, &run_id, &unit_id, &executor::capabilities()) {
+                    Ok((digest, missing)) => AgentResponse::ModuleNeed {
+                        plan_sha256: digest.into(),
+                        missing,
+                    },
+                    Err(message) => protocol_error(message),
+                }
+            }
+            AgentRequest::SealModules { plan_sha256 } if v3 => match plan.seal(&plan_sha256) {
+                Ok(()) => AgentResponse::ModulesReady { plan_sha256 },
+                Err(message) => protocol_error(message),
+            },
+            AgentRequest::OfferModules(_) | AgentRequest::SealModules { .. } => {
+                return Err("native module offers require protocol 3".into());
+            }
             AgentRequest::ExecuteTaskWithProgress(task) => {
+                if task.run_id != run_id || task.student_unit_id != unit_id {
+                    return Err("test task is outside the authenticated clone".into());
+                }
+                if v3 {
+                    plan.check_task(&task)?;
+                }
                 let id = task.task_id.clone();
                 let started = std::time::Instant::now();
                 let execution = executor::execute_task(task);
@@ -77,6 +116,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             AgentRequest::ExecuteTask(task) => {
+                if task.run_id != run_id || task.student_unit_id != unit_id {
+                    return Err("test task is outside the authenticated clone".into());
+                }
+                if v3 {
+                    plan.check_task(&task)?;
+                }
                 AgentResponse::ExecuteTaskResult(executor::execute_task(task).await?)
             }
             AgentRequest::InstallPackage(task) => {
@@ -96,11 +141,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             }
             AgentRequest::StageFileChunk(chunk) => {
+                if v3 {
+                    plan.check_chunk(&chunk)?;
+                }
                 AgentResponse::StageFileChunkResult(staging.stage(chunk)?)
             }
         };
         write_frame(&mut stream, &response)?;
     }
+}
+
+fn protocol_error(message: &str) -> AgentResponse {
+    AgentResponse::ProtocolError(thot_core::sandbox_protocol::ProtocolErrorResponse {
+        error_message: message.into(),
+    })
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {

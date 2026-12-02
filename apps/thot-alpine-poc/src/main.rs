@@ -114,6 +114,11 @@ fn execute_project(
     } else {
         Default::default()
     };
+    let protocol = if p.tests.iter().any(|test| test.builtin.is_some()) {
+        ALPINE_PROTOCOL_VERSION
+    } else {
+        ALPINE_LEGACY_PROTOCOL_VERSION
+    };
     let agent = if needs_vm {
         for input in &p.inputs {
             if let Some(path) = &input.path {
@@ -130,13 +135,18 @@ fn execute_project(
             .arg("--version")
             .output()
             .map_err(|error| format!("cannot execute the Alpine guest agent: {error}"))?;
+        let installed = String::from_utf8_lossy(&agent_version.stdout);
+        let expected = format!("{} protocol={protocol}", p.lifecycle.agent.version);
+        let newer = format!(
+            "{} protocol={ALPINE_PROTOCOL_VERSION}",
+            p.lifecycle.agent.version
+        );
         if !agent_version.status.success()
-            || String::from_utf8_lossy(&agent_version.stdout).trim()
-                != format!("{} protocol=2", p.lifecycle.agent.version)
+            || (installed.trim() != expected
+                && !(protocol == ALPINE_LEGACY_PROTOCOL_VERSION && installed.trim() == newer))
         {
             return Err(format!(
-                "guest agent version mismatch; project requires {} protocol=2",
-                p.lifecycle.agent.version
+                "guest agent version mismatch; project requires {expected}"
             ));
         }
         Some(agent)
@@ -418,7 +428,7 @@ fn execute_project(
             return Err("unexpected wildcard VSOCK peer CID".into());
         }
         let handshake = HandshakeRequest {
-            protocol_version: ALPINE_PROTOCOL_VERSION,
+            protocol_version: protocol,
             run_id: run_id.clone(),
             student_unit_id: unit_id.clone(),
             expected_peer_cid: "2".into(),
@@ -430,9 +440,13 @@ fn execute_project(
         let response: AgentResponse = read_frame(&mut stream).map_err(|e| e.to_string())?;
         let guest_capabilities = match response {
             AgentResponse::Handshake(answer)
-                if answer.protocol_version == ALPINE_PROTOCOL_VERSION
-                    && answer.nonce == handshake.nonce =>
+                if answer.protocol_version == protocol && answer.nonce == handshake.nonce =>
             {
+                if protocol == ALPINE_PROTOCOL_VERSION
+                    && answer.native_target.as_deref() != Some(ALPINE_NATIVE_TARGET)
+                {
+                    return Err("guest agent lacks the installed native module target".into());
+                }
                 answer.capabilities
             }
             _ => return Err("agent handshake rejected".into()),
@@ -455,6 +469,13 @@ fn execute_project(
                 }
             }
         }
+        let offered = if protocol == ALPINE_PROTOCOL_VERSION {
+            let deadline =
+                Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
+            negotiate_modules(&mut stream, &run_id, &unit_id, p, &test_modules, deadline)?
+        } else {
+            Default::default()
+        };
         let mut staging_budget = StagingBudget::new(
             config
                 .delivery_limits
@@ -585,6 +606,9 @@ fn execute_project(
                     || staging_budget.files > staging_budget.max_files
                 {
                     return Err("submission, instructor inputs and module packages exceed the configured staging budget".into());
+                }
+                if offered.contains(&module.reference.package_sha256) {
+                    continue;
                 }
                 stage_stream(
                     &mut stream,
@@ -2564,6 +2588,107 @@ fn stage_input(
         stage_input(stream, &entry.path(), &child_destination, budget)?;
     }
     Ok(())
+}
+
+fn negotiate_modules(
+    stream: &mut fs::File,
+    run_id: &str,
+    unit_id: &str,
+    platform: &SandboxPlatform,
+    modules: &std::collections::BTreeMap<String, ResolvedTestModule>,
+    deadline: Instant,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    use std::collections::BTreeMap;
+    let mut blobs = BTreeMap::new();
+    let mut operations = Vec::new();
+    for test in &platform.tests {
+        let Some(module) = modules.get(&test.id) else {
+            continue;
+        };
+        let Some(operation) = test.builtin.as_ref().or_else(|| {
+            module
+                .reference
+                .capabilities
+                .iter()
+                .any(|cap| cap.id == thot_core::native_test::CAPABILITY)
+                .then(|| test.argv.first())
+                .flatten()
+        }) else {
+            if module.guest_path.ends_with("/module") {
+                return Err(format!(
+                    "test {} declares a legacy ELF ABI in a native plan",
+                    test.id
+                ));
+            }
+            continue;
+        };
+        let digest = &module.reference.package_sha256;
+        blobs.insert(digest.clone(), module);
+        operations.push(OfferedOperation {
+            test_id: test.id.clone(),
+            operation: operation.clone(),
+            module_id: module.reference.module_id.clone(),
+            version: module.reference.version.clone(),
+            manifest_sha256: format!("{:x}", Sha256::digest(&module.manifest_bytes)),
+            executable_sha256: digest.clone(),
+            length: module.package_bytes.len() as u64,
+            capabilities: module.reference.capabilities.clone(),
+        });
+    }
+    let offer = ModuleOffer {
+        run_id: run_id.into(),
+        unit_id: unit_id.into(),
+        target: ALPINE_NATIVE_TARGET.into(),
+        process_abi: thot_core::native_test::VERSION,
+        operations,
+    };
+    let digest = offer.digest().map_err(|error| error.to_string())?;
+    write_frame(stream, &AgentRequest::OfferModules(offer)).map_err(|error| error.to_string())?;
+    let missing = match read_frame(stream).map_err(|error| error.to_string())? {
+        AgentResponse::ModuleNeed {
+            plan_sha256,
+            missing,
+        } if plan_sha256 == digest => missing,
+        AgentResponse::ProtocolError(error) => {
+            return Err(format!(
+                "agent rejected native module offer: {}",
+                error.error_message
+            ));
+        }
+        _ => return Err("unexpected agent module offer response".into()),
+    };
+    let mut requested = std::collections::BTreeSet::new();
+    for requested_digest in missing {
+        let module = blobs
+            .get(&requested_digest)
+            .filter(|_| requested.insert(requested_digest.clone()))
+            .ok_or("agent requested an unoffered or duplicate module digest")?;
+        stage_stream(
+            stream,
+            module.package_bytes.as_slice(),
+            &module.guest_path,
+            module.package_bytes.len() as u64,
+            &requested_digest,
+            deadline,
+        )?;
+    }
+    write_frame(
+        stream,
+        &AgentRequest::SealModules {
+            plan_sha256: digest.clone(),
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    match read_frame(stream).map_err(|error| error.to_string())? {
+        AgentResponse::ModulesReady { plan_sha256 } if plan_sha256 == digest => {
+            Ok(blobs.into_keys().collect())
+        }
+        AgentResponse::ProtocolError(error) => Err(format!(
+            "agent rejected native module seal: {}",
+            error.error_message
+        )),
+        _ => Err("agent did not seal the native module plan".into()),
+    }
 }
 
 fn stage_path(

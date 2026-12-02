@@ -9,10 +9,13 @@ On 2026-12-02, test host `thot-poc-test.lan` completed all four native
 operations with a generated 64 MiB disk from a 70 KiB OVA. Run
 `3d4b7634-66ec-43ab-9423-6bcb81fb1a6b` scored 10/10 and reported clean
 cleanup. The domain was observed running after launch, and the stop action
-used forced power-off because the disk had no installed OS. The host became
-unreachable over SSH during delivery transfer for the separate 8.49 GB run
-`75b3cc23-ec58-4a58-8948-06d4674357a7`. Its import and lifecycle outcomes
-remain unverified. The notes below describe the previous shell module.
+used forced power-off because the disk had no installed OS. The separate
+8.49 GB run `75b3cc23-ec58-4a58-8948-06d4674357a7` was marked interrupted.
+Its last complete log entry acknowledged 5.06 GB. A retry in
+`d8aeb324-5010-40ff-8121-2fe836c73c44` was accepted after the host came back,
+then SSH failed again before its result could be checked. Both attempts
+used protocol 2. Import and lifecycle for the large OVA remain unverified.
+The notes below describe the previous shell module.
 
 **Status (2026-11-25):** the Thot `libvirt-vm` module and its Alpine runtime
 dependencies pass a complete lifecycle smoke run using a small synthetic OVA.
