@@ -19,6 +19,11 @@ pub fn validate_project(project: &Path, show_effective: bool) -> Result<()> {
     if show_effective {
         println!("project:\n{}", serde_yaml::to_string(&config)?);
         println!("runtime defaults:\n{}", serde_yaml::to_string(&runtime)?);
+        let plan = thot_kvm_alpine::effective_test_plan(&project, &config)?;
+        println!(
+            "effective test parameter plan:\n{}",
+            serde_yaml::to_string(&plan)?
+        );
     } else {
         println!(
             "Project `{}` ({}) is valid: {} sandbox platform(s), {} evaluation test(s).",

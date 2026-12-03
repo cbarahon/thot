@@ -83,6 +83,7 @@ pub mod native_test;
 pub mod sandbox_contracts;
 pub mod sandbox_project;
 pub mod sandbox_protocol;
+pub mod test_binding;
 pub mod test_results;
 pub mod vm_activity;
 

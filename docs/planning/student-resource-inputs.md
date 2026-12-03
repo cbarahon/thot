@@ -1,6 +1,6 @@
 # Named student resources and test parameters
 
-**Status: proposal for review.** The configuration fragments below illustrate a future schema. The [local evaluation architecture](../architecture/local-evaluation.md) defines the target execution model. The [native module plan](native-test-migration.md) defines the existing direction for packaging, operation descriptions, evidence and attempt identity.
+**Status: staged implementation.** Sprint 1 and Sprint 2 provide joined student properties and named/list assignment resources. Sprint 3 implements typed JSONPath binding for native operation parameters; see the [parameter binding contract](../architecture/test-parameter-bindings.md). Provider acquisition, immutable input leases, and general shared-folder projection remain future migration work. The [local evaluation architecture](../architecture/local-evaluation.md) defines the broader execution model.
 
 ## What changes for a professor
 

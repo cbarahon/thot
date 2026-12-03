@@ -52,6 +52,10 @@
 
 ## Sprint 3 — JSONPath parameter binding and operation manifests
 
+**Status: implemented (native Alpine operation path).** Added shared `InputKind`, `Cardinality`, `ParameterSpec`, `Binding`, `BoundValue`, and `BoundTest` contracts; engine `parse_binding`, `compile_tests`, and `bind_test`; native catalogue parameter declarations for libvirt and stats; preflight selector/type/cardinality checks for v4 eligible students; and an effective test parameter section in `thot config show --effective`. v2/v3 values stay literal. Query-typed inputs stay literal in v4, and `{literal: ...}` escapes a string that would otherwise be a binding. JSONPath selectors must occupy the complete parameter value. Scalar zero/multiple matches and type mismatches are diagnosed before guest VM provisioning. See [the concrete contract](../architecture/test-parameter-bindings.md).
+
+The existing OVA delivery parameter remains the compatibility adapter that provides its guest path. Sprint 3 types and validates resource selections; immutable acquisition and virtiofs file projection remain later sprints.
+
 **Goal:** Resolve test parameter values from $.student with types declared by each operation.
 
 **Components:** Add ParameterSpec, InputKind, Cardinality, Binding, BoundValue, BoundTest and origin data in thot-core. Add parse_binding, compile_tests and bind_test in the engine, using the existing JSONPath parser. Extend native operation manifests/catalogue with parameter types, required/default rules, list cardinality and file limits. Migrate libvirt and stats descriptions. Update project validation and effective-plan output.

@@ -42,6 +42,7 @@ def main():
                 "package": package,
                 "delivery_parameter": parameter,
                 "prior_results_parameter": spec.get("prior_results_parameter"),
+                "parameter_specs": spec.get("parameter_specs", {}).get(operation, {}),
             }
     (directory / "catalogue.json").write_text(json.dumps(catalogue, indent=2) + "\n")
 

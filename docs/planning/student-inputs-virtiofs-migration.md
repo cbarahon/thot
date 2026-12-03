@@ -1,6 +1,6 @@
 # Migration plan for student parameters and Alpine file exchange
 
-**Status: proposed for review.** This plan implements the authoring rules in [student resource inputs](student-resource-inputs.md) within the [local evaluation architecture](../architecture/local-evaluation.md). It builds on the [native module plan](native-test-migration.md). Function signatures below are proposed Rust interfaces. Names without an existing counterpart describe new types. Each phase has an independent acceptance gate.
+**Status: staged migration.** Sprint 1 through Sprint 3 are implemented; later acquisition, virtiofs exchange, immutable input leases, and output artifact collection remain planned. See the [sprint tracker](student-inputs-virtiofs-sprints.md) for status and the [parameter binding contract](../architecture/test-parameter-bindings.md) for the implemented Sprint 3 behavior. Function signatures below describe the target architecture and may include components from later sprints.
 
 ## Outcome and boundaries
 

@@ -144,6 +144,47 @@ fn execute_project(
     } else {
         Default::default()
     };
+    if config.schema_version == "thot.dev/v4" {
+        for (index, test) in p.tests.iter().enumerate() {
+            let Some(module) = test_modules.get(&test.id) else {
+                continue;
+            };
+            if module.parameter_specs.is_empty() {
+                continue;
+            }
+            let mut specs = module.parameter_specs.clone();
+            if let Some(parameter) = &module.delivery_parameter {
+                specs.remove(parameter);
+            }
+            let Some(operation) = test.builtin.as_ref() else {
+                continue;
+            };
+            let catalog = std::collections::BTreeMap::from([(operation.clone(), specs)]);
+            let templates = thot_engine::test_binding::compile_tests(
+                std::slice::from_ref(test),
+                &config.schema_version,
+                &catalog,
+            )?;
+            for entry in &roster {
+                let has_delivery = entry.selections.iter().any(|selected| {
+                    delivery_matchers[index]
+                        .as_ref()
+                        .is_none_or(|regex| regex.is_match(&selected.info.name))
+                });
+                if !has_delivery {
+                    continue;
+                }
+                if let Some(template) = templates.first() {
+                    thot_engine::test_binding::bind_test(
+                        template,
+                        &entry.context.properties,
+                        &entry.context.origins,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+            }
+        }
+    }
     let protocol = if p.tests.iter().any(|test| test.builtin.is_some()) {
         ALPINE_PROTOCOL_VERSION
     } else {
@@ -706,6 +747,35 @@ fn execute_project(
                         continue;
                     };
                     parameters.insert(parameter.clone(), delivery_paths[*position].clone().into());
+                }
+                if config.schema_version == "thot.dev/v4"
+                    && let Some(module) = resolved
+                    && !module.parameter_specs.is_empty()
+                {
+                    let specs = std::collections::BTreeMap::from([(
+                        operation.clone(),
+                        module.parameter_specs.clone(),
+                    )]);
+                    let mut binding_test = test.clone();
+                    binding_test.parameters = parameters.clone();
+                    let templates = thot_engine::test_binding::compile_tests(
+                        std::slice::from_ref(&binding_test),
+                        &config.schema_version,
+                        &specs,
+                    )?;
+                    if let Some(template) = templates.first() {
+                        let bound = thot_engine::test_binding::bind_test(
+                            template,
+                            &entry.context.properties,
+                            &entry.context.origins,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        parameters = bound
+                            .parameters
+                            .into_iter()
+                            .map(|(key, value)| (key, value.value))
+                            .collect();
+                    }
                 }
                 argv = vec![
                     operation.clone(),
@@ -1663,6 +1733,7 @@ struct ResolvedTestModule {
     package_bytes: Vec<u8>,
     delivery_parameter: Option<String>,
     prior_results_parameter: Option<String>,
+    parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
     guest_path: String,
 }
 
@@ -1781,6 +1852,8 @@ struct InstalledOperation {
     package: String,
     delivery_parameter: Option<String>,
     prior_results_parameter: Option<String>,
+    #[serde(default)]
+    parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
 }
 
 type InstalledCatalogue = std::collections::BTreeMap<String, InstalledOperation>;
@@ -1848,10 +1921,62 @@ fn select_native_prior_results(
 pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), String> {
     for platform in &config.sandbox_platforms {
         if platform.tests.iter().any(|test| test.builtin.is_some()) {
-            resolve_test_modules(project, platform)?;
+            let modules = resolve_test_modules(project, platform)?;
+            let operations = platform
+                .tests
+                .iter()
+                .filter_map(|test| {
+                    let operation = test.builtin.as_ref()?;
+                    let module = modules.get(&test.id)?;
+                    Some((operation.clone(), module.parameter_specs.clone()))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            thot_engine::test_binding::compile_tests(
+                &platform.tests,
+                &config.schema_version,
+                &operations,
+            )?;
         }
     }
     Ok(())
+}
+
+/// Return the normalized operation/parameter contract for `thot config show --effective`.
+pub fn effective_test_plan(
+    project: &Path,
+    config: &SandboxProject,
+) -> Result<serde_json::Value, String> {
+    let mut platforms = Vec::new();
+    for platform in &config.sandbox_platforms {
+        let modules = resolve_test_modules(project, platform)?;
+        let tests = platform.tests.iter().map(|test| {
+            let module = modules.get(&test.id);
+            let parameters = test.parameters.iter().map(|(key, value)| {
+                let fallback = thot_core::test_binding::ParameterSpec {
+                    kind: thot_core::test_binding::InputKind::Any,
+                    cardinality: thot_core::test_binding::Cardinality::One,
+                    required: false,
+                    default: None,
+                    max_bytes: None,
+                };
+                let parameter_spec = module.and_then(|m| m.parameter_specs.get(key)).unwrap_or(&fallback);
+                let binding = thot_engine::test_binding::parse_binding(value, parameter_spec, &config.schema_version)?;
+                let source = match binding {
+                    thot_core::test_binding::Binding::Literal(value) => serde_json::json!({"kind":"literal","value":value}),
+                    thot_core::test_binding::Binding::StudentQuery { expression } => serde_json::json!({"kind":"student_query","expression":expression}),
+                };
+                Ok((key.clone(), serde_json::json!({"binding":source,"spec":module.and_then(|m| m.parameter_specs.get(key))})))
+            }).collect::<Result<serde_json::Map<_, _>, String>>()?;
+            Ok(serde_json::json!({
+                "id":test.id,
+                "operation":test.builtin,
+                "parameters":parameters,
+                "operation_parameter_specs":module.map(|m| &m.parameter_specs)
+            }))
+        }).collect::<Result<Vec<_>, String>>()?;
+        platforms.push(serde_json::json!({"id":platform.id,"tests":tests}));
+    }
+    Ok(serde_json::json!({"schema_version":config.schema_version,"platforms":platforms}))
 }
 
 fn resolve_test_modules(
@@ -1868,6 +1993,7 @@ fn resolve_test_modules(
             native,
             delivery_parameter,
             prior_results_parameter,
+            parameter_specs,
         ) = if let Some(reference) = &test.builtin {
             let (root, entries) = match &catalogue {
                 Some(loaded) => loaded,
@@ -1904,6 +2030,7 @@ fn resolve_test_modules(
                 true,
                 entry.delivery_parameter.clone(),
                 entry.prior_results_parameter.clone(),
+                entry.parameter_specs.clone(),
             )
         } else if let Some(configured) = &test.module {
             (
@@ -1913,6 +2040,7 @@ fn resolve_test_modules(
                 configured.runtime == "linux-x86_64-elf-v1",
                 None,
                 None,
+                std::collections::BTreeMap::new(),
             )
         } else {
             continue;
@@ -1980,6 +2108,7 @@ fn resolve_test_modules(
             package_bytes,
             delivery_parameter,
             prior_results_parameter,
+            parameter_specs,
             guest_path,
         };
         if modules.insert(test.id.clone(), module).is_some() {
@@ -2217,7 +2346,8 @@ fn validate_assignments_with_protocol(
                     };
                     selected_values.push(serde_json::json!({
                         "name": selected.info.name,
-                        "locator": locator
+                        "locator": locator,
+                        "size_bytes": selected.info.size_bytes
                     }));
                     add_selected_delivery(&mut assignment_value, &mut seen, selected, false)?;
                 }

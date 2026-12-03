@@ -23,6 +23,7 @@ pub mod student_context;
 mod student_csv;
 pub use student_csv::{RosterImport, parse_roster_csv, parse_students_csv};
 mod students;
+pub mod test_binding;
 pub mod test_execution;
 pub mod test_executor;
 pub mod test_result_store;
