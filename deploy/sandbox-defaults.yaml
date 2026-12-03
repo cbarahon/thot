@@ -5,6 +5,9 @@ runtime:
   agent_idle_seconds: 120
   guest_boot_timeout_seconds: 180
   transfer_timeout_seconds: 3600
+  virtiofs_enabled: false
+  virtiofs_output_bytes: 67108864
+  virtiofs_output_inodes: 1024
 platform:
   kind: kvm-alpine
   isolation_scope: kvm-guest

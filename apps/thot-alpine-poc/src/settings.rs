@@ -18,6 +18,20 @@ pub struct Runtime {
     pub agent_idle_seconds: u32,
     pub guest_boot_timeout_seconds: u32,
     pub transfer_timeout_seconds: u32,
+    #[serde(default)]
+    pub virtiofs_enabled: bool,
+    #[serde(default = "default_virtiofs_output_bytes")]
+    pub virtiofs_output_bytes: u64,
+    #[serde(default = "default_virtiofs_output_inodes")]
+    pub virtiofs_output_inodes: u32,
+}
+
+fn default_virtiofs_output_bytes() -> u64 {
+    64 * 1024 * 1024
+}
+
+fn default_virtiofs_output_inodes() -> u32 {
+    1024
 }
 
 fn merge(base: &mut Value, overlay: Value) {

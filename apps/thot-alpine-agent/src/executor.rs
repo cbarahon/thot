@@ -428,6 +428,10 @@ pub fn capabilities() -> Vec<PlatformCapability> {
             version: 1,
         },
         PlatformCapability {
+            id: "files.virtiofs-mount".into(),
+            version: 1,
+        },
+        PlatformCapability {
             id: "files.sha256".into(),
             version: 1,
         },

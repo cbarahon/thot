@@ -18,6 +18,7 @@ pub enum ExecutionStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentRequest {
     Handshake(HandshakeRequest),
+    PrepareExchange(ExchangeDescriptor),
     StageFileChunk(StageFileChunkRequest),
     OfferModules(ModuleOffer),
     SealModules { plan_sha256: String },
@@ -31,6 +32,7 @@ pub enum AgentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentResponse {
     Handshake(HandshakeResponse),
+    ExchangeReady(ExchangeReadyResponse),
     ModuleNeed {
         plan_sha256: String,
         missing: Vec<String>,
@@ -48,6 +50,30 @@ pub enum AgentResponse {
     SyncResult(SyncResult),
     AcknowledgeResult(AcknowledgeResult),
     ProtocolError(ProtocolErrorResponse),
+}
+
+/// A session-scoped request to mount the two fixed virtiofs exports. It contains
+/// opaque tags and guest paths only; host filesystem paths never cross VSOCK.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ExchangeDescriptor {
+    pub run_id: String,
+    pub student_unit_id: String,
+    pub input_tag: String,
+    pub output_tag: String,
+    pub input_mount_path: PathBuf,
+    pub output_mount_path: PathBuf,
+    pub input_manifest_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ExchangeReadyResponse {
+    pub run_id: String,
+    pub student_unit_id: String,
+    pub input_manifest_sha256: String,
+    pub input_read_only: bool,
+    pub output_writable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +280,7 @@ pub struct ProtocolErrorResponse {
 
 pub const ALPINE_LEGACY_PROTOCOL_VERSION: u32 = 2;
 pub const ALPINE_PROTOCOL_VERSION: u32 = 3;
+pub const ALPINE_VIRTIOFS_PROTOCOL_VERSION: u32 = 4;
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, data: &T) -> Result<(), ProtocolError> {
@@ -304,8 +331,12 @@ mod tests {
     }
 
     #[test]
-    fn protocol_v2_and_v3_handshake_fixtures_round_trip() {
-        for protocol_version in [ALPINE_LEGACY_PROTOCOL_VERSION, ALPINE_PROTOCOL_VERSION] {
+    fn protocol_v2_v3_and_v4_handshake_fixtures_round_trip() {
+        for protocol_version in [
+            ALPINE_LEGACY_PROTOCOL_VERSION,
+            ALPINE_PROTOCOL_VERSION,
+            ALPINE_VIRTIOFS_PROTOCOL_VERSION,
+        ] {
             let request = AgentRequest::Handshake(HandshakeRequest {
                 protocol_version,
                 run_id: "run-fixture".into(),

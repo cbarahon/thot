@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use thot_core::{sandbox_contracts::*, sandbox_project::*, sandbox_protocol::*};
+pub mod share;
 use thot_delivery::{DeliveryInfo, build_agent, default_student_input_root};
 
 // KVM's asynchronous page-fault path can leave nested guest vCPUs stuck in
@@ -185,7 +186,9 @@ fn execute_project(
             }
         }
     }
-    let protocol = if p.tests.iter().any(|test| test.builtin.is_some()) {
+    let protocol = if runtime.virtiofs_enabled {
+        ALPINE_VIRTIOFS_PROTOCOL_VERSION
+    } else if p.tests.iter().any(|test| test.builtin.is_some()) {
         ALPINE_PROTOCOL_VERSION
     } else {
         ALPINE_LEGACY_PROTOCOL_VERSION
@@ -198,6 +201,12 @@ fn execute_project(
         }
         progress("Checking KVM host tools, memory and libvirt network");
         preflight_host(p.lifecycle.template_vm.memory_mib)?;
+        if runtime.virtiofs_enabled {
+            share::probe_exchange(
+                runtime.virtiofs_output_bytes,
+                runtime.virtiofs_output_inodes,
+            )?;
+        }
         let agent = agent_path
             .canonicalize()
             .map_err(|error| format!("guest agent binary unavailable: {error}"))?;
@@ -207,17 +216,20 @@ fn execute_project(
             .output()
             .map_err(|error| format!("cannot execute the Alpine guest agent: {error}"))?;
         let installed = String::from_utf8_lossy(&agent_version.stdout);
-        let expected = format!("{} protocol={protocol}", p.lifecycle.agent.version);
-        let newer = format!(
-            "{} protocol={ALPINE_PROTOCOL_VERSION}",
-            p.lifecycle.agent.version
-        );
-        if !agent_version.status.success()
-            || (installed.trim() != expected
-                && !(protocol == ALPINE_LEGACY_PROTOCOL_VERSION && installed.trim() == newer))
-        {
+        let mut fields = installed.split_whitespace();
+        let installed_version = fields.next().unwrap_or_default();
+        let installed_protocol = fields
+            .next()
+            .and_then(|field| field.strip_prefix("protocol="))
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or_default();
+        let version_matches = p.lifecycle.agent.version == "installed"
+            || installed_version == p.lifecycle.agent.version;
+        if !agent_version.status.success() || !version_matches || installed_protocol < protocol {
             return Err(format!(
-                "guest agent version mismatch; project requires {expected}"
+                "guest agent version/protocol mismatch; project requires {} with protocol {protocol}, installed binary reports {}",
+                p.lifecycle.agent.version,
+                installed.trim()
             ));
         }
         Some(agent)
@@ -284,6 +296,20 @@ fn execute_project(
             .map_err(|e| format!("cannot create {}: {e}", temp_dir.display()))?;
         TEMP_DIR.with(|v| *v.borrow_mut() = Some(temp_dir.clone()));
         let lock = RunLock::acquire(root.join(".thot-alpine.lock"))?;
+        if runtime.virtiofs_enabled || unsafe { libc::geteuid() } == 0 {
+            let domains = run(&["virsh", "list", "--all", "--name"])?
+                .lines()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect::<std::collections::HashSet<_>>();
+            let recovered = share::recover_exchanges(&root.join(".thot-exchanges"), &domains)?;
+            if recovered > 0 {
+                progress(format!(
+                    "Recovered {recovered} abandoned virtiofs exchange(s)"
+                ));
+            }
+        }
         let removed = clean_stale_delivery_temps(&temp_dir)?;
         if removed > 0 {
             let unit = if removed == 1 {
@@ -303,6 +329,7 @@ fn execute_project(
             &config.project_id,
             &preparation_scripts,
             run_repository,
+            runtime.virtiofs_enabled,
         )?;
         Some(lock)
     } else {
@@ -425,6 +452,64 @@ fn execute_project(
                 "student IDs produce an invalid or duplicate libvirt name `{domain}`"
             ));
         }
+        let mut exchange = if runtime.virtiofs_enabled {
+            let default_scheme = if matches!(
+                config.delivery_agent.as_ref(),
+                Some(DeliveryAgentConfig::Gdrive { .. })
+            ) {
+                thot_delivery::LocatorScheme::ProviderName
+            } else {
+                thot_delivery::LocatorScheme::File
+            };
+            let mut positions = needed.iter().copied().collect::<Vec<_>>();
+            positions.sort_unstable();
+            let mut exchange_inputs = Vec::with_capacity(positions.len());
+            for position in positions {
+                let selected = &selections[position];
+                let raw_locator = match &selected.selector {
+                    DeliverySelector::Name(name) => name.clone(),
+                    DeliverySelector::ProviderId(provider_id) => format!("gdrive:{provider_id}"),
+                };
+                let locator = thot_delivery::resolve_locator(
+                    &raw_locator,
+                    if selected.info.mime_type.as_deref() == Some("inode/directory") {
+                        thot_core::test_binding::InputKind::Directory
+                    } else {
+                        thot_core::test_binding::InputKind::File
+                    },
+                    thot_delivery::SourceConfig {
+                        default_scheme,
+                        allow_gdrive: true,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                let lease = if let Some(lease) = run_input_leases.get(&selected.selector) {
+                    lease.clone()
+                } else {
+                    let lease = input_pool
+                        .as_ref()
+                        .ok_or("input pool unavailable for virtiofs exchange")?
+                        .acquire(&mut *delivery_agent, &locator, &selected.info)
+                        .map_err(|error| format!("{id}: {error}"))?;
+                    run_input_leases.insert(selected.selector.clone(), lease.clone());
+                    lease
+                };
+                exchange_inputs.push((format!("slot-{position:04}"), lease));
+            }
+            Some(share::prepare_exchange(
+                &root.join(".thot-exchanges"),
+                &evaluation_id,
+                &format!("{evaluation_id}-{id}"),
+                &domain,
+                &exchange_inputs,
+                &share::ExchangeLimits {
+                    output_bytes: runtime.virtiofs_output_bytes,
+                    output_inodes: runtime.virtiofs_output_inodes,
+                },
+            )?)
+        } else {
+            None
+        };
         let disk = root.join(format!("{domain}.qcow2"));
         if disk_in_use(&disk)? {
             let _ = run(&["virsh", "destroy", &domain]);
@@ -453,6 +538,7 @@ fn execute_project(
             disk: disk.clone(),
             seed: None,
             work: None,
+            exchange: exchange.take(),
         };
         let run_id = evaluation_id.clone();
         let unit_id = format!("{run_id}-{id}");
@@ -500,31 +586,35 @@ fn execute_project(
             work.join("meta-data").to_str().unwrap(),
         ])?;
         let seed_disk = format!("{},device=cdrom", seed.display());
-        run(&[
-            "virt-install",
-            "--name",
-            &domain,
-            "--import",
-            "--osinfo",
-            "generic",
-            "--memory",
-            &p.lifecycle.template_vm.memory_mib.to_string(),
-            "--vcpus",
-            &p.lifecycle.template_vm.vcpu.to_string(),
-            "--cpu",
-            "host-passthrough",
-            "--disk",
-            disk.to_str().unwrap(),
-            "--disk",
-            &seed_disk,
-            "--network",
-            "none",
-            "--vsock",
-            "cid.auto=yes",
-            "--graphics",
-            "none",
-            "--noautoconsole",
-        ])?;
+        let mut install_args = vec![
+            "virt-install".to_owned(),
+            "--name".into(),
+            domain.clone(),
+            "--import".into(),
+            "--osinfo".into(),
+            "generic".into(),
+            "--memory".into(),
+            p.lifecycle.template_vm.memory_mib.to_string(),
+            "--vcpus".into(),
+            p.lifecycle.template_vm.vcpu.to_string(),
+            "--cpu".into(),
+            "host-passthrough".into(),
+            "--disk".into(),
+            disk.to_string_lossy().into_owned(),
+            "--disk".into(),
+            seed_disk,
+            "--network".into(),
+            "none".into(),
+            "--vsock".into(),
+            "cid.auto=yes".into(),
+            "--graphics".into(),
+            "none".into(),
+            "--noautoconsole".into(),
+        ];
+        if let Some(exchange) = &cleanup.exchange {
+            exchange.attach_exchange(&mut install_args)?;
+        }
+        run_owned(&install_args)?;
         progress(format!("{id}: waiting for the Alpine guest agent"));
         socket_deadline(&listener, runtime.guest_boot_timeout_seconds)?;
         let (mut stream, peer) = accept_vsock(&listener, runtime.guest_boot_timeout_seconds)?;
@@ -545,9 +635,11 @@ fn execute_project(
         let response: AgentResponse = read_frame(&mut stream).map_err(|e| e.to_string())?;
         let guest_capabilities = match response {
             AgentResponse::Handshake(answer)
-                if answer.protocol_version == protocol && answer.nonce == handshake.nonce =>
+                if answer.protocol_version == protocol
+                    && answer.supported_versions.contains(&protocol)
+                    && answer.nonce == handshake.nonce =>
             {
-                if protocol == ALPINE_PROTOCOL_VERSION
+                if protocol >= ALPINE_PROTOCOL_VERSION
                     && answer.native_target.as_deref() != Some(ALPINE_NATIVE_TARGET)
                 {
                     return Err("guest agent lacks the installed native module target".into());
@@ -562,6 +654,13 @@ fn execute_project(
         {
             return Err("the Alpine agent lacks task heartbeats; install the guest agent shipped with this CLI".into());
         }
+        if protocol == ALPINE_VIRTIOFS_PROTOCOL_VERSION
+            && !guest_capabilities.iter().any(|capability| {
+                capability.id == "files.virtiofs-mount" && capability.version == 1
+            })
+        {
+            return Err("guest agent lacks the required virtiofs mount capability".into());
+        }
         for module in test_modules.values() {
             for required in &module.reference.capabilities {
                 if !guest_capabilities.iter().any(|available| {
@@ -574,7 +673,38 @@ fn execute_project(
                 }
             }
         }
-        let offered = if protocol == ALPINE_PROTOCOL_VERSION {
+        if protocol == ALPINE_VIRTIOFS_PROTOCOL_VERSION {
+            let exchange = cleanup
+                .exchange
+                .as_ref()
+                .ok_or("virtiofs protocol selected without an exchange")?;
+            let descriptor = exchange.descriptor();
+            write_frame(
+                &mut stream,
+                &AgentRequest::PrepareExchange(descriptor.clone()),
+            )
+            .map_err(|error| error.to_string())?;
+            match read_frame::<_, AgentResponse>(&mut stream).map_err(|error| error.to_string())? {
+                AgentResponse::ExchangeReady(ready)
+                    if ready.run_id == run_id
+                        && ready.student_unit_id == unit_id
+                        && ready.input_manifest_sha256 == descriptor.input_manifest_sha256
+                        && ready.input_read_only
+                        && ready.output_writable => {}
+                AgentResponse::ProtocolError(error) => {
+                    return Err(format!(
+                        "guest virtiofs mount failed: {}",
+                        error.error_message
+                    ));
+                }
+                _ => {
+                    return Err(
+                        "guest virtiofs readiness response did not match the session".into(),
+                    );
+                }
+            }
+        }
+        let offered = if protocol >= ALPINE_PROTOCOL_VERSION {
             let deadline =
                 Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
             negotiate_modules(&mut stream, &run_id, &unit_id, p, &test_modules, deadline)?
@@ -1191,6 +1321,7 @@ fn prepare_baseline(
     project_id: &str,
     preparation_scripts: &[ResolvedPreparationScript],
     run_repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
+    virtiofs_enabled: bool,
 ) -> Result<(), String> {
     let image = root.join(format!(
         "alpine-{}.qcow2",
@@ -1260,6 +1391,8 @@ fn prepare_baseline(
         "platform_id": p.id,
         "platform_preparation_revision": KVM_ALPINE_PREPARATION_REVISION,
         "required_kernel_arguments": KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS,
+        "virtiofs_policy_revision": if virtiofs_enabled { 1 } else { 0 },
+        "guest_agent_protocol": ALPINE_VIRTIOFS_PROTOCOL_VERSION,
         "template": base_manifest,
         "vcpu": p.lifecycle.template_vm.vcpu,
         "memory_mib": p.lifecycle.template_vm.memory_mib,
@@ -1454,14 +1587,23 @@ fn prepare_baseline(
 }
 
 fn run(args: &[&str]) -> Result<String, String> {
-    if !matches!(args, ["virsh", "list" | "domstate", ..]) {
+    let owned = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    run_owned(&owned)
+}
+
+fn run_owned(args: &[String]) -> Result<String, String> {
+    if !(args.first().is_some_and(|arg| arg == "virsh")
+        && args
+            .get(1)
+            .is_some_and(|arg| arg == "list" || arg == "domstate"))
+    {
         progress(format!(
             "Host operation: {} {}",
             args[0],
-            args.get(1).unwrap_or(&"")
+            args.get(1).map(String::as_str).unwrap_or("")
         ));
     }
-    let output = host_command(args[0])
+    let output = host_command(&args[0])
         .args(&args[1..])
         // Libvirt's human-readable status labels are localized. Preflight
         // parses `virsh net-info`, so force stable English output regardless
@@ -2686,10 +2828,7 @@ fn resolve_named_resource(
     locator: &str,
     deliveries: &[DeliveryInfo],
 ) -> Result<SelectedDelivery, String> {
-    let (protocol, value) = locator
-        .split_once(':')
-        .map(|(protocol, value)| (protocol, value))
-        .unwrap_or(("file", locator));
+    let (protocol, value) = locator.split_once(':').unwrap_or(("file", locator));
     if value.is_empty() || !matches!(protocol, "file" | "gdrive") {
         return Err(format!("unsupported resource locator {locator:?}"));
     }
@@ -2929,6 +3068,7 @@ struct StudentCleanup {
     disk: PathBuf,
     seed: Option<PathBuf>,
     work: Option<PathBuf>,
+    exchange: Option<share::UnitExchange>,
 }
 impl Drop for StudentCleanup {
     fn drop(&mut self) {
@@ -2965,6 +3105,24 @@ impl Drop for StudentCleanup {
                     "cleanup warning: leaving VM disk and work files because attachment state for `{}` could not be checked: {error}",
                     self.disk.display()
                 );
+                return;
+            }
+        }
+        if let Some(exchange) = self.exchange.take() {
+            let domains = match run(&["virsh", "list", "--all", "--name"]) {
+                Ok(output) => output
+                    .lines()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect::<std::collections::HashSet<_>>(),
+                Err(error) => {
+                    eprintln!("cleanup warning: cannot verify virtiofs domain ownership: {error}");
+                    return;
+                }
+            };
+            if let Err(error) = share::close_exchange(exchange, &domains) {
+                eprintln!("cleanup warning: virtiofs exchange retained: {error}");
                 return;
             }
         }

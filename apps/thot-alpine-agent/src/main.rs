@@ -1,11 +1,13 @@
 use std::{env, fs, process};
 use thot_core::sandbox_protocol::{
     ALPINE_LEGACY_PROTOCOL_VERSION, ALPINE_NATIVE_TARGET, ALPINE_PROTOCOL_VERSION,
-    AcknowledgeResult, AgentRequest, AgentResponse, HandshakeResponse, read_frame, write_frame,
+    ALPINE_VIRTIOFS_PROTOCOL_VERSION, AcknowledgeResult, AgentRequest, AgentResponse,
+    HandshakeResponse, read_frame, write_frame,
 };
 
 mod executor;
 mod native_plan;
+mod virtiofs;
 mod vsock;
 
 #[tokio::main]
@@ -15,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "{} protocol={}",
             env!("CARGO_PKG_VERSION"),
-            ALPINE_PROTOCOL_VERSION
+            ALPINE_VIRTIOFS_PROTOCOL_VERSION
         );
         return Ok(());
     }
@@ -50,13 +52,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if negotiated.is_none() && !matches!(&request, AgentRequest::Handshake(_)) {
             return Err("agent request before authentication".into());
         }
-        let v3 = negotiated == Some(ALPINE_PROTOCOL_VERSION);
+        let v3 = negotiated.is_some_and(|version| version >= ALPINE_PROTOCOL_VERSION);
         let response = match request {
             AgentRequest::Handshake(handshake) => {
                 if negotiated.is_some()
                     || !matches!(
                         handshake.protocol_version,
-                        ALPINE_LEGACY_PROTOCOL_VERSION | ALPINE_PROTOCOL_VERSION
+                        ALPINE_LEGACY_PROTOCOL_VERSION
+                            | ALPINE_PROTOCOL_VERSION
+                            | ALPINE_VIRTIOFS_PROTOCOL_VERSION
                     )
                     || handshake.run_id != run_id
                     || handshake.student_unit_id != unit_id
@@ -71,13 +75,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     supported_versions: vec![
                         ALPINE_LEGACY_PROTOCOL_VERSION,
                         ALPINE_PROTOCOL_VERSION,
+                        ALPINE_VIRTIOFS_PROTOCOL_VERSION,
                     ],
                     nonce: handshake.nonce,
                     secret: String::new(),
                     capabilities: executor::capabilities(),
-                    native_target: (handshake.protocol_version == ALPINE_PROTOCOL_VERSION)
+                    native_target: (handshake.protocol_version >= ALPINE_PROTOCOL_VERSION)
                         .then(|| ALPINE_NATIVE_TARGET.into()),
                 })
+            }
+            AgentRequest::PrepareExchange(descriptor)
+                if negotiated == Some(ALPINE_VIRTIOFS_PROTOCOL_VERSION) =>
+            {
+                match virtiofs::mount_exchange(descriptor, &run_id, &unit_id) {
+                    Ok(ready) => AgentResponse::ExchangeReady(ready),
+                    Err(message) => protocol_error(&message),
+                }
+            }
+            AgentRequest::PrepareExchange(_) => {
+                return Err("virtiofs exchange requires protocol 4".into());
             }
             AgentRequest::OfferModules(offer) if v3 => {
                 match plan.offer(offer, &run_id, &unit_id, &executor::capabilities()) {

@@ -80,11 +80,15 @@ The existing OVA delivery parameter remains the compatibility adapter that provi
 
 ## Sprint 5 — Host virtiofs lifecycle and agent negotiation
 
+**Status: implementation complete; acceptance qualification remains open.** Added a per-unit exchange manager with immutable input exports, a host-mounted tmpfs bounded by byte/inode limits, owner journals, durable journal replacement and reboot recovery. Libvirt launch attaches the two virtiofs devices with shared memfd memory. Protocol 4 is negotiated only when enabled; the guest validates the authenticated unit, mounts fixed tags read-only/writable, verifies the input manifest digest and returns `ExchangeReady`, rolling back mounts on readiness failure. The default remains VSOCK. Enabling this mode currently requires the runner process to have root privileges for per-unit tmpfs mounts; the guest delivery path is not yet switched to these shares (Sprint 6). No real nested KVM run has qualified this production lifecycle.
+
 **Goal:** Expose selected files read-only and bounded output space writable to Alpine.
 
 **Components:** Add apps/thot-alpine-poc/share.rs with probe_exchange, prepare_exchange, attach_exchange, close_exchange and recover_exchanges. Update settings, preflight, baseline identity, student domain creation and cleanup. Create unit-private exports and ownership journals. Enforce input read-only at host boundary and output quota for bytes/files/inodes. Extend sandbox_protocol with a new negotiated Alpine version/capabilities and guest mount-ready response. Keep existing protocol decoders. Update agent to mount fixed tags, validate unit/session identity and report exchange readiness.
 
 **Acceptance:** Guest root cannot change input. Output is writable only for its unit and quota is enforced by host. Two units cannot see each other's shares. Partial startup, reboot and mount failures clean up owned resources or leave an explicit recoverable journal. Feature is opt-in.
+
+The current implementation uses fixed guest mount points `/run/thot/inputs` and `/run/thot/outputs`, guest UID/GID 1001, and defaults to a 64 MiB/1,024-inode tmpfs output cap. Opt-in currently requires the runner process to run as root; this differs from the documented normal unprivileged `thot run` workflow, so use only in a controlled environment and preserve the default VSOCK mode. The production mount, isolation, partial-startup and reboot-recovery gates still need execution on the nested KVM host. Code compilation alone is not Sprint 5 acceptance evidence.
 
 **Dependencies:** Sprints 0 and 4.
 
