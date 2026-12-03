@@ -1,8 +1,10 @@
 //! Process ABI shared by native test programs and sandbox agents.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::Digest;
 
 pub const VERSION: u32 = 1;
+pub const OUTPUT_ABI_VERSION: u32 = 2;
 pub const CAPABILITY: &str = "module.native-json";
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 pub const MAX_EVENTS: usize = 4096;
@@ -28,12 +30,90 @@ pub struct TestRequest {
     /// Earlier observations selected by the engine from this unit and platform.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_results: Vec<Value>,
+    /// Present only for ABI v2 operations declaring file outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_specs: Vec<OutputSpec>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OutputSpec {
+    pub role: String,
+    pub path: String,
+    pub required: bool,
+    pub max_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OutputFile {
+    pub role: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OutputManifest {
+    pub schema_version: u32,
+    pub files: Vec<OutputFile>,
+    pub sha256: String,
+}
+
+impl OutputManifest {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        validate_output_manifest(self)
+    }
+}
+
+pub fn validate_output_specs(specs: &[OutputSpec]) -> Result<(), &'static str> {
+    if specs.is_empty() || specs.len() > 64 {
+        return Err("output declarations must contain 1..64 entries");
+    }
+    let mut roles = std::collections::BTreeSet::new();
+    let mut paths = std::collections::BTreeSet::new();
+    for output in specs {
+        if output.role.is_empty()
+            || output.role.len() > 128
+            || output.role.bytes().any(|byte| byte.is_ascii_control())
+            || output.max_bytes == 0
+            || !safe_relative_path(&output.path)
+            || !roles.insert(&output.role)
+            || !paths.insert(&output.path)
+        {
+            return Err("invalid or duplicate output declaration");
+        }
+    }
+    Ok(())
 }
 
 impl TestRequest {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.schema_version != VERSION {
+        if !matches!(self.schema_version, VERSION | OUTPUT_ABI_VERSION) {
             return Err("unsupported native test request version");
+        }
+        if self.schema_version == VERSION
+            && (self.output_dir.is_some() || !self.output_specs.is_empty())
+        {
+            return Err("ABI v1 request cannot declare outputs");
+        }
+        if self.schema_version == OUTPUT_ABI_VERSION {
+            let Some(directory) = self.output_dir.as_deref() else {
+                return Err("ABI v2 request must declare its output directory");
+            };
+            let relative = directory.strip_prefix("/run/thot/outputs/attempts/");
+            if !relative.is_some_and(|task| {
+                !task.is_empty()
+                    && task
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            }) || validate_output_specs(&self.output_specs).is_err()
+            {
+                return Err("invalid ABI v2 output directory or declarations");
+            }
         }
         let key = &self.key;
         for value in [
@@ -52,6 +132,15 @@ impl TestRequest {
         }
         Ok(())
     }
+}
+
+fn safe_relative_path(value: &str) -> bool {
+    let path = std::path::Path::new(value);
+    !value.is_empty()
+        && !path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -79,6 +168,8 @@ pub enum Event {
     Result {
         schema_version: u32,
         observation: Observation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_manifest: Option<OutputManifest>,
     },
     Error {
         schema_version: u32,
@@ -87,6 +178,13 @@ pub enum Event {
 }
 
 pub fn decode_output(output: &str) -> Result<Result<Observation, ModuleError>, &'static str> {
+    decode_output_with_manifest(output)
+        .map(|result| result.map(|(observation, _manifest)| observation))
+}
+
+pub fn decode_output_with_manifest(
+    output: &str,
+) -> Result<Result<(Observation, Option<OutputManifest>), ModuleError>, &'static str> {
     let mut expected = 1;
     let mut terminal = None;
     for line in output.lines() {
@@ -104,13 +202,22 @@ pub fn decode_output(output: &str) -> Result<Result<Observation, ModuleError>, &
                 expected += 1;
             }
             Event::Result {
-                schema_version: VERSION,
+                schema_version,
                 observation,
-            } => {
-                terminal = Some(Ok(observation));
+                output_manifest,
+            } if matches!(schema_version, VERSION | OUTPUT_ABI_VERSION) => {
+                if (schema_version == VERSION && output_manifest.is_some())
+                    || (schema_version == OUTPUT_ABI_VERSION && output_manifest.is_none())
+                {
+                    return Err("native output manifest does not match ABI version");
+                }
+                if let Some(manifest) = &output_manifest {
+                    manifest.validate()?;
+                }
+                terminal = Some(Ok((observation, output_manifest)));
             }
             Event::Error {
-                schema_version: VERSION,
+                schema_version: VERSION | OUTPUT_ABI_VERSION,
                 error,
             } => {
                 terminal = Some(Err(error));
@@ -119,6 +226,32 @@ pub fn decode_output(output: &str) -> Result<Result<Observation, ModuleError>, &
         }
     }
     terminal.ok_or("missing native terminal result")
+}
+
+fn validate_output_manifest(manifest: &OutputManifest) -> Result<(), &'static str> {
+    if manifest.schema_version != OUTPUT_ABI_VERSION || manifest.files.len() > 64 {
+        return Err("invalid native output manifest version or file count");
+    }
+    let mut files = std::collections::BTreeSet::new();
+    let mut roles = std::collections::BTreeSet::new();
+    for file in &manifest.files {
+        if file.role.is_empty()
+            || !safe_relative_path(&file.path)
+            || file.sha256.len() != 64
+            || !file.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !files.insert(&file.path)
+            || !roles.insert(&file.role)
+        {
+            return Err("invalid or duplicate native output manifest entry");
+        }
+    }
+    let payload = serde_json::to_vec(&(manifest.schema_version, &manifest.files))
+        .map_err(|_| "cannot encode native output manifest")?;
+    let digest = format!("{:x}", sha2::Sha256::digest(payload));
+    if digest != manifest.sha256 {
+        return Err("native output manifest digest mismatch");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

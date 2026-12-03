@@ -1,12 +1,16 @@
 //! CLI and JSON event helpers for Thot's native test executables.
+use sha2::{Digest, Sha256};
 use std::{
     env,
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 use thot_core::native_test::{
-    Event, MAX_EVENTS, MAX_REQUEST_BYTES, ModuleError, Observation, TestRequest, VERSION,
+    Event, MAX_EVENTS, MAX_REQUEST_BYTES, ModuleError, OUTPUT_ABI_VERSION, Observation, OutputFile,
+    OutputManifest, TestRequest, VERSION,
 };
 
 pub struct TestContext<'a> {
@@ -81,27 +85,35 @@ pub fn serve(
             "usage: MODULE run [--context FILE --operation REF --params-file FILE]",
         )),
     };
-    let result = request
-        .map_err(|error| ModuleError::InvalidRequest {
-            message: error.to_string(),
-        })
-        .and_then(|request| {
-            handler(
-                &request,
-                &mut TestContext {
-                    output: &mut output,
-                    sequence: 0,
-                },
-            )
-        });
-    let event = match result {
-        Ok(observation) => Event::Result {
-            schema_version: VERSION,
-            observation,
-        },
+    let event = match request {
         Err(error) => Event::Error {
             schema_version: VERSION,
-            error,
+            error: ModuleError::InvalidRequest {
+                message: error.to_string(),
+            },
+        },
+        Ok(request) => match handler(
+            &request,
+            &mut TestContext {
+                output: &mut output,
+                sequence: 0,
+            },
+        ) {
+            Ok(observation) => match collect_output_manifest(&request) {
+                Ok(output_manifest) => Event::Result {
+                    schema_version: request.schema_version,
+                    observation,
+                    output_manifest,
+                },
+                Err(error) => Event::Error {
+                    schema_version: request.schema_version,
+                    error,
+                },
+            },
+            Err(error) => Event::Error {
+                schema_version: request.schema_version,
+                error,
+            },
         },
     };
     if write_event(&mut output, &event).is_ok() {
@@ -109,6 +121,83 @@ pub fn serve(
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn collect_output_manifest(request: &TestRequest) -> Result<Option<OutputManifest>, ModuleError> {
+    if request.schema_version != OUTPUT_ABI_VERSION {
+        return Ok(None);
+    }
+    let root = PathBuf::from(request.output_dir.as_deref().ok_or_else(|| {
+        ModuleError::InvalidRequest {
+            message: "ABI v2 request has no output directory".into(),
+        }
+    })?);
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| ModuleError::Infrastructure {
+            message: format!("output directory is unavailable: {error}"),
+        })?;
+    let mut files = Vec::new();
+    for spec in &request.output_specs {
+        let relative = Path::new(&spec.path);
+        let path = root.join(relative);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !spec.required => continue,
+            Err(error) => {
+                return Err(ModuleError::Infrastructure {
+                    message: format!("declared output {:?} is unavailable: {error}", spec.role),
+                });
+            }
+        };
+        let canonical = path
+            .canonicalize()
+            .map_err(|error| ModuleError::Infrastructure {
+                message: format!("cannot resolve declared output {:?}: {error}", spec.role),
+            })?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.nlink() != 1
+            || !canonical.starts_with(&canonical_root)
+            || metadata.len() > spec.max_bytes
+        {
+            return Err(ModuleError::Infrastructure {
+                message: format!(
+                    "declared output {:?} violates its file or size policy",
+                    spec.role
+                ),
+            });
+        }
+        let mut file = File::open(&path).map_err(|error| ModuleError::Infrastructure {
+            message: format!("cannot open declared output {:?}: {error}", spec.role),
+        })?;
+        let mut hasher = Sha256::new();
+        let size =
+            io::copy(&mut file, &mut hasher).map_err(|error| ModuleError::Infrastructure {
+                message: format!("cannot hash declared output {:?}: {error}", spec.role),
+            })?;
+        if size != metadata.len() || size > spec.max_bytes {
+            return Err(ModuleError::Infrastructure {
+                message: format!("declared output {:?} changed while hashing", spec.role),
+            });
+        }
+        files.push(OutputFile {
+            role: spec.role.clone(),
+            path: spec.path.clone(),
+            size_bytes: size,
+            sha256: format!("{:x}", hasher.finalize()),
+        });
+    }
+    let payload = serde_json::to_vec(&(OUTPUT_ABI_VERSION, &files)).map_err(|error| {
+        ModuleError::Infrastructure {
+            message: format!("cannot encode output manifest: {error}"),
+        }
+    })?;
+    Ok(Some(OutputManifest {
+        schema_version: OUTPUT_ABI_VERSION,
+        files,
+        sha256: format!("{:x}", Sha256::digest(payload)),
+    }))
 }
 
 pub fn decode_request(reader: impl Read) -> io::Result<TestRequest> {
@@ -182,6 +271,7 @@ mod tests {
             &Event::Result {
                 schema_version: VERSION,
                 observation: observation.clone(),
+                output_manifest: None,
             },
         )
         .unwrap();

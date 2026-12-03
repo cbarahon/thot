@@ -3,7 +3,10 @@ use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Component, Path, PathBuf},
     process::{Command as StdCommand, Stdio},
 };
@@ -46,8 +49,9 @@ pub async fn execute_task(
         module
             .capabilities
             .iter()
-            .any(|cap| cap.id == native_test::CAPABILITY && cap.version == 1)
+            .any(|cap| cap.id == native_test::CAPABILITY && cap.version >= 1)
     });
+    let mut declared_outputs = None;
     let (args, input) = if native {
         let [json] = task.argv.as_slice() else {
             return Ok(early_result(
@@ -74,6 +78,31 @@ pub async fn execute_task(
                 ));
             }
         };
+        if request.schema_version == native_test::OUTPUT_ABI_VERSION {
+            if !task.module.as_ref().is_some_and(|module| {
+                module.capabilities.iter().any(|capability| {
+                    capability.id == native_test::CAPABILITY
+                        && capability.version == native_test::OUTPUT_ABI_VERSION as u16
+                })
+            }) {
+                return Ok(early_result(
+                    &task,
+                    ExecutionStatus::Unsupported,
+                    "native module does not advertise output ABI v2",
+                ));
+            }
+            let expected = format!("/run/thot/outputs/attempts/{}", task.task_id);
+            if request.output_dir.as_deref() != Some(expected.as_str())
+                || prepare_output_directory(&expected).is_err()
+            {
+                return Ok(early_result(
+                    &task,
+                    ExecutionStatus::PlatformError,
+                    "cannot prepare the task-scoped output directory",
+                ));
+            }
+            declared_outputs = Some((expected, request.output_specs.clone()));
+        }
         (vec!["run".to_owned()], Some(serde_json::to_vec(&request)?))
     } else {
         (args, None)
@@ -206,6 +235,7 @@ pub async fn execute_task(
     let mut exit_code = exit_code;
     let (mut stdout, mut stderr, mut truncated) =
         (stdout, stderr, stdout_truncated || stderr_truncated);
+    let mut output_manifest = None;
     if let Some(mut writer) = writer {
         let delivered = matches!(
             timeout(Duration::from_secs(1), &mut writer).await,
@@ -213,17 +243,27 @@ pub async fn execute_task(
         );
         writer.abort();
         let terminal = if delivered && !timed_out && !stdout_truncated && exit_code == Some(0) {
-            native_test::decode_output(&stdout)
+            native_test::decode_output_with_manifest(&stdout)
         } else {
             Err("native test process did not complete its protocol")
         };
         exit_code = None;
         match terminal {
-            Ok(Ok(observation)) => {
+            Ok(Ok((observation, manifest))) => {
                 execution = ExecutionStatus::Completed;
                 exit_code = Some(observation.exit_code);
                 stdout = observation.stdout;
                 diagnostic = std::mem::replace(&mut stderr, observation.stderr);
+                output_manifest = manifest;
+                if let Some((directory, specs)) = &declared_outputs
+                    && verify_output_manifest(Path::new(directory), specs, output_manifest.as_ref())
+                        .is_err()
+                {
+                    execution = ExecutionStatus::PlatformError;
+                    exit_code = None;
+                    output_manifest = None;
+                    diagnostic = "native output manifest or file verification failed".into();
+                }
             }
             failure => {
                 stdout.clear();
@@ -262,6 +302,7 @@ pub async fn execute_task(
         cancelled: false,
         interrupted: false,
         truncated,
+        output_manifest,
     })
 }
 
@@ -271,6 +312,122 @@ fn cap_text(value: &mut String, limit: usize) -> bool {
     }
     value.truncate(value.floor_char_boundary(limit));
     true
+}
+
+fn prepare_output_directory(path: &str) -> io::Result<()> {
+    let expected_prefix = Path::new("/run/thot/outputs/attempts");
+    let path = Path::new(path);
+    if path.parent() != Some(expected_prefix)
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| {
+                name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsafe output path",
+        ));
+    }
+    let output_root = Path::new("/run/thot/outputs");
+    if fs::symlink_metadata(output_root)?.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "output mount is a symlink",
+        ));
+    }
+    let attempts = expected_prefix;
+    match fs::create_dir(attempts) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(attempts)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsafe output parent",
+                ));
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    fs::set_permissions(attempts, fs::Permissions::from_mode(0o711))?;
+    fs::create_dir(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    let path = path.to_string_lossy();
+    let path = std::ffi::CString::new(path.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid output path"))?;
+    if unsafe { libc::chown(path.as_ptr(), 1001, 1001) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn verify_output_manifest(
+    root: &Path,
+    specs: &[native_test::OutputSpec],
+    manifest: Option<&native_test::OutputManifest>,
+) -> io::Result<()> {
+    let manifest = manifest.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "ABI v2 omitted output manifest")
+    })?;
+    if manifest.schema_version != native_test::OUTPUT_ABI_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "wrong output manifest version",
+        ));
+    }
+    let mut total_bytes = 0u64;
+    for file in &manifest.files {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.role == file.role && spec.path == file.path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "undeclared output file"))?;
+        let path = root.join(&spec.path);
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.len() != file.size_bytes
+            || metadata.len() > spec.max_bytes
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "output file violates its declaration",
+            ));
+        }
+        let mut input = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        let mut digest = Sha256::new();
+        let bytes = io::copy(&mut input, &mut digest)?;
+        if bytes != file.size_bytes || format!("{:x}", digest.finalize()) != file.sha256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "output file digest mismatch",
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(bytes);
+    }
+    for spec in specs {
+        if spec.required && !manifest.files.iter().any(|file| file.role == spec.role) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "required output is missing",
+            ));
+        }
+    }
+    if total_bytes > 2 * 1024 * 1024 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "output manifest exceeds total limit",
+        ));
+    }
+    Ok(())
 }
 
 fn execution_status(timed_out: bool, is_module: bool, exit_code: Option<i32>) -> ExecutionStatus {
@@ -402,6 +559,7 @@ fn early_result(
         cancelled: false,
         interrupted: false,
         truncated: false,
+        output_manifest: None,
     }
 }
 
@@ -410,6 +568,10 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         PlatformCapability {
             id: native_test::CAPABILITY.into(),
             version: 1,
+        },
+        PlatformCapability {
+            id: native_test::CAPABILITY.into(),
+            version: native_test::OUTPUT_ABI_VERSION as u16,
         },
         PlatformCapability {
             id: "module.linux-x86_64-elf".into(),

@@ -130,21 +130,41 @@ fn execute_project(
         p.lifecycle.student_clone.name_prefix.as_str(),
         &delivery_inventory,
     )?;
+    let test_modules = resolve_test_modules(&project, p)?;
+    for (test_id, module) in &test_modules {
+        if module.output_specs.is_empty() {
+            continue;
+        }
+        if !runtime.virtiofs_enabled {
+            return Err(format!(
+                "test {test_id} declares output artifacts; enable the qualified virtiofs transport"
+            ));
+        }
+        let declared_bytes = module
+            .output_specs
+            .iter()
+            .fold(0u64, |total, spec| total.saturating_add(spec.max_bytes));
+        if module.output_specs.len() > runtime.virtiofs_output_inodes as usize
+            || declared_bytes > runtime.virtiofs_output_bytes
+        {
+            return Err(format!(
+                "test {test_id} output declarations exceed the configured virtiofs byte/inode quota"
+            ));
+        }
+    }
     let needs_vm = roster.iter().any(|entry| {
-        let selections = &entry.selections;
-        selections.iter().any(|selected| {
-            delivery_matchers.iter().any(|matcher| {
-                matcher
+        p.tests.iter().enumerate().any(|(index, test)| {
+            let module = test_modules.get(&test.id);
+            if !test_requires_delivery(test, module) {
+                return true;
+            }
+            entry.selections.iter().any(|selected| {
+                delivery_matchers[index]
                     .as_ref()
                     .is_none_or(|regex| regex.is_match(&selected.info.name))
             })
         })
     });
-    let test_modules = if needs_vm || p.tests.iter().all(|test| test.builtin.is_none()) {
-        resolve_test_modules(&project, p)?
-    } else {
-        Default::default()
-    };
     if config.schema_version == "thot.dev/v4" {
         for (index, test) in p.tests.iter().enumerate() {
             let Some(module) = test_modules.get(&test.id) else {
@@ -167,12 +187,16 @@ fn execute_project(
                 &catalog,
             )?;
             for entry in &roster {
-                let has_delivery = entry.selections.iter().any(|selected| {
-                    delivery_matchers[index]
-                        .as_ref()
-                        .is_none_or(|regex| regex.is_match(&selected.info.name))
-                });
-                if !has_delivery {
+                let selected = selected_positions_for_test(
+                    test,
+                    test_modules.get(&test.id),
+                    &entry.context,
+                    &entry.selections,
+                    delivery_matchers[index].as_ref(),
+                    runtime.virtiofs_enabled,
+                    &config.schema_version,
+                )?;
+                if test_requires_delivery(test, test_modules.get(&test.id)) && selected.is_empty() {
                     continue;
                 }
                 if let Some(template) = templates.first() {
@@ -187,7 +211,7 @@ fn execute_project(
         }
     }
     let protocol = if runtime.virtiofs_enabled {
-        ALPINE_VIRTIOFS_PROTOCOL_VERSION
+        ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION
     } else if p.tests.iter().any(|test| test.builtin.is_some()) {
         ALPINE_PROTOCOL_VERSION
     } else {
@@ -378,18 +402,30 @@ fn execute_project(
     for (index, entry) in roster.into_iter().enumerate() {
         let id = entry.context.student_id.clone();
         let selections = entry.selections;
-        let test_deliveries = delivery_matchers
+        let test_deliveries = p
+            .tests
             .iter()
-            .map(|matcher| {
-                matching_deliveries(&selections, |name| {
-                    matcher.as_ref().is_none_or(|regex| regex.is_match(name))
-                })
+            .enumerate()
+            .map(|(index, test)| {
+                selected_positions_for_test(
+                    test,
+                    test_modules.get(&test.id),
+                    &entry.context,
+                    &selections,
+                    delivery_matchers[index].as_ref(),
+                    runtime.virtiofs_enabled,
+                    &config.schema_version,
+                )
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let needed: std::collections::HashSet<_> =
             test_deliveries.iter().flatten().copied().collect();
         let has_assignments = !selections.is_empty();
-        if needed.is_empty() {
+        let has_runnable_test = p.tests.iter().enumerate().any(|(index, test)| {
+            !test_requires_delivery(test, test_modules.get(&test.id))
+                || !test_deliveries[index].is_empty()
+        });
+        if !has_runnable_test {
             let results = p
                 .tests
                 .iter()
@@ -494,7 +530,20 @@ fn execute_project(
                     run_input_leases.insert(selected.selector.clone(), lease.clone());
                     lease
                 };
-                exchange_inputs.push((format!("slot-{position:04}"), lease));
+                exchange_inputs.push(share::ExchangeInput {
+                    slot: format!("slot-{position:04}"),
+                    name: selected.info.name.clone(),
+                    legacy_paths: if position == 0 {
+                        p.inputs
+                            .iter()
+                            .filter(|input| input.role == "student-deliverable")
+                            .map(|input| input.copy_to.replace("{student_id}", &id))
+                            .collect()
+                    } else {
+                        vec![format!("/work/.thot/deliveries/{}", position + 1)]
+                    },
+                    lease,
+                });
             }
             Some(share::prepare_exchange(
                 &root.join(".thot-exchanges"),
@@ -654,7 +703,7 @@ fn execute_project(
         {
             return Err("the Alpine agent lacks task heartbeats; install the guest agent shipped with this CLI".into());
         }
-        if protocol == ALPINE_VIRTIOFS_PROTOCOL_VERSION
+        if protocol == ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION
             && !guest_capabilities.iter().any(|capability| {
                 capability.id == "files.virtiofs-mount" && capability.version == 1
             })
@@ -673,7 +722,7 @@ fn execute_project(
                 }
             }
         }
-        if protocol == ALPINE_VIRTIOFS_PROTOCOL_VERSION {
+        if protocol >= ALPINE_VIRTIOFS_PROTOCOL_VERSION {
             let exchange = cleanup
                 .exchange
                 .as_ref()
@@ -726,6 +775,7 @@ fn execute_project(
         );
         let mut provenances = Vec::with_capacity(selections.len());
         let mut delivery_paths = vec![String::new(); selections.len()];
+        let mut legacy_delivery_paths = vec![String::new(); selections.len()];
         for (position, selected) in selections.iter().enumerate() {
             if !needed.contains(&position) {
                 continue;
@@ -782,7 +832,24 @@ fn execute_project(
                         selected.info.name
                     ));
                 }
-                let guest_paths = if position == 0 {
+                let guest_paths = if runtime.virtiofs_enabled {
+                    vec![share::guest_input_path(
+                        &format!("slot-{position:04}"),
+                        &selected.info.name,
+                        fs::symlink_metadata(acquired.path())
+                            .map_err(|error| error.to_string())?
+                            .is_dir(),
+                    )?]
+                } else if position == 0 {
+                    p.inputs
+                        .iter()
+                        .filter(|input| input.role == "student-deliverable")
+                        .map(|input| input.copy_to.replace("{student_id}", &id))
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![format!("/work/.thot/deliveries/{}", position + 1)]
+                };
+                let compatibility_paths = if position == 0 {
                     p.inputs
                         .iter()
                         .filter(|input| input.role == "student-deliverable")
@@ -794,7 +861,9 @@ fn execute_project(
                 delivery_budget.deadline =
                     Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
                 for path in &guest_paths {
-                    stage_input(&mut stream, acquired.path(), path, &mut delivery_budget)?;
+                    if !runtime.virtiofs_enabled {
+                        stage_input(&mut stream, acquired.path(), path, &mut delivery_budget)?;
+                    }
                 }
                 let provenance = DeliveryProvenance {
                     source_kind: match config.delivery_agent.as_ref() {
@@ -819,10 +888,12 @@ fn execute_project(
                     acquired_at: chrono::Utc::now().to_rfc3339(),
                     sha256: acquired.sha256().to_owned(),
                 };
-                Ok((provenance, guest_paths))
+                Ok((provenance, guest_paths, compatibility_paths))
             })();
-            let (provenance, guest_paths) = result?;
+            let (provenance, guest_paths, compatibility_paths) = result?;
             delivery_paths[position].clone_from(&guest_paths[0]);
+            legacy_delivery_paths[position]
+                .clone_from(compatibility_paths.first().unwrap_or(&guest_paths[0]));
             let mut record = serde_json::to_value(provenance).map_err(|error| error.to_string())?;
             record["input_manifest"] = serde_json::json!({
                 "version": acquired.manifest().version,
@@ -890,7 +961,9 @@ fn execute_project(
         let mut infrastructure_pending = false;
         for (test, matching_positions) in p.tests.iter().zip(test_deliveries) {
             progress(format!("{id}: checking {}", test.id));
-            if matching_positions.is_empty() {
+            if matching_positions.is_empty()
+                && test_requires_delivery(test, test_modules.get(&test.id))
+            {
                 progress(format!("{id}: {} not delivered", test.id));
                 test_results.push((test.id.clone(), false, not_delivered(test)));
                 continue;
@@ -923,7 +996,12 @@ fn execute_project(
                 package_path: module.guest_path.clone().into(),
                 capabilities: module.reference.capabilities.clone(),
             });
-            let mut argv = delivery_arguments(&test.argv, &matching_positions, &delivery_paths);
+            let argv_paths = if runtime.virtiofs_enabled {
+                &legacy_delivery_paths
+            } else {
+                &delivery_paths
+            };
+            let mut argv = delivery_arguments(&test.argv, &matching_positions, argv_paths);
             let resolved = test_modules.get(&test.id);
             if let Some(operation) = &test.builtin {
                 let mut parameters = test.parameters.clone();
@@ -939,7 +1017,12 @@ fn execute_project(
                         ));
                         continue;
                     };
-                    parameters.insert(parameter.clone(), delivery_paths[*position].clone().into());
+                    let path = if runtime.virtiofs_enabled {
+                        &legacy_delivery_paths[*position]
+                    } else {
+                        &delivery_paths[*position]
+                    };
+                    parameters.insert(parameter.clone(), path.clone().into());
                 }
                 if config.schema_version == "thot.dev/v4"
                     && let Some(module) = resolved
@@ -968,6 +1051,21 @@ fn execute_project(
                             .into_iter()
                             .map(|(key, value)| (key, value.value))
                             .collect();
+                        for (name, spec) in &module.parameter_specs {
+                            if matches!(
+                                spec.kind,
+                                thot_core::test_binding::InputKind::File
+                                    | thot_core::test_binding::InputKind::Directory
+                            ) && module.delivery_parameter.as_deref() != Some(name.as_str())
+                                && let Some(value) = parameters.get_mut(name)
+                            {
+                                *value = resolve_bound_file_value(
+                                    value,
+                                    &selections,
+                                    &legacy_delivery_paths,
+                                )?;
+                            }
+                        }
                     }
                 }
                 argv = vec![
@@ -975,11 +1073,12 @@ fn execute_project(
                     serde_json::to_string(&parameters).map_err(|e| e.to_string())?,
                 ];
             }
+            let task_id = uuid::Uuid::new_v4().to_string();
             if module_launch.as_ref().is_some_and(|module| {
                 module
                     .capabilities
                     .iter()
-                    .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1)
+                    .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version >= 1)
             }) {
                 let [operation, parameters] = argv.as_slice() else {
                     return Err(format!(
@@ -998,8 +1097,21 @@ fn execute_project(
                     })
                     .transpose()?
                     .unwrap_or_default();
+                let output_specs = resolved
+                    .map(|module| module.output_specs.clone())
+                    .unwrap_or_default();
+                if !output_specs.is_empty() && protocol != ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION {
+                    return Err(format!(
+                        "test {} declares output artifacts but virtiofs protocol v4 is not enabled",
+                        test.id
+                    ));
+                }
                 let request = thot_core::native_test::TestRequest {
-                    schema_version: thot_core::native_test::VERSION,
+                    schema_version: if output_specs.is_empty() {
+                        thot_core::native_test::VERSION
+                    } else {
+                        thot_core::native_test::OUTPUT_ABI_VERSION
+                    },
                     key: thot_core::native_test::AttemptKey {
                         run_id: run_id.clone(),
                         unit_id: unit_id.clone(),
@@ -1011,12 +1123,15 @@ fn execute_project(
                     operation: operation.clone(),
                     parameters,
                     prior_results,
+                    output_dir: (!output_specs.is_empty())
+                        .then(|| format!("/run/thot/outputs/attempts/{task_id}")),
+                    output_specs,
                 };
                 request.validate().map_err(str::to_owned)?;
                 argv = vec![serde_json::to_string(&request).map_err(|error| error.to_string())?];
             }
             let request = ExecuteTaskRequest {
-                task_id: uuid::Uuid::new_v4().to_string(),
+                task_id,
                 run_id: run_id.clone(),
                 student_unit_id: unit_id.clone(),
                 working_dir: "/work".into(),
@@ -1072,6 +1187,31 @@ fn execute_project(
             {
                 return Err("agent returned a result for a different task or student unit".into());
             }
+            let (output_artifacts, output_error) = if let Some(module) = resolved
+                && !module.output_specs.is_empty()
+            {
+                match (result.output_manifest.as_ref(), cleanup.exchange.as_ref()) {
+                    (Some(manifest), Some(exchange)) => match share::collect_outputs(
+                        exchange,
+                        &request.task_id,
+                        manifest,
+                        &module.output_specs,
+                        run_repository,
+                    ) {
+                        Ok(artifacts) => (artifacts, None),
+                        Err(error) => (Vec::new(), Some(error)),
+                    },
+                    _ => (
+                        Vec::new(),
+                        Some("agent omitted required output manifest or exchange".into()),
+                    ),
+                }
+            } else {
+                (Vec::new(), None)
+            };
+            if output_error.is_some() {
+                infrastructure_pending = true;
+            }
             let passed = thot_engine::sandbox::evaluate_sandbox_test(
                 result.exit_code,
                 result.timed_out,
@@ -1087,9 +1227,10 @@ fn execute_project(
                     | ExecutionStatus::Interrupted
                     | ExecutionStatus::Unsupported
             );
-            let assessment = if infrastructure_pending
-                && result.status != ExecutionStatus::Completed
-                && result.status != ExecutionStatus::TimedOut
+            let assessment = if output_error.is_some()
+                || (infrastructure_pending
+                    && result.status != ExecutionStatus::Completed
+                    && result.status != ExecutionStatus::TimedOut)
             {
                 "pending"
             } else if passed {
@@ -1118,8 +1259,50 @@ fn execute_project(
                 "text/plain; charset=utf-8",
                 !result.truncated,
             )?;
-            let v = serde_json::json!({"status":execution_status_name(result.status),"assessment":assessment,"exit_code":result.exit_code,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"duration_ms":result.elapsed_ms,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
-            test_results.push((test.id.clone(), passed, v));
+            let effective_passed = passed && output_error.is_none();
+            let v = serde_json::json!({"status":execution_status_name(result.status),"assessment":assessment,"exit_code":result.exit_code,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"artifacts":output_artifacts,"output_error":output_error,"duration_ms":result.elapsed_ms,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
+            run_repository.append_event(
+                "test.attempt_committed",
+                serde_json::json!({
+                    "task_id": request.task_id,
+                    "run_id": run_id,
+                    "student_unit_id": unit_id,
+                    "test_id": test.id,
+                    "assessment": assessment,
+                    "artifacts": output_artifacts,
+                    "output_manifest_sha256": result.output_manifest.as_ref().map(|manifest| &manifest.sha256)
+                }),
+            )?;
+            if protocol == ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION {
+                write_frame(
+                    &mut stream,
+                    &AgentRequest::Acknowledge(AcknowledgeRequest {
+                        task_id: request.task_id.clone(),
+                        run_id: run_id.clone(),
+                        student_unit_id: unit_id.clone(),
+                        output_manifest_sha256: result
+                            .output_manifest
+                            .as_ref()
+                            .map(|manifest| manifest.sha256.clone()),
+                    }),
+                )
+                .map_err(|error| error.to_string())?;
+                match read_frame::<_, AgentResponse>(&mut stream)
+                    .map_err(|error| error.to_string())?
+                {
+                    AgentResponse::AcknowledgeResult(answer)
+                        if answer.task_id == request.task_id
+                            && answer.exit_code == Some(0)
+                            && answer.output_manifest_sha256
+                                == result
+                                    .output_manifest
+                                    .as_ref()
+                                    .map(|manifest| manifest.sha256.clone()) => {}
+                    AgentResponse::ProtocolError(error) => return Err(error.error_message),
+                    _ => return Err("guest did not acknowledge the committed test attempt".into()),
+                }
+            }
+            test_results.push((test.id.clone(), effective_passed, v));
         }
         let seed_path = root.join(format!("seed-{id}.iso"));
         let work_path = root.join(format!("seed-{id}"));
@@ -1176,6 +1359,156 @@ fn execute_project(
     );
     println!("Results: {}", result_dir.display());
     Ok(())
+}
+
+fn resolve_bound_file_value(
+    value: &serde_json::Value,
+    selections: &[SelectedDelivery],
+    guest_paths: &[String],
+) -> Result<serde_json::Value, String> {
+    if let Some(values) = value.as_array() {
+        return values
+            .iter()
+            .map(|value| resolve_bound_file_value(value, selections, guest_paths))
+            .collect::<Result<Vec<_>, _>>()
+            .map(serde_json::Value::Array);
+    }
+    let locator = value
+        .as_str()
+        .or_else(|| value.get("locator").and_then(serde_json::Value::as_str))
+        .ok_or("bound file input has no locator")?;
+    let position = if let Some(provider_id) = locator.strip_prefix("gdrive:") {
+        selections
+            .iter()
+            .position(|selected| selected.info.provider_id.as_deref() == Some(provider_id))
+    } else {
+        let name = locator.strip_prefix("file:").unwrap_or(locator);
+        selections
+            .iter()
+            .position(|selected| selected.info.name == name)
+    }
+    .ok_or_else(|| {
+        format!("bound file locator {locator:?} is not in this student's assignments")
+    })?;
+    let path = guest_paths
+        .get(position)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| {
+            format!("bound file locator {locator:?} was not materialized for this test")
+        })?;
+    Ok(serde_json::Value::String(path.clone()))
+}
+
+fn test_requires_delivery(test: &SandboxTest, module: Option<&ResolvedTestModule>) -> bool {
+    test.deliverable_filter.is_some()
+        || module.is_some_and(|module| {
+            module.delivery_parameter.is_some()
+                || module.parameter_specs.values().any(|spec| {
+                    spec.required
+                        && matches!(
+                            spec.kind,
+                            thot_core::test_binding::InputKind::File
+                                | thot_core::test_binding::InputKind::Directory
+                        )
+                })
+        })
+}
+
+fn selected_positions_for_test(
+    test: &SandboxTest,
+    module: Option<&ResolvedTestModule>,
+    context: &thot_engine::student_context::StudentContext,
+    selections: &[SelectedDelivery],
+    matcher: Option<&regex::Regex>,
+    use_shared_inputs: bool,
+    schema_version: &str,
+) -> Result<Vec<usize>, String> {
+    let mut positions = std::collections::BTreeSet::new();
+    let has_file_binding = module.is_some_and(|module| {
+        module.parameter_specs.iter().any(|(name, spec)| {
+            module.delivery_parameter.as_deref() != Some(name.as_str())
+                && matches!(
+                    spec.kind,
+                    thot_core::test_binding::InputKind::File
+                        | thot_core::test_binding::InputKind::Directory
+                )
+        })
+    });
+    if !use_shared_inputs
+        || matcher.is_some()
+        || module.is_some_and(|m| m.delivery_parameter.is_some())
+    {
+        positions.extend(matching_deliveries(selections, |name| {
+            matcher.is_none_or(|pattern| pattern.is_match(name))
+        }));
+    }
+    if use_shared_inputs && schema_version == "thot.dev/v4" && has_file_binding {
+        let module = module.expect("file binding has a module");
+        let mut specs = module.parameter_specs.clone();
+        if let Some(parameter) = &module.delivery_parameter {
+            specs.remove(parameter);
+        }
+        let catalog =
+            std::collections::BTreeMap::from([(test.builtin.clone().unwrap_or_default(), specs)]);
+        let templates = thot_engine::test_binding::compile_tests(
+            std::slice::from_ref(test),
+            schema_version,
+            &catalog,
+        )?;
+        if let Some(template) = templates.first()
+            && let Ok(bound) = thot_engine::test_binding::bind_test(
+                template,
+                &context.properties,
+                &context.origins,
+            )
+        {
+            for (name, value) in bound.parameters {
+                if !module.parameter_specs.get(&name).is_some_and(|spec| {
+                    matches!(
+                        spec.kind,
+                        thot_core::test_binding::InputKind::File
+                            | thot_core::test_binding::InputKind::Directory
+                    )
+                }) {
+                    continue;
+                }
+                collect_resource_positions(&value.value, selections, &mut positions);
+            }
+        }
+    }
+    Ok(positions.into_iter().collect())
+}
+
+fn collect_resource_positions(
+    value: &serde_json::Value,
+    selections: &[SelectedDelivery],
+    positions: &mut std::collections::BTreeSet<usize>,
+) {
+    if let Some(values) = value.as_array() {
+        for value in values {
+            collect_resource_positions(value, selections, positions);
+        }
+        return;
+    }
+    let Some(locator) = value
+        .as_str()
+        .or_else(|| value.get("locator").and_then(serde_json::Value::as_str))
+    else {
+        return;
+    };
+    let found = if let Some(provider_id) = locator.strip_prefix("gdrive:") {
+        selections
+            .iter()
+            .position(|selected| selected.info.provider_id.as_deref() == Some(provider_id))
+    } else {
+        let name = locator.strip_prefix("file:").unwrap_or(locator);
+        selections
+            .iter()
+            .position(|selected| selected.info.name == name)
+    };
+    if let Some(position) = found {
+        positions.insert(position);
+    }
 }
 
 type TestResult = (String, bool, serde_json::Value);
@@ -1392,7 +1725,7 @@ fn prepare_baseline(
         "platform_preparation_revision": KVM_ALPINE_PREPARATION_REVISION,
         "required_kernel_arguments": KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS,
         "virtiofs_policy_revision": if virtiofs_enabled { 1 } else { 0 },
-        "guest_agent_protocol": ALPINE_VIRTIOFS_PROTOCOL_VERSION,
+        "guest_agent_protocol": ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION,
         "template": base_manifest,
         "vcpu": p.lifecycle.template_vm.vcpu,
         "memory_mib": p.lifecycle.template_vm.memory_mib,
@@ -1952,6 +2285,7 @@ struct ResolvedTestModule {
     delivery_parameter: Option<String>,
     prior_results_parameter: Option<String>,
     parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
+    output_specs: Vec<thot_core::native_test::OutputSpec>,
     guest_path: String,
 }
 
@@ -2072,6 +2406,8 @@ struct InstalledOperation {
     prior_results_parameter: Option<String>,
     #[serde(default)]
     parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
+    #[serde(default)]
+    output_specs: Vec<thot_core::native_test::OutputSpec>,
 }
 
 type InstalledCatalogue = std::collections::BTreeMap<String, InstalledOperation>;
@@ -2212,6 +2548,7 @@ fn resolve_test_modules(
             delivery_parameter,
             prior_results_parameter,
             parameter_specs,
+            output_specs,
         ) = if let Some(reference) = &test.builtin {
             let (root, entries) = match &catalogue {
                 Some(loaded) => loaded,
@@ -2249,6 +2586,7 @@ fn resolve_test_modules(
                 entry.delivery_parameter.clone(),
                 entry.prior_results_parameter.clone(),
                 entry.parameter_specs.clone(),
+                entry.output_specs.clone(),
             )
         } else if let Some(configured) = &test.module {
             (
@@ -2259,6 +2597,7 @@ fn resolve_test_modules(
                 None,
                 None,
                 std::collections::BTreeMap::new(),
+                Vec::new(),
             )
         } else {
             continue;
@@ -2277,7 +2616,7 @@ fn resolve_test_modules(
         let json_abi = manifest
             .capabilities
             .iter()
-            .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1);
+            .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version >= 1);
         if (test.builtin.is_some() && !json_abi)
             || (json_abi
                 && (!native
@@ -2315,6 +2654,17 @@ fn resolve_test_modules(
                 )
             })?;
         let reference = manifest.reference().map_err(|error| error.to_string())?;
+        if !output_specs.is_empty()
+            && !reference.capabilities.iter().any(|capability| {
+                capability.id == thot_core::native_test::CAPABILITY
+                    && capability.version == thot_core::native_test::OUTPUT_ABI_VERSION as u16
+            })
+        {
+            return Err(format!(
+                "test {} declares output files but its module manifest lacks native JSON ABI v2",
+                test.id
+            ));
+        }
         let guest_path = format!(
             "/work/.thot/modules/{}/{}",
             reference.package_sha256,
@@ -2327,6 +2677,7 @@ fn resolve_test_modules(
             delivery_parameter,
             prior_results_parameter,
             parameter_specs,
+            output_specs,
             guest_path,
         };
         if modules.insert(test.id.clone(), module).is_some() {
@@ -3346,13 +3697,21 @@ fn negotiate_modules(
             executable_sha256: digest.clone(),
             length: module.package_bytes.len() as u64,
             capabilities: module.reference.capabilities.clone(),
+            output_specs: module.output_specs.clone(),
         });
     }
     let offer = ModuleOffer {
         run_id: run_id.into(),
         unit_id: unit_id.into(),
         target: ALPINE_NATIVE_TARGET.into(),
-        process_abi: thot_core::native_test::VERSION,
+        process_abi: if operations
+            .iter()
+            .any(|operation| !operation.output_specs.is_empty())
+        {
+            thot_core::native_test::OUTPUT_ABI_VERSION
+        } else {
+            thot_core::native_test::VERSION
+        },
         operations,
     };
     let digest = offer.digest().map_err(|error| error.to_string())?;

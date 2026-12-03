@@ -8,3 +8,4 @@ license.workspace = true
 thot-core = { path = "../thot-core" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true

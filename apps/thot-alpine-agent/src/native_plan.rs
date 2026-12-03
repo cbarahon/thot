@@ -52,7 +52,10 @@ impl NativePlan {
             || offer.run_id != run_id
             || offer.unit_id != unit_id
             || offer.target != ALPINE_NATIVE_TARGET
-            || offer.process_abi != native_test::VERSION
+            || !matches!(
+                offer.process_abi,
+                native_test::VERSION | native_test::OUTPUT_ABI_VERSION
+            )
             || offer.operations.is_empty()
             || offer.operations.len() > 256
         {
@@ -81,6 +84,15 @@ impl NativePlan {
                 || !has_capability(entry, "module.linux-x86_64-elf")
             {
                 return Err("invalid module descriptor or unsupported capability");
+            }
+            if !entry.output_specs.is_empty()
+                && (offer.process_abi != native_test::OUTPUT_ABI_VERSION
+                    || !entry.capabilities.iter().any(|capability| {
+                        capability.id == native_test::CAPABILITY
+                            && capability.version == native_test::OUTPUT_ABI_VERSION as u16
+                    }))
+            {
+                return Err("output declarations require native JSON ABI v2");
             }
             if let Some(size) = blob_sizes.insert(&entry.executable_sha256, entry.length) {
                 if size != entry.length {
@@ -142,7 +154,7 @@ impl NativePlan {
         if !module
             .capabilities
             .iter()
-            .any(|cap| cap.id == native_test::CAPABILITY && cap.version == 1)
+            .any(|cap| cap.id == native_test::CAPABILITY && (cap.version == 1 || cap.version == 2))
         {
             if module
                 .capabilities
@@ -168,6 +180,9 @@ impl NativePlan {
                         && entry.executable_sha256 == module.package_sha256
                         && self.blob_path(entry) == module.package_path
                         && entry.capabilities == module.capabilities
+                        && request.output_specs == entry.output_specs
+                        && ((request.schema_version == native_test::OUTPUT_ABI_VERSION)
+                            == !entry.output_specs.is_empty())
                 })
             })
         {
@@ -248,6 +263,7 @@ mod tests {
                         version: 1,
                     })
                     .collect(),
+                output_specs: Vec::new(),
             }],
         }
     }
@@ -318,6 +334,8 @@ mod tests {
             operation: "stats/regex_extract".into(),
             parameters: Default::default(),
             prior_results: vec![],
+            output_dir: None,
+            output_specs: vec![],
         };
         let mut task = ExecuteTaskRequest {
             task_id: "task".into(),

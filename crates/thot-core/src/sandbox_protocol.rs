@@ -1,4 +1,4 @@
-use crate::sandbox_contracts::PlatformCapability;
+use crate::{native_test::OutputManifest, sandbox_contracts::PlatformCapability};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -64,6 +64,16 @@ pub struct ExchangeDescriptor {
     pub input_mount_path: PathBuf,
     pub output_mount_path: PathBuf,
     pub input_manifest_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_projections: Vec<InputProjection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InputProjection {
+    pub source_relative_path: PathBuf,
+    pub destination: PathBuf,
+    pub is_directory: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -131,6 +141,8 @@ pub struct OfferedOperation {
     pub executable_sha256: String,
     pub length: u64,
     pub capabilities: Vec<PlatformCapability>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_specs: Vec<crate::native_test::OutputSpec>,
 }
 
 impl OfferedOperation {
@@ -234,6 +246,8 @@ pub struct ExecuteTaskResult {
     pub cancelled: bool,
     pub interrupted: bool,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_manifest: Option<OutputManifest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,6 +273,8 @@ pub struct AcknowledgeRequest {
     pub task_id: String,
     pub run_id: String,
     pub student_unit_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_manifest_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +287,8 @@ pub struct AcknowledgeResult {
     pub elapsed_ms: u128,
     pub timed_out: bool,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_manifest_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,6 +299,7 @@ pub struct ProtocolErrorResponse {
 pub const ALPINE_LEGACY_PROTOCOL_VERSION: u32 = 2;
 pub const ALPINE_PROTOCOL_VERSION: u32 = 3;
 pub const ALPINE_VIRTIOFS_PROTOCOL_VERSION: u32 = 4;
+pub const ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION: u32 = 5;
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, data: &T) -> Result<(), ProtocolError> {

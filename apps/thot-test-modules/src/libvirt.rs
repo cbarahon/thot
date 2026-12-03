@@ -616,6 +616,10 @@ fn import(params: Import, ctx: &mut TestContext<'_>) -> Result<Value> {
     let removed = match fs::remove_file(&params.ova) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => false,
+        // Virtiofs projects the immutable shared input into the historical
+        // /work path with a read-only bind mount. Linux reports EBUSY when
+        // unlinking a mounted file; the disposable VM owns the mount lifetime.
+        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => false,
         Err(e) => return Err(e.into()),
     };
     owner.efi = ovf.efi;

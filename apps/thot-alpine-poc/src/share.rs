@@ -5,10 +5,15 @@ use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io::Read,
+    os::fd::{AsRawFd, FromRawFd},
     path::{Path, PathBuf},
     process::Command,
 };
-use thot_core::sandbox_protocol::ExchangeDescriptor;
+use thot_core::{
+    native_test::{OutputManifest, OutputSpec},
+    sandbox_contracts::ArtifactReference,
+    sandbox_protocol::{ExchangeDescriptor, InputProjection},
+};
 use thot_delivery::{InputLease, ManifestEntry};
 
 const INPUT_TAG_PREFIX: &str = "thot-in-";
@@ -20,6 +25,13 @@ const OUTPUT_MOUNT: &str = "/run/thot/outputs";
 pub struct ExchangeLimits {
     pub output_bytes: u64,
     pub output_inodes: u32,
+}
+
+pub struct ExchangeInput {
+    pub slot: String,
+    pub name: String,
+    pub legacy_paths: Vec<String>,
+    pub lease: InputLease,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +48,7 @@ struct ExchangeJournal {
     input_manifest_sha256: String,
     output_bytes: u64,
     output_inodes: u32,
+    input_projections: Vec<InputProjection>,
     mounted: bool,
 }
 
@@ -78,7 +91,12 @@ impl UnitExchange {
             input_mount_path: INPUT_MOUNT.into(),
             output_mount_path: OUTPUT_MOUNT.into(),
             input_manifest_sha256: self.journal.input_manifest_sha256.clone(),
+            input_projections: self.journal.input_projections.clone(),
         }
+    }
+
+    pub fn output_root(&self) -> &Path {
+        &self.journal.output_root
     }
 
     pub fn attach_exchange(&self, args: &mut Vec<String>) -> Result<(), String> {
@@ -183,7 +201,7 @@ pub fn prepare_exchange(
     run_id: &str,
     unit_id: &str,
     domain: &str,
-    inputs: &[(String, InputLease)],
+    inputs: &[ExchangeInput],
     limits: &ExchangeLimits,
 ) -> Result<UnitExchange, String> {
     probe_exchange(limits.output_bytes, limits.output_inodes)?;
@@ -221,14 +239,16 @@ pub fn prepare_exchange(
         input_manifest_sha256: String::new(),
         output_bytes: limits.output_bytes,
         output_inodes: limits.output_inodes,
+        input_projections: Vec::new(),
         mounted: false,
     };
     write_journal(&journal_path, &journal)?;
     fs::create_dir(&input_root).map_err(|error| error.to_string())?;
     fs::create_dir(&output_root).map_err(|error| error.to_string())?;
     let mut entries = Vec::<ManifestEntry>::new();
-    for (index, (_name, lease)) in inputs.iter().enumerate() {
-        let slot = format!("slot-{index:04}");
+    for input in inputs {
+        let slot = safe_component(&input.slot)?;
+        let lease = &input.lease;
         let slot_root = input_root.join(&slot);
         fs::create_dir(&slot_root).map_err(|error| error.to_string())?;
         let source_is_dir = fs::symlink_metadata(lease.path())
@@ -237,10 +257,23 @@ pub fn prepare_exchange(
         let target = if source_is_dir {
             slot_root.join("content")
         } else {
-            slot_root.join("input")
+            slot_root.join(safe_filename(&input.name)?)
         };
         copy_lease(lease.path(), &target)?;
         verify_export(&target, lease)?;
+        let relative = if source_is_dir {
+            PathBuf::from(&slot).join("content")
+        } else {
+            PathBuf::from(&slot).join(safe_filename(&input.name)?)
+        };
+        for destination in &input.legacy_paths {
+            validate_projection_destination(destination)?;
+            journal.input_projections.push(InputProjection {
+                source_relative_path: relative.clone(),
+                destination: destination.into(),
+                is_directory: source_is_dir,
+            });
+        }
         let manifest = lease.manifest();
         for item in &manifest.entries {
             let suffix = if source_is_dir {
@@ -250,7 +283,7 @@ pub fn prepare_exchange(
                     format!("{slot}/content/{}", item.path)
                 }
             } else {
-                format!("{slot}/input")
+                format!("{slot}/{}", safe_filename(&input.name)?)
             };
             entries.push(ManifestEntry {
                 path: suffix,
@@ -260,6 +293,7 @@ pub fn prepare_exchange(
             });
         }
     }
+    write_journal(&journal_path, &journal)?;
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     let manifest_payload = serde_json::to_vec(&serde_json::json!({"version":1,"entries":&entries}))
         .map_err(|error| error.to_string())?;
@@ -304,6 +338,46 @@ pub fn prepare_exchange(
     })
 }
 
+pub fn guest_input_path(slot: &str, name: &str, is_directory: bool) -> Result<String, String> {
+    let slot = safe_component(slot)?;
+    let path = if is_directory {
+        format!("/run/thot/inputs/{slot}/content")
+    } else {
+        format!("/run/thot/inputs/{slot}/{}", safe_filename(name)?)
+    };
+    Ok(path)
+}
+
+fn safe_filename(value: &str) -> Result<&str, String> {
+    let path = Path::new(value);
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || path.file_name().and_then(|name| name.to_str()) != Some(value)
+        || value.chars().any(char::is_control)
+    {
+        return Err("delivery filename is not a safe guest path component".into());
+    }
+    Ok(value)
+}
+
+fn validate_projection_destination(value: &str) -> Result<(), String> {
+    let path = Path::new(value);
+    if !path.is_absolute()
+        || !path.starts_with("/work")
+        || path == Path::new("/work")
+        || path.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        })
+    {
+        return Err("input projection destination must be a safe path below /work".into());
+    }
+    Ok(())
+}
+
 pub fn close_exchange(mut exchange: UnitExchange, domains: &HashSet<String>) -> Result<(), String> {
     if domains.contains(&exchange.journal.domain) {
         return Err(format!(
@@ -318,6 +392,168 @@ pub fn close_exchange(mut exchange: UnitExchange, domains: &HashSet<String>) -> 
     remove_exchange_root(&exchange.journal.root)?;
     exchange.closed = true;
     Ok(())
+}
+
+pub fn collect_outputs(
+    exchange: &UnitExchange,
+    task_id: &str,
+    manifest: &OutputManifest,
+    specs: &[OutputSpec],
+    repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
+) -> Result<Vec<ArtifactReference>, String> {
+    manifest.validate().map_err(str::to_owned)?;
+    if task_id.is_empty()
+        || !task_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        || manifest.files.len() > exchange.journal.output_inodes as usize
+    {
+        return Err("invalid output task identity or file count".into());
+    }
+    let task_root = open_directory_chain(exchange.output_root(), &["attempts", task_id])?;
+    let mut total_bytes = 0u64;
+    let mut artifacts = Vec::with_capacity(manifest.files.len());
+    for file in &manifest.files {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.role == file.role && spec.path == file.path)
+            .ok_or_else(|| format!("output `{}` is not declared", file.path))?;
+        if file.size_bytes > spec.max_bytes {
+            return Err(format!(
+                "output `{}` exceeds its declared size limit",
+                file.path
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(file.size_bytes);
+        if total_bytes > exchange.journal.output_bytes {
+            return Err("student output files exceed the exchange byte quota".into());
+        }
+        let mut source = open_file_beneath(&task_root, &file.path)?;
+        let metadata = source.metadata().map_err(|error| error.to_string())?;
+        use std::os::unix::fs::MetadataExt;
+        if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != file.size_bytes {
+            return Err(format!(
+                "output `{}` is not a private regular file",
+                file.path
+            ));
+        }
+        artifacts.push(repository.put_artifact_stream(
+            &mut source,
+            output_media_type(&file.path),
+            file.size_bytes,
+            &file.sha256,
+            spec.max_bytes,
+        )?);
+    }
+    for spec in specs {
+        if spec.required
+            && !manifest
+                .files
+                .iter()
+                .any(|file| file.role == spec.role && file.path == spec.path)
+        {
+            return Err(format!("required output `{}` is missing", spec.role));
+        }
+    }
+    Ok(artifacts)
+}
+
+fn open_directory_chain(root: &Path, children: &[&str]) -> Result<std::fs::File, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let root = std::ffi::CString::new(root.as_os_str().as_bytes())
+        .map_err(|_| "output root contains a NUL byte")?;
+    let descriptor = unsafe {
+        libc::open(
+            root.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let mut directory = unsafe { std::fs::File::from_raw_fd(descriptor) };
+    for child in children {
+        if child.is_empty()
+            || !child
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err("unsafe output directory component".into());
+        }
+        let child = std::ffi::CString::new(*child).map_err(|_| "invalid output path")?;
+        let descriptor = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                child.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if descriptor < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        directory = unsafe { std::fs::File::from_raw_fd(descriptor) };
+    }
+    Ok(directory)
+}
+
+fn open_file_beneath(root: &std::fs::File, relative: &str) -> Result<std::fs::File, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(relative);
+    let components = path.components().collect::<Vec<_>>();
+    if components.is_empty()
+        || components
+            .iter()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err("output manifest path is not a safe relative path".into());
+    }
+    let mut directory = root.try_clone().map_err(|error| error.to_string())?;
+    for component in &components[..components.len() - 1] {
+        let name = std::ffi::CString::new(component.as_os_str().as_bytes())
+            .map_err(|_| "output path contains a NUL byte")?;
+        let descriptor = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if descriptor < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        directory = unsafe { std::fs::File::from_raw_fd(descriptor) };
+    }
+    let name = std::ffi::CString::new(
+        components
+            .last()
+            .expect("nonempty components")
+            .as_os_str()
+            .as_bytes(),
+    )
+    .map_err(|_| "output path contains a NUL byte")?;
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        )
+    };
+    if descriptor < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(descriptor) })
+}
+
+fn output_media_type(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+    {
+        Some("json") => "application/json",
+        Some("pdf") => "application/pdf",
+        Some("txt" | "log" | "csv") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
 }
 
 fn validate_journal(path: &Path, journal: &ExchangeJournal) -> Result<(), String> {
@@ -350,6 +586,23 @@ fn validate_journal(path: &Path, journal: &ExchangeJournal) -> Result<(), String
             "exchange journal ownership mismatch at {}",
             path.display()
         ));
+    }
+    for projection in &journal.input_projections {
+        validate_projection_destination(
+            projection
+                .destination
+                .to_str()
+                .ok_or("invalid projection path")?,
+        )?;
+        if projection.source_relative_path.as_os_str().is_empty()
+            || projection.source_relative_path.is_absolute()
+            || projection
+                .source_relative_path
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err("exchange journal contains an unsafe input projection".into());
+        }
     }
     Ok(())
 }

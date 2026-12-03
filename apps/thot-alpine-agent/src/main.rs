@@ -1,8 +1,8 @@
 use std::{env, fs, process};
 use thot_core::sandbox_protocol::{
     ALPINE_LEGACY_PROTOCOL_VERSION, ALPINE_NATIVE_TARGET, ALPINE_PROTOCOL_VERSION,
-    ALPINE_VIRTIOFS_PROTOCOL_VERSION, AcknowledgeResult, AgentRequest, AgentResponse,
-    HandshakeResponse, read_frame, write_frame,
+    ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION, ALPINE_VIRTIOFS_PROTOCOL_VERSION, AcknowledgeResult,
+    AgentRequest, AgentResponse, HandshakeResponse, read_frame, write_frame,
 };
 
 mod executor;
@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "{} protocol={}",
             env!("CARGO_PKG_VERSION"),
-            ALPINE_VIRTIOFS_PROTOCOL_VERSION
+            ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION
         );
         return Ok(());
     }
@@ -46,11 +46,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut staging = executor::StageStore::new();
     let mut negotiated = None;
     let mut plan = native_plan::NativePlan::default();
+    let mut pending_ack: Option<(String, Option<String>)> = None;
+    let mut last_ack: Option<(String, Option<String>)> = None;
 
     loop {
         let request: AgentRequest = read_frame(&mut stream)?;
         if negotiated.is_none() && !matches!(&request, AgentRequest::Handshake(_)) {
             return Err("agent request before authentication".into());
+        }
+        if pending_ack.is_some() && !matches!(&request, AgentRequest::Acknowledge(_)) {
+            return Err(
+                "protocol v5 requires durable host acknowledgement before the next task".into(),
+            );
         }
         let v3 = negotiated.is_some_and(|version| version >= ALPINE_PROTOCOL_VERSION);
         let response = match request {
@@ -61,6 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ALPINE_LEGACY_PROTOCOL_VERSION
                             | ALPINE_PROTOCOL_VERSION
                             | ALPINE_VIRTIOFS_PROTOCOL_VERSION
+                            | ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION
                     )
                     || handshake.run_id != run_id
                     || handshake.student_unit_id != unit_id
@@ -76,6 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ALPINE_LEGACY_PROTOCOL_VERSION,
                         ALPINE_PROTOCOL_VERSION,
                         ALPINE_VIRTIOFS_PROTOCOL_VERSION,
+                        ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION,
                     ],
                     nonce: handshake.nonce,
                     secret: String::new(),
@@ -85,7 +94,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             }
             AgentRequest::PrepareExchange(descriptor)
-                if negotiated == Some(ALPINE_VIRTIOFS_PROTOCOL_VERSION) =>
+                if negotiated
+                    .is_some_and(|version| version >= ALPINE_VIRTIOFS_PROTOCOL_VERSION) =>
             {
                 match virtiofs::mount_exchange(descriptor, &run_id, &unit_id) {
                     Ok(ready) => AgentResponse::ExchangeReady(ready),
@@ -145,6 +155,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             AgentRequest::Sync(task) => AgentResponse::SyncResult(executor::sync(task).await),
             AgentRequest::Acknowledge(task) => {
+                let expected_manifest = task.output_manifest_sha256.clone();
+                if negotiated == Some(ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION) {
+                    let acknowledgement = (task.task_id.clone(), expected_manifest.clone());
+                    let duplicate = last_ack.as_ref() == Some(&acknowledgement);
+                    if !duplicate && pending_ack.as_ref() != Some(&acknowledgement) {
+                        return Err("task acknowledgement does not match pending result".into());
+                    }
+                    if task.run_id != run_id || task.student_unit_id != unit_id {
+                        return Err("task acknowledgement is outside the authenticated unit".into());
+                    }
+                    if !duplicate {
+                        let output_dir = format!("/run/thot/outputs/attempts/{}", task.task_id);
+                        if std::path::Path::new(&output_dir).exists() {
+                            fs::remove_dir_all(&output_dir)?;
+                        }
+                        pending_ack = None;
+                        last_ack = Some(acknowledgement);
+                    }
+                }
                 AgentResponse::AcknowledgeResult(AcknowledgeResult {
                     task_id: task.task_id,
                     exit_code: Some(0),
@@ -154,6 +183,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     elapsed_ms: 0,
                     timed_out: false,
                     truncated: false,
+                    output_manifest_sha256: expected_manifest,
                 })
             }
             AgentRequest::StageFileChunk(chunk) => {
@@ -163,6 +193,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 AgentResponse::StageFileChunkResult(staging.stage(chunk)?)
             }
         };
+        if negotiated == Some(ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION)
+            && let AgentResponse::ExecuteTaskResult(result) = &response
+        {
+            pending_ack = Some((
+                result.task_id.clone(),
+                result
+                    .output_manifest
+                    .as_ref()
+                    .map(|manifest| manifest.sha256.clone()),
+            ));
+        }
         write_frame(&mut stream, &response)?;
     }
 }

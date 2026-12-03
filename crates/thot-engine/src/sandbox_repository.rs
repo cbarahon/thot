@@ -257,6 +257,92 @@ impl ProjectRunRepository {
         })
     }
 
+    /// Stream a verified guest artifact into the immutable run store without
+    /// retaining the whole file in memory. The caller supplies the manifest
+    /// identity; bytes are independently sized and hashed before publication.
+    pub fn put_artifact_stream(
+        &mut self,
+        mut source: impl Read,
+        media_type: &str,
+        expected_size: u64,
+        expected_sha256: &str,
+        limit: u64,
+    ) -> Result<ArtifactReference, String> {
+        use std::io::Write;
+        if self.snapshot.status != RunStatus::Running
+            || media_type.trim().is_empty()
+            || expected_size > limit
+            || expected_sha256.len() != 64
+            || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err("streamed artifact declaration exceeds policy or is invalid".into());
+        }
+        let artifacts = self.run_dir.join("artifacts");
+        fs::create_dir_all(&artifacts)
+            .map_err(|error| format!("cannot create artifact staging directory: {error}"))?;
+        let temporary = artifacts.join(format!(".pending-{}", uuid::Uuid::new_v4()));
+        let result = (|| {
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+                .map_err(|error| format!("cannot create artifact staging file: {error}"))?;
+            let mut digest = Sha256::new();
+            let mut buffer = [0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                let count = source
+                    .read(&mut buffer)
+                    .map_err(|error| format!("cannot read streamed artifact: {error}"))?;
+                if count == 0 {
+                    break;
+                }
+                total = total.saturating_add(count as u64);
+                if total > limit || total > expected_size {
+                    return Err("streamed artifact exceeds its declared size or limit".into());
+                }
+                digest.update(&buffer[..count]);
+                output
+                    .write_all(&buffer[..count])
+                    .map_err(|error| format!("cannot write artifact staging file: {error}"))?;
+            }
+            let actual = format!("{:x}", digest.finalize());
+            if total != expected_size || actual != expected_sha256 {
+                return Err("streamed artifact size or SHA-256 does not match its manifest".into());
+            }
+            output
+                .sync_all()
+                .map_err(|error| format!("cannot sync artifact staging file: {error}"))?;
+            drop(output);
+            let relative_path = format!("artifacts/sha256/{}/{}", &actual[..2], actual);
+            let destination = self.run_dir.join(&relative_path);
+            if destination.exists() {
+                if hash_file(&destination)? != actual {
+                    return Err("content-addressed artifact has a conflicting digest".into());
+                }
+                fs::remove_file(&temporary).map_err(|error| error.to_string())?;
+            } else {
+                if let Some(parent) = destination.parent() {
+                    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                fs::rename(&temporary, &destination)
+                    .map_err(|error| format!("cannot publish streamed artifact: {error}"))?;
+                sync_directory(destination.parent().expect("artifact path has parent"))?;
+            }
+            Ok(ArtifactReference {
+                sha256: actual,
+                size_bytes: total,
+                media_type: media_type.into(),
+                relative_path,
+                complete: true,
+            })
+        })();
+        if temporary.exists() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
+    }
+
     pub fn append_event(
         &mut self,
         event_type: &str,

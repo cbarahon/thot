@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use thot_core::sandbox_protocol::{ExchangeDescriptor, ExchangeReadyResponse};
+use thot_core::sandbox_protocol::{ExchangeDescriptor, ExchangeReadyResponse, InputProjection};
 
 const INPUT_MOUNT: &str = "/run/thot/inputs";
 const OUTPUT_MOUNT: &str = "/run/thot/outputs";
@@ -23,6 +23,10 @@ pub fn mount_exchange(
         || !valid_tag(&descriptor.output_tag)
         || descriptor.input_tag == descriptor.output_tag
         || !valid_digest(&descriptor.input_manifest_sha256)
+        || descriptor
+            .input_projections
+            .iter()
+            .any(|projection| !valid_projection(projection))
     {
         return Err("invalid virtiofs exchange descriptor".into());
     }
@@ -78,6 +82,7 @@ fn verify_exchange(
     fs::write(&probe, b"ready")
         .map_err(|error| format!("output share is not writable: {error}"))?;
     fs::remove_file(probe).map_err(|error| error.to_string())?;
+    mount_input_projections(&descriptor.input_projections)?;
     Ok(ExchangeReadyResponse {
         run_id: run_id.into(),
         student_unit_id: unit_id.into(),
@@ -85,6 +90,177 @@ fn verify_exchange(
         input_read_only: true,
         output_writable: true,
     })
+}
+
+fn valid_projection(projection: &InputProjection) -> bool {
+    let destination = &projection.destination;
+    !projection.source_relative_path.as_os_str().is_empty()
+        && projection.source_relative_path.is_relative()
+        && projection
+            .source_relative_path
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        && destination.is_absolute()
+        && destination.starts_with("/work")
+        && destination != Path::new("/work")
+        && destination.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        })
+}
+
+fn mount_input_projections(projections: &[InputProjection]) -> Result<(), String> {
+    let mut mounted: Vec<(PathBuf, bool)> = Vec::new();
+    for projection in projections {
+        if let Err(error) = mount_input_projection(projection) {
+            for (destination, is_directory) in mounted.iter().rev() {
+                let _ = Command::new("umount").arg(destination).status();
+                let _ = if *is_directory {
+                    fs::remove_dir(destination)
+                } else {
+                    fs::remove_file(destination)
+                };
+            }
+            return Err(error);
+        }
+        mounted.push((projection.destination.clone(), projection.is_directory));
+    }
+    Ok(())
+}
+
+fn mount_input_projection(projection: &InputProjection) -> Result<(), String> {
+    let source = Path::new(INPUT_MOUNT).join(&projection.source_relative_path);
+    let source_metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+    if source_metadata.file_type().is_symlink()
+        || source_metadata.is_dir() != projection.is_directory
+        || (!source_metadata.is_dir() && !source_metadata.is_file())
+    {
+        return Err("input projection source is not the declared regular resource".into());
+    }
+    let canonical_root = Path::new(INPUT_MOUNT)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !source
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .starts_with(&canonical_root)
+    {
+        return Err("input projection source escaped the read-only export".into());
+    }
+    let destination = &projection.destination;
+    let parent = destination
+        .parent()
+        .ok_or("projection destination has no parent")?;
+    ensure_work_parent(parent)?;
+    let canonical_work = Path::new("/work")
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let canonical_parent = parent.canonicalize().map_err(|error| error.to_string())?;
+    if !canonical_parent.starts_with(&canonical_work) {
+        return Err("input projection destination traverses outside /work".into());
+    }
+    match fs::symlink_metadata(destination) {
+        Ok(_) => {
+            return Err(format!(
+                "input projection destination already exists: {}",
+                destination.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.to_string()),
+    }
+    if projection.is_directory {
+        fs::create_dir(destination).map_err(|error| error.to_string())?;
+    } else {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|error| error.to_string())?;
+    }
+    let mounted = Command::new("mount")
+        .args(["--bind"])
+        .arg(&source)
+        .arg(destination)
+        .output()
+        .map_err(|error| {
+            remove_projection_target(destination, projection.is_directory);
+            error.to_string()
+        })?;
+    if !mounted.status.success() {
+        remove_projection_target(destination, projection.is_directory);
+        return Err(format!(
+            "cannot bind input projection: {}",
+            String::from_utf8_lossy(&mounted.stderr).trim()
+        ));
+    }
+    let readonly = Command::new("mount")
+        .args(["-o", "remount,bind,ro,nodev,nosuid,noexec"])
+        .arg(&source)
+        .arg(destination)
+        .output()
+        .map_err(|error| {
+            let _ = Command::new("umount").arg(destination).status();
+            remove_projection_target(destination, projection.is_directory);
+            error.to_string()
+        })?;
+    if !readonly.status.success() || !projection_is_read_only(destination) {
+        let _ = Command::new("umount").arg(destination).status();
+        remove_projection_target(destination, projection.is_directory);
+        return Err(format!(
+            "cannot enforce read-only input projection: {}",
+            String::from_utf8_lossy(&readonly.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_work_parent(parent: &Path) -> Result<(), String> {
+    let relative = parent
+        .strip_prefix("/work")
+        .map_err(|_| "input projection parent is outside /work")?;
+    let mut current = PathBuf::from("/work");
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err("input projection parent has an unsafe component".into());
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => (),
+            Ok(_) => {
+                return Err("input projection parent contains a non-directory or symlink".into());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|error| error.to_string())?;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn projection_is_read_only(path: &Path) -> bool {
+    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let target = path.to_string_lossy().replace(' ', "\\040");
+    mounts.lines().any(|line| {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        fields.len() >= 4
+            && fields[1] == target
+            && fields[2] == "virtiofs"
+            && fields[3].split(',').any(|option| option == "ro")
+    })
+}
+
+fn remove_projection_target(path: &Path, is_directory: bool) {
+    if is_directory {
+        let _ = fs::remove_dir(path);
+    } else {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn mount_tag(tag: &str, path: &str, read_only: bool) -> Result<(), String> {

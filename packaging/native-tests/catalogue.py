@@ -19,19 +19,22 @@ def main():
             for chunk in iter(lambda: binary.read(1024 * 1024), b""):
                 hasher.update(chunk)
             digest = hasher.hexdigest()
+        capabilities = [
+            {"id": name, "version": 1}
+            for name in [
+                "module.linux-x86_64-elf",
+                "module.native-json",
+                *spec["capabilities"],
+            ]
+        ]
+        if any(spec.get("output_specs", {}).values()):
+            capabilities.append({"id": "module.native-json", "version": 2})
         manifest = {
             "manifest_version": 1,
             "module_id": spec["module_id"],
             "version": version,
             "package_sha256": digest,
-            "capabilities": [
-                {"id": name, "version": 1}
-                for name in [
-                    "module.linux-x86_64-elf",
-                    "module.native-json",
-                    *spec["capabilities"],
-                ]
-            ],
+            "capabilities": capabilities,
         }
         (directory / manifest_name).write_text(json.dumps(manifest, indent=2) + "\n")
         for operation, parameter in spec["operations"].items():
@@ -43,6 +46,7 @@ def main():
                 "delivery_parameter": parameter,
                 "prior_results_parameter": spec.get("prior_results_parameter"),
                 "parameter_specs": spec.get("parameter_specs", {}).get(operation, {}),
+                "output_specs": spec.get("output_specs", {}).get(operation, []),
             }
     (directory / "catalogue.json").write_text(json.dumps(catalogue, indent=2) + "\n")
 
