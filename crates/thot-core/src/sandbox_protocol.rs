@@ -304,6 +304,29 @@ mod tests {
     }
 
     #[test]
+    fn protocol_v2_and_v3_handshake_fixtures_round_trip() {
+        for protocol_version in [ALPINE_LEGACY_PROTOCOL_VERSION, ALPINE_PROTOCOL_VERSION] {
+            let request = AgentRequest::Handshake(HandshakeRequest {
+                protocol_version,
+                run_id: "run-fixture".into(),
+                student_unit_id: "unit-fixture".into(),
+                expected_peer_cid: "peer-fixture".into(),
+                nonce: "nonce-fixture".into(),
+                secret: "secret-fixture".into(),
+            });
+            let mut frame = Vec::new();
+            write_frame(&mut frame, &request).unwrap();
+            let decoded: AgentRequest = read_frame(&mut std::io::Cursor::new(frame)).unwrap();
+            let AgentRequest::Handshake(decoded) = decoded else {
+                panic!("expected a handshake frame");
+            };
+            assert_eq!(decoded.protocol_version, protocol_version);
+            assert_eq!(decoded.run_id, "run-fixture");
+            assert_eq!(decoded.student_unit_id, "unit-fixture");
+        }
+    }
+
+    #[test]
     fn test_frame_boundary() {
         let request = AgentRequest::Handshake(HandshakeRequest {
             protocol_version: ALPINE_PROTOCOL_VERSION,

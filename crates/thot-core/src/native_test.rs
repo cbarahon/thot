@@ -120,3 +120,28 @@ pub fn decode_output(output: &str) -> Result<Result<Observation, ModuleError>, &
     }
     terminal.ok_or("missing native terminal result")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_v1_request_fixture_validates_and_round_trips() {
+        let fixture = r#"{"schema_version":1,"key":{"run_id":"run-fixture","unit_id":"unit-fixture","platform_id":"alpine","test_id":"ova-import","repetition":1,"attempt":1},"operation":"libvirt/import_ova","parameters":{"ova":"/work/submission.ova"}}"#;
+        let request: TestRequest = serde_json::from_str(fixture).unwrap();
+        request.validate().unwrap();
+        assert!(request.prior_results.is_empty());
+        let encoded = serde_json::to_value(request).unwrap();
+        let expected: Value = serde_json::from_str(fixture).unwrap();
+        assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn abi_v1_terminal_event_fixture_decodes() {
+        let output = r#"{"kind":"progress","seq":1,"stage":"import"}
+{"kind":"result","schema_version":1,"observation":{"exit_code":0,"stdout":"imported","stderr":""}}"#;
+        let observation = decode_output(output).unwrap().unwrap();
+        assert_eq!(observation.exit_code, 0);
+        assert_eq!(observation.stdout, "imported");
+    }
+}
