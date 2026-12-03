@@ -279,7 +279,7 @@ fn execute_project(
     let _lock = if needs_vm {
         fs::create_dir_all(&root)
             .map_err(|e| format!("cannot create storage {}: {e}", root.display()))?;
-        let temp_dir = runtime.temp_dir.unwrap_or_else(|| root.join("tmp"));
+        let temp_dir = runtime.temp_dir.clone().unwrap_or_else(|| root.join("tmp"));
         fs::create_dir_all(&temp_dir)
             .map_err(|e| format!("cannot create {}: {e}", temp_dir.display()))?;
         TEMP_DIR.with(|v| *v.borrow_mut() = Some(temp_dir.clone()));
@@ -311,6 +311,38 @@ fn execute_project(
     let mut domain_names = std::collections::HashSet::new();
     let mut delivery_digests = std::collections::HashMap::new();
     let total = roster.len();
+    let input_pool = if needs_vm {
+        let temp_root = TEMP_DIR
+            .with(|value| value.borrow().clone())
+            .unwrap_or_else(|| root.join("tmp"));
+        Some(
+            thot_delivery::ArtifactPool::new(
+                temp_root.join(format!("thot-input-pool-{evaluation_id}")),
+                config.delivery_limits.clone(),
+            )
+            .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
+    let mut remaining_input_consumers = std::collections::HashMap::new();
+    for entry in &roster {
+        let needed = delivery_matchers
+            .iter()
+            .flat_map(|matcher| {
+                matching_deliveries(&entry.selections, |name| {
+                    matcher.as_ref().is_none_or(|regex| regex.is_match(name))
+                })
+            })
+            .collect::<std::collections::HashSet<_>>();
+        for position in needed {
+            *remaining_input_consumers
+                .entry(entry.selections[position].selector.clone())
+                .or_insert(0usize) += 1;
+        }
+    }
+    let mut run_input_leases =
+        std::collections::HashMap::<DeliverySelector, thot_delivery::InputLease>::new();
     let unassigned = roster
         .iter()
         .filter(|entry| entry.selections.is_empty())
@@ -568,19 +600,44 @@ fn execute_project(
             if !needed.contains(&position) {
                 continue;
             }
-            let intake = TemporaryDirectory::create()?;
-            let destination = intake.0.join("submission");
-            let acquired = match &selected.selector {
-                DeliverySelector::Name(name) => {
-                    delivery_agent.get_for_execution(name.as_str(), &destination)
-                }
-                DeliverySelector::ProviderId(id) => {
-                    delivery_agent.get_by_id_for_execution(id.as_str(), &destination)
-                }
-            }
+            let default_scheme = if matches!(
+                config.delivery_agent.as_ref(),
+                Some(DeliveryAgentConfig::Gdrive { .. })
+            ) {
+                thot_delivery::LocatorScheme::ProviderName
+            } else {
+                thot_delivery::LocatorScheme::File
+            };
+            let raw_locator = match &selected.selector {
+                DeliverySelector::Name(name) => name.clone(),
+                DeliverySelector::ProviderId(provider_id) => format!("gdrive:{provider_id}"),
+            };
+            let locator = thot_delivery::resolve_locator(
+                &raw_locator,
+                if selected.info.mime_type.as_deref() == Some("inode/directory") {
+                    thot_core::test_binding::InputKind::Directory
+                } else {
+                    thot_core::test_binding::InputKind::File
+                },
+                thot_delivery::SourceConfig {
+                    default_scheme,
+                    allow_gdrive: true,
+                },
+            )
             .map_err(|error| error.to_string())?;
+            let acquired = if let Some(lease) = run_input_leases.get(&selected.selector) {
+                lease.clone()
+            } else {
+                let lease = input_pool
+                    .as_ref()
+                    .ok_or("input pool unavailable for an assigned delivery")?
+                    .acquire(&mut *delivery_agent, &locator, &selected.info)
+                    .map_err(|error| format!("{id}: {error}"))?;
+                run_input_leases.insert(selected.selector.clone(), lease.clone());
+                lease
+            };
             let result = (|| {
-                if acquired.info != selected.info {
+                if acquired.info() != &selected.info {
                     return Err(format!(
                         "{id}: delivery {:?} changed after inventory",
                         selected.info.name
@@ -588,8 +645,8 @@ fn execute_project(
                 }
                 let expected_digest = delivery_digests
                     .entry(selected.selector.clone())
-                    .or_insert_with(|| acquired.sha256.clone());
-                if *expected_digest != acquired.sha256 {
+                    .or_insert_with(|| acquired.sha256().to_owned());
+                if *expected_digest != acquired.sha256() {
                     return Err(format!(
                         "{id}: shared delivery {:?} changed since its first acquisition",
                         selected.info.name
@@ -607,7 +664,7 @@ fn execute_project(
                 delivery_budget.deadline =
                     Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
                 for path in &guest_paths {
-                    stage_input(&mut stream, &acquired.path, path, &mut delivery_budget)?;
+                    stage_input(&mut stream, acquired.path(), path, &mut delivery_budget)?;
                 }
                 let provenance = DeliveryProvenance {
                     source_kind: match config.delivery_agent.as_ref() {
@@ -620,30 +677,36 @@ fn execute_project(
                             value.clone()
                         }
                     },
-                    provider_id: acquired.info.provider_id.clone(),
-                    revision: acquired.info.revision.clone(),
-                    name: acquired.info.name.clone(),
-                    mime_type: acquired.info.mime_type.clone(),
-                    source_checksum: acquired.info.source_checksum.clone(),
-                    source_checksum_algorithm: acquired.info.source_checksum_algorithm.clone(),
-                    size_bytes: acquired.info.size_bytes,
-                    created_at: acquired.info.created_at.clone(),
-                    modified_at: acquired.info.modified_at.clone(),
+                    provider_id: acquired.info().provider_id.clone(),
+                    revision: acquired.info().revision.clone(),
+                    name: acquired.info().name.clone(),
+                    mime_type: acquired.info().mime_type.clone(),
+                    source_checksum: acquired.info().source_checksum.clone(),
+                    source_checksum_algorithm: acquired.info().source_checksum_algorithm.clone(),
+                    size_bytes: acquired.info().size_bytes,
+                    created_at: acquired.info().created_at.clone(),
+                    modified_at: acquired.info().modified_at.clone(),
                     acquired_at: chrono::Utc::now().to_rfc3339(),
-                    sha256: acquired.sha256.clone(),
+                    sha256: acquired.sha256().to_owned(),
                 };
                 Ok((provenance, guest_paths))
             })();
-            let released = delivery_agent.release(&acquired);
             let (provenance, guest_paths) = result?;
-            released.map_err(|error| format!("could not release delivery for {id}: {error}"))?;
             delivery_paths[position].clone_from(&guest_paths[0]);
             let mut record = serde_json::to_value(provenance).map_err(|error| error.to_string())?;
+            record["input_manifest"] = serde_json::json!({
+                "version": acquired.manifest().version,
+                "sha256": acquired.manifest().sha256,
+                "size_bytes": acquired.manifest().size_bytes,
+                "file_count": acquired.manifest().file_count
+            });
             record["guest_paths"] = serde_json::json!(guest_paths);
             provenances.push(record);
             progress(format!(
                 "{id}: verified staged delivery {:?} ({} bytes, sha256 {})",
-                acquired.info.name, acquired.info.size_bytes, acquired.sha256
+                acquired.info().name,
+                acquired.info().size_bytes,
+                acquired.sha256()
             ));
         }
         staging_budget.deadline =
@@ -960,6 +1023,19 @@ fn execute_project(
             return Err(format!(
                 "cleanup failed for `{id}`; run was left incomplete and no later delivery was started"
             ));
+        }
+        if let Some(pool) = &input_pool {
+            for position in needed {
+                let selector = &selections[position].selector;
+                if let Some(remaining) = remaining_input_consumers.get_mut(selector) {
+                    *remaining = remaining.saturating_sub(1);
+                    if *remaining == 0
+                        && let Some(lease) = run_input_leases.remove(selector)
+                    {
+                        pool.release(lease).map_err(|error| error.to_string())?;
+                    }
+                }
+            }
         }
     }
     let result_paths = roster_result_paths(&result_dir)?;
@@ -2818,8 +2894,10 @@ fn process_is_alive(pid: i32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+#[cfg(test)]
 struct TemporaryDirectory(PathBuf);
 
+#[cfg(test)]
 impl TemporaryDirectory {
     fn create() -> Result<Self, String> {
         let path = TEMP_DIR
@@ -2839,6 +2917,7 @@ impl TemporaryDirectory {
     }
 }
 
+#[cfg(test)]
 impl Drop for TemporaryDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

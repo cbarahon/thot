@@ -237,7 +237,8 @@ mod tests {
                 .acquire(candidate.info.clone(), &staging.0)
                 .await
                 .unwrap();
-            assert_eq!(retrieved.delivery.path, file);
+            assert_ne!(retrieved.delivery.path, file);
+            assert_eq!(fs::read(&retrieved.delivery.path).unwrap(), b"original");
         }
         assert!(file.exists());
         fs::write(&file, b"changed size").unwrap();

@@ -13,10 +13,19 @@ use std::{
 };
 use thiserror::Error;
 use thot_core::sandbox_project::{DeliveryAgentConfig, DeliveryLimits};
+pub mod artifact_pool;
+pub use artifact_pool::{
+    ArtifactPool, InputLease, LocatorScheme, ResourceRef, SourceConfig, resolve_locator,
+};
 use url::Url;
 
 const MAX_SUPPORTED_DELIVERY_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const DRIVE_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/drive.readonly";
+const MAX_TREE_DEPTH: usize = 128;
+
+pub(crate) fn max_tree_entries(max_files: usize) -> usize {
+    max_files.saturating_add(10_000).min(200_000)
+}
 
 fn validate_limits(limits: &DeliveryLimits) -> Result<(), DeliveryError> {
     if limits.max_bytes == 0
@@ -70,13 +79,31 @@ pub struct RetrievedDelivery {
     pub path: PathBuf,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManifestEntry {
+    pub path: String,
+    pub kind: String,
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InputManifest {
+    pub version: u32,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+    pub entries: Vec<ManifestEntry>,
+}
+
 /// Both delivery backends expose the same minimal, read-only list/get contract.
 pub trait DeliveryAgent: Send {
     fn list(&mut self) -> Result<Vec<DeliveryInfo>, DeliveryError>;
     fn get(&mut self, name: &str, destination: &Path) -> Result<RetrievedDelivery, DeliveryError>;
 
-    /// Acquire a deliverable for one evaluation. Backends may avoid a staging
-    /// copy when the source is already a safe read-only input.
+    /// Return a private point-in-time snapshot for one evaluation. Implementors
+    /// must never return the mutable provider path directly.
     fn get_for_execution(
         &mut self,
         name: &str,
@@ -184,7 +211,6 @@ pub struct LocalFilesystemAgent {
     root: PathBuf,
     limits: DeliveryLimits,
     staged_paths: std::collections::HashSet<PathBuf>,
-    borrowed_paths: std::collections::HashSet<PathBuf>,
 }
 
 impl LocalFilesystemAgent {
@@ -233,7 +259,6 @@ impl LocalFilesystemAgent {
             root,
             limits: limits.clone(),
             staged_paths: std::collections::HashSet::new(),
-            borrowed_paths: std::collections::HashSet::new(),
         })
     }
 
@@ -273,7 +298,8 @@ impl DeliveryAgent for LocalFilesystemAgent {
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
-            let (size_bytes, latest_modified) = tree_size_and_modified(&path)?;
+            let (size_bytes, latest_modified) =
+                tree_size_and_modified(&path, max_tree_entries(self.limits.max_files))?;
             let metadata = entry.metadata()?;
             deliveries.push(DeliveryInfo {
                 name,
@@ -283,7 +309,11 @@ impl DeliveryAgent for LocalFilesystemAgent {
                     .or_else(|| metadata.modified().ok().and_then(system_time_string)),
                 provider_id: None,
                 revision: None,
-                mime_type: None,
+                mime_type: if metadata.is_dir() {
+                    Some("inode/directory".into())
+                } else {
+                    None
+                },
                 source_checksum: None,
                 source_checksum_algorithm: None,
             });
@@ -318,8 +348,19 @@ impl DeliveryAgent for LocalFilesystemAgent {
             fs::create_dir_all(parent)?;
         }
         let mut budget = CopyBudget::new(&self.limits);
-        copy_tree(&source, destination, &mut budget)?;
-        let sha256 = digest_tree(destination)?;
+        copy_tree(&source, destination, &mut budget, 0)?;
+        let current = self.list()?.into_iter().find(|item| item.name == name);
+        if current.as_ref() != Some(&info) {
+            if destination.is_dir() {
+                let _ = fs::remove_dir_all(destination);
+            } else {
+                let _ = fs::remove_file(destination);
+            }
+            return Err(DeliveryError::Source(format!(
+                "deliverable {name:?} changed while the immutable intake snapshot was being created"
+            )));
+        }
+        let sha256 = build_input_manifest(destination, &self.limits)?.sha256;
         self.staged_paths.insert(destination.to_path_buf());
         Ok(RetrievedDelivery {
             info,
@@ -329,42 +370,15 @@ impl DeliveryAgent for LocalFilesystemAgent {
     }
 
     fn release(&mut self, delivery: &RetrievedDelivery) -> Result<(), DeliveryError> {
-        if self.borrowed_paths.remove(&delivery.path) {
-            return Ok(());
-        }
         release_staged_path(&mut self.staged_paths, delivery)
     }
 
     fn get_for_execution(
         &mut self,
         name: &str,
-        _destination: &Path,
+        destination: &Path,
     ) -> Result<RetrievedDelivery, DeliveryError> {
-        let source = self.resolve(name)?;
-        let info = self
-            .list()?
-            .into_iter()
-            .find(|item| item.name == name)
-            .ok_or_else(|| DeliveryError::Source(format!("deliverable {name:?} disappeared")))?;
-        if info.size_bytes > self.limits.max_bytes {
-            return Err(DeliveryError::Source(format!(
-                "deliverable {:?} exceeds the configured {} byte intake limit",
-                info.name, self.limits.max_bytes
-            )));
-        }
-        if tree_file_count(&source, self.limits.max_files)? > self.limits.max_files {
-            return Err(DeliveryError::Source(format!(
-                "deliverable {name:?} exceeds the configured {} file intake limit",
-                self.limits.max_files
-            )));
-        }
-        let sha256 = digest_tree(&source)?;
-        self.borrowed_paths.insert(source.clone());
-        Ok(RetrievedDelivery {
-            info,
-            sha256,
-            path: source,
-        })
+        self.get(name, destination)
     }
 }
 
@@ -388,53 +402,127 @@ fn release_staged_path(
     Ok(())
 }
 
-fn tree_size_and_modified(path: &Path) -> Result<(u64, Option<String>), DeliveryError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
-        return Err(DeliveryError::Source(format!(
-            "symlink in delivery tree: {}",
-            path.display()
-        )));
-    }
-    if metadata.is_file() {
-        return Ok((
-            metadata.len(),
-            metadata.modified().ok().and_then(system_time_string),
-        ));
-    }
-    let mut size = 0u64;
-    let mut modified: Option<String> = metadata.modified().ok().and_then(system_time_string);
-    let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let (child_size, child_modified) = tree_size_and_modified(&entry.path())?;
-        size = size.saturating_add(child_size);
-        if child_modified > modified {
-            modified = child_modified;
+fn tree_size_and_modified(
+    path: &Path,
+    max_entries: usize,
+) -> Result<(u64, Option<String>), DeliveryError> {
+    fn visit(
+        path: &Path,
+        depth: usize,
+        seen: &mut usize,
+        max_entries: usize,
+    ) -> Result<(u64, Option<String>), DeliveryError> {
+        if depth > MAX_TREE_DEPTH {
+            return Err(DeliveryError::Source(
+                "delivery tree exceeds the maximum nesting depth".into(),
+            ));
         }
+        *seen = seen.saturating_add(1);
+        if *seen > max_entries {
+            return Err(DeliveryError::Source(
+                "delivery tree exceeds the bounded manifest entry count".into(),
+            ));
+        }
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(DeliveryError::Source(format!(
+                "symlink in delivery tree: {}",
+                path.display()
+            )));
+        }
+        if metadata.is_file() {
+            return Ok((
+                metadata.len(),
+                metadata.modified().ok().and_then(system_time_string),
+            ));
+        }
+        if !metadata.is_dir() {
+            return Err(DeliveryError::Source(format!(
+                "unsupported file type {}",
+                path.display()
+            )));
+        }
+        let mut size = 0u64;
+        let mut modified: Option<String> = metadata.modified().ok().and_then(system_time_string);
+        let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let (child_size, child_modified) = visit(&entry.path(), depth + 1, seen, max_entries)?;
+            size = size.saturating_add(child_size);
+            if child_modified > modified {
+                modified = child_modified;
+            }
+        }
+        Ok((size, modified))
     }
-    Ok((size, modified))
+    visit(path, 0, &mut 0, max_entries)
 }
 
 fn tree_file_count(path: &Path, max_files: usize) -> Result<usize, DeliveryError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
-        return Err(DeliveryError::Source(format!(
-            "symlink in delivery tree: {}",
-            path.display()
-        )));
-    }
-    if metadata.is_file() {
-        return Ok(1);
-    }
-    let mut count = 0usize;
-    for entry in fs::read_dir(path)? {
-        count = count.saturating_add(tree_file_count(&entry?.path(), max_files)?);
-        if count > max_files {
-            return Ok(count);
+    fn visit(
+        path: &Path,
+        depth: usize,
+        files: &mut usize,
+        entries: &mut usize,
+        max_files: usize,
+        max_entries: usize,
+    ) -> Result<(), DeliveryError> {
+        if depth > MAX_TREE_DEPTH {
+            return Err(DeliveryError::Source(
+                "delivery tree exceeds the maximum nesting depth".into(),
+            ));
         }
+        *entries = entries.saturating_add(1);
+        if *entries > max_entries {
+            return Err(DeliveryError::Source(
+                "delivery tree exceeds the bounded manifest entry count".into(),
+            ));
+        }
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(DeliveryError::Source(format!(
+                "symlink in delivery tree: {}",
+                path.display()
+            )));
+        }
+        if metadata.is_file() {
+            *files = files.saturating_add(1);
+            if *files > max_files {
+                return Ok(());
+            }
+            return Ok(());
+        }
+        if !metadata.is_dir() {
+            return Err(DeliveryError::Source(format!(
+                "unsupported file type {}",
+                path.display()
+            )));
+        }
+        for entry in fs::read_dir(path)? {
+            visit(
+                &entry?.path(),
+                depth + 1,
+                files,
+                entries,
+                max_files,
+                max_entries,
+            )?;
+            if *files > max_files {
+                return Ok(());
+            }
+        }
+        Ok(())
     }
-    Ok(count)
+    let mut files = 0;
+    visit(
+        path,
+        0,
+        &mut files,
+        &mut 0,
+        max_files,
+        max_tree_entries(max_files),
+    )?;
+    Ok(files)
 }
 
 struct CopyBudget {
@@ -442,6 +530,8 @@ struct CopyBudget {
     files: usize,
     max_bytes: u64,
     max_files: usize,
+    entries: usize,
+    max_entries: usize,
 }
 
 impl CopyBudget {
@@ -451,6 +541,8 @@ impl CopyBudget {
             files: 0,
             max_bytes: limits.max_bytes,
             max_files: limits.max_files,
+            entries: 0,
+            max_entries: max_tree_entries(limits.max_files),
         }
     }
 }
@@ -459,7 +551,19 @@ fn copy_tree(
     source: &Path,
     destination: &Path,
     budget: &mut CopyBudget,
+    depth: usize,
 ) -> Result<(), DeliveryError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(DeliveryError::Source(
+            "delivery tree exceeds the maximum nesting depth".into(),
+        ));
+    }
+    budget.entries = budget.entries.saturating_add(1);
+    if budget.entries > budget.max_entries {
+        return Err(DeliveryError::Source(
+            "delivery tree exceeds the bounded manifest entry count".into(),
+        ));
+    }
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
         return Err(DeliveryError::Source(format!(
@@ -519,51 +623,186 @@ fn copy_tree(
     let mut entries = fs::read_dir(source)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        copy_tree(&entry.path(), &destination.join(entry.file_name()), budget)?;
+        copy_tree(
+            &entry.path(),
+            &destination.join(entry.file_name()),
+            budget,
+            depth + 1,
+        )?;
     }
     Ok(())
 }
 
-fn digest_tree(path: &Path) -> Result<String, DeliveryError> {
-    fn visit(path: &Path, relative: &Path, hash: &mut Sha256) -> Result<(), DeliveryError> {
-        let metadata = fs::symlink_metadata(path)?;
-        if metadata.file_type().is_symlink() {
-            return Err(DeliveryError::Source(format!(
-                "symlink in delivery tree: {}",
-                path.display()
-            )));
-        }
-        if metadata.is_file() {
-            if !relative.as_os_str().is_empty() {
-                hash.update(relative.to_string_lossy().as_bytes());
-                hash.update([0]);
-            }
-            let mut file = open_source_file(path)?;
-            let mut buffer = [0u8; 32 * 1024];
-            loop {
-                let read = file.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                hash.update(&buffer[..read]);
-            }
-        } else if metadata.is_dir() {
-            let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
-            entries.sort_by_key(|entry| entry.file_name());
-            for entry in entries {
-                visit(&entry.path(), &relative.join(entry.file_name()), hash)?;
-            }
-        } else {
-            return Err(DeliveryError::Source(format!(
-                "unsupported file type {}",
-                path.display()
-            )));
-        }
-        Ok(())
+pub(crate) fn build_input_manifest(
+    path: &Path,
+    limits: &DeliveryLimits,
+) -> Result<InputManifest, DeliveryError> {
+    struct DirectoryManifestBuilder<'a> {
+        hash: Sha256,
+        entries: Vec<ManifestEntry>,
+        totals: (u64, usize),
+        seen: usize,
+        limits: &'a DeliveryLimits,
     }
-    let mut hash = Sha256::new();
-    visit(path, Path::new(""), &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+
+    impl DirectoryManifestBuilder<'_> {
+        fn visit(
+            &mut self,
+            path: &Path,
+            relative: &Path,
+            depth: usize,
+        ) -> Result<(), DeliveryError> {
+            if depth > MAX_TREE_DEPTH {
+                return Err(DeliveryError::Source(
+                    "delivery tree exceeds the maximum nesting depth".into(),
+                ));
+            }
+            self.seen = self.seen.saturating_add(1);
+            if self.seen > max_tree_entries(self.limits.max_files) {
+                return Err(DeliveryError::Source(
+                    "directory manifest exceeds the bounded entry limit".into(),
+                ));
+            }
+            let metadata = fs::symlink_metadata(path)?;
+            if metadata.file_type().is_symlink() {
+                return Err(DeliveryError::Source(format!(
+                    "symlink in delivery tree: {}",
+                    path.display()
+                )));
+            }
+            use std::os::unix::ffi::OsStrExt;
+            let name = relative.as_os_str().as_bytes();
+            self.hash.update((name.len() as u64).to_le_bytes());
+            self.hash.update(name);
+            let portable_path = if relative.as_os_str().is_empty() {
+                "".to_owned()
+            } else {
+                relative
+                    .to_str()
+                    .ok_or_else(|| {
+                        DeliveryError::Source("delivery path is not valid UTF-8".into())
+                    })?
+                    .to_owned()
+            };
+            if !portable_path.is_empty()
+                && (portable_path.contains('\\')
+                    || portable_path.chars().any(char::is_control)
+                    || portable_path
+                        .split('/')
+                        .any(|part| part.is_empty() || part == "." || part == ".."))
+            {
+                return Err(DeliveryError::Source(
+                    "delivery tree contains a path unsafe for portable manifests".into(),
+                ));
+            }
+            if metadata.is_file() {
+                self.totals.0 = self.totals.0.saturating_add(metadata.len());
+                self.totals.1 = self.totals.1.saturating_add(1);
+                if self.totals.0 > self.limits.max_bytes || self.totals.1 > self.limits.max_files {
+                    return Err(DeliveryError::Source(
+                        "directory manifest exceeds configured byte or file limits".into(),
+                    ));
+                }
+                self.hash.update(*b"f");
+                self.hash.update(metadata.len().to_le_bytes());
+                let mut file = open_source_file(path)?;
+                let mut buffer = [0u8; 32 * 1024];
+                let mut file_hash = Sha256::new();
+                loop {
+                    let read = file.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    self.hash.update(&buffer[..read]);
+                    file_hash.update(&buffer[..read]);
+                }
+                self.entries.push(ManifestEntry {
+                    path: portable_path,
+                    kind: "file".into(),
+                    size_bytes: metadata.len(),
+                    sha256: Some(format!("{:x}", file_hash.finalize())),
+                });
+            } else if metadata.is_dir() {
+                self.hash.update(*b"d");
+                self.entries.push(ManifestEntry {
+                    path: portable_path,
+                    kind: "directory".into(),
+                    size_bytes: 0,
+                    sha256: None,
+                });
+                let mut children = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+                children.sort_by_key(|entry| entry.file_name());
+                for entry in children {
+                    self.visit(&entry.path(), &relative.join(entry.file_name()), depth + 1)?;
+                }
+            } else {
+                return Err(DeliveryError::Source(format!(
+                    "unsupported file type {}",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_file() {
+        if metadata.len() > limits.max_bytes || limits.max_files == 0 {
+            return Err(DeliveryError::Source(
+                "input manifest exceeds configured limits".into(),
+            ));
+        }
+        let mut file = open_source_file(path)?;
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+        }
+        let sha256 = format!("{:x}", hash.finalize());
+        return Ok(InputManifest {
+            version: 1,
+            sha256: sha256.clone(),
+            size_bytes: metadata.len(),
+            file_count: 1,
+            entries: vec![ManifestEntry {
+                path: "input".into(),
+                kind: "file".into(),
+                size_bytes: metadata.len(),
+                sha256: Some(sha256),
+            }],
+        });
+    }
+    let mut builder = DirectoryManifestBuilder {
+        hash: Sha256::new(),
+        entries: Vec::new(),
+        totals: (0, 0),
+        seen: 0,
+        limits,
+    };
+    builder.hash.update(b"thot-directory-manifest-v1\0");
+    builder.visit(path, Path::new(""), 0)?;
+    Ok(InputManifest {
+        version: 1,
+        sha256: format!("{:x}", builder.hash.finalize()),
+        size_bytes: builder.totals.0,
+        file_count: builder.totals.1,
+        entries: builder.entries,
+    })
+}
+
+#[cfg(test)]
+fn digest_tree(path: &Path) -> Result<String, DeliveryError> {
+    Ok(build_input_manifest(
+        path,
+        &DeliveryLimits {
+            max_bytes: MAX_SUPPORTED_DELIVERY_BYTES,
+            max_files: 100_000,
+        },
+    )?
+    .sha256)
 }
 
 fn system_time_string(value: SystemTime) -> Option<String> {

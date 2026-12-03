@@ -68,6 +68,8 @@ The existing OVA delivery parameter remains the compatibility adapter that provi
 
 ## Sprint 4 — Immutable host intake and leases
 
+**Status: implemented for assignment-driven Alpine and daemon intake.** Added the `thot-delivery` scheme-aware `resolve_locator`, private run-scoped `ArtifactPool`, cloneable `InputLease`, explicit release, content-addressed deduplication and deterministic bounded tree manifests. Local `get_for_execution` now creates a private copy and rejects inventory changes during acquisition; the pool verifies snapshot size/count and digest, adopts it read-only and pins it until the final lease drops. Drive acquisitions retain provider ID/revision and use redacted authorization/remote errors. Alpine assignment deliveries share leases across consumers; the legacy daemon OVA adapter also receives an immutable local snapshot. Current guest staging remains VSOCK. See [the migration design](student-inputs-virtiofs-migration.md) for boundaries and later virtiofs steps.
+
 **Goal:** Freeze selected inputs on the trusted host and pin them through all consumers.
 
 **Components:** Extend thot-delivery with a scheme-aware resolver and run-scoped ArtifactPool/InputLease. Add resolve_locator, acquire and release. Local files are copied or reflinked to private immutable storage and hashed. Drive inputs retain provider ID/revision and are downloaded privately. Directories get bounded deterministic manifests. Deduplicate identical provider revisions/content. Keep credentials host-side and preserve the legacy Drive name adapter.
