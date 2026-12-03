@@ -191,8 +191,9 @@ among `./thot-config.yaml`, `./.thot-config.yaml`, and
 `port` keys. Command-line options override the file.
 
 CSV import recognizes common Catalan, Spanish, and English headers. Unknown
-columns are ignored, malformed rows are reported on stderr, and validation of
-student data remains in the server.
+columns are retained as project-scoped string properties and included when
+exporting that project's student CSV. Malformed rows are reported on stderr,
+and validation of student data remains in the server.
 
 Student operations are scoped to one project. When the current directory has a
 root `configuration.thot.yaml` or legacy `configuration.yaml`, its project is

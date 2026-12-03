@@ -1,0 +1,115 @@
+# Sprint plan: student inputs and virtiofs
+
+**Status: implementation backlog.** This plan schedules the [migration design](student-inputs-virtiofs-migration.md) as independently reviewable deliveries. Complete sprints in order unless noted. Each closes with merged code, compatibility notes, documentation and its acceptance evidence. Retain the existing VSOCK chunk transfer until Sprint 8 passes.
+
+## Sprint rules
+
+- Target one to two weeks per sprint. Split any sprint that cannot be reviewed and validated independently.
+- Keep old project schemas, Alpine protocol v2/v3, native ABI v1, reports and archives readable.
+- Negotiate every new wire capability. Never silently downgrade a project requiring a capability.
+- Feature-gate project-context bindings and virtiofs separately.
+- Version the integrated feature as 0.2.1 only after the release gates below pass. Keep virtiofs opt-in if nested OVA qualification is incomplete.
+
+## Sprint 0 — Baseline and compatibility fixtures
+
+**Status: complete (baseline/host capability gate).** See [captured evidence](evidence/student-inputs-virtiofs-sprint-0-20261203.md). User-confirmed VSOCK OVA lifecycle qualification with `no-kvmapf` is the control. Alpine mount, read-only input, writable output, UID/GID, AppArmor-path access and a dedicated 64 MiB tmpfs quota passed the isolated virtiofs probe. Full-run peak-resource and acquisition-to-import timing series remain open as Sprint 8 comparison data; production Thot share lifecycle is not yet qualified.
+
+**Goal:** Capture current behavior and qualify the host prerequisites.
+
+**Scope:** Freeze representative projects, localized CSV, individual/group assignment files, local and Drive deliveries, ABI v1 modules, protocol v2/v3 sessions, reports and archives. Measure the large OVA lifecycle from acquisition through import and cleanup, including transfer time, peak resources and digests. Probe Proxmox Debian, libvirt, QEMU, virtiofsd, Alpine mount support, labels and UID/GID behavior.
+
+**Existing qualification evidence:** The current VSOCK-based path has passed the real OVA lifecycle with multiple real student submissions after adding `no-kvmapf` to the Debian Proxmox guest. Preserve this configuration and its evidence as the control baseline. Sprint 0 should capture exact versions, run IDs, kernel command line, digests and timings if those records are available. Do not treat this evidence as qualification of virtiofs.
+
+**2026-12-03 evidence update:** The report records host versions, compatibility fixtures and tests, the isolated guest probe, and user-confirmed VSOCK lifecycle qualification. One separate live run was interrupted by a host reboot and is not the successful qualification run. Quantified baseline performance remains for Sprint 8.
+
+**Acceptance:** Fixtures replay with documented expectations. A test Alpine VM mounts read-only input and writable output shares. Choose a host-enforced output quota. Record the passed VSOCK baseline and virtiofs capability evidence.
+
+**Dependencies:** None. Evidence-only work.
+
+## Sprint 1 — Preserve optional roster properties
+
+**Status: complete.** Implemented optional roster properties in CSV parsing and project-scoped SQLite persistence/export; added an empty-properties migration for existing databases; created `StudentContext`/`join_student`; and joined roster properties with single/list assignment locators in Alpine's validated roster. Focused tests cover leading-zero CSV values, storage round trips, legacy database migration, YAML properties, assignment locators, property origins, API JSON import/list plus project persistence, and archived CSV roster loading. Legacy clients remain compatible because absent `properties` deserialize as an empty map and empty maps are omitted from responses. Project archives preserve the roster file as-is; the archive extraction-to-roster test verifies the optional values after extraction.
+
+**Goal:** Retain extra CSV columns and join roster plus assignments into one student context.
+
+**Components:** Extend core StudentInput/Student and serialization with a serde-defaulted optional-property map. In thot-engine/student_csv.rs add parse_roster_csv returning canonical headers, untouched string properties and row diagnostics. Keep parse_students_csv as an adapter. Add student_context.rs with StudentContext and join_student. Update assignment models, database migration, student import/export, daemon serialization, and Alpine read_students_file/load_roster/validate_assignments. Preserve group projection, provider identity and source origins.
+
+**Acceptance:** Optional fields round-trip with leading zeros. Existing DB rows and archives decode with empty extensions. Duplicate normalized headers, identity collisions and conflicting roster/assignment values report source locations. Website-only contexts are valid.
+
+**Dependencies:** Sprint 0.
+
+## Sprint 2 — Assignment guessing and named multi-file properties
+
+**Goal:** Make automatic file assignment useful for mixed and multi-file submissions.
+
+**Components:** Add guess_properties to thot-engine/assignments.rs and wire review/import/export through thot-cli/assignment_commands.rs and daemon APIs. Preserve stable provider IDs for duplicate display names. Generate lower-case extension keys, using file when absent. If any student has multiple files for a key, represent all populated values for that key as ordered lists, including singleton lists. Sort by filename and stable selector. Preserve manually named keys and reviewed list order.
+
+**Acceptance:** Guesses remain reviewable and repeatable. Ambiguous student matches and duplicate filename candidates are surfaced. Guess/import round trips preserve groups and manual names. Scalar bindings to multiple files fail with a diagnostic.
+
+**Dependencies:** Sprint 1.
+
+## Sprint 3 — JSONPath parameter binding and operation manifests
+
+**Goal:** Resolve test parameter values from $.student with types declared by each operation.
+
+**Components:** Add ParameterSpec, InputKind, Cardinality, Binding, BoundValue, BoundTest and origin data in thot-core. Add parse_binding, compile_tests and bind_test in the engine, using the existing JSONPath parser. Extend native operation manifests/catalogue with parameter types, required/default rules, list cardinality and file limits. Migrate libvirt and stats descriptions. Update project validation and effective-plan output.
+
+**Compatibility:** New schema binds only a complete $.student selector. Existing schemas retain literal strings. Preserve literal JSONPath parameters used by operations such as stats/yaml_extract and define an explicit literal escape. Scalar parameters require exactly one match. Lists preserve selection order.
+
+**Acceptance:** Validate indexed/filtered lists, missing values, scalar ambiguity, operation type mismatch, literal query parameters and unknown selectors before VM startup. No interpolation or arbitrary evaluation.
+
+**Dependencies:** Sprint 1. Sprint 2 enables multi-file examples.
+
+## Sprint 4 — Immutable host intake and leases
+
+**Goal:** Freeze selected inputs on the trusted host and pin them through all consumers.
+
+**Components:** Extend thot-delivery with a scheme-aware resolver and run-scoped ArtifactPool/InputLease. Add resolve_locator, acquire and release. Local files are copied or reflinked to private immutable storage and hashed. Drive inputs retain provider ID/revision and are downloaded privately. Directories get bounded deterministic manifests. Deduplicate identical provider revisions/content. Keep credentials host-side and preserve the legacy Drive name adapter.
+
+**Acceptance:** Mutable source changes cannot alter acquired bytes. Changed provider revisions and failed acquisition have infrastructure outcomes. Cancellation and shared consumers cannot prematurely release an input. Credentials and signed URLs never enter test parameters or portable logs.
+
+**Dependencies:** Sprints 1 and 3.
+
+## Sprint 5 — Host virtiofs lifecycle and agent negotiation
+
+**Goal:** Expose selected files read-only and bounded output space writable to Alpine.
+
+**Components:** Add apps/thot-alpine-poc/share.rs with probe_exchange, prepare_exchange, attach_exchange, close_exchange and recover_exchanges. Update settings, preflight, baseline identity, student domain creation and cleanup. Create unit-private exports and ownership journals. Enforce input read-only at host boundary and output quota for bytes/files/inodes. Extend sandbox_protocol with a new negotiated Alpine version/capabilities and guest mount-ready response. Keep existing protocol decoders. Update agent to mount fixed tags, validate unit/session identity and report exchange readiness.
+
+**Acceptance:** Guest root cannot change input. Output is writable only for its unit and quota is enforced by host. Two units cannot see each other's shares. Partial startup, reboot and mount failures clean up owned resources or leave an explicit recoverable journal. Feature is opt-in.
+
+**Dependencies:** Sprints 0 and 4.
+
+## Sprint 6 — Bind test inputs and collect outputs
+
+**Goal:** Execute old and new tests using shared input paths, then securely publish declared artifacts.
+
+**Components:** Change execute_project to compile student bindings and acquire required inputs before VM startup. Remove filename-filter decisions as the only VM scheduling signal. In executor.rs/native_plan.rs add project_inputs and build_invocation. Preserve guest path compatibility for current OVA modules. Extend thot-test-sdk with versioned output specs. Add finalize_outputs, collect_outputs and put_artifact_stream in the provider/repository path. Collect files only after test completion using trusted directory-relative, no-symlink access; verify type, size, digest and quota. Commit output manifest and result idempotently before VSOCK acknowledgement. Keep ABI v1 for compatible modules and add ABI v2 only for declared file outputs.
+
+**Acceptance:** Existing OVA tests use the same path from read-only shared input. A module can emit a declared file. Traversal, symlink, special, hard-link, oversized and forged outputs are rejected without publishing partial artifacts. Duplicate identical acknowledgements replay safely; conflicting manifests fail. Cancellation cannot produce a complete grade.
+
+**Dependencies:** Sprints 3–5.
+
+## Sprint 7 — Expedients, reports, daemon and archives
+
+**Goal:** Make student context and artifact evidence consistent across local and daemon evaluations.
+
+**Components:** Use the same context/compiler in CLI and daemon adapters. Persist origins, selected provider IDs/revisions, digests and per-attempt parameter projections. Add explicit private/student/export projections. Update delivery_run_service/delivery_executor, results APIs, JSON/CSV/HTML reports, archives and documentation. Add redaction rules for raw roster, credentials, private URLs and unused attributes.
+
+**Acceptance:** CLI and daemon plans bind the same inputs. Reports distinguish missing values, binding errors and provider infrastructure failures. Archive round trips preserve artifacts and evidence without a live mount. Old archives, DB rows and reports remain readable.
+
+**Dependencies:** Sprints 1–6. Reporting scaffolding can begin after Sprint 1.
+
+## Sprint 8 — Qualification, rollout and legacy retirement
+
+**Goal:** Prove correctness, performance and recovery before changing defaults.
+
+**Scope:** Run the real 11,963,662,848-byte OVA through import/start/stop/destroy over the new virtiofs path. Compare full time to completed import, peak resources, SHA-256, disk traffic and cleanup against the already-qualified VSOCK baseline from Sprint 0. Repeat with multiple students, duplicate/shared submissions, near-quota outputs, cancellation and restarts. Keep Debian `no-kvmapf` enabled for the comparison and observe kernel/APF evidence separately. Test supported host/agent version pairs and rollback.
+
+**Acceptance:** Repeated valid OVA runs over virtiofs complete with matching digest, no delivery chunk messages, clean share/domain teardown and no cross-unit access. Demonstrate equivalent grading outcomes to the passed VSOCK baseline. Cancellation/reboot leaves no unowned domain, mounted export or partially committed artifact. Set quantitative performance thresholds before qualification and report achieved values. Document rollback preserving old runs. Remove legacy chunk transport only after its compatibility window closes.
+
+**Dependencies:** Sprints 0–7.
+
+## Integrated release gate
+
+Release 0.2.1 after Sprints 1–7 and the compatibility portion of Sprint 8 pass. Keep virtiofs opt-in unless the real nested OVA qualification passes. If performance or host qualification remains open, release the authoring and binding features separately from the transport default. Every sprint must migrate old persisted data with defaults, version wire changes, and provide idempotent cleanup for host-created filesystems and domains.

@@ -21,6 +21,9 @@ The next product architecture is [Unified local evaluations](architecture/local-
 
 Read the [architecture overview](architecture/overview.md) for the engine, providers, execution agents and isolation boundaries. Use the [requirements](architecture/requirements.md), [data model](architecture/data-model.md) and [interface contracts](architecture/contracts.md) for the target design. The [decision register](decisions/README.md) records the rationale and status of individual choices.
 
+The [named student resources proposal](planning/student-resource-inputs.md) describes how tests could bind files, URLs and account identifiers from rosters and assignments.
+The [student inputs and virtiofs sprint plan](planning/student-inputs-virtiofs-sprints.md) breaks that proposal into sequenced, independently reviewable deliveries.
+
 ## Implementation and planning
 
 | Question | Reference |

@@ -106,6 +106,19 @@ The sandbox roster can be YAML or CSV. Set `students_file: students.csv` in
 is configured, Thot uses `students.yaml` when present and falls back to
 `students.csv`. CSV rosters need a student ID, name and email column. For
 example, `Nom,Cognoms,student_id,Adreça electrònica` is a supported header.
+Unrecognized columns are retained as per-project string properties. Headers
+are normalized to lower-case snake case, so `Website URL` becomes
+`website_url`; values such as `00123` retain their leading zeroes. Duplicate
+headers after normalization are rejected. These values are returned by the
+student API/export and are joined with assignment locators in the Alpine
+student context. JSONPath test binding is implemented in a later migration
+sprint, so this release does not yet pass those properties into test parameters.
+
+For Alpine activities, a single reviewed assignment is exposed in the context
+as `student.deliverable`, and multiple assignments as an ordered
+`student.deliverables` list. Local file assignments use `file:<filename>`;
+Google Drive assignments use `gdrive:<provider-id>`. These context values do
+not replace the existing guest staging behavior yet.
 
 To review and save assignment suggestions, run these commands from the project
 directory:
