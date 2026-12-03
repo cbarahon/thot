@@ -3,7 +3,7 @@ use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use std::{path::Path, str::FromStr};
+use std::{collections::BTreeMap, path::Path, str::FromStr};
 
 use crate::EngineError;
 use thot_core::{Student, StudentInput};
@@ -85,6 +85,7 @@ impl SqliteStudentRepository {
             group_name: clean_optional(input.group_name.as_deref()),
             center: clean_optional(input.center.as_deref()),
             birth_date: clean_optional(input.birth_date.as_deref()),
+            properties: BTreeMap::new(),
         })
     }
 
@@ -96,7 +97,7 @@ impl SqliteStudentRepository {
         let rows = sqlx::query_as::<_, StudentRow>(
             r#"
             SELECT s.id, ps.name, ps.surname, ps.email, ps.external_id,
-                   ps.group_name, ps.center, ps.birth_date
+                   ps.group_name, ps.center, ps.birth_date, ps.properties_json
             FROM students s
             JOIN project_students ps ON ps.student_id=s.id
             WHERE ps.project_id=?
@@ -106,20 +107,21 @@ impl SqliteStudentRepository {
         .bind(project_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(TryInto::try_into).collect()
     }
 
     pub async fn list(&self) -> Result<Vec<Student>, sqlx::Error> {
         let rows = sqlx::query_as::<_, StudentRow>(
             r#"
-            SELECT id, name, surname, email, external_id, group_name, center, birth_date
+            SELECT id, name, surname, email, external_id, group_name, center, birth_date,
+                   '{}' AS properties_json
             FROM students ORDER BY id
             "#,
         )
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(TryInto::try_into).collect()
     }
 }
 
@@ -140,11 +142,17 @@ struct StudentRow {
     group_name: Option<String>,
     center: Option<String>,
     birth_date: Option<String>,
+    #[sqlx(default)]
+    properties_json: String,
 }
 
-impl From<StudentRow> for Student {
-    fn from(row: StudentRow) -> Self {
-        Self {
+impl TryFrom<StudentRow> for Student {
+    type Error = sqlx::Error;
+
+    fn try_from(row: StudentRow) -> Result<Self, Self::Error> {
+        let properties = serde_json::from_str(&row.properties_json)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        Ok(Self {
             id: row.id,
             name: row.name,
             surname: row.surname,
@@ -153,6 +161,7 @@ impl From<StudentRow> for Student {
             group_name: row.group_name,
             center: row.center,
             birth_date: row.birth_date,
-        }
+            properties,
+        })
     }
 }

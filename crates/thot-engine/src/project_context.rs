@@ -31,10 +31,22 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
     sqlx::query(
-        "CREATE TABLE IF NOT EXISTS project_students (project_id TEXT NOT NULL, student_id INTEGER NOT NULL, name TEXT NOT NULL, surname TEXT, email TEXT NOT NULL, external_id TEXT NOT NULL, group_name TEXT, center TEXT, birth_date TEXT, PRIMARY KEY(project_id, student_id), FOREIGN KEY(project_id) REFERENCES thot_projects(project_id) ON DELETE CASCADE, FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE)",
+        "CREATE TABLE IF NOT EXISTS project_students (project_id TEXT NOT NULL, student_id INTEGER NOT NULL, name TEXT NOT NULL, surname TEXT, email TEXT NOT NULL, external_id TEXT NOT NULL, group_name TEXT, center TEXT, birth_date TEXT, properties_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(project_id, student_id), FOREIGN KEY(project_id) REFERENCES thot_projects(project_id) ON DELETE CASCADE, FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE)",
     )
     .execute(pool)
     .await?;
+    let has_properties = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM pragma_table_info('project_students') WHERE name='properties_json'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_properties == 0 {
+        sqlx::query(
+            "ALTER TABLE project_students ADD COLUMN properties_json TEXT NOT NULL DEFAULT '{}'",
+        )
+        .execute(pool)
+        .await?;
+    }
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS project_assignments (project_id TEXT NOT NULL, student_id INTEGER NOT NULL, delivery_id TEXT NOT NULL, match_score REAL, PRIMARY KEY(project_id, student_id), FOREIGN KEY(project_id, student_id) REFERENCES project_students(project_id, student_id) ON DELETE CASCADE, FOREIGN KEY(delivery_id) REFERENCES vm_activity_deliveries(delivery_id) ON DELETE CASCADE)",
     )

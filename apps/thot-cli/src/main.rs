@@ -10,8 +10,9 @@ mod output;
 mod report_commands;
 mod sandbox_commands;
 
+#[cfg(test)]
+use std::collections::HashMap;
 use std::{
-    collections::HashMap,
     error::Error,
     fs,
     io::{self, Write},
@@ -405,6 +406,7 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(test)]
 fn normalize_header(header: &str) -> String {
     header
         .trim()
@@ -424,6 +426,7 @@ fn normalize_header(header: &str) -> String {
         .collect()
 }
 
+#[cfg(test)]
 fn field_kind(header: &str) -> Option<&'static str> {
     match normalize_header(header).as_str() {
         "nom" | "nombre" | "name" | "studentname" | "first" | "firstname" | "givenname"
@@ -451,71 +454,11 @@ fn field_kind(header: &str) -> Option<&'static str> {
 
 fn read_students_csv(path: &Path) -> CsvReadResult {
     let contents = fs::read_to_string(path)?;
-    let mut parsed = parse_csv(&contents);
-    if parsed.is_empty() {
-        return Err("el fichero CSV está vacío".into());
-    }
-    let headers = parsed
-        .remove(0)
-        .map_err(|error| format!("cabecera CSV no válida: {error}"))?;
-    let mut indexes = HashMap::new();
-    for (index, header) in headers.iter().enumerate() {
-        if let Some(kind) = field_kind(header) {
-            indexes.entry(kind).or_insert(index);
-        }
-    }
-    let name_index = *indexes
-        .get("name")
-        .ok_or("el CSV debe incluir una columna de nombre: Nom, Nombre o Name")?;
-    let email_index = *indexes
-        .get("email")
-        .ok_or("el CSV debe incluir una columna de correo: Adreça electrònica, Email o Mail")?;
-
-    let mut students = Vec::new();
-    let mut malformed = Vec::new();
-    for (record_index, result) in parsed.into_iter().enumerate() {
-        let row = record_index as u64 + 2;
-        let record = match result {
-            Ok(record) => record,
-            Err(error) => {
-                malformed.push((row, error));
-                continue;
-            }
-        };
-        if record.len() != headers.len() {
-            malformed.push((
-                row,
-                format!(
-                    "se esperaban {} columnas y se encontraron {}",
-                    headers.len(),
-                    record.len()
-                ),
-            ));
-            continue;
-        }
-
-        let value = |kind: &str| {
-            indexes
-                .get(kind)
-                .and_then(|index| record.get(*index))
-                .map(|value| value.trim())
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
-        students.push(StudentInput {
-            source_row: Some(row),
-            name: record[name_index].trim().to_owned(),
-            email: record[email_index].trim().to_owned(),
-            surname: value("surname"),
-            external_id: value("external_id"),
-            group_name: value("group"),
-            center: value("center"),
-            birth_date: value("birth_date"),
-        });
-    }
-    Ok((students, malformed))
+    let roster = thot_engine::parse_roster_csv(&contents).map_err(io::Error::other)?;
+    Ok((roster.students, roster.malformed))
 }
 
+#[cfg(test)]
 fn parse_csv(contents: &str) -> Vec<Result<Vec<String>, String>> {
     let characters = contents.chars().collect::<Vec<_>>();
     let mut records = Vec::new();
@@ -704,32 +647,47 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
 
 fn format_students_csv(students: &[Student]) -> Result<String, Box<dyn Error>> {
     let mut output = Vec::new();
+    let optional_headers = students
+        .iter()
+        .flat_map(|student| student.properties.keys().cloned())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut headers = vec![
+        "id",
+        "nom",
+        "apellidos",
+        "email",
+        "id_externo",
+        "grupo",
+        "centro",
+        "fecha nacimiento",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    headers.extend(optional_headers.iter().cloned());
     write_csv_record(
         &mut output,
-        &[
-            "id",
-            "nom",
-            "apellidos",
-            "email",
-            "id_externo",
-            "grupo",
-            "centro",
-            "fecha nacimiento",
-        ],
+        &headers.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
     for student in students {
+        let mut fields = vec![
+            student.id.to_string(),
+            student.name.clone(),
+            student.surname.clone().unwrap_or_default(),
+            student.email.clone(),
+            student.external_id.clone().unwrap_or_default(),
+            student.group_name.clone().unwrap_or_default(),
+            student.center.clone().unwrap_or_default(),
+            student.birth_date.clone().unwrap_or_default(),
+        ];
+        fields.extend(
+            optional_headers
+                .iter()
+                .map(|key| student.properties.get(key).cloned().unwrap_or_default()),
+        );
         write_csv_record(
             &mut output,
-            &[
-                &student.id.to_string(),
-                &student.name,
-                student.surname.as_deref().unwrap_or_default(),
-                &student.email,
-                student.external_id.as_deref().unwrap_or_default(),
-                student.group_name.as_deref().unwrap_or_default(),
-                student.center.as_deref().unwrap_or_default(),
-                student.birth_date.as_deref().unwrap_or_default(),
-            ],
+            &fields.iter().map(String::as_str).collect::<Vec<_>>(),
         )?;
     }
     Ok(String::from_utf8(output)?)
@@ -926,6 +884,7 @@ mod tests {
         assert_eq!(valid_students[0].name, "Anna Garcia");
         assert_eq!(valid_students[0].email, "anna@example.org");
         assert_eq!(valid_students[0].group_name.as_deref(), Some("ASIX2"));
+        assert_eq!(valid_students[0].properties["otra"], "ignorada");
         let valid_response = import_through_router(&app, &root, valid_students).await;
         assert_eq!(valid_response["imported"], 1);
         assert_eq!(valid_response["discarded"], 0);
@@ -962,6 +921,7 @@ mod tests {
         let list_json: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         assert_eq!(list_json["total"], 3);
         let listed: GetStudentsResponse = serde_json::from_value(list_json).unwrap();
+        assert_eq!(listed.students[0].properties["otra"], "ignorada");
         let yaml = serde_yaml::to_string(&listed).unwrap();
         assert!(yaml.contains("Anna Garcia"));
         assert!(yaml.contains("Nuria"));
@@ -970,6 +930,8 @@ mod tests {
         assert!(exported_csv.contains("anna@example.org"));
         assert!(exported_csv.contains("marc@example.org"));
         assert!(exported_csv.contains("nuria@example.org"));
+        assert!(exported_csv.contains("otra"));
+        assert!(exported_csv.contains("ignorada"));
 
         drop(app);
         fs::remove_dir_all(root).unwrap();

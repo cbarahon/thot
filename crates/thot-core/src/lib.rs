@@ -1,6 +1,7 @@
 //! Purpose: Defines shared request, response, student, and project contracts for Thot.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudentInput {
@@ -21,6 +22,9 @@ pub struct StudentInput {
     pub center: Option<String>,
     #[serde(default)]
     pub birth_date: Option<String>,
+    /// Optional activity-specific values imported from unknown roster columns.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +38,9 @@ pub struct Student {
     pub group_name: Option<String>,
     pub center: Option<String>,
     pub birth_date: Option<String>,
+    /// Optional activity-specific values stored for this project's roster row.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +116,7 @@ mod tests {
             group_name: Some("ASIX2".into()),
             center: None,
             birth_date: None,
+            properties: BTreeMap::new(),
         };
         let value = serde_json::to_value(input).unwrap();
         assert_eq!(value["group"], "ASIX2");

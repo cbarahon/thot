@@ -369,6 +369,38 @@ mod tests {
     }
 
     #[test]
+    fn archived_project_roster_keeps_optional_csv_properties() {
+        let root = temp_path("project-roster");
+        fs::create_dir_all(&root).unwrap();
+        let archive = root.join("project.thot.zip");
+        let destination = temp_path("project-roster-staging");
+        let mut writer = ZipWriter::new(File::create(&archive).unwrap());
+        writer
+            .start_file("configuration.thot.yaml", FileOptions::default())
+            .unwrap();
+        writer.write_all(b"activity_name: Demo\n").unwrap();
+        writer
+            .start_file("students.csv", FileOptions::default())
+            .unwrap();
+        writer
+            .write_all(b"name,email,id,website_url,roster_code\nAda,ada@example.org,00123,https://example.org,00042\n")
+            .unwrap();
+        writer.finish().unwrap();
+
+        let extracted = extract_project_archive(&archive, &destination).unwrap();
+        let (students, malformed) = crate::student_csv::load_project_students(&extracted)
+            .unwrap()
+            .unwrap();
+        assert!(malformed.is_empty());
+        assert_eq!(students[0].external_id.as_deref(), Some("00123"));
+        assert_eq!(students[0].properties["website_url"], "https://example.org");
+        assert_eq!(students[0].properties["roster_code"], "00042");
+
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(destination).unwrap();
+    }
+
+    #[test]
     fn rejects_zip_path_traversal() {
         let root = temp_path("unsafe");
         fs::create_dir_all(&root).unwrap();

@@ -54,6 +54,7 @@ impl StudentService {
                     group_name: student.group_name,
                     center: student.center,
                     birth_date: student.birth_date,
+                    properties: student.properties,
                 })
                 .collect::<Vec<_>>();
             crate::student_csv::persist_project_students(Path::new(&project.project_path), &roster)
@@ -141,7 +142,9 @@ pub(crate) async fn import_project_students(
             .bind(record.email.trim())
             .fetch_one(pool)
             .await?;
-        sqlx::query("INSERT INTO project_students(project_id, student_id, name, surname, email, external_id, group_name, center, birth_date) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, student_id) DO UPDATE SET name=excluded.name, surname=excluded.surname, email=excluded.email, external_id=excluded.external_id, group_name=excluded.group_name, center=excluded.center, birth_date=excluded.birth_date")
+        let properties_json = serde_json::to_string(&record.properties)
+            .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+        sqlx::query("INSERT INTO project_students(project_id, student_id, name, surname, email, external_id, group_name, center, birth_date, properties_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, student_id) DO UPDATE SET name=excluded.name, surname=excluded.surname, email=excluded.email, external_id=excluded.external_id, group_name=excluded.group_name, center=excluded.center, birth_date=excluded.birth_date, properties_json=excluded.properties_json")
             .bind(project_id)
             .bind(student_id)
             .bind(record.name.trim())
@@ -151,6 +154,7 @@ pub(crate) async fn import_project_students(
             .bind(clean_optional(record.group_name.as_deref()))
             .bind(clean_optional(record.center.as_deref()))
             .bind(clean_optional(record.birth_date.as_deref()))
+            .bind(properties_json)
             .execute(pool)
             .await?;
         imported += 1;
@@ -219,6 +223,7 @@ mod tests {
             group_name: None,
             center: None,
             birth_date: None,
+            properties: Default::default(),
         }
     }
 
@@ -241,5 +246,77 @@ mod tests {
     #[test]
     fn accepts_valid_student() {
         assert_eq!(validate(&input("Anna", "anna@example.org", 2)), None);
+    }
+
+    #[tokio::test]
+    async fn project_student_properties_round_trip_through_storage() {
+        let root = std::env::temp_dir().join(format!(
+            "thot-student-properties-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let database = root.join("students.sqlite3");
+        let repository =
+            SqliteStudentRepository::connect(&format!("sqlite:{}", database.display()))
+                .await
+                .unwrap();
+        project_context::activate(repository.pool(), "project", "Project", &root, None)
+            .await
+            .unwrap();
+        let mut record = input("Ada", "ada@example.org", 2);
+        record.external_id = Some("00123".into());
+        record
+            .properties
+            .insert("website_url".into(), "https://example.org".into());
+        record
+            .properties
+            .insert("student_number".into(), "00042".into());
+        import_project_students(repository.pool(), "project", vec![record])
+            .await
+            .unwrap();
+
+        let students = repository.list_for_project("project").await.unwrap();
+        assert_eq!(students[0].properties["website_url"], "https://example.org");
+        assert_eq!(students[0].properties["student_number"], "00042");
+        drop(repository);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn existing_project_student_rows_migrate_with_empty_properties() {
+        let root = std::env::temp_dir().join(format!(
+            "thot-student-migration-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let repository = SqliteStudentRepository::connect(&format!(
+            "sqlite:{}",
+            root.join("students.sqlite3").display()
+        ))
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE project_students (project_id TEXT NOT NULL, student_id INTEGER NOT NULL, name TEXT NOT NULL, surname TEXT, email TEXT NOT NULL, external_id TEXT NOT NULL, group_name TEXT, center TEXT, birth_date TEXT, PRIMARY KEY(project_id, student_id))")
+            .execute(repository.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_students (project_id, student_id, name, email, external_id) VALUES ('old-project', 7, 'Ada', 'ada@example.org', '00123')")
+            .execute(repository.pool())
+            .await
+            .unwrap();
+
+        project_context::ensure_schema(repository.pool())
+            .await
+            .unwrap();
+        let properties = sqlx::query_scalar::<_, String>(
+            "SELECT properties_json FROM project_students WHERE project_id='old-project'",
+        )
+        .fetch_one(repository.pool())
+        .await
+        .unwrap();
+        assert_eq!(properties, "{}");
+        drop(repository);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

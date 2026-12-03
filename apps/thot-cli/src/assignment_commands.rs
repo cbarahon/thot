@@ -115,7 +115,7 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 )?;
                 unassigned = roster
                     .iter()
-                    .filter(|(_, deliveries)| deliveries.is_empty())
+                    .filter(|entry| entry.selections.is_empty())
                     .count();
             }
             let path = Path::new(&config.assignments_file);

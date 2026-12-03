@@ -129,7 +129,8 @@ fn execute_project(
         p.lifecycle.student_clone.name_prefix.as_str(),
         &delivery_inventory,
     )?;
-    let needs_vm = roster.iter().any(|(_, selections)| {
+    let needs_vm = roster.iter().any(|entry| {
+        let selections = &entry.selections;
         selections.iter().any(|selected| {
             delivery_matchers.iter().any(|matcher| {
                 matcher
@@ -271,10 +272,12 @@ fn execute_project(
     let total = roster.len();
     let unassigned = roster
         .iter()
-        .filter(|(_, deliveries)| deliveries.is_empty())
+        .filter(|entry| entry.selections.is_empty())
         .count();
     let mut students_with_failed_tests = 0;
-    for (index, (id, selections)) in roster.into_iter().enumerate() {
+    for (index, entry) in roster.into_iter().enumerate() {
+        let id = entry.context.student_id.clone();
+        let selections = entry.selections;
         let test_deliveries = delivery_matchers
             .iter()
             .map(|matcher| {
@@ -528,10 +531,10 @@ fn execute_project(
             let destination = intake.0.join("submission");
             let acquired = match &selected.selector {
                 DeliverySelector::Name(name) => {
-                    delivery_agent.get_for_execution(name, &destination)
+                    delivery_agent.get_for_execution(name.as_str(), &destination)
                 }
                 DeliverySelector::ProviderId(id) => {
-                    delivery_agent.get_by_id_for_execution(id, &destination)
+                    delivery_agent.get_by_id_for_execution(id.as_str(), &destination)
                 }
             }
             .map_err(|error| error.to_string())?;
@@ -2006,10 +2009,20 @@ fn load_roster(
     config: &SandboxProject,
     student_domain_prefix: &str,
     deliveries: &[DeliveryInfo],
-) -> Result<Vec<(String, Vec<SelectedDelivery>)>, String> {
+) -> Result<Vec<StudentRosterEntry>, String> {
     let students = read_students_file(project, &config.students_file)?;
     let assignments = read_roster_file(project, &config.assignments_file)?;
-    validate_assignments(&students, &assignments, student_domain_prefix, deliveries)
+    let protocol = match config.delivery_agent.as_ref() {
+        Some(DeliveryAgentConfig::Gdrive { .. }) => "gdrive",
+        _ => "file",
+    };
+    validate_assignments_with_protocol(
+        &students,
+        &assignments,
+        student_domain_prefix,
+        deliveries,
+        protocol,
+    )
 }
 
 pub fn read_students_file(project: &Path, relative: &str) -> Result<serde_yaml::Value, String> {
@@ -2022,24 +2035,32 @@ pub fn read_students_file(project: &Path, relative: &str) -> Result<serde_yaml::
     let bytes = read_roster_bytes(project, relative)?;
     let contents = std::str::from_utf8(&bytes)
         .map_err(|error| format!("invalid UTF-8 in `{relative}`: {error}"))?;
-    let (students, malformed) = thot_engine::parse_students_csv(contents)
+    let roster = thot_engine::parse_roster_csv(contents)
         .map_err(|error| format!("invalid `{relative}`: {error}"))?;
-    if let Some((row, error)) = malformed.first() {
+    if let Some((row, error)) = roster.malformed.first() {
         return Err(format!("invalid `{relative}` at row {row}: {error}"));
     }
-    let students = students
+    let students = roster
+        .students
         .into_iter()
         .map(|student| {
             let row = student.source_row.unwrap_or_default();
             let id = student
                 .external_id
                 .ok_or_else(|| format!("missing student_id in `{relative}` at row {row}"))?;
-            Ok(serde_json::json!({
+            let mut value = serde_json::json!({
                 "student_id": id,
                 "name": student.name,
                 "surname": student.surname,
                 "email": student.email,
-            }))
+            });
+            let object = value
+                .as_object_mut()
+                .ok_or("internal error: generated CSV student is not an object")?;
+            for (key, property) in student.properties {
+                object.insert(key, serde_json::Value::String(property));
+            }
+            Ok(value)
         })
         .collect::<Result<Vec<_>, String>>()?;
     serde_yaml::to_value(serde_json::json!({"students": students}))
@@ -2062,12 +2083,34 @@ fn read_roster_bytes(project: &Path, relative: &str) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
+#[derive(Debug)]
+pub struct StudentRosterEntry {
+    pub context: thot_engine::student_context::StudentContext,
+    pub selections: Vec<SelectedDelivery>,
+}
+
 pub fn validate_assignments(
     students: &serde_yaml::Value,
     assignments: &serde_yaml::Value,
     student_domain_prefix: &str,
     deliveries: &[DeliveryInfo],
-) -> Result<Vec<(String, Vec<SelectedDelivery>)>, String> {
+) -> Result<Vec<StudentRosterEntry>, String> {
+    validate_assignments_with_protocol(
+        students,
+        assignments,
+        student_domain_prefix,
+        deliveries,
+        "file",
+    )
+}
+
+fn validate_assignments_with_protocol(
+    students: &serde_yaml::Value,
+    assignments: &serde_yaml::Value,
+    student_domain_prefix: &str,
+    deliveries: &[DeliveryInfo],
+    delivery_protocol: &str,
+) -> Result<Vec<StudentRosterEntry>, String> {
     let student_list = students
         .get("students")
         .and_then(serde_yaml::Value::as_sequence)
@@ -2205,10 +2248,104 @@ pub fn validate_assignments(
                 .get("student_id")
                 .and_then(serde_yaml::Value::as_str)
                 .ok_or("student missing student_id")?;
-            let selector = assignment_map.remove(id).unwrap_or_default();
-            Ok((id.to_owned(), selector))
+            let selections = assignment_map.remove(id).unwrap_or_default();
+            let roster = student_input_from_yaml(student, id)?;
+            let mut assignment_properties = serde_json::Map::new();
+            let locators = selections
+                .iter()
+                .map(|selection| {
+                    let value = if delivery_protocol == "gdrive" {
+                        selection
+                            .info
+                            .provider_id
+                            .as_deref()
+                            .map(|provider_id| format!("gdrive:{provider_id}"))
+                            .unwrap_or_else(|| format!("file:{}", selection.info.name))
+                    } else {
+                        format!("file:{}", selection.info.name)
+                    };
+                    serde_json::Value::String(value)
+                })
+                .collect::<Vec<_>>();
+            match locators.as_slice() {
+                [] => (),
+                [single] => {
+                    assignment_properties.insert("deliverable".into(), single.clone());
+                }
+                _ => {
+                    assignment_properties
+                        .insert("deliverables".into(), serde_json::Value::Array(locators));
+                }
+            }
+            let context =
+                thot_engine::student_context::join_student(&roster, &assignment_properties)
+                    .map_err(|error| format!("student `{id}`: {error}"))?;
+            Ok(StudentRosterEntry {
+                context,
+                selections,
+            })
         })
         .collect()
+}
+
+fn student_input_from_yaml(
+    value: &serde_yaml::Value,
+    student_id: &str,
+) -> Result<thot_core::StudentInput, String> {
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_yaml::Value::as_str)
+            .map(ToOwned::to_owned)
+    };
+    let mut properties = std::collections::BTreeMap::new();
+    if let Some(mapping) = value.as_mapping() {
+        for (key, value) in mapping {
+            let Some(key) = key.as_str() else { continue };
+            if matches!(
+                key,
+                "student_id"
+                    | "name"
+                    | "surname"
+                    | "email"
+                    | "external_id"
+                    | "group"
+                    | "center"
+                    | "birth_date"
+                    | "properties"
+            ) {
+                continue;
+            }
+            if let Some(value) = value.as_str() {
+                properties.insert(key.to_owned(), value.to_owned());
+            }
+        }
+    }
+    if let Some(mapping) = value
+        .get("properties")
+        .and_then(serde_yaml::Value::as_mapping)
+    {
+        for (key, value) in mapping {
+            let key = key
+                .as_str()
+                .ok_or("student property keys must be strings")?;
+            let value = value
+                .as_str()
+                .ok_or_else(|| format!("student property {key:?} must be a string in Sprint 1"))?;
+            properties.insert(key.to_owned(), value.to_owned());
+        }
+    }
+    Ok(thot_core::StudentInput {
+        source_row: None,
+        name: text("name").unwrap_or_default(),
+        surname: text("surname"),
+        email: text("email").unwrap_or_default(),
+        external_id: Some(student_id.to_owned()),
+        group_name: text("group"),
+        center: text("center"),
+        birth_date: text("birth_date"),
+        properties,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -2894,6 +3031,48 @@ mod tests {
     }
 
     #[test]
+    fn csv_roster_optional_properties_reach_the_alpine_student_object() {
+        let project = TemporaryDirectory::create().unwrap();
+        fs::write(
+            project.0.join("students.csv"),
+            "name,email,student_id,website_url,roster_code\nAda,ada@example.org,00123,https://example.org,00042\n",
+        )
+        .unwrap();
+        let roster = read_students_file(&project.0, "students.csv").unwrap();
+        let student = &roster["students"][0];
+        assert_eq!(student["student_id"], "00123");
+        assert_eq!(student["website_url"], "https://example.org");
+        assert_eq!(student["roster_code"], "00042");
+    }
+
+    #[test]
+    fn yaml_roster_properties_join_with_assignment_locators_and_origins() {
+        let value: serde_yaml::Value = serde_yaml::from_str(
+            "student_id: '00123'\nname: Ada Example\nemail: ada@example.org\nwebsite_url: https://example.org\nproperties:\n  cohort_code: '0007'\n",
+        )
+        .unwrap();
+        let roster = student_input_from_yaml(&value, "00123").unwrap();
+        let assignments = serde_json::Map::from_iter([(
+            "deliverable".into(),
+            serde_json::Value::String("file:submission.ova".into()),
+        )]);
+        let context = thot_engine::student_context::join_student(&roster, &assignments).unwrap();
+
+        assert_eq!(context.properties["student_id"], "00123");
+        assert_eq!(context.properties["website_url"], "https://example.org");
+        assert_eq!(context.properties["cohort_code"], "0007");
+        assert_eq!(context.properties["deliverable"], "file:submission.ova");
+        assert!(matches!(
+            context.origins["website_url"],
+            thot_engine::student_context::PropertyOrigin::Roster { .. }
+        ));
+        assert!(matches!(
+            context.origins["deliverable"],
+            thot_engine::student_context::PropertyOrigin::Assignment { .. }
+        ));
+    }
+
+    #[test]
     fn ova_and_pdf_tests_receive_only_their_matching_paths() {
         let project =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
@@ -2910,7 +3089,7 @@ mod tests {
                 .unwrap()
             });
         let roster = validate_assignments(&students, &assignments, "test", &inventory).unwrap();
-        let selections = &roster[0].1;
+        let selections = &roster[0].selections;
         let [import, ..] = project.sandbox_platforms[0].tests.as_slice() else {
             panic!("OVA example must declare an import test");
         };
@@ -3010,10 +3189,14 @@ assignments:
             .unwrap()
         });
         let roster = validate_assignments(&students, &assignments, "test", &inventory).unwrap();
-        assert_eq!(roster[0].0, "missing");
-        for ((_, selections), expected) in
-            roster.iter().zip([(0, 0), (1, 1), (1, 1), (1, 0), (0, 1)])
-        {
+        assert_eq!(roster[0].context.student_id, "missing");
+        assert_eq!(roster[3].context.properties["deliverable"], "file:vm.ova");
+        assert_eq!(
+            roster[1].context.properties["deliverables"],
+            serde_json::json!(["file:vm.ova", "file:report.pdf"])
+        );
+        for (entry, expected) in roster.iter().zip([(0, 0), (1, 1), (1, 1), (1, 0), (0, 1)]) {
+            let selections = &entry.selections;
             assert_eq!(
                 (
                     matching_deliveries(selections, |name| name.ends_with(".ova")).len(),
@@ -3059,7 +3242,10 @@ assignments:
             validate_assignments(&students, &assignments, "test", &deliveries)
         };
         let selected = assign("deliverable: report.pdf, deliverable_id: second").unwrap();
-        assert_eq!(selected[0].1[0].info.provider_id.as_deref(), Some("second"));
+        assert_eq!(
+            selected[0].selections[0].info.provider_id.as_deref(),
+            Some("second")
+        );
         assert!(
             assign("deliverable: report.pdf")
                 .unwrap_err()

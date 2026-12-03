@@ -40,7 +40,7 @@ async fn imports_valid_students_reports_discards_and_lists_saved_students() {
     let import_payload = serde_json::json!({
         "project_path": project_path,
         "students": [
-            {"source_row": 2, "name": "Anna Garcia", "email": "anna@example.org", "surname": "Garcia", "group": "ASIX2", "ignored_column": "ignored"},
+            {"source_row": 2, "name": "Anna Garcia", "email": "anna@example.org", "surname": "Garcia", "group": "ASIX2", "properties": {"website_url": "https://anna.example.org", "roster_code": "00042"}},
             {"source_row": 3, "name": " ", "email": "invalid@example.org"},
             {"source_row": 4, "name": "Duplicate Anna", "email": "ANNA@example.org"}
         ]
@@ -92,6 +92,18 @@ async fn imports_valid_students_reports_discards_and_lists_saved_students() {
     assert_eq!(list_json["students"][0]["name"], "Anna Garcia");
     assert_eq!(list_json["students"][0]["email"], "anna@example.org");
     assert_eq!(list_json["students"][0]["group"], "ASIX2");
+    assert_eq!(
+        list_json["students"][0]["properties"]["website_url"],
+        "https://anna.example.org"
+    );
+    assert_eq!(
+        list_json["students"][0]["properties"]["roster_code"],
+        "00042"
+    );
+
+    let persisted_roster = std::fs::read_to_string(project_path.join("students.yaml")).unwrap();
+    assert!(persisted_roster.contains("roster_code"));
+    assert!(persisted_roster.contains("00042"));
 
     drop(app);
     let _ = std::fs::remove_file(&database_path);

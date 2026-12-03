@@ -1,11 +1,28 @@
 //! Purpose: Parses project students.csv files and maps localized headers to student fields.
 use serde::Deserialize;
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::Path,
+};
 use thot_core::StudentInput;
+
+#[derive(Debug, Clone)]
+pub struct RosterImport {
+    pub headers: Vec<String>,
+    pub students: Vec<StudentInput>,
+    pub malformed: Vec<(u64, String)>,
+}
 
 pub fn parse_students_csv(
     contents: &str,
 ) -> Result<(Vec<StudentInput>, Vec<(u64, String)>), String> {
+    let roster = parse_roster_csv(contents)?;
+    Ok((roster.students, roster.malformed))
+}
+
+/// Preserve unknown roster columns as canonical, string-valued properties.
+pub fn parse_roster_csv(contents: &str) -> Result<RosterImport, String> {
     let mut records = parse_csv(contents);
     if records.is_empty() {
         return Err("students.csv is empty".into());
@@ -14,10 +31,23 @@ pub fn parse_students_csv(
         .remove(0)
         .map_err(|error| format!("students.csv header is invalid: {error}"))?;
     let mut indexes = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut canonical_headers = Vec::with_capacity(headers.len());
     for (index, header) in headers.iter().enumerate() {
-        if let Some(field) = field_kind(header) {
-            indexes.entry(field).or_insert(index);
+        let canonical = if let Some(field) = field_kind(header) {
+            field.to_owned()
+        } else {
+            normalize_property_key(header)
+                .ok_or_else(|| format!("students.csv header at column {} is empty", index + 1))?
+        };
+        if !seen.insert(canonical.clone()) {
+            return Err(format!(
+                "students.csv contains duplicate normalized header {canonical:?} at column {}",
+                index + 1
+            ));
         }
+        indexes.insert(canonical.clone(), index);
+        canonical_headers.push(canonical);
     }
     let name_index = *indexes
         .get("name")
@@ -55,6 +85,15 @@ pub fn parse_students_csv(
                 .filter(|value| !value.is_empty())
                 .map(ToOwned::to_owned)
         };
+        let properties = canonical_headers
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| !is_standard_field(key))
+            .filter_map(|(column, key)| {
+                let raw = record.get(column)?;
+                (!raw.is_empty()).then(|| (key.clone(), raw.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
         students.push(StudentInput {
             source_row: Some(row_number),
             name: record[name_index].trim().to_owned(),
@@ -64,9 +103,56 @@ pub fn parse_students_csv(
             group_name: value("group"),
             center: value("center"),
             birth_date: value("birth_date"),
+            properties,
         });
     }
-    Ok((students, malformed))
+    Ok(RosterImport {
+        headers: canonical_headers,
+        students,
+        malformed,
+    })
+}
+
+fn is_standard_field(key: &str) -> bool {
+    matches!(
+        key,
+        "name" | "surname" | "email" | "external_id" | "group" | "center" | "birth_date"
+    )
+}
+
+fn normalize_property_key(header: &str) -> Option<String> {
+    let mut key = String::new();
+    let mut separator = false;
+    for character in header.trim().to_lowercase().chars() {
+        let character = match character {
+            'à' | 'á' | 'â' | 'ä' => 'a',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ò' | 'ó' | 'ô' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        };
+        if character.is_ascii_alphanumeric() {
+            if separator && !key.is_empty() {
+                key.push('_');
+            }
+            key.push(character);
+            separator = false;
+        } else if character == '_' {
+            if !key.is_empty() && !key.ends_with('_') {
+                key.push('_');
+            }
+            separator = false;
+        } else {
+            separator = true;
+        }
+    }
+    while key.ends_with('_') {
+        key.pop();
+    }
+    (!key.is_empty()).then_some(key)
 }
 
 fn normalize_header(header: &str) -> String {
@@ -285,9 +371,31 @@ pub(crate) fn persist_project_students(
         );
     }
     let (path, bytes) = if csv_exists {
-        let mut output = String::from("name,surname,email,external_id,group,center,birth_date\n");
+        let optional_headers = students
+            .iter()
+            .flat_map(|student| student.properties.keys().cloned())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut headers = vec![
+            "name",
+            "surname",
+            "email",
+            "external_id",
+            "group",
+            "center",
+            "birth_date",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        headers.extend(optional_headers.iter().cloned());
+        let mut output = headers
+            .iter()
+            .map(|header| csv_quote(header))
+            .collect::<Vec<_>>()
+            .join(",");
+        output.push('\n');
         for student in students {
-            let fields = [
+            let mut fields = vec![
                 student.name.as_str(),
                 student.surname.as_deref().unwrap_or(""),
                 student.email.as_str(),
@@ -296,6 +404,13 @@ pub(crate) fn persist_project_students(
                 student.center.as_deref().unwrap_or(""),
                 student.birth_date.as_deref().unwrap_or(""),
             ];
+            fields.extend(optional_headers.iter().map(|key| {
+                student
+                    .properties
+                    .get(key)
+                    .map(String::as_str)
+                    .unwrap_or("")
+            }));
             output.push_str(
                 &fields
                     .iter()
@@ -338,4 +453,63 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
     fs::write(&temporary, bytes)?;
     fs::rename(temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roster_csv_preserves_optional_values_as_strings() {
+        let parsed = parse_roster_csv(
+            "Nom,Email,id,Website URL,Roster Code\nAda,ada@example.org,00123, https://example.org ,00042\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.headers,
+            ["name", "email", "external_id", "website_url", "roster_code"]
+        );
+        assert_eq!(parsed.students[0].external_id.as_deref(), Some("00123"));
+        assert_eq!(parsed.students[0].properties["roster_code"], "00042");
+        assert_eq!(
+            parsed.students[0].properties["website_url"],
+            " https://example.org "
+        );
+    }
+
+    #[test]
+    fn roster_csv_rejects_duplicate_normalized_headers() {
+        let error = parse_roster_csv("name,Nom,email\nAda,Ada,ada@example.org\n").unwrap_err();
+        assert!(error.contains("duplicate normalized header \"name\""));
+    }
+
+    #[test]
+    fn roster_csv_rejects_optional_header_collisions_after_normalization() {
+        let error =
+            parse_roster_csv("name,email,Website URL,website_url\nAda,ada@example.org,a,b\n")
+                .unwrap_err();
+        assert!(error.contains("duplicate normalized header \"website_url\""));
+    }
+
+    #[test]
+    fn project_yaml_roster_loader_preserves_optional_properties() {
+        let root = std::env::temp_dir().join(format!(
+            "thot-yaml-roster-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("students.yaml"),
+            "students:\n  - external_id: '00123'\n    name: Ada\n    email: ada@example.org\n    properties:\n      roster_code: '00042'\n",
+        )
+        .unwrap();
+
+        let (students, malformed) = load_project_students(&root).unwrap().unwrap();
+        assert!(malformed.is_empty());
+        assert_eq!(students[0].external_id.as_deref(), Some("00123"));
+        assert_eq!(students[0].properties["roster_code"], "00042");
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }
