@@ -7,7 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use thot_core::sandbox_project::SandboxProject;
+use thot_core::sandbox_project::{Requirement, SandboxProject, compile_requirements, parse_test};
 
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -206,19 +206,44 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
                 format!("thot-student-{}", &identity[..12]).into();
         }
         if let Some(tests) = expanded["tests"].as_sequence_mut() {
+            let mut earlier = Vec::new();
             for test in tests {
+                // Parse the accepted authoring form before applying platform defaults.
+                let spec = parse_test(test.clone()).map_err(|error| error.to_string())?;
+                compile_requirements(&spec, &earlier).map_err(|error| error.to_string())?;
+                earlier.push(spec.id.clone());
+                let mapping = test
+                    .as_mapping_mut()
+                    .ok_or("test entry must be a mapping")?;
+                mapping.remove(Value::from("test"));
+                mapping.insert(
+                    Value::from("authoring_requirements"),
+                    serde_yaml::to_value(&spec.requires).map_err(|error| error.to_string())?,
+                );
+                let requires = spec
+                    .requires
+                    .iter()
+                    .map(|requirement| match requirement {
+                        Requirement::Test(id) | Requirement::Predicate { test: id, .. } => {
+                            Value::String(id.clone())
+                        }
+                    })
+                    .collect();
+                mapping.insert(Value::from("requires"), Value::Sequence(requires));
+                mapping.insert(Value::from("action"), Value::String("builtin".into()));
+                mapping.insert(Value::from("builtin"), Value::String(spec.test));
+                mapping.insert(Value::from("argv"), Value::Sequence(Vec::new()));
+                mapping.insert(Value::from("expect_exit_code"), Value::Number(0.into()));
+                if let Some(timeout) = spec.timeout_seconds {
+                    mapping.insert(
+                        Value::from("timeout_seconds"),
+                        Value::Number(timeout.into()),
+                    );
+                }
                 let mut settings = test_defaults.clone();
-                if test
-                    .get("builtin")
-                    .is_some_and(|builtin| !builtin.is_null())
-                {
-                    if test.get("module").is_some_and(|module| !module.is_null()) {
-                        return Err("a built-in test cannot also specify a project module".into());
-                    }
-                    settings["action"] = "builtin".into();
-                    if let Some(mapping) = settings.as_mapping_mut() {
-                        mapping.remove("module");
-                    }
+                settings["action"] = "builtin".into();
+                if let Some(mapping) = settings.as_mapping_mut() {
+                    mapping.remove("module");
                 }
                 merge(&mut settings, std::mem::take(test));
                 *test = settings;

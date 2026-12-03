@@ -33,26 +33,22 @@ sandbox_platforms:
           timeout_seconds: 180
     tests:
       - id: libvirt-import-ova
-        deliverable_filter: '(?i).*\.ova'
-        builtin: libvirt/import_ova
-        parameters: {name: archlinux-dualboot, max_vcpus: 2, max_memory_mib: 2048}
+        test: libvirt/import_ova
+        parameters: {ova: $.student.lab_vm, name: archlinux-dualboot, max_vcpus: 2, max_memory_mib: 2048}
         timeout_seconds: 3600
       - id: libvirt-start-vm
-        deliverable_filter: '(?i).*\.ova'
         requires: [libvirt-import-ova]
-        builtin: libvirt/start_vm
+        test: libvirt/start_vm
         parameters: {name: archlinux-dualboot}
         timeout_seconds: 180
       - id: libvirt-stop-vm
-        deliverable_filter: '(?i).*\.ova'
         requires: [libvirt-start-vm]
-        builtin: libvirt/stop_vm
+        test: libvirt/stop_vm
         parameters: {name: archlinux-dualboot}
         timeout_seconds: 180
       - id: libvirt-destroy-vm
-        deliverable_filter: '(?i).*\.ova'
         requires: [libvirt-import-ova]
-        builtin: libvirt/destroy_vm
+        test: libvirt/destroy_vm
         parameters: {name: archlinux-dualboot}
     evaluation:
       import_check:

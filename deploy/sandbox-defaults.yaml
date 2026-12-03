@@ -51,8 +51,6 @@ platform:
       never_convert_to_zero: true
 test:
   timeout_seconds: 60
-  expect_exit_code: 0
-  action: exec
 profiles:
   alpine-ova:
     platform:

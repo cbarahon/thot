@@ -1920,9 +1920,19 @@ fn select_native_prior_results(
 
 pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), String> {
     for platform in &config.sandbox_platforms {
-        if platform.tests.iter().any(|test| test.builtin.is_some()) {
-            let modules = resolve_test_modules(project, platform)?;
-            let operations = platform
+        if platform.tests.iter().any(|test| {
+            test.builtin
+                .as_ref()
+                .is_some_and(|operation| !operation.starts_with("extern/"))
+        }) {
+            let mut native_platform = platform.clone();
+            native_platform.tests.retain(|test| {
+                test.builtin
+                    .as_ref()
+                    .is_some_and(|op| !op.starts_with("extern/"))
+            });
+            let modules = resolve_test_modules(project, &native_platform)?;
+            let operations = native_platform
                 .tests
                 .iter()
                 .filter_map(|test| {
@@ -1932,7 +1942,7 @@ pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), 
                 })
                 .collect::<std::collections::BTreeMap<_, _>>();
             thot_engine::test_binding::compile_tests(
-                &platform.tests,
+                &native_platform.tests,
                 &config.schema_version,
                 &operations,
             )?;
@@ -1948,7 +1958,17 @@ pub fn effective_test_plan(
 ) -> Result<serde_json::Value, String> {
     let mut platforms = Vec::new();
     for platform in &config.sandbox_platforms {
-        let modules = resolve_test_modules(project, platform)?;
+        let mut catalogued = platform.clone();
+        catalogued.tests.retain(|test| {
+            test.builtin
+                .as_ref()
+                .is_some_and(|op| !op.starts_with("extern/"))
+        });
+        let modules = if catalogued.tests.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            resolve_test_modules(project, &catalogued)?
+        };
         let tests = platform.tests.iter().map(|test| {
             let module = modules.get(&test.id);
             let parameters = test.parameters.iter().map(|(key, value)| {
@@ -1970,6 +1990,8 @@ pub fn effective_test_plan(
             Ok(serde_json::json!({
                 "id":test.id,
                 "operation":test.builtin,
+                "timeout_seconds":test.timeout_seconds,
+                "requires":test.authoring_requirements,
                 "parameters":parameters,
                 "operation_parameter_specs":module.map(|m| &m.parameter_specs)
             }))
