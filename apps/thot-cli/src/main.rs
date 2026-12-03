@@ -10,8 +10,6 @@ mod output;
 mod report_commands;
 mod sandbox_commands;
 
-#[cfg(test)]
-use std::collections::HashMap;
 use std::{
     error::Error,
     fs,

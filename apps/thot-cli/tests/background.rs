@@ -101,7 +101,14 @@ sandbox_platforms:
     };
     let guess = invoke(&["assignments", "guess", "--json"]);
     let proposed: serde_json::Value = serde_json::from_slice(&guess).unwrap();
-    assert_eq!(proposed["assignments"][0]["deliverable"], "student1.ova");
+    assert_eq!(
+        proposed["assignments"][0]["resources"]["ova"]["name"],
+        "student1.ova"
+    );
+    assert_eq!(
+        proposed["assignments"][0]["resources"]["ova"]["locator"],
+        "file:student1.ova"
+    );
     assert!(!project.join("assignments.yaml").exists());
     fs::write(project.join("draft.json"), guess).unwrap();
     invoke(&["assignments", "import", "draft.json"]);
@@ -137,12 +144,15 @@ sandbox_platforms:
         guess["assignments"],
         serde_json::json!([{
             "student_id": "student1",
-            "deliverables": [{"deliverable": "student1.ova"}, {"deliverable": "student1.pdf"}],
+            "resources": {
+                "ova": {"name": "student1.ova", "locator": "file:student1.ova"},
+                "pdf": {"name": "student1.pdf", "locator": "file:student1.pdf"}
+            }
         }])
     );
     let group = serde_json::json!({"assignments": [{
         "student_ids": ["student1", "student2"],
-        "deliverables": guess["assignments"][0]["deliverables"],
+        "resources": guess["assignments"][0]["resources"],
     }]});
     fs::write(project.join("group.json"), group.to_string()).unwrap();
     invoke(&["assignments", "import", "group.json"]);

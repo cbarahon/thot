@@ -2170,63 +2170,70 @@ fn validate_assignments_with_protocol(
                     .collect()
             }
             Some(_) => return Err("use either deliverables or a single delivery selector".into()),
-            None => vec![assignment],
+            None if assignment.get("deliverable").is_some()
+                || assignment.get("deliverable_id").is_some() =>
+            {
+                vec![assignment]
+            }
+            None => Vec::new(),
         };
         let mut seen = std::collections::HashSet::new();
-        let mut selections = Vec::with_capacity(entries.len());
+        let mut assignment_value = RosterAssignment::default();
         for entry in entries {
-            let field = |key| {
-                entry
-                    .get(key)
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .filter(|value| !value.is_empty())
-                            .ok_or_else(|| format!("{key} must be a nonempty string"))
-                    })
-                    .transpose()
-            };
-            let name = field("deliverable")?;
-            let provider_id = field("deliverable_id")?;
-            let description = match (name, provider_id) {
-                (Some(name), Some(id)) => format!("deliverable `{name}` with ID `{id}`"),
-                (Some(name), None) => format!("deliverable `{name}`"),
-                (None, Some(id)) => format!("deliverable_id `{id}`"),
-                (None, None) => {
-                    return Err("each delivery selector needs a deliverable name or ID".into());
+            let selected = resolve_assignment_selector(entry, deliveries)?;
+            add_selected_delivery(&mut assignment_value, &mut seen, selected, true)?;
+        }
+        if let Some(resources) = assignment.get("resources") {
+            let resources = resources
+                .as_mapping()
+                .ok_or("resources must be a mapping from property names to selectors")?;
+            for (key, value) in resources {
+                let key = key
+                    .as_str()
+                    .ok_or("resource property names must be strings")?;
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                {
+                    return Err(format!(
+                        "resource property {key:?} is not a valid property name"
+                    ));
                 }
-            };
-            let mut matches = deliveries.iter().enumerate().filter(|(_, info)| {
-                name.is_none_or(|name| info.name == name)
-                    && provider_id.is_none_or(|id| info.provider_id.as_deref() == Some(id))
-            });
-            let (index, info) = matches.next().ok_or_else(|| {
-                let fix = if name.is_some() && provider_id.is_some() {
-                    ". If you changed the name, update or remove deliverable_id"
+                let selectors = value
+                    .as_sequence()
+                    .map(Vec::as_slice)
+                    .unwrap_or(std::slice::from_ref(value));
+                if selectors.is_empty() {
+                    return Err(format!("resource property {key:?} cannot be an empty list"));
+                }
+                let mut selected_values = Vec::with_capacity(selectors.len());
+                for selector in selectors {
+                    let (name, locator) = parse_resource_locator(selector)?;
+                    let selected = resolve_named_resource(&name, &locator, deliveries)?;
+                    let locator = match selected.info.provider_id.as_deref() {
+                        Some(provider_id) => format!("gdrive:{provider_id}"),
+                        None => format!("file:{}", selected.info.name),
+                    };
+                    selected_values.push(serde_json::json!({
+                        "name": selected.info.name,
+                        "locator": locator
+                    }));
+                    add_selected_delivery(&mut assignment_value, &mut seen, selected, false)?;
+                }
+                let property_value = if selectors.len() == 1 {
+                    selected_values.into_iter().next().unwrap()
                 } else {
-                    ""
+                    serde_json::Value::Array(selected_values)
                 };
-                format!("{description} was not found in the configured delivery source{fix}")
-            })?;
-            if matches.next().is_some() {
-                return Err(format!(
-                    "{description} is ambiguous. Specify a unique deliverable_id."
-                ));
+                if assignment_value
+                    .properties
+                    .insert(key.to_owned(), property_value)
+                    .is_some()
+                {
+                    return Err(format!("resource property {key:?} is duplicated"));
+                }
             }
-            if !seen.insert(index) {
-                return Err(format!(
-                    "delivery {:?} occurs more than once in the assignment",
-                    info.name
-                ));
-            }
-            let selector = match &info.provider_id {
-                Some(id) => DeliverySelector::ProviderId(id.clone()),
-                None => DeliverySelector::Name(info.name.clone()),
-            };
-            selections.push(SelectedDelivery {
-                selector,
-                info: info.clone(),
-            });
         }
         for member in members {
             let id = member
@@ -2234,7 +2241,7 @@ fn validate_assignments_with_protocol(
                 .ok_or("each group member must be a student ID")?;
             if !ids.contains(id)
                 || assignment_map
-                    .insert(id.to_owned(), selections.clone())
+                    .insert(id.to_owned(), assignment_value.clone())
                     .is_some()
             {
                 return Err(format!("assignment for `{id}` is unknown or duplicated"));
@@ -2248,10 +2255,12 @@ fn validate_assignments_with_protocol(
                 .get("student_id")
                 .and_then(serde_yaml::Value::as_str)
                 .ok_or("student missing student_id")?;
-            let selections = assignment_map.remove(id).unwrap_or_default();
+            let assignment = assignment_map.remove(id).unwrap_or_default();
+            let selections = assignment.selections;
             let roster = student_input_from_yaml(student, id)?;
-            let mut assignment_properties = serde_json::Map::new();
-            let locators = selections
+            let mut assignment_properties = assignment.properties;
+            let locators = assignment
+                .legacy_selections
                 .iter()
                 .map(|selection| {
                     let value = if delivery_protocol == "gdrive" {
@@ -2352,6 +2361,162 @@ fn student_input_from_yaml(
 pub struct SelectedDelivery {
     selector: DeliverySelector,
     info: DeliveryInfo,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RosterAssignment {
+    selections: Vec<SelectedDelivery>,
+    legacy_selections: Vec<SelectedDelivery>,
+    properties: serde_json::Map<String, serde_json::Value>,
+}
+
+fn add_selected_delivery(
+    assignment: &mut RosterAssignment,
+    seen: &mut std::collections::HashSet<usize>,
+    selected: SelectedDelivery,
+    legacy: bool,
+) -> Result<(), String> {
+    let index = assignment
+        .selections
+        .iter()
+        .position(|existing| existing.selector == selected.selector)
+        .unwrap_or(usize::MAX);
+    if index != usize::MAX {
+        return Err(format!(
+            "delivery {:?} occurs more than once in the assignment",
+            selected.info.name
+        ));
+    }
+    // Selector identity is unique after inventory resolution. `seen` also
+    // guards duplicate references when selectors use different spellings.
+    if let Some(existing_index) = assignment
+        .selections
+        .iter()
+        .position(|existing| existing.info == selected.info)
+    {
+        if !seen.insert(existing_index) {
+            return Err(format!(
+                "delivery {:?} occurs more than once in the assignment",
+                selected.info.name
+            ));
+        }
+    } else {
+        seen.insert(assignment.selections.len());
+    }
+    if legacy {
+        assignment.legacy_selections.push(selected.clone());
+    }
+    assignment.selections.push(selected);
+    Ok(())
+}
+
+fn resolve_assignment_selector(
+    entry: &serde_yaml::Value,
+    deliveries: &[DeliveryInfo],
+) -> Result<SelectedDelivery, String> {
+    let field = |key| {
+        entry
+            .get(key)
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| format!("{key} must be a nonempty string"))
+            })
+            .transpose()
+    };
+    let name = field("deliverable")?;
+    let provider_id = field("deliverable_id")?;
+    let description = match (name, provider_id) {
+        (Some(name), Some(id)) => format!("deliverable `{name}` with ID `{id}`"),
+        (Some(name), None) => format!("deliverable `{name}`"),
+        (None, Some(id)) => format!("deliverable_id `{id}`"),
+        (None, None) => return Err("each delivery selector needs a deliverable name or ID".into()),
+    };
+    let mut matches = deliveries.iter().filter(|info| {
+        name.is_none_or(|name| info.name == name)
+            && provider_id.is_none_or(|id| info.provider_id.as_deref() == Some(id))
+    });
+    let info = matches.next().ok_or_else(|| {
+        let fix = if name.is_some() && provider_id.is_some() {
+            ". If you changed the name, update or remove deliverable_id"
+        } else {
+            ""
+        };
+        format!("{description} was not found in the configured delivery source{fix}")
+    })?;
+    if matches.next().is_some() {
+        return Err(format!(
+            "{description} is ambiguous. Specify a unique deliverable_id."
+        ));
+    }
+    Ok(selected_delivery(info))
+}
+
+fn parse_resource_locator(value: &serde_yaml::Value) -> Result<(Option<String>, String), String> {
+    let (name, locator) = if let Some(locator) = value.as_str() {
+        (None, locator.to_owned())
+    } else {
+        let name = value
+            .get("name")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned);
+        let locator = value
+            .get("locator")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| name.as_ref().map(|name| format!("file:{name}")))
+            .ok_or("resource selector needs a locator or name")?;
+        (name, locator)
+    };
+    if locator.trim().is_empty() {
+        return Err("resource locator cannot be empty".into());
+    }
+    Ok((name, locator))
+}
+
+fn resolve_named_resource(
+    name: &Option<String>,
+    locator: &str,
+    deliveries: &[DeliveryInfo],
+) -> Result<SelectedDelivery, String> {
+    let (protocol, value) = locator
+        .split_once(':')
+        .map(|(protocol, value)| (protocol, value))
+        .unwrap_or(("file", locator));
+    if value.is_empty() || !matches!(protocol, "file" | "gdrive") {
+        return Err(format!("unsupported resource locator {locator:?}"));
+    }
+    let mut matches = deliveries.iter().filter(|info| match protocol {
+        "file" => {
+            info.name == value
+                && name.as_ref().is_none_or(|name| name == info.name.as_str())
+                && info.provider_id.is_none()
+        }
+        "gdrive" => {
+            info.provider_id.as_deref() == Some(value)
+                && name.as_ref().is_none_or(|name| name == info.name.as_str())
+        }
+        _ => false,
+    });
+    let info = matches
+        .next()
+        .ok_or_else(|| format!("resource locator {locator:?} was not found in inventory"))?;
+    if matches.next().is_some() {
+        return Err(format!("resource locator {locator:?} is ambiguous"));
+    }
+    Ok(selected_delivery(info))
+}
+
+fn selected_delivery(info: &DeliveryInfo) -> SelectedDelivery {
+    let selector = match &info.provider_id {
+        Some(id) => DeliverySelector::ProviderId(id.clone()),
+        None => DeliverySelector::Name(info.name.clone()),
+    };
+    SelectedDelivery {
+        selector,
+        info: info.clone(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -3070,6 +3235,42 @@ mod tests {
             context.origins["deliverable"],
             thot_engine::student_context::PropertyOrigin::Assignment { .. }
         ));
+    }
+
+    #[test]
+    fn named_multi_file_resources_resolve_stable_locators_into_student_context() {
+        let students = serde_yaml::from_str(
+            "students:\n  - {student_id: s1, name: Ada, email: ada@example.org}\n  - {student_id: s2, name: Bea, email: bea@example.org}\n",
+        )
+        .unwrap();
+        let assignments = serde_yaml::from_str(
+            "assignments:\n  - student_ids: [s1, s2]\n    resources:\n      pdf:\n        - {name: report.pdf, locator: 'file:report.pdf'}\n        - {name: report.pdf, locator: 'gdrive:drive-copy'}\n      ova: {name: lab.ova, locator: 'file:lab.ova'}\n",
+        )
+        .unwrap();
+        let inventory = [
+            (None, "report.pdf"),
+            (Some("drive-copy"), "report.pdf"),
+            (None, "lab.ova"),
+        ]
+        .map(|(provider_id, name)| {
+            serde_json::from_value(serde_json::json!({
+                "provider_id": provider_id, "name": name, "size_bytes": 42
+            }))
+            .unwrap()
+        });
+
+        let roster = validate_assignments(&students, &assignments, "test", &inventory).unwrap();
+        assert_eq!(roster[0].selections.len(), 3);
+        assert_eq!(roster[1].selections.len(), 3);
+        assert_eq!(
+            roster[0].context.properties["pdf"][0]["locator"],
+            "file:report.pdf"
+        );
+        assert_eq!(
+            roster[0].context.properties["pdf"][1]["locator"],
+            "gdrive:drive-copy"
+        );
+        assert_eq!(roster[0].context.properties["ova"]["name"], "lab.ova");
     }
 
     #[test]

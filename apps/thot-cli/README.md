@@ -224,23 +224,49 @@ before running `thot assignments import FILE`. Import validates every selection
 against the inventory and writes the project's assignments file. Use
 `thot assignments get` to print that file.
 
+Guesses use a `resources` mapping with lower-case extension keys (`file` for
+extensionless names). A resource value records its display name and locator;
+duplicate display names retain a stable provider locator. If a student has
+multiple files of one extension, that property is an ordered list for every
+student with a file of that extension, including students with one. Lists are
+ordered by filename and locator. Existing named resources, group rows, and the
+order of reviewed lists are preserved. Ambiguous filename-to-student matches
+and duplicate names without stable provider IDs are printed for review. For
+example:
+
+```yaml
+assignments:
+  - student_id: s01
+    resources:
+      ova: {name: lab.ova, locator: file:lab.ova}
+      pdf:
+        - {name: appendix.pdf, locator: file:appendix.pdf}
+        - {name: report.pdf, locator: gdrive:drive-file-id}
+```
+
 For daemon projects, the commands below use the daemon's delivery agent and
 retain their API and database behavior.
 
-`thot assignments guess` indexes the current project's OVA inventory and
-compares student names, surnames, email usernames,
+`thot assignments guess` indexes the current project's complete delivery
+inventory. Named resources consider all files; the legacy per-student
+`delivery_filename` suggestion remains OVA-only. Matching compares student
+names, surnames, email usernames,
 external IDs, and student IDs with delivery filenames. It replaces current
 assignments with its best non-ambiguous matches; one delivery may be matched to
 several students. Inspect or edit the suggested mapping with
 `thot assignments get`. Its response contains a row for each student, the
 assigned delivery ID and filename, the number of students sharing that delivery,
-and a list of unassigned deliveries.
+and a list of unassigned deliveries. It also returns `resource_assignments`, the
+named extension-based proposal saved with the project assignments, and
+`guess_warnings` when a filename match is ambiguous.
 
 `thot assignments import FILE` replaces all current assignments. The file may
 be JSON or YAML and can be edited from `assignments get` output. Each entry is
-resolved using `student_external_id`
-and `delivery_filename`; other row fields from `assignments get` are ignored and
-the student and delivery details are read from the database. Set
+resolved using `student_external_id` and `delivery_filename`; the legacy student
+and delivery details are read from the database. An optional `resources`
+mapping retains named file selectors, and `student_external_ids` can assign the
+same resources to a group. Resource selectors are checked against the project's
+indexed delivery inventory. Set
 `delivery_filename: null` to leave that student unassigned while reviewing
 mappings. The response includes `imported_records` and an `errors` list. Each
 error identifies its input record when available, describes the problem, and

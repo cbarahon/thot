@@ -90,6 +90,16 @@ impl DeliverySource {
     }
 
     pub(crate) async fn inventory(&self) -> Result<Vec<Candidate>, String> {
+        self.inventory_filtered(true).await
+    }
+
+    /// Inventory every provider item for assignment review, including non-OVA
+    /// resources. Run creation continues to use the OVA-only inventory above.
+    pub(crate) async fn inventory_all(&self) -> Result<Vec<Candidate>, String> {
+        self.inventory_filtered(false).await
+    }
+
+    async fn inventory_filtered(&self, ova_only: bool) -> Result<Vec<Candidate>, String> {
         let source = self.clone();
         tokio::task::spawn_blocking(move || {
             let mut agent = source.agent(false).map_err(|error| error.to_string())?;
@@ -97,9 +107,10 @@ impl DeliverySource {
             deliveries
                 .into_iter()
                 .filter(|info| {
-                    Path::new(&info.name)
-                        .extension()
-                        .is_some_and(|extension| extension == "ova")
+                    !ova_only
+                        || Path::new(&info.name)
+                            .extension()
+                            .is_some_and(|extension| extension == "ova")
                 })
                 .map(|info| {
                     let identity = serde_json::to_vec(&(

@@ -160,52 +160,58 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 .as_sequence()
                 .ok_or("students file must contain a students list")?;
             let mut matches = vec![Vec::new(); students.len()];
+            let mut ambiguous_files = Vec::new();
             let mut name_counts = std::collections::HashMap::new();
             for delivery in &inventory {
                 *name_counts.entry(delivery.name.as_str()).or_insert(0usize) += 1;
             }
             for delivery in &inventory {
-                if let Some(index) = unique_recipient(&delivery.name, students) {
+                let (recipient, ambiguous) = unique_recipient(&delivery.name, students);
+                if ambiguous {
+                    ambiguous_files.push(delivery.name.clone());
+                }
+                if let Some(index) = recipient {
                     matches[index].push(delivery);
                 }
             }
-            let mut assignments = Vec::new();
-            let mut unmatched = Vec::new();
-            for (student, mut deliveries) in students.iter().zip(matches) {
+            let mut property_matches = Vec::new();
+            for (student, deliveries) in students.iter().zip(matches) {
                 let id = student["student_id"]
                     .as_str()
                     .ok_or("each student must have a student_id")?;
-                deliveries.sort_by_key(|item| {
-                    match Path::new(&item.name)
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str()
-                    {
-                        "ova" => 0,
-                        "pdf" | "doc" | "docx" | "odt" => 2,
-                        _ => 1,
+                for delivery in deliveries {
+                    if name_counts[delivery.name.as_str()] > 1 && delivery.provider_id.is_none() {
+                        eprintln!(
+                            "Duplicate filename candidate {:?} has no stable provider ID and cannot be selected automatically.",
+                            delivery.name
+                        );
+                        continue;
                     }
-                });
-                let selectors = deliveries
-                    .iter()
-                    .filter_map(|item| draft_selector(item, name_counts[item.name.as_str()] > 1))
-                    .collect::<Vec<_>>();
-                match selectors.as_slice() {
-                    [] => unmatched.push(id),
-                    [single] => {
-                        let mut row = single.clone();
-                        row["student_id"] = json!(id);
-                        assignments.push(row);
-                    }
-                    _ => assignments.push(json!({"student_id": id, "deliverables": selectors})),
+                    let locator = match delivery.provider_id.as_deref() {
+                        Some(provider_id) => format!("gdrive:{provider_id}"),
+                        None => format!("file:{}", delivery.name),
+                    };
+                    property_matches.push(thot_engine::assignments::PropertyDeliveryMatch {
+                        student_id: id.to_owned(),
+                        filename: delivery.name.clone(),
+                        locator,
+                        stable_id: delivery.provider_id.clone(),
+                    });
                 }
             }
-            if !unmatched.is_empty() {
-                eprintln!("No unique delivery match for: {}", unmatched.join(", "));
+            if !ambiguous_files.is_empty() {
+                eprintln!(
+                    "Ambiguous student match; review manually: {}",
+                    ambiguous_files.join(", ")
+                );
             }
-            json!({"schema_version":"thot.dev/v2","assignments":assignments})
+            let assignments_path = project.join(&config.assignments_file);
+            let reviewed = if assignments_path.is_file() {
+                serde_json::to_value(read_roster_file(&project, &config.assignments_file)?)?
+            } else {
+                json!({"schema_version":"thot.dev/v2","assignments":[]})
+            };
+            thot_engine::assignments::guess_properties(&property_matches, &reviewed)?
         }
     };
     if json_output {
@@ -216,17 +222,9 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-fn draft_selector(item: &thot_delivery::DeliveryInfo, duplicate_name: bool) -> Option<Value> {
-    if duplicate_name {
-        let id = item.provider_id.as_deref()?;
-        return Some(json!({"deliverable": item.name, "deliverable_id": id}));
-    }
-    Some(json!({"deliverable": item.name}))
-}
-
 /// Guess ownership per file. Require a unique account ID or a given-name and
 /// surname combination. A first name or fuzzy match alone cannot assign a file.
-fn unique_recipient(filename: &str, students: &[serde_yaml::Value]) -> Option<usize> {
+fn unique_recipient(filename: &str, students: &[serde_yaml::Value]) -> (Option<usize>, bool) {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
     fn normalize(value: &str) -> String {
         value
@@ -253,6 +251,7 @@ fn unique_recipient(filename: &str, students: &[serde_yaml::Value]) -> Option<us
     let joined = filename_tokens.concat();
     let mut best = None;
     let mut rank = 0;
+    let mut ambiguous = false;
     for (index, student) in students.iter().enumerate() {
         let field = |key: &str| student[key].as_str().unwrap_or_default();
         let (email_user, _) = field("email").split_once('@').unwrap_or(("", ""));
@@ -283,11 +282,13 @@ fn unique_recipient(filename: &str, students: &[serde_yaml::Value]) -> Option<us
         if score > rank {
             rank = score;
             best = Some(index);
-        } else if score == rank {
+            ambiguous = false;
+        } else if score == rank && score > 0 {
             best = None;
+            ambiguous = true;
         }
     }
-    best
+    (best, ambiguous)
 }
 
 #[cfg(test)]
@@ -295,21 +296,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drive_drafts_show_the_filename_and_disambiguate_duplicates() {
-        let item: thot_delivery::DeliveryInfo = serde_json::from_value(json!({
-            "name": "student.ova", "size_bytes": 42, "provider_id": "drive-file-id",
-        }))
+    fn recipient_matching_reports_ties_but_not_unrelated_filenames() {
+        let students = serde_yaml::from_str::<serde_yaml::Value>(
+            "students:\n  - {student_id: s1, name: Ada Example, email: first@example.org}\n  - {student_id: s2, name: Ada Example, email: second@example.org}\n",
+        )
         .unwrap();
+        let students = students["students"].as_sequence().unwrap();
+
         assert_eq!(
-            draft_selector(&item, false),
-            Some(json!({"deliverable": "student.ova"}))
+            unique_recipient("unrelated-file.pdf", students),
+            (None, false)
         );
-        assert_eq!(
-            draft_selector(&item, true),
-            Some(json!({
-                "deliverable": "student.ova",
-                "deliverable_id": "drive-file-id",
-            }))
-        );
+        assert_eq!(unique_recipient("ada-example.pdf", students), (None, true));
     }
 }

@@ -40,11 +40,13 @@
 
 ## Sprint 2 — Assignment guessing and named multi-file properties
 
+**Status: implementation complete.** `thot-engine::assignments::guess_properties` now generates lower-case extension properties, sorts by filename and stable locator, promotes a key to lists for all populated students when any one has multiple values, retains stable selectors, and preserves reviewed resources, list order and group rows. Sandbox guess/import/get resolves named resources against inventory and joins them into student context. Daemon guess/import/get expose and retain the same resource rows while preserving the legacy OVA-only one-delivery fields; non-OVA files enter only the resource inventory. External-ID group imports expand for the legacy index and remain grouped in the review file. Directory projects persist reviewed resources in their assignment file; archive projects persist them in project-scoped SQLite state. Matching ambiguity is surfaced for review. The scalar-binding diagnostic acceptance belongs to Sprint 3, which introduces bindings and operation cardinality; Sprint 2 guarantees the list shape required for that validation.
+
 **Goal:** Make automatic file assignment useful for mixed and multi-file submissions.
 
 **Components:** Add guess_properties to thot-engine/assignments.rs and wire review/import/export through thot-cli/assignment_commands.rs and daemon APIs. Preserve stable provider IDs for duplicate display names. Generate lower-case extension keys, using file when absent. If any student has multiple files for a key, represent all populated values for that key as ordered lists, including singleton lists. Sort by filename and stable selector. Preserve manually named keys and reviewed list order.
 
-**Acceptance:** Guesses remain reviewable and repeatable. Ambiguous student matches and duplicate filename candidates are surfaced. Guess/import round trips preserve groups and manual names. Scalar bindings to multiple files fail with a diagnostic.
+**Acceptance:** Guesses remain reviewable and repeatable. Ambiguous student matches and duplicate filename candidates are surfaced. Guess/import round trips preserve groups and manual names. Property values are deterministic by filename and stable selector, and singleton values use lists whenever that key is multi-valued for any student. Sprint 3 validates scalar bindings against these lists.
 
 **Dependencies:** Sprint 1.
 

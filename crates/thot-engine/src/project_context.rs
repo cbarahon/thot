@@ -57,6 +57,11 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS project_assignment_resources (project_id TEXT PRIMARY KEY, assignments_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(project_id) REFERENCES thot_projects(project_id) ON DELETE CASCADE)",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
