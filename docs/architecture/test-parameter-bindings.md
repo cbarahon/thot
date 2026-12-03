@@ -1,8 +1,10 @@
 # Native test parameter binding
 
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
 Sandbox projects use operation manifests to describe the parameters accepted by reusable native tests. In the current Alpine implementation these declarations are packaged in `packaging/native-tests/*.json`, emitted into the installed `catalogue.json`, and read by the runner before execution.
 
-## Schema and compatibility
+## Selector semantics
 
 `thot.dev/v4` treats a complete string selector beginning at the `$.student` root as a binding for a parameter whose operation declares its type. Examples:
 
@@ -22,7 +24,7 @@ parameters:
   query: {literal: "$.student.name"}
 ```
 
-`thot.dev/v2` and `thot.dev/v3` keep all parameter values literal. A parameter declared as `query` (including `stats/yaml_extract`'s JSONPath argument) also stays literal in v4, even if it starts with `$.student`. This allows a query expression to be passed as data while ordinary value parameters use selectors.
+A parameter declared as `query` (including `stats/yaml_extract`'s JSONPath argument) also stays literal in v4, even if it starts with `$.student`. This allows a query expression to be passed as data while ordinary value parameters use selectors.
 
 ## Operation declarations
 

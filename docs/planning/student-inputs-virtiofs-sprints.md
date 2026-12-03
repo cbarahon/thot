@@ -1,11 +1,13 @@
 # Sprint plan: student inputs and virtiofs
 
-**Status: implementation backlog.** This plan schedules the [migration design](student-inputs-virtiofs-migration.md) as independently reviewable deliveries. Complete sprints in order unless noted. Each closes with merged code, compatibility notes, documentation and its acceptance evidence. Retain the existing VSOCK chunk transfer until Sprint 8 passes.
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
+**Status: implementation backlog.** This plan schedules the [migration design](student-inputs-virtiofs-migration.md) as independently reviewable deliveries. Complete sprints in order unless noted. Each closes with implementation, documentation and acceptance evidence.
 
 ## Sprint rules
 
 - Target one to two weeks per sprint. Split any sprint that cannot be reviewed and validated independently.
-- Keep old project schemas, Alpine protocol v2/v3, native ABI v1, reports and archives readable.
+- Update runner, agent, examples and catalogue together.
 - Negotiate every new wire capability. Never silently downgrade a project requiring a capability.
 - Feature-gate project-context bindings and virtiofs separately.
 - Version the integrated feature as 0.2.1 only after the release gates below pass. Keep virtiofs opt-in if nested OVA qualification is incomplete.
@@ -60,7 +62,7 @@ The existing OVA delivery parameter remains the compatibility adapter that provi
 
 **Components:** Add ParameterSpec, InputKind, Cardinality, Binding, BoundValue, BoundTest and origin data in thot-core. Add parse_binding, compile_tests and bind_test in the engine, using the existing JSONPath parser. Extend native operation manifests/catalogue with parameter types, required/default rules, list cardinality and file limits. Migrate libvirt and stats descriptions. Update project validation and effective-plan output.
 
-**Compatibility:** New schema binds only a complete $.student selector. Existing schemas retain literal strings. Preserve literal JSONPath parameters used by operations such as stats/yaml_extract and define an explicit literal escape. Scalar parameters require exactly one match. Lists preserve selection order.
+**Binding:** Match only a complete $.student selector. Preserve literal JSONPath parameters used by operations such as stats/yaml_extract and define an explicit literal escape. Scalar parameters require exactly one match. Lists preserve selection order.
 
 **Acceptance:** Validate indexed/filtered lists, missing values, scalar ambiguity, operation type mismatch, literal query parameters and unknown selectors before VM startup. No interpolation or arbitrary evaluation.
 
@@ -88,11 +90,11 @@ The existing OVA delivery parameter remains the compatibility adapter that provi
 
 ## Sprint 6 — Bind test inputs and collect outputs
 
-**Goal:** Execute old and new tests using shared input paths, then securely publish declared artifacts.
+**Goal:** Execute declared operations using shared input paths, then securely publish declared artifacts.
 
-**Components:** Change execute_project to compile student bindings and acquire required inputs before VM startup. Remove filename-filter decisions as the only VM scheduling signal. In executor.rs/native_plan.rs add project_inputs and build_invocation. Preserve guest path compatibility for current OVA modules. Extend thot-test-sdk with versioned output specs. Add finalize_outputs, collect_outputs and put_artifact_stream in the provider/repository path. Collect files only after test completion using trusted directory-relative, no-symlink access; verify type, size, digest and quota. Commit output manifest and result idempotently before VSOCK acknowledgement. Keep ABI v1 for compatible modules and add ABI v2 only for declared file outputs.
+**Components:** Change execute_project to compile student bindings and acquire required inputs before VM startup. Remove filename-filter decisions as the only VM scheduling signal. In executor.rs/native_plan.rs add project_inputs and build_invocation. Pass the verified OVA path as a named argument. Extend thot-test-sdk with versioned output specs. Add finalize_outputs, collect_outputs and put_artifact_stream in the provider/repository path. Collect files only after test completion using trusted directory-relative, no-symlink access; verify type, size, digest and quota. Commit output manifest and result idempotently before VSOCK acknowledgement. Use the standard attempt context for declared output roles.
 
-**Acceptance:** Existing OVA tests use the same path from read-only shared input. A module can emit a declared file. Traversal, symlink, special, hard-link, oversized and forged outputs are rejected without publishing partial artifacts. Duplicate identical acknowledgements replay safely; conflicting manifests fail. Cancellation cannot produce a complete grade.
+**Acceptance:** OVA tests receive their bound guest path from read-only shared input. A module can emit a declared file. Traversal, symlink, special, hard-link, oversized and forged outputs are rejected without publishing partial artifacts. Duplicate identical acknowledgements replay safely; conflicting manifests fail. Cancellation cannot produce a complete grade.
 
 **Dependencies:** Sprints 3–5.
 
@@ -112,10 +114,10 @@ The existing OVA delivery parameter remains the compatibility adapter that provi
 
 **Scope:** Run the real 11,963,662,848-byte OVA through import/start/stop/destroy over the new virtiofs path. Compare full time to completed import, peak resources, SHA-256, disk traffic and cleanup against the already-qualified VSOCK baseline from Sprint 0. Repeat with multiple students, duplicate/shared submissions, near-quota outputs, cancellation and restarts. Keep Debian `no-kvmapf` enabled for the comparison and observe kernel/APF evidence separately. Test supported host/agent version pairs and rollback.
 
-**Acceptance:** Repeated valid OVA runs over virtiofs complete with matching digest, no delivery chunk messages, clean share/domain teardown and no cross-unit access. Demonstrate equivalent grading outcomes to the passed VSOCK baseline. Cancellation/reboot leaves no unowned domain, mounted export or partially committed artifact. Set quantitative performance thresholds before qualification and report achieved values. Document rollback preserving old runs. Remove legacy chunk transport only after its compatibility window closes.
+**Acceptance:** Repeated valid OVA runs over virtiofs complete with matching digest, no delivery chunk messages, clean share/domain teardown and no cross-unit access. Demonstrate equivalent grading outcomes to the passed VSOCK baseline. Cancellation/reboot leaves no unowned domain, mounted export or partially committed artifact. Set quantitative performance thresholds before qualification and report achieved values. Document rollback preserving old runs. Retire delivery chunk transport at cutover.
 
 **Dependencies:** Sprints 0–7.
 
 ## Integrated release gate
 
-Release 0.2.1 after Sprints 1–7 and the compatibility portion of Sprint 8 pass. Keep virtiofs opt-in unless the real nested OVA qualification passes. If performance or host qualification remains open, release the authoring and binding features separately from the transport default. Every sprint must migrate old persisted data with defaults, version wire changes, and provide idempotent cleanup for host-created filesystems and domains.
+Qualify the complete input lifecycle on the target Alpine environment. Publish the matching runner, agent and module set together after acceptance.

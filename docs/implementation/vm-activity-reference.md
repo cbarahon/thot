@@ -1,5 +1,7 @@
 # VM activity implementation reference
 
+The check operations and property predicates below inform the first-release check evaluator. Test authoring examples and daemon adapters on this page describe the VM activity implementation. Use the [test module contract](../architecture/test-modules.md) for the accepted configuration and scheduling rules.
+
 The [native test migration plan](../planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
 
 This reference covers the daemon workflow (`thot run create`). The engine sends VirtualBox operations to the VirtualBox HTTP agent. For current host setup, use the [deployment guide](../../deploy/README.md). For the portable run folder and evidence layout, see the [daemon guide](../../apps/thotd/README.md). The earlier native-host POC guide described an older deployment.

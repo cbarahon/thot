@@ -1,5 +1,7 @@
 # Contracts and interfaces
 
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
 > For planned unified run commands, progress/deadline envelopes, configuration resolution and the native executable ABI, see [Local evaluation architecture](local-evaluation.md). These are migration contracts, not current API or parser behavior; existing v2/v3 and protocol-v2 contracts remain supported.
 
 Status: Mixed contract reference. The P1 Rust sandbox contract and run repository are implemented as initial internal APIs; they are not yet wired to a production sandbox provider or public HTTP endpoint. The YAML examples and most workflow DSL remain target design. The existing `/api/v1` API and `thot-virtualbox-agent` HTTP v1 protocol do not change.
@@ -59,36 +61,7 @@ downloaded from a student's Drive delivery.
 The engine resolves a configured test module to an immutable package by ID,
 version and SHA-256 digest. It checks the platform agent's advertised
 capabilities before provisioning, submits the package and its declared assets to the provider. The provider stages them in the clone and verifies their digests before use.
-The platform-independent module request/result contract is:
-
-```json
-{
-  "module": {"id": "thot.ova-layout", "version": "1", "sha256": "<digest>"},
-  "task_id": "<opaque-id>",
-  "student_unit_id": "<opaque-id>",
-  "inputs": [{"role": "student-deliverable", "sha256": "<digest>", "path": "/work/input/submission.ova"}],
-  "capabilities": ["artifact.read", "disk.inspect"],
-  "limits": {"timeout_seconds": 600, "memory_mib": 1024, "output_bytes": 1048576},
-  "parameters": {"required_roles": ["efi", "archlinux", "alpine", "windows", "shared"]}
-}
-```
-
-The module returns normalized observations and evidence references. The module
-cannot choose new tests, access the roster/engine API, write expedients, or
-assign grades. Platform adapters provide only typed capabilities advertised
-by the active agent. For example, `disk.inspect` may use libguestfs inside the
-Alpine clone; `nested-vm.create`, `nested-vm.console` and `guest-probe` are
-available only when explicitly configured and admitted. There is no arbitrary
-host shell or host hypervisor socket capability. Missing capabilities cause
-preflight rejection or an explicit `unsupported` status; they do not trigger a
-fallback platform.
-
-The module package format/ABI (for example, a bounded executable protocol or
-WASM component), signing policy, runtime compatibility and dependency bundling
-are unresolved. They must be decided before implementation. The invariant is
-that a single module package carries common assessment logic across compatible
-platforms, while each platform implements or declines the same versioned
-capability contract. Platform adapters may differ; grading semantics do not.
+The [test module contract](test-modules.md) specifies argument encoding, context, capability checks and observation capture.
 
 For `kvm-alpine`, the platform section includes professor-selected outer VM
 vCPU, memory, storage and nested-virtualization settings. Host preflight checks
@@ -98,115 +71,9 @@ install a tool unavailable from those repositories. Each student's OVA and
 the pinned module package are transferred only after a fresh linked clone is
 created from the prepared snapshot.
 
-## Example declarative configuration
+## Test configuration
 
-Complete example of the requested flow at the contract level: the digests and the referenced key are values ​​provided by the template/installation. The `image_ref` type must resolve to an installed digest before executing. The commands are argv lists, without shell interpolation. `${...}` is a typed reference and is only allowed in fields that declare it; it does not evaluate expressions or command substitutions.
-
-```yaml
-schema_version: thot.dev/v2
-project_id: 2d4d004f-4c0f-46fb-b69a-77591364d814
-name: Laboratorio de redes
-roster:
-  identity_field: email
-submissions_file: submissions.yaml
-assignments_file: assignments.yaml
-sandbox:
-  profile: nested-lab
-  image_ref: linux-lab-2026.11
-  cpu: 4
-  memory_mib: 12288
-  disk_gib: 40
-  deadline_seconds: 1800
-  network_policy: acquire-then-offline
-workflow:
-  - id: checkout
-    action: git.checkout@2
-    inputs: {role: source, kind: git, cardinality: 1}
-    with: {revision: submitted, destination: repo}
-    timeout_seconds: 120
-  - id: files
-    action: fs.inspect@2
-    requires: [checkout]
-    with:
-      root: '${steps.checkout.outputs.tree}'
-      required_paths: [Makefile, scripts/verify.sh]
-    timeout_seconds: 10
-  - id: code
-    action: exec.run@2
-    requires: [files]
-    with:
-      cwd: '${steps.checkout.outputs.tree}'
-      argv: [python3, /instructor/extern/check_code.py]
-    timeout_seconds: 60
-  - id: create_lab
-    action: exec.run@2
-    requires: [code]
-    with:
-      cwd: '${steps.checkout.outputs.tree}'
-      argv: [make, lab-up]
-    timeout_seconds: 600
-  - id: discover
-    action: kvm.discover@2
-    requires: [create_lab]
-    with: {scope: laboratory, names: [router, client]}
-    timeout_seconds: 30
-  - id: properties
-    action: kvm.inspect@2
-    requires: [discover]
-    with: {resource: '${steps.discover.outputs.resources.router}'}
-    timeout_seconds: 30
-  - id: ready
-    action: ssh.wait@2
-    requires: [properties]
-    with:
-      resource: '${steps.discover.outputs.resources.router}'
-      credential_ref: lab-router
-    timeout_seconds: 90
-  - id: verify
-    action: ssh.exec@2
-    requires: [ready]
-    with:
-      resource: '${steps.discover.outputs.resources.router}'
-      credential_ref: lab-router
-      argv: [sh, /opt/activity/verify.sh]
-    timeout_seconds: 60
-  - id: stop
-    action: exec.run@2
-    after: [verify]
-    always: true
-    with:
-      cwd: '${steps.checkout.outputs.tree}'
-      argv: [make, lab-down]
-    timeout_seconds: 60
-checks:
-  - id: code_valid
-    source: code.exit_code
-    predicate: {equals: 0}
-  - id: router_memory
-    source: properties.observations.memory_mib
-    predicate: {greater_or_equal: 1024}
-  - id: functional
-    source: verify.exit_code
-    predicate: {equals: 0}
-rubrics:
-  - id: lab
-    checks: [code_valid, router_memory, functional]
-    calculation: weighted_avg
-    weights: [0.2, 0.2, 0.6]
-evaluation:
-  - id: final
-    rubrics: [lab]
-    calculation: avg
-    multiplier: 10
-```
-
-`submissions.yaml` declares for each delivery `submission_id`, `inputs: [{input_id, role: source, kind: git, url: https://github.com/example/student-work.git, revision: <ref>}]`; the engine sets commit and hashes after acquiring. The actual identifiers and refs are entered by import, not by writing a template per student. The image provides Python, make, KVM tools and agents; the profile connects `make lab-up` to libvirt **from L1**. `kvm.discover` would invent domains from that lab, requires unique names, and produces verified references; it does not accept an arbitrary host address. `ssh.wait` resolves private endpoint and host key using resource registration; If the image does not allow a reliable key to be established, the preflight of the activity fails. The remote script must have been installed by the activity; SSH doesn't mean the host magically copies it.
-
-Each action defines input scheme, output, capabilities, effects, cardinality and operational success result. For `exec.run`/`ssh.exec`, `requires` considers success only `completed` and exit code 0; Additional accepted codes are declared with `accepted_exit_codes`. `fs.inspect` returns found/missing list and its success requires the required ones to be present. A check can inspect a completed action with exit not accepted. `after` waits for any terminal state. `always` omits the success requirement, but requires available entries; if they do not exist, it is skipped with reason. Outer destruction occurs even if `stop` cannot be executed.
-
-The SSH agent converts argv to a remote command using POSIX escaping checked by argument, without concatenating unescaped values; only supports guest Linux with supported shell. Complex scripts are distributed as files.
-
-There are no loops or scripts embedded in the initial DSL; Bounded repetitions, explicit dependencies and teaching scripts in `extern/` solve advanced cases. The engine validates references and types before executing. Effective limits are the minimum administrator policy, run and step. Initial values ​​of the ordinary profile: 60 s/step if not declared, 1800 s/laboratory, 10 MiB per stream, 100 MiB of artifacts/step, 1000 files/step and 256 processes/container. The nested profile requires specific fees for its services; they are still contained in RAM/CPU/disk/L1 time.
+See the [complete test sequence](test-modules.md#project-format) for the accepted syntax.
 
 ## Internal engine ports
 
@@ -238,7 +105,7 @@ not an executable module. The first Alpine executable format is selected in
 ADR-0012 below; signing policy, dependency bundling, archive assets and other
 platform loaders remain open.
 
-The first Alpine P3 module runtime is now specified by
+The pre-release Alpine P3 implementation used the protocol recorded in
 [ADR-0012](../decisions/0012-alpine-preparation-and-posix-test-modules.md):
 one SHA-256-pinned POSIX shell script per package, argv passed as script
 arguments, required capabilities advertised during the VSOCK v2 handshake,

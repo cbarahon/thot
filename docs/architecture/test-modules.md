@@ -1,0 +1,56 @@
+# Test modules and execution requirements
+
+**Accepted design for the first release.** This is the authority for project test definitions, scheduling, and the executable interface. The [migration backlog](../planning/native-test-migration.md) tracks implementation. Replace pre-release definitions and protocols in place, rewrite the examples, and ship the runner, agent, catalogue and SDK together.
+
+## Project format
+
+```yaml
+tests:
+  - id: import
+    test: libvirt/import_ova
+    parameters:
+      ova: $.student.lab_vm
+      name: archlinux-dualboot
+      max_vcpus: 2
+      max_memory_mib: 2048
+    timeout_seconds: 3600
+  - id: start
+    test: libvirt/start_vm
+    parameters: {name: archlinux-dualboot}
+    requires: [import]
+  - id: inspect
+    test: extern/tests/inspect.sh
+    requires:
+      - import
+      - test: start
+        JSONPath: '$[?(@.exit_code == 0 && search(@.stdout, "running"))]'
+```
+
+An invocation has a unique platform-local ID and one case-sensitive operation reference. Allow optional named parameters, prerequisites and a bounded timeout (the platform default applies when omitted). The catalogue maps a platform operation to its family executable, accepted parameter names, kinds, cardinality, defaults, required capabilities and any prior-result inputs. For extern, the portion following the first slash names an executable relative to the professor's extern directory. Its project-owned operation declaration supplies the same parameter specs as a catalogue entry when it accepts parameters. Resolve and pin this file inside the project, require a runnable binary or a script with an available interpreter, and stage it in the sandbox. Never resolve a student value as the executable.
+
+Bind complete student selectors using the [typed binding rules](test-parameter-bindings.md). File parameters resolve to verified guest paths. Plan scalar-only tasks even for a student with zero assigned files. A missing required student resource blocks that invocation with a recorded missing-input reason. Invalid selectors, ambiguous scalar bindings and acquisition failures have distinct diagnostics. Run each configured invocation per student unit. A list is an ordered parameter and does not imply repetition. A downstream VM operation can reuse clone-local state without receiving the OVA again.
+
+## Prerequisites and checks
+
+All listed requirements must hold. Reference an earlier invocation in the same unit and platform. A string requires normal completion and observed exit code zero. A mapping names the invocation with `test` and supplies the entire value predicate with `JSONPath`. Evaluate the expression against a singleton array containing its completed result. Any selected node satisfies the predicate. Inside the example filter, @ denotes the record, including numeric exit_code, stdout, stderr and duration_ms. search() does substring regex matching, match() matches the whole string, and && combines predicates. Stdout remains a string even when its contents encode JSON. An explicit predicate can select exit code 2 for a recovery step. For repeated invocations apply the predicate separately to every repetition and require all to match. Reject empty, unknown or forward references and malformed paths during planning.
+
+A skipped, timed out, or interrupted invocation cannot satisfy a completion prerequisite. Preserve the upstream cause, including infrastructure pending, on the dependent skip. Evaluate prerequisites from recorded observations before launching a dependent. Provider-owned cleanup still runs after partial failure or cancellation.
+
+Tests report observations. Checks select properties and apply predicates (regex, JSONPath, extraction and typed comparisons) using the [check reference](../implementation/vm-activity-reference.md#checks). A check on exit_code can accept any configured value. Define the convenience check pass over completed observations with code zero, including every repetition. Checks own academic pass/fail, aggregation and rubric inputs. An unmet scheduling condition produces evidence about why a task was skipped. It does not itself assign a grade.
+
+## Executable and evidence contract
+
+For platform tests invoke the pinned family binary directly. The operation suffix is argv[1], followed by one name=value argument per supplied or defaulted parameter. For example, the argument vector after the executable is:
+
+```
+["import_ova", "max_memory_mib=2048", "max_vcpus=2",
+ "name=archlinux-dualboot", "ova=/work/inputs/lab.ova"]
+```
+
+Sort parameter names for reproducible invocations. Decode using the operation spec. Text and paths pass literally, integers use decimal, booleans use true/false, lists and arbitrary JSON use compact JSON. Split on the first equals sign. Spaces, quotes and further equals signs are literal data. Reject duplicate/unknown keys, embedded NUL, invalid encodings and excess argument size before launch. The reserved extern module consumes the suffix to select the file and forwards only named arguments to that file. No shell command is constructed.
+
+The host pins needed executables and manifests. The authenticated sandbox agent accepts an offer scoped to the unit and target, requests missing digests once, verifies staged bytes and seals the allowed invocations before execution. Student file exchange has its own lifecycle. Guest-local privilege and tool requirements belong to the operation capability, including libvirt authority inside the disposable clone.
+
+Keep a bounded stdin context for platform invocation identity, selected prior observations (statistics/aggregation) and declared artifact roles. Parameters travel once, in argv. Platform modules use SDK stdout events for progress and exactly one terminal observation or explicit platform error. The agent unwraps these events, preserving module diagnostics and distinguishing process/protocol failure from the reported observation code. Ordinary extern programs use process stdout, stderr and exit status directly. In both cases the agent measures duration and captures bounded stdout/stderr with truncation indicators. Record nullable exit code when unavailable, status, diagnostics, unit/attempt identity and module/input provenance. Checks and regrading read these same persisted fields.
+
+Remove deliverable_filter, action, capture, expect_exit_code, expected_stdout, comparison, builtin, project-supplied argv and test-level package/manifest selection. Reject obsolete keys with a diagnostic. Replace the former process request and wire launch routes, including shell-specific reserved exit codes. A protocol mismatch identifies the components to update before a run. Archived design records describe implementation history only.

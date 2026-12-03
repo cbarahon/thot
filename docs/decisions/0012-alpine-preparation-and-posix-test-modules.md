@@ -1,5 +1,7 @@
 # ADR-0012: Alpine preparation and portable POSIX test modules
 
+**Partially superseded.** For test authoring, execution, assessment and protocol migration, use the accepted [test module contract](../architecture/test-modules.md).
+
 - Status: Accepted for the first Alpine P3 implementation
 - Date: 2026-11-23
 

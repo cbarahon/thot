@@ -1,6 +1,8 @@
 # Local evaluation migration backlog
 
-The [native test migration plan](native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
+The [native test migration plan](native-test-migration.md) tracks the accepted executable contract and its implementation gates.
 
 Status: in progress. Initial S1, S2 and S3 work is present; S4 is partial. This backlog implements the [local evaluation architecture](../architecture/local-evaluation.md) and [ADR-0017](../decisions/0017-local-evaluation-cli.md). It is not a declaration that P0–P7 or multiboot qualification are complete.
 
@@ -86,17 +88,7 @@ Dependencies: S3. Demo: install → run → status → report → idle on a clea
 
 ### S5 — Reusable native modules
 
-Story: I choose a test by name, and Thot stages the right executable and checks its dependencies.
-
-Tasks:
-- Implement manifest/catalogue resolution, `native-executable-v1` request/events/result validation, target selection, digest checks, assets and bounded subprocess execution.
-- Port libvirt import/start/stop/destroy to shared Rust module logic with tool adapters. Preserve OVA manifest, OVF interpretation, disk conversion and lifecycle evidence.
-- Build libguestfs and VirtualBox migration increments separately, maintaining old script/service adapters until parity is proven. Keep custom shell modules.
-- Add target-specific CI artifacts and conformance fixtures; preparation installs the declared external dependencies.
-
-Acceptance: unsupported target/tool fails before student execution; malformed module output is infrastructure failure; synthetic OVA lifecycle matches prior results. The same request fixtures execute on Alpine and a second supported environment before claiming cross-platform portability. No claim of full multiboot validation follows from import/start/stop/destroy alone.
-
-Dependencies: S0 contracts and S3 supervision; may proceed alongside S4. Start with libvirt; additional module ports can ship incrementally rather than block a useful Alpine release.
+Implement the [test module migration sprints](native-test-migration.md). Those sprints own executable resolution, family ports, result semantics and protocol cutover.
 
 ### S6 — Professor workflow qualification and release
 
@@ -127,7 +119,7 @@ Dependencies: S4 and first libvirt slice of S5. Additional provider qualificatio
 | User engine lifetime across logout | Prefer user service manager with verified persistent lifetime; provide system transient-service mode where unavailable. Prove on supported fresh distribution in S2/S4 before claiming background reliability. |
 | Privileged KVM operations | Reuse existing provider logic behind bounded installed helper; do not expose arbitrary project-root commands. Final helper packaging is S4 work. |
 | Exact v4 grammar and Rust names | Follow the one-resources-block design; freeze full fixtures in S0. The architecture fragment is deliberately not a parser contract. |
-| Wire compatibility | Test additive heartbeat/cancel negotiation; bump protocol if old sequencing cannot safely interoperate. Decide in S0, implement S3. |
+| Agent protocol | Ship one matched runner/agent version and reject mismatches at preflight. |
 | Dynamic native dependencies | Select musl/static only when supported by dependencies; record target/tool ABI and prove packaging in S5. |
 | Legacy reports | Map fields explicitly; retain readers and unavailable indicators. No fabricated equivalent evidence. Close format matrix in S4. |
 | Drive OAuth distribution | Target a developer-registered Desktop client distributed with Thot, with per-professor consent and an override for testing or self-hosting. Client bundling and environment overrides are implemented; a guided login remains to be implemented. See the [developer guide](../guides/google-drive-developer.md). |
@@ -135,4 +127,4 @@ Dependencies: S4 and first libvirt slice of S5. Additional provider qualificatio
 
 ## Rollout and rollback
 
-Keep v2/v3 and current archives readable throughout. Introduce the new engine path behind an explicit migration opt-in until S3/S4 pass; do not silently switch a foreground command before documentation and the compatibility warning ship. Upgrade only with no active run or defer activation. Record schema/module/default versions in every new run. Keep previous binaries/configuration available; an older binary must reject unsupported v4 instead of misreading it. Downgrading must not rewrite or delete newer results. Remove deprecated aliases only in a later announced breaking release after equivalent workflows and migration examples are established.
+Activate the matching runner, agent, catalogue and prepared baseline between runs. Record their versions and digests in each run snapshot. Update project examples at cutover.

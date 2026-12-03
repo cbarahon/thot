@@ -1,5 +1,7 @@
 # Named student resources and test parameters
 
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
 **Status: staged implementation.** Sprint 1 and Sprint 2 provide joined student properties and named/list assignment resources. Sprint 3 implements typed JSONPath binding for native operation parameters; see the [parameter binding contract](../architecture/test-parameter-bindings.md). Provider acquisition, immutable input leases, and general shared-folder projection remain future migration work. The [local evaluation architecture](../architecture/local-evaluation.md) defines the broader execution model.
 
 ## What changes for a professor
@@ -28,17 +30,17 @@ Illustrative project fragments (operation names other than libvirt are examples)
 ```yaml
 tests:
   - id: read-report
-    builtin: pdf/check_text
+    test: pdf/check_text
     parameters: {document: $.student.report, expected: "Results"}
   - id: import-lab
-    builtin: libvirt/import_ova
+    test: libvirt/import_ova
     parameters: {ova: $.student.lab_vm, name: course-lab}
   - id: check-site
-    builtin: http/check_content
+    test: http/check_content
     parameters:
       url: $.student.website_url
   - id: check-author
-    builtin: github/check_profile
+    test: github/check_profile
     parameters: {account: $.student.github_login}
 ```
 
@@ -75,7 +77,7 @@ For generated keys, use a consistent shape across the reviewed roster: if anyone
 
 Use the same JSONPath grammar as [Thot's statistics tests](../../crates/thot-test-logic/src/statistics.rs), with `$` as the document root. In the proposed schema, recognize a whole parameter string starting with `$.student` at a complete member boundary as a binding in ordinary value parameters. Parse it once and evaluate it against the current student's snapshot. Bracket notation after the namespace handles headers such as `$.student['website-url']`. Selected values are data and are never evaluated a second time. No interpolation is needed.
 
-Preserve literal JSONPath arguments of operations such as `stats/yaml_extract`: a parameter declared as a query expression is passed through verbatim. Existing schema versions retain their literal parameter semantics. In the new schema, reserve an explicit literal form such as `{literal: "$.student.name"}` for the rare ordinary string that looks like a binding. Scalar parameters require one match; lists require a list-accepting parameter. Reject ambiguous scalar matches. Apply the operation's missing-input policy to absent values.
+Preserve literal JSONPath arguments of operations such as `stats/yaml_extract`: a parameter declared as a query expression is passed through verbatim. In the new schema, reserve an explicit literal form such as `{literal: "$.student.name"}` for the rare ordinary string that looks like a binding. Scalar parameters require one match; lists require a list-accepting parameter. Reject ambiguous scalar matches. Apply the operation's missing-input policy to absent values.
 
 ## Resource semantics and ownership
 
@@ -96,7 +98,7 @@ Use an allowlisted parser for schemes. Define escaping and structured selectors 
 2. **Join per student.** Create a versioned run snapshot containing identity, attributes, selected assignment rows and logical resource references. Keep descriptive attributes distinct from assessed submissions. A group can share a file reference while each member retains their own URL. Keep group attempts separate when their bound inputs differ.
 3. **Plan per test.** Determine eligibility from that test's bindings and dependencies. A missing required student submission marks the affected test as not delivered under grading policy. Optional inputs use a declared default or absence. An invalid student value needs a distinct diagnostic. Provider outages, denied platform capabilities and authentication failures are infrastructure outcomes, never automatic student failures.
 4. **Resolve and materialize on demand.** Deduplicate artifact acquisition by provider identity and revision or verified content digest. Use immutable bytes across attempts. Enforce file, size and time limits and release storage after the last consumer, including cancellation. Continue to hold OAuth credentials on the trusted acquisition side. An account login conveys identity only and grants no authentication or proof of ownership.
-5. **Invoke through the native SDK.** Describe input kinds and cardinality on the operation manifest. Bind file arguments to agent-issued input handles and guest-local paths, keeping verified digest, size and role in the existing inputs context. Bind scalar resources in ordinary typed JSON parameters. Only send the projection required for that attempt. Never expose a host path or the entire expedient through the invocation. Use the same projection for supported professor-authored modules through their adapter.
+5. **Invoke through the native SDK.** Describe input kinds and cardinality on the operation manifest. Bind file arguments to agent-issued input handles and guest-local paths, keeping verified digest, size and role in the existing inputs context. Encode bound scalar resources as named executable arguments. Only send the projection required for that attempt. Never expose a host path or the entire expedient through the invocation. Use the same projection for supported professor-authored modules through their adapter.
 6. **Record observations.** Persist per-test bindings to the run's resource IDs alongside the existing module, attempt and result evidence. For an artifact record provider, selector, resolved revision, size and digest. For a live HTTP check record requested target, observation time, final target, status and bounded evidence appropriate to the operation. For GitHub record stable account ID or commit SHA when available. Regrading captured evidence and rerunning a live check have different reproducibility guarantees. Exporters must distinguish private instructor records from student-facing or portable reports, including the original roster snapshot.
 
 Network access is a capability of the selected operation and execution environment. An HTTP test needs an approved network policy (including redirect and resolved-address checks) or a trusted fetch operation with explicit snapshot semantics. A test of live HTTP behavior cannot silently be replaced by analysis of a downloaded body. Place live checks on a qualified executor while the OVA importer runs on its offline Alpine profile. Aggregate observations in the expedient without depending on another platform's filesystem.
@@ -111,9 +113,7 @@ Network access is a capability of the selected operation and execution environme
 
 ## Adoption and decisions before approval
 
-Start with read compatibility. Translate old single/multiple/group assignments, name filters, ordering and per-delivery execution into explicit internal bindings. A bare name in an **existing Drive project** must still select from that project's Drive inventory. Introduce the new default-file rule under a versioned schema. Read historical expedients as recorded; avoid fabricating resource identities for old observations.
-
-Deliver in slices: first support roster extras and resolved plans for current file tests; then add scalar bindings and URL-only execution; finally qualify additional resolvers and executors. A mixed-project acceptance run should show the PDF, VM and HTTP tests consuming distinct inputs, two tests reusing one artifact, one missing OVA leaving the HTTP test runnable, and an unavailable provider producing a pending infrastructure result. Include round trips for group assignments, old Drive projects, archives and restricted report exports.
+Use typed bindings for every test. Replace filename matching and implicit guest paths. Coordinate the input work with the [test module contract](../architecture/test-modules.md) and its migration sprints.
 
 Before finalizing the schema, settle these choices:
 

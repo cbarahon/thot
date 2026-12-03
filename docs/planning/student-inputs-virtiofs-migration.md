@@ -1,5 +1,7 @@
 # Migration plan for student parameters and Alpine file exchange
 
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
 **Status: staged migration.** Sprint 1 through Sprint 3 are implemented; later acquisition, virtiofs exchange, immutable input leases, and output artifact collection remain planned. See the [sprint tracker](student-inputs-virtiofs-sprints.md) for status and the [parameter binding contract](../architecture/test-parameter-bindings.md) for the implemented Sprint 3 behavior. Function signatures below describe the target architecture and may include components from later sprints.
 
 ## Outcome and boundaries
@@ -22,19 +24,19 @@ Illustrative new-schema platform test entries:
 ```yaml
 tests:
   - id: website
-    builtin: http/check_content
+    test: http/check_content
     parameters: {url: $.student.website_url, expected: Portfolio}
   - id: document
-    builtin: pdf/check_text
+    test: pdf/check_text
     parameters:
       document: "$.student.pdf[?search(@.name, 'report')]"
       expected: Results
   - id: import
-    builtin: libvirt/import_ova
+    test: libvirt/import_ova
     parameters: {ova: $.student.ova, name: course-lab}
 ```
 
-The HTTP and PDF operations illustrate future modules. With a roster column website_url and reviewed assignment resources such as `{pdf: [appendix.pdf, final-report.pdf], ova: gdrive:example-id}`, the compiler can plan all three operations. A file inventory item has a display name and locator; these fields are available before file acquisition. Plain locator strings also work in file parameters. Naming the property in the CSV or assignment gives the same parameter path. A single legacy deliverable is exposed as `$.student.deliverable`; preserve historical execution semantics for old projects.
+The HTTP and PDF operations illustrate future modules. With a roster column website_url and reviewed assignment resources such as `{pdf: [appendix.pdf, final-report.pdf], ova: gdrive:example-id}`, the compiler can plan all three operations. A file inventory item has a display name and locator; these fields are available before file acquisition. Plain locator strings also work in file parameters. Naming the property in the CSV or assignment gives the same parameter path. A single legacy deliverable is exposed as `$.student.deliverable`.
 
 ## Component and interface changes
 
@@ -57,7 +59,7 @@ Modify thot-engine/student_csv.rs, assignments.rs, students.rs and storage.rs, t
 
 ### 3. Host acquisition and artifact lifetime
 
-Extend thot-delivery around DeliveryAgent and the local/Drive implementations. Add a scheme registry and run-scoped immutable artifact pool. New-schema bare file locators resolve under the configured delivery root. Preserve legacy project-wide Drive name resolution in the compatibility adapter. Provider credentials remain host-owned.
+Extend thot-delivery around DeliveryAgent and the local/Drive implementations. Add a scheme registry and run-scoped immutable artifact pool. New-schema bare file locators resolve under the configured delivery root. Provider credentials remain host-owned.
 
 - `fn resolve_locator(raw: &str, kind: InputKind, sources: &SourceConfig) -> Result<ResourceRef, ResolveError>` applies the kind before interpreting schemes. Validate URL/account values without downloading them. Reject unsupported schemes, absolute host paths and root escapes. Keep Drive IDs and revisions when available.
 - `fn acquire(ref_: &ResourceRef, limits: &IntakeLimits, pool: &mut ArtifactPool) -> Result<InputLease, AcquireError>` returns a host-only immutable object, size, digest, revision and cleanup ownership. Copy or reflink a borrowed local file into private storage and verify consistency against acquisition metadata and digest. An exclusively owned verified Drive download can be adopted. Pin content across attempts; detect revision changes instead of silently substituting bytes. For directory submissions freeze the bounded tree and hash a deterministic manifest of relative names, types, sizes and digests.
@@ -74,12 +76,10 @@ Create share.rs in apps/thot-alpine-poc. Modify settings.rs, execute_project, pr
 
 ### 5. Agent negotiation, mounts and task invocation
 
-Extend thot-core/sandbox_protocol.rs and sandbox_contracts.rs, Alpine agent main.rs, vsock.rs, executor.rs and native_plan.rs. Introduce a new Alpine protocol version and capabilities for shared inputs and output manifests. Handshake before sending new enum variants. Advertise supported protocol range through an explicit compatible bootstrap/version probe. Keep existing versions and their decoders for legacy mode. New session transitions: authenticated handshake → exchange ready → module plan sealed → task → outputs finalized → host acknowledgement → cleanup. Control frames retain byte/count limits; page large manifests with bounded sequence numbers and digest the complete manifest.
+Extend thot-core/sandbox_protocol.rs and sandbox_contracts.rs, Alpine agent main.rs, vsock.rs, executor.rs and native_plan.rs. Use one coordinated runner/agent protocol. Authenticate the handshake, verify exchange readiness, seal the module offer, then permit tasks. Bound manifest size and acknowledge published outputs. Reject mismatched versions during preflight.
 
-- `fn negotiate_exchange(policy: ExchangePolicy, host: &ExchangeCapabilities, peer: &AgentCapabilities) -> Result<ExchangeMode, CapabilityError>` selects virtiofs when required; offer legacy transfer only via an explicitly selected compatible profile. Report selected mode. A project requiring output files or typed bindings unsupported by the old agent fails preflight.
 - `fn mount_exchange(spec: &ExchangeDescriptor, session: &Session) -> Result<MountedExchange, AgentError>` accepts only unit-bound tags, fixed private mount points and expected manifest digest. Mount inputs read-only, outputs writable, both nodev/nosuid/noexec for data. Check mount identity, access mode and manifest; send ExchangeReady with session and unit IDs. Control messages contain opaque IDs, safe relative names and metadata. No host paths.
-- `fn project_inputs(test: &BoundTask, mounts: &MountedExchange) -> Result<GuestParameters, AgentError>` resolves allowlisted input IDs beneath the mounted root and passes JSON parameters or legacy adapter paths. Enforce digest verification at the trust boundary before use (once per immutable lease/unit). Preserve explicit legacy destinations such as /work/submission.ova using a protected read-only projection. Allocate a separate writable workspace for extraction and nested VM disks.
-- `fn build_invocation(task: &BoundTask, params: GuestParameters, outputs: &AttemptOutputDir) -> Result<NativeInvocation, AgentError>` checks parameters and operation against the sealed plan. Use ABI v1 for compatible native modules accepting ordinary values/paths. Introduce versioned ABI v2 for declared file outputs: request includes guest artifact directory and allowed output roles; terminal observation contains bounded relative descriptors. Extend thot-test-sdk decode_request, serve and result decoding, packaging/native-tests and affected modules. A legacy professor script adapter can collect explicitly declared relative files after process exit. Never interpolate student values into a shell.
+- `fn project_inputs(test: &BoundTask, mounts: &MountedExchange) -> Result<GuestParameters, AgentError>` resolves allowlisted input IDs beneath the mounted root and returns named parameters with verified guest-local paths. Keep input mounts read-only and allocate separate writable space for extraction and declared output artifacts. Build argv and bounded context according to the [test module contract](../architecture/test-modules.md).
 
 ### 6. Output publication, repository and user-visible results
 
@@ -104,13 +104,8 @@ Add agent publication and host collection modules. Extend thot-engine/sandbox_re
 
 ## Ordered delivery and acceptance gates
 
-1. **Freeze compatibility fixtures.** Capture v2/v3 Alpine sessions, native ABI v1, legacy assignments with groups/IDs, result archives and rubric output. Record an authorized representative large-file baseline: acquisition, staging, digest verification, import and cleanup timings, peak memory and disk usage. Pin kernel options and VM sizing across comparisons.
-2. **Ship shared parser and compiler behind a new project schema.** Implement components 1–2 and the common daemon/CLI adapters. Dry-run validation prints parameter origins and per-student eligibility with secrets redacted. Exercise scalar-only runs, filtered and indexed arrays, missing/duplicate matches, literal JSONPath parameters, localized headers and group projections. Legacy results and assignment guess/import round trips must retain their meaning.
-3. **Implement immutable acquisition and the two exports in an opt-in Alpine profile.** Exercise local mutable sources, Drive revision changes, duplicate names, directory submissions, input digest mismatch and repeated attempts. Verify isolation between two units, failure of guest writes to input including guest root, host quota enforcement, bounded RAM and cleanup after partial domain setup. Keep agent executables on their existing authenticated module channel.
-4. **Integrate execution and output commit.** Run file-only legacy and new-style mixed activities. Verify URL-only tests schedule on a capable executor with zero file inputs. Verify owned paths, artifact bytes, grades, provenance and archive import/export. Exercise old/new version combinations and typed unsupported results. Interrupt after launch, output creation, repository ingest, commit and acknowledgement; confirm idempotent recovery and no cross-student access.
-5. **Qualify on the actual nested KVM environment before defaulting.** Run one real 11,963,662,848-byte OVA through complete import/start/stop/destroy. Confirm the share path in domain/guest evidence, absence of delivery chunk messages, digest equality and successful cleanup. Compare full time to completed import and peak resources; shared reads move work into import. Repeat with multiple students, shared submissions, cancellation and outputs near quota. Treat Debian APF hangs as a separate kernel investigation; a faster handoff alone cannot certify stability.
-6. **Roll out and roll back per provider.** Ship host binaries, compatible Alpine agent, catalogue, baseline preparation revision and operator instructions together. Enable the new mode for qualified projects, then make it the default for qualified Alpine installations after gates pass. Keep old projects runnable with an explicitly supported legacy profile during transition. Rollback selects a compatible released host/agent/profile for a new run; preserve existing snapshots, evidence and pinned attempt semantics. Remove the old delivery chunk path only after the supported-version policy permits it.
+Measure acquisition and import on a representative host. Qualify typed binding, immutable acquisition, read-only exchange, output quotas and idempotent collection in order. Verify scalar-only execution and full import/start/stop/destroy on the real nested environment. Ship runner, catalogue and prepared guest agent together. See the [module sprints](native-test-migration.md) for executable and wire changes.
 
 ## Decisions for implementation review
 
-Confirm hard quota support and read-only enforcement on the target host before choosing the concrete libvirt XML generator. Decide the private roster export policy, maximum artifact sizes/counts, large-output retention, compatibility window and qualification threshold for switching defaults. Measure whether guest-side rehash of immutable input dominates import before considering a weaker verification policy. Assign an owner to qualify each network-capable executor independently of the offline Alpine rollout.
+Confirm hard quota support and read-only enforcement on the target host before choosing the concrete libvirt XML generator. Decide the private roster export policy, maximum artifact sizes/counts, large-output retention, qualification threshold for switching defaults. Measure whether guest-side rehash of immutable input dominates import before considering a weaker verification policy. Assign an owner to qualify each network-capable executor independently of the offline Alpine rollout.

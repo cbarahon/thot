@@ -1,5 +1,7 @@
 # Thot documentation
 
+For the accepted test definition and executable interface, start with the [test module contract](architecture/test-modules.md) and [implementation sprints](planning/native-test-migration.md).
+
 The [native test migration plan](planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
 
 Start with [implementation status](status.md) to see which workflows run today, what has been tested, and which features are planned.

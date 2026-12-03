@@ -1,5 +1,7 @@
 # Proposed architecture and justification
 
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
 > The current migration target is [Local evaluation architecture](local-evaluation.md). It supersedes this older proposal where command entry points, service lifetime, configuration defaults, module packaging and ordinary classroom threat assumptions differ; it does not change the implemented contracts by itself.
 
 Status: target design v2, 2026-11-15. [Requirements](requirements.md), [model](data-model.md), [contracts](contracts.md), [plan](../planning/platform-roadmap.md) and [ADR](../decisions/README.md) form a coherent proposal; They do not describe already published functionalities.

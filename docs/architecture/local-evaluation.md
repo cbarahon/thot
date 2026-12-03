@@ -1,6 +1,8 @@
 # Local evaluation architecture
 
-The [native test migration plan](../planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
+Test definitions, process and wire interfaces, and migration policy follow the [test module contract](../architecture/test-modules.md). Earlier implementation milestones describe the checkout at the time. Compatibility with pre-release test definitions or protocols is outside the first-release requirements.
+
+The [native test migration plan](../planning/native-test-migration.md) tracks the accepted executable contract and its implementation gates.
 
 Status: selected migration target; implementation is partial. The CLI background worker, compact Alpine profile/default resolution, guest heartbeats and directory input persistence have initial implementations. Cancellation, service-manager supervision for KVM runs, complete operation progress/deadlines and native executable modules remain planned. See [implementation status](../status.md), [ADR-0017](../decisions/0017-local-evaluation-cli.md), the [migration backlog](../planning/local-evaluation-migration.md) and the [CLI reference](../../apps/thot-cli/README.md).
 
@@ -145,8 +147,8 @@ sandbox_platforms:
       packages: [qemu-img, libvirt]
       scripts: [{path: extern/prepare-lab.sh}]
     tests:
-      - {id: import, argv: [import_ova, submission.ova], timeout_seconds: 1800}
-      - {id: start, requires: [import], argv: [start_vm], timeout_seconds: 300}
+      - {id: import, test: libvirt/import_ova, parameters: {ova: $.student.lab_vm, name: lab}, timeout_seconds: 1800}
+      - {id: start, test: libvirt/start_vm, requires: [import], parameters: {name: lab}, timeout_seconds: 300}
 ```
 
 The provider-neutral `delivery`, `platforms`, explicit durations/units and provider-derived cache identity shown in the generic design remain later v4 work. Today, use `delivery_folder`/`delivery_agent`, `sandbox_platforms`, and the `*_mib`, `*_gib`, and `timeout_seconds` fields above. The parser rejects unknown fields rather than accepting the future example as if it were live.
@@ -180,7 +182,7 @@ Proposed defaults: heartbeat every 5 seconds, stale after 20 seconds, disconnect
 
 On timeout: record the active operation, request cooperative stop, kill its process group after grace, then tear down the disposable guest if stop cannot be confirmed. A supervisor lease expires when engine communication is lost; it reclaims its resources without engine intervention. On engine restart, reconcile owned operations; mark incomplete attempts interrupted and require explicit retry. No automatic replay of non-idempotent tests. A supervisor that itself dies cannot enforce deadlines: service-manager restart plus provider startup reconciliation handles that case, and status must disclose cleanup unknown. Never claim a stopped guest without verification.
 
-Extend protocol v2 through capability negotiation for progress and cancel only where wire compatibility permits; otherwise bump the major version. Keep framed, bounded messages and existing per-session authentication. Older agents must fail preflight with an upgrade/rebuild-baseline instruction if live supervision is required. Independent control processing must not block behind test execution or stdout. Persistent events are deduplicated by source/attempt/sequence; acknowledgements follow durable append. Large output stays in bounded artifact streams, not heartbeat frames. Redact credentials; expose truncation and dropped diagnostic counts.
+Ship one matched wire protocol with capability negotiation for progress and cancellation. Keep framed, bounded messages and existing per-session authentication. Older agents must fail preflight with an upgrade/rebuild-baseline instruction if live supervision is required. Independent control processing must not block behind test execution or stdout. Persistent events are deduplicated by source/attempt/sequence; acknowledgements follow durable append. Large output stays in bounded artifact streams, not heartbeat frames. Redact credentials; expose truncation and dropped diagnostic counts.
 
 Execution outcomes remain pass/fail/skip/timeout/infrastructure failure at the appropriate observation/assessment layers. Infrastructure failure, unsupported capability, disconnect and interrupted attempts yield pending assessment, never a fabricated zero. Timeout is recorded as execution evidence; only an explicitly configured academic rule can assess a successfully observed test timeout as failure. Run lifecycle is separate: accepted, preparing, running, assessing, completed, failed, cancelled or interrupted, with cleanup pending/complete/failed tracked independently. `completed` does not imply passing grades. Terminal evaluation with cleanup pending remains visibly incomplete operationally.
 
@@ -198,13 +200,7 @@ Show byte counters when known; do not invent percentage or ETA for opaque tools.
 
 ## Portable modules: Rust executable contract
 
-Add `native-executable-v1` alongside `posix-shell-script-v1`, not as a breaking replacement. Ship versioned module bundles with a manifest mapping supported OS/architecture/libc targets to executable and asset digests, required capabilities/tools and request/result schema versions. Resolve and pin them automatically from the installed catalogue; professors normally name `libvirt/import_ova`, not binary paths or hashes. Custom instructor scripts remain supported.
-
-Use a separate process boundary: one JSON request on stdin, JSON-line events and one terminal result on stdout, diagnostics on stderr. Requests contain staged workspace/resource references and operation parameters, never engine credentials or arbitrary host paths. Agent enforces line/frame/output bounds, validates event/result schemas, captures exit/signal and converts missing/malformed terminal results to infrastructure failure. Structured terminal observations take precedence over legacy exit conventions; the manifest selects the ABI so existing shell semantics remain unchanged. Resource IDs allow import/start/stop/destroy within the same student clone; they cannot refer to another student's or host VM.
-
-Build Rust modules for Linux targets actually supported, preferring musl/static where dependencies permit. Validate dynamic library and tool dependencies before execution; architecture/ABI incompatibility fails preflight, never falls back to host execution. A static executable does not include QEMU, libvirt daemons, guestfish appliances, firmware or kernel support. Preparation remains responsible for those. Shared Rust domain logic and typed subprocess adapters avoid rewriting academic tests for each platform; different backends implement the same capability semantics. Guest-local libvirt permission from ADR-0016 remains inside the disposable clone.
-
-Migrate libvirt lifecycle first with fixture parity (OVA/OVF parsing, safe extraction, manifests, conversion, lifecycle and cleanup), then libguestfs and VirtualBox. Preserve tool output/evidence and distinguish student defects from missing host/guest dependencies. Debian, Docker and host reuse requires separate capability/conformance tests, not just compiling a Rust binary. Full EFI/GRUB/Windows/shared-data assessment is a separate activity feature, not implied by lifecycle module parity.
+The [test module contract](../architecture/test-modules.md) defines operation resolution, executable arguments, prerequisite evaluation and evidence. Platform capability checks include guest-local tools, firmware and runtime permissions.
 
 ## Practical safety and resource policy
 

@@ -1,5 +1,7 @@
 # ADR-0013: Independent evaluation items for sandbox schema v3
 
+**Partially superseded.** For test authoring, execution, assessment and protocol migration, use the accepted [test module contract](../architecture/test-modules.md).
+
 - Status: Accepted for implementation
 - Date: 2026-11-23
 - Scope: local sandbox project contract and its portable result reports

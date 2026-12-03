@@ -1,5 +1,7 @@
 # ADR-0017: Unified local evaluations with on-demand supervision
 
+**Partially superseded.** For test authoring, execution, assessment and protocol migration, use the accepted [test module contract](../architecture/test-modules.md).
+
 - Status: Accepted; initial CLI/configuration/evidence slices implemented, supervision migration in progress
 - Date: 2026-11-25
 - Scope: local professor CLI, configuration, supervision and reusable modules

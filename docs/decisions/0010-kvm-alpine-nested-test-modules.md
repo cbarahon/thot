@@ -1,5 +1,7 @@
 # ADR-0010: Nested test execution and reusable modules in KVM Alpine
 
+**Partially superseded.** For test authoring, execution, assessment and protocol migration, use the accepted [test module contract](../architecture/test-modules.md).
+
 - Status: Accepted (high-level architecture)
 - Date: 2026-11-23
 

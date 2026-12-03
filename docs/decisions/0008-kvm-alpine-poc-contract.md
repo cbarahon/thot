@@ -1,5 +1,7 @@
 # ADR-0008: KVM Alpine POC project and provider contracts
 
+**Partially superseded.** For test authoring, execution, assessment and protocol migration, use the accepted [test module contract](../architecture/test-modules.md).
+
 Status: **Accepted for the KVM Alpine POC**, 2026-11-22. Scope: `kvm-alpine` local Linux provider and its new v2 project configuration. This decision does not change the existing VM activity YAML, `/api/v1`, VirtualBox agent HTTP protocol, or persisted legacy result semantics.
 
 ## Context

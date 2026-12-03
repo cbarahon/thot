@@ -1,5 +1,7 @@
 # ADR-0015: Portable module platform-failure exit code
 
+**Partially superseded.** For test authoring, execution, assessment and protocol migration, use the accepted [test module contract](../architecture/test-modules.md).
+
 - Status: Accepted for `posix-shell-script-v1` on the Alpine agent
 - Date: 2026-11-24
 
