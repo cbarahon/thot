@@ -28,6 +28,17 @@ tests:
 
 An invocation has a unique platform-local ID and one case-sensitive operation reference. Allow optional named parameters, prerequisites and a bounded timeout (the platform default applies when omitted). The catalogue maps a platform operation to its family executable, accepted parameter names, kinds, cardinality, defaults, required capabilities and any prior-result inputs. For extern, the portion following the first slash names an executable relative to the professor's extern directory. Its project-owned operation declaration supplies the same parameter specs as a catalogue entry when it accepts parameters. Resolve and pin this file inside the project, require a runnable binary or a script with an available interpreter, and stage it in the sandbox. Never resolve a student value as the executable.
 
+Declare extern parameter specs on the platform, keyed by the exact path suffix used by `test`:
+
+```yaml
+sandbox_platforms:
+  - id: alpine
+    extern:
+      tests/inspect.sh:
+        parameter_specs:
+          report: {kind: file, cardinality: one, required: true}
+```
+
 Bind complete student selectors using the [typed binding rules](test-parameter-bindings.md). File parameters resolve to verified guest paths. Plan scalar-only tasks even for a student with zero assigned files. A missing required student resource blocks that invocation with a recorded missing-input reason. Invalid selectors, ambiguous scalar bindings and acquisition failures have distinct diagnostics. Run each configured invocation per student unit. A list is an ordered parameter and does not imply repetition. A downstream VM operation can reuse clone-local state without receiving the OVA again.
 
 ## Prerequisites and checks

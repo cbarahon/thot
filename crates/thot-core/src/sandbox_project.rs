@@ -78,15 +78,14 @@ fn valid_operation_reference(reference: &str) -> bool {
     };
     valid_id(family)
         && if family == "extern" {
-            !operation.starts_with('/')
-                && operation.split('/').all(|part| {
-                    !part.is_empty()
-                        && part != "."
-                        && part != ".."
-                        && part
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                })
+            let path = std::path::Path::new(operation);
+            !operation.is_empty()
+                && !operation.contains('\\')
+                && !operation.chars().any(char::is_control)
+                && !path.is_absolute()
+                && path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
         } else {
             valid_id(operation)
         }
@@ -151,6 +150,22 @@ mod authoring_tests {
             parse_test(serde_yaml::from_str("id: b\ntest: family/op\nrequires: [a]\n").unwrap())
                 .unwrap();
         assert!(compile_requirements(&spec, &[]).is_err());
+    }
+
+    #[test]
+    fn extern_operation_specs_use_the_shared_parameter_schema() {
+        let declarations: BTreeMap<String, ExternOperation> = serde_yaml::from_str(
+            "tests/inspect.sh:\n  parameter_specs:\n    report: {kind: file, cardinality: one, required: true, max_bytes: 4096}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            declarations["tests/inspect.sh"].parameter_specs["report"].kind,
+            crate::test_binding::InputKind::File
+        );
+        assert_eq!(
+            declarations["tests/inspect.sh"].parameter_specs["report"].max_bytes,
+            Some(4096)
+        );
     }
 }
 
@@ -221,8 +236,19 @@ pub struct SandboxPlatform {
     pub limits: SandboxLimits,
     pub network: SandboxNetwork,
     pub inputs: Vec<SandboxInput>,
+    /// Project-owned parameter declarations for executable paths below `extern/`.
+    #[serde(default)]
+    #[serde(rename = "extern")]
+    pub extern_operations: BTreeMap<String, ExternOperation>,
     pub tests: Vec<SandboxTest>,
     pub evaluation: SandboxEvaluation,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternOperation {
+    #[serde(default)]
+    pub parameter_specs: BTreeMap<String, crate::test_binding::ParameterSpec>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -630,6 +656,16 @@ impl SandboxProject {
             }
             if platform.network.student_tests != "deny" {
                 return Err("kvm-alpine student_tests network policy must be `deny`".into());
+            }
+            for path in platform.extern_operations.keys() {
+                if !safe_project_path(path)
+                    || path.contains('\\')
+                    || path.chars().any(char::is_control)
+                {
+                    return Err(format!(
+                        "extern operation path `{path}` must be relative and stay inside extern/"
+                    ));
+                }
             }
             let mut test_ids = std::collections::HashSet::new();
             for test in &platform.tests {

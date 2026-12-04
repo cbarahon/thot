@@ -1,22 +1,23 @@
 {
   "module_id": "thot.stats",
   "package": "thot-test-stats",
+  "target": "x86_64-unknown-linux-musl",
   "capabilities": [],
   "prior_results_parameter": "tests",
   "parameter_specs": {
     "stats/regex_extract": {
       "tests":{"kind":"text","cardinality":"many","required":true}, "property":{"kind":"text","required":true},
-      "data_type":{"kind":"text","required":false,"default":"text"}, "condition":{"kind":"text","required":true},
+      "data_type":{"kind":"text","required":false,"default":"text"},
       "regex":{"kind":"text","required":true}
     },
     "stats/yaml_extract": {
       "tests":{"kind":"text","cardinality":"many","required":true}, "property":{"kind":"text","required":true},
-      "data_type":{"kind":"text","required":false,"default":"text"}, "condition":{"kind":"text","required":true},
+      "data_type":{"kind":"text","cardinality":"one","required":false,"default":"text"},
       "JSONPath":{"kind":"query","required":true}
     }
   },
-  "operations": {
-    "stats/regex_extract": null,
-    "stats/yaml_extract": null
-  }
+  "operations": [
+    "stats/regex_extract",
+    "stats/yaml_extract"
+  ]
 }

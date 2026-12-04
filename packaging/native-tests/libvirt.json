@@ -1,13 +1,14 @@
 {
   "module_id": "thot.libvirt.ova-vm",
   "package": "thot-test-libvirt",
+  "target": "x86_64-unknown-linux-musl",
   "capabilities": ["libvirt.system"],
-  "operations": {
-    "libvirt/import_ova": "ova",
-    "libvirt/start_vm": null,
-    "libvirt/stop_vm": null,
-    "libvirt/destroy_vm": null
-  },
+  "operations": [
+    "libvirt/import_ova",
+    "libvirt/start_vm",
+    "libvirt/stop_vm",
+    "libvirt/destroy_vm"
+  ],
   "parameter_specs": {
     "libvirt/import_ova": {
       "ova": {"kind":"file","cardinality":"one","required":true,"max_bytes":21474836480},

@@ -152,14 +152,13 @@ fn execute_project(
             if module.parameter_specs.is_empty() {
                 continue;
             }
-            let mut specs = module.parameter_specs.clone();
-            if let Some(parameter) = &module.delivery_parameter {
-                specs.remove(parameter);
-            }
             let Some(operation) = test.builtin.as_ref() else {
                 continue;
             };
-            let catalog = std::collections::BTreeMap::from([(operation.clone(), specs)]);
+            let catalog = std::collections::BTreeMap::from([(
+                operation.clone(),
+                module.parameter_specs.clone(),
+            )]);
             let templates = thot_engine::test_binding::compile_tests(
                 std::slice::from_ref(test),
                 &config.schema_version,
@@ -734,20 +733,6 @@ fn execute_project(
             let resolved = test_modules.get(&test.id);
             if let Some(operation) = &test.builtin {
                 let mut parameters = test.parameters.clone();
-                if let Some(parameter) = resolved.and_then(|m| m.delivery_parameter.as_ref()) {
-                    let [position] = matching_positions.as_slice() else {
-                        test_results.push((
-                            test.id.clone(),
-                            false,
-                            serde_json::json!({
-                                "status":"completed","assessment":"failed","exit_code":1,
-                                "diagnostics":"built-in test requires exactly one matching delivery"
-                            }),
-                        ));
-                        continue;
-                    };
-                    parameters.insert(parameter.clone(), delivery_paths[*position].clone().into());
-                }
                 if config.schema_version == "thot.dev/v4"
                     && let Some(module) = resolved
                     && !module.parameter_specs.is_empty()
@@ -1727,14 +1712,151 @@ fn resolve_preparation_scripts(
     Ok(resolved)
 }
 
+#[derive(Clone)]
 struct ResolvedTestModule {
     reference: TestModuleReference,
     manifest_bytes: Vec<u8>,
     package_bytes: Vec<u8>,
-    delivery_parameter: Option<String>,
     prior_results_parameter: Option<String>,
     parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
     guest_path: String,
+    target: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperationLaunchKind {
+    Platform,
+    Extern,
+}
+
+struct ResolvedOperation {
+    reference: String,
+    target: String,
+    digest: String,
+    parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
+    capabilities: Vec<thot_core::sandbox_contracts::PlatformCapability>,
+    launch_kind: OperationLaunchKind,
+    bytes: Vec<u8>,
+}
+
+fn resolve_extern_operation(
+    project: &std::path::Path,
+    platform: &SandboxPlatform,
+    reference: &str,
+) -> Result<ResolvedOperation, String> {
+    let project = project
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve project directory: {error}"))?;
+    let relative = reference
+        .strip_prefix("extern/")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("invalid extern operation reference `{reference}`"))?;
+    let path = std::path::Path::new(relative);
+    if path.is_absolute()
+        || relative.contains('\\')
+        || relative.chars().any(char::is_control)
+        || path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "extern operation `{reference}` escapes the extern directory"
+        ));
+    }
+    let descriptor = platform.extern_operations.get(relative);
+    let parameter_specs = descriptor
+        .map(|item| item.parameter_specs.clone())
+        .unwrap_or_default();
+    let extern_dir = project.join("extern");
+    let extern_metadata = fs::symlink_metadata(&extern_dir)
+        .map_err(|error| format!("cannot inspect project extern directory: {error}"))?;
+    if extern_metadata.file_type().is_symlink() || !extern_metadata.is_dir() {
+        return Err("project extern root must be a regular directory".into());
+    }
+    let extern_root = extern_dir
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve project extern directory: {error}"))?;
+    if !extern_root.starts_with(&project) {
+        return Err("project extern directory escapes the project root".into());
+    }
+    let executable = project_input(&project, &format!("extern/{relative}"))?;
+    if !executable.starts_with(&extern_root) {
+        return Err(format!(
+            "extern operation `{reference}` escapes the extern directory"
+        ));
+    }
+    let bytes =
+        read_project_file_bounded(&project, &format!("extern/{relative}"), 32 * 1024 * 1024)?;
+    let metadata = fs::metadata(&executable).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    let executable_bit = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable_bit = false;
+    let shebang = bytes
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let supported_script = shebang == b"#!/bin/sh" || shebang == b"#!/usr/bin/env sh";
+    let x86_64_elf = bytes.starts_with(b"\x7fELF\x02\x01") && bytes.get(18..20) == Some(&[62, 0]);
+    if !(supported_script || (executable_bit && x86_64_elf)) {
+        return Err(format!(
+            "extern operation `{reference}` must be an x86_64 executable or a /bin/sh script"
+        ));
+    }
+    Ok(ResolvedOperation {
+        reference: reference.into(),
+        target: ALPINE_NATIVE_TARGET.into(),
+        digest: format!("{:x}", Sha256::digest(&bytes)),
+        parameter_specs,
+        capabilities: Vec::new(),
+        launch_kind: OperationLaunchKind::Extern,
+        bytes,
+    })
+}
+
+fn resolve_operation(
+    project: &std::path::Path,
+    platform: &SandboxPlatform,
+    test: &SandboxTest,
+    target: &str,
+) -> Result<ResolvedOperation, String> {
+    let reference = test
+        .builtin
+        .as_deref()
+        .ok_or_else(|| format!("test `{}` has no operation reference", test.id))?;
+    if reference.starts_with("extern/") {
+        let operation = resolve_extern_operation(project, platform, reference)?;
+        if operation.target != target {
+            return Err(format!("test `{}` is not available on `{target}`", test.id));
+        }
+        return Ok(operation);
+    }
+    if target != ALPINE_NATIVE_TARGET {
+        return Err(format!("unsupported native operation target `{target}`"));
+    }
+    let mut scoped_platform = platform.clone();
+    let position = platform
+        .tests
+        .iter()
+        .position(|candidate| candidate.id == test.id)
+        .ok_or_else(|| format!("test `{}` is not part of its platform", test.id))?;
+    scoped_platform.tests.truncate(position + 1);
+    let modules = resolve_test_modules(project, &scoped_platform)?;
+    let module = modules
+        .get(&test.id)
+        .ok_or_else(|| format!("test `{}` did not resolve to a platform operation", test.id))?;
+    Ok(ResolvedOperation {
+        reference: reference.into(),
+        target: module.target.clone(),
+        digest: module.reference.package_sha256.clone(),
+        parameter_specs: module.parameter_specs.clone(),
+        capabilities: module.reference.capabilities.clone(),
+        launch_kind: OperationLaunchKind::Platform,
+        bytes: module.package_bytes.clone(),
+    })
 }
 
 fn persist_preparation_record(
@@ -1848,15 +1970,99 @@ fn read_prepared_guest_file(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstalledOperation {
+    module_id: String,
     manifest: String,
     package: String,
-    delivery_parameter: Option<String>,
+    target: String,
+    capabilities: Vec<thot_core::sandbox_contracts::PlatformCapability>,
     prior_results_parameter: Option<String>,
     #[serde(default)]
     parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
 }
 
-type InstalledCatalogue = std::collections::BTreeMap<String, InstalledOperation>;
+fn validate_catalogue_entry(reference: &str, entry: &InstalledOperation) -> Result<(), String> {
+    let safe_relative = |value: &str| {
+        let path = std::path::Path::new(value);
+        !path.as_os_str().is_empty()
+            && !path.is_absolute()
+            && path
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+    };
+    if entry.module_id.is_empty()
+        || entry.target.is_empty()
+        || !safe_relative(&entry.manifest)
+        || !safe_relative(&entry.package)
+    {
+        return Err(format!(
+            "catalogue entry `{reference}` has invalid identity or paths"
+        ));
+    }
+    let mut capabilities = std::collections::BTreeSet::new();
+    for capability in &entry.capabilities {
+        if capability.id.is_empty()
+            || capability.version == 0
+            || !capabilities.insert((capability.id.as_str(), capability.version))
+        {
+            return Err(format!(
+                "catalogue entry `{reference}` has invalid or duplicate capabilities"
+            ));
+        }
+    }
+    if let Some(prior) = &entry.prior_results_parameter {
+        let Some(spec) = entry.parameter_specs.get(prior) else {
+            return Err(format!(
+                "catalogue entry `{reference}` references an undeclared prior-results parameter"
+            ));
+        };
+        if spec.cardinality != thot_core::test_binding::Cardinality::Many {
+            return Err(format!(
+                "catalogue entry `{reference}` prior-results parameter must be many-valued"
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct InstalledCatalogue(std::collections::BTreeMap<String, InstalledOperation>);
+
+impl<'de> serde::Deserialize<'de> for InstalledCatalogue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CatalogueVisitor;
+        impl<'de> serde::de::Visitor<'de> for CatalogueVisitor {
+            type Value = InstalledCatalogue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a catalogue with unique operation references")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = std::collections::BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<String, InstalledOperation>()? {
+                    if entries.insert(key.clone(), value).is_some() {
+                        return Err(serde::de::Error::custom(format!(
+                            "duplicate operation reference `{key}`"
+                        )));
+                    }
+                }
+                Ok(InstalledCatalogue(entries))
+            }
+        }
+        deserializer.deserialize_map(CatalogueVisitor)
+    }
+}
+
+impl InstalledCatalogue {
+    fn get(&self, operation: &str) -> Option<&InstalledOperation> {
+        self.0.get(operation)
+    }
+}
 
 fn load_installed_catalogue() -> Result<(PathBuf, InstalledCatalogue), String> {
     let root = std::env::var_os("THOT_NATIVE_MODULE_DIR")
@@ -1871,7 +2077,7 @@ fn load_installed_catalogue() -> Result<(PathBuf, InstalledCatalogue), String> {
         )
     })?;
     let bytes = read_project_file_bounded(&root, "catalogue.json", 1024 * 1024)?;
-    let operations = serde_json::from_slice(&bytes)
+    let operations: InstalledCatalogue = serde_json::from_slice(&bytes)
         .map_err(|error| format!("invalid installed catalogue: {error}"))?;
     Ok((root, operations))
 }
@@ -1920,31 +2126,19 @@ fn select_native_prior_results(
 
 pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), String> {
     for platform in &config.sandbox_platforms {
-        if platform.tests.iter().any(|test| {
-            test.builtin
-                .as_ref()
-                .is_some_and(|operation| !operation.starts_with("extern/"))
-        }) {
-            let mut native_platform = platform.clone();
-            native_platform.tests.retain(|test| {
-                test.builtin
-                    .as_ref()
-                    .is_some_and(|op| !op.starts_with("extern/"))
-            });
-            let modules = resolve_test_modules(project, &native_platform)?;
-            let operations = native_platform
-                .tests
-                .iter()
-                .filter_map(|test| {
-                    let operation = test.builtin.as_ref()?;
-                    let module = modules.get(&test.id)?;
-                    Some((operation.clone(), module.parameter_specs.clone()))
-                })
-                .collect::<std::collections::BTreeMap<_, _>>();
+        for test in &platform.tests {
+            if test.builtin.is_none() {
+                continue;
+            }
+            let operation = resolve_operation(project, platform, test, ALPINE_NATIVE_TARGET)?;
+            let specs = std::collections::BTreeMap::from([(
+                operation.reference.clone(),
+                operation.parameter_specs.clone(),
+            )]);
             thot_engine::test_binding::compile_tests(
-                &native_platform.tests,
+                std::slice::from_ref(test),
                 &config.schema_version,
-                &operations,
+                &specs,
             )?;
         }
     }
@@ -1958,6 +2152,16 @@ pub fn effective_test_plan(
 ) -> Result<serde_json::Value, String> {
     let mut platforms = Vec::new();
     for platform in &config.sandbox_platforms {
+        let extern_operations = platform
+            .tests
+            .iter()
+            .filter_map(|test| test.builtin.as_deref())
+            .filter(|reference| reference.starts_with("extern/"))
+            .map(|reference| {
+                resolve_extern_operation(project, platform, reference)
+                    .map(|resolved| (reference.to_owned(), resolved))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
         let mut catalogued = platform.clone();
         catalogued.tests.retain(|test| {
             test.builtin
@@ -1971,6 +2175,27 @@ pub fn effective_test_plan(
         };
         let tests = platform.tests.iter().map(|test| {
             let module = modules.get(&test.id);
+            let extern_operation = test.builtin.as_ref().and_then(|reference| extern_operations.get(reference));
+            let resolved_operation = extern_operation
+                .map(|operation| serde_json::json!({
+                    "target": operation.target,
+                    "sha256": operation.digest,
+                    "launch_kind": match operation.launch_kind {
+                        OperationLaunchKind::Platform => "platform",
+                        OperationLaunchKind::Extern => "extern",
+                    },
+                    "capabilities": operation.capabilities,
+                    "size_bytes": operation.bytes.len()
+                }))
+                .or_else(|| module.map(|operation| serde_json::json!({
+                    "target": operation.target,
+                    "sha256": operation.reference.package_sha256,
+                    "launch_kind": "platform",
+                    "capabilities": operation.reference.capabilities,
+                    "module_id": operation.reference.module_id,
+                    "version": operation.reference.version,
+                    "size_bytes": operation.package_bytes.len()
+                })));
             let parameters = test.parameters.iter().map(|(key, value)| {
                 let fallback = thot_core::test_binding::ParameterSpec {
                     kind: thot_core::test_binding::InputKind::Any,
@@ -1979,21 +2204,25 @@ pub fn effective_test_plan(
                     default: None,
                     max_bytes: None,
                 };
-                let parameter_spec = module.and_then(|m| m.parameter_specs.get(key)).unwrap_or(&fallback);
+                let parameter_spec = module.and_then(|m| m.parameter_specs.get(key))
+                    .or_else(|| extern_operation.and_then(|op| op.parameter_specs.get(key)))
+                    .unwrap_or(&fallback);
                 let binding = thot_engine::test_binding::parse_binding(value, parameter_spec, &config.schema_version)?;
                 let source = match binding {
                     thot_core::test_binding::Binding::Literal(value) => serde_json::json!({"kind":"literal","value":value}),
                     thot_core::test_binding::Binding::StudentQuery { expression } => serde_json::json!({"kind":"student_query","expression":expression}),
                 };
-                Ok((key.clone(), serde_json::json!({"binding":source,"spec":module.and_then(|m| m.parameter_specs.get(key))})))
+                Ok((key.clone(), serde_json::json!({"binding":source,"spec":module.and_then(|m| m.parameter_specs.get(key)).or_else(|| extern_operation.and_then(|op| op.parameter_specs.get(key)))})))
             }).collect::<Result<serde_json::Map<_, _>, String>>()?;
             Ok(serde_json::json!({
                 "id":test.id,
                 "operation":test.builtin,
                 "timeout_seconds":test.timeout_seconds,
                 "requires":test.authoring_requirements,
+                "resolved_operation":resolved_operation,
                 "parameters":parameters,
                 "operation_parameter_specs":module.map(|m| &m.parameter_specs)
+                    .or_else(|| extern_operation.map(|operation| &operation.parameter_specs))
             }))
         }).collect::<Result<Vec<_>, String>>()?;
         platforms.push(serde_json::json!({"id":platform.id,"tests":tests}));
@@ -2008,14 +2237,23 @@ fn resolve_test_modules(
     let mut modules = std::collections::BTreeMap::new();
     let mut catalogue = None;
     for (position, test) in platform.tests.iter().enumerate() {
+        if test
+            .builtin
+            .as_ref()
+            .is_some_and(|reference| reference.starts_with("extern/"))
+        {
+            continue;
+        }
         let (
             root,
             manifest_path,
             package_path,
             native,
-            delivery_parameter,
             prior_results_parameter,
             parameter_specs,
+            expected_module_id,
+            target,
+            expected_capabilities,
         ) = if let Some(reference) = &test.builtin {
             let (root, entries) = match &catalogue {
                 Some(loaded) => loaded,
@@ -2024,14 +2262,11 @@ fn resolve_test_modules(
             let entry = entries
                 .get(reference)
                 .ok_or_else(|| format!("no installed Alpine module for {reference}"))?;
-            if entry
-                .delivery_parameter
-                .as_ref()
-                .is_some_and(|parameter| test.parameters.contains_key(parameter))
-            {
+            validate_catalogue_entry(reference, entry)?;
+            if entry.target != ALPINE_NATIVE_TARGET {
                 return Err(format!(
-                    "test {} supplies an agent-bound delivery parameter",
-                    test.id
+                    "test `{}` operation `{reference}` is unavailable for target `{}`",
+                    test.id, entry.target
                 ));
             }
             if let Some(parameter) = &entry.prior_results_parameter {
@@ -2050,9 +2285,11 @@ fn resolve_test_modules(
                 entry.manifest.as_str(),
                 entry.package.as_str(),
                 true,
-                entry.delivery_parameter.clone(),
                 entry.prior_results_parameter.clone(),
                 entry.parameter_specs.clone(),
+                Some(entry.module_id.as_str()),
+                entry.target.as_str(),
+                Some(entry.capabilities.as_slice()),
             )
         } else if let Some(configured) = &test.module {
             (
@@ -2061,8 +2298,10 @@ fn resolve_test_modules(
                 configured.package.as_str(),
                 configured.runtime == "linux-x86_64-elf-v1",
                 None,
-                None,
                 std::collections::BTreeMap::new(),
+                None,
+                ALPINE_NATIVE_TARGET,
+                None,
             )
         } else {
             continue;
@@ -2070,6 +2309,24 @@ fn resolve_test_modules(
         let manifest_bytes = read_project_file_bounded(root, manifest_path, 1024 * 1024)?;
         let manifest = parse_test_module_manifest(&manifest_bytes)
             .map_err(|error| format!("test `{}` module manifest is invalid: {error}", test.id))?;
+        if manifest.module_id != expected_module_id.unwrap_or(&manifest.module_id) {
+            return Err(format!(
+                "test `{}` catalogue module ID does not match its manifest",
+                test.id
+            ));
+        }
+        if target != ALPINE_NATIVE_TARGET {
+            return Err(format!(
+                "test `{}` is unavailable for target `{target}`",
+                test.id
+            ));
+        }
+        if expected_capabilities.is_some_and(|expected| manifest.capabilities != expected) {
+            return Err(format!(
+                "test `{}` catalogue capabilities do not match its manifest",
+                test.id
+            ));
+        }
         if !manifest.assets.is_empty() {
             return Err(format!("test `{}` module assets are unsupported", test.id));
         }
@@ -2128,10 +2385,10 @@ fn resolve_test_modules(
             reference,
             manifest_bytes,
             package_bytes,
-            delivery_parameter,
             prior_results_parameter,
             parameter_specs,
             guest_path,
+            target: target.into(),
         };
         if modules.insert(test.id.clone(), module).is_some() {
             return Err(format!(
@@ -3096,50 +3353,8 @@ fn negotiate_modules(
     modules: &std::collections::BTreeMap<String, ResolvedTestModule>,
     deadline: Instant,
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    use std::collections::BTreeMap;
-    let mut blobs = BTreeMap::new();
-    let mut operations = Vec::new();
-    for test in &platform.tests {
-        let Some(module) = modules.get(&test.id) else {
-            continue;
-        };
-        let Some(operation) = test.builtin.as_ref().or_else(|| {
-            module
-                .reference
-                .capabilities
-                .iter()
-                .any(|cap| cap.id == thot_core::native_test::CAPABILITY)
-                .then(|| test.argv.first())
-                .flatten()
-        }) else {
-            if module.guest_path.ends_with("/module") {
-                return Err(format!(
-                    "test {} declares a legacy ELF ABI in a native plan",
-                    test.id
-                ));
-            }
-            continue;
-        };
-        let digest = &module.reference.package_sha256;
-        blobs.insert(digest.clone(), module);
-        operations.push(OfferedOperation {
-            test_id: test.id.clone(),
-            operation: operation.clone(),
-            module_id: module.reference.module_id.clone(),
-            version: module.reference.version.clone(),
-            manifest_sha256: format!("{:x}", Sha256::digest(&module.manifest_bytes)),
-            executable_sha256: digest.clone(),
-            length: module.package_bytes.len() as u64,
-            capabilities: module.reference.capabilities.clone(),
-        });
-    }
-    let offer = ModuleOffer {
-        run_id: run_id.into(),
-        unit_id: unit_id.into(),
-        target: ALPINE_NATIVE_TARGET.into(),
-        process_abi: thot_core::native_test::VERSION,
-        operations,
-    };
+    let (offer, blobs) =
+        build_module_offer(run_id, unit_id, platform, modules, ALPINE_NATIVE_TARGET)?;
     let digest = offer.digest().map_err(|error| error.to_string())?;
     write_frame(stream, &AgentRequest::OfferModules(offer)).map_err(|error| error.to_string())?;
     let missing = match read_frame(stream).map_err(|error| error.to_string())? {
@@ -3187,6 +3402,156 @@ fn negotiate_modules(
         )),
         _ => Err("agent did not seal the native module plan".into()),
     }
+}
+
+fn build_module_offer<'a>(
+    run_id: &str,
+    unit_id: &str,
+    platform: &SandboxPlatform,
+    modules: &'a std::collections::BTreeMap<String, ResolvedTestModule>,
+    target: &str,
+) -> Result<
+    (
+        ModuleOffer,
+        std::collections::BTreeMap<String, &'a ResolvedTestModule>,
+    ),
+    String,
+> {
+    if target != ALPINE_NATIVE_TARGET {
+        return Err(format!("unsupported native module target `{target}`"));
+    }
+    let mut blobs = std::collections::BTreeMap::new();
+    let mut metadata_by_digest: std::collections::BTreeMap<String, &ResolvedTestModule> =
+        std::collections::BTreeMap::new();
+    let mut test_ids = std::collections::BTreeSet::new();
+    let mut operations = Vec::new();
+    let mut total_bytes = 0u64;
+    for test in &platform.tests {
+        let Some(module) = modules.get(&test.id) else {
+            continue;
+        };
+        if !test_ids.insert(test.id.as_str()) {
+            return Err(format!("duplicate test ID `{}` in module offer", test.id));
+        }
+        if module.target != target {
+            return Err(format!(
+                "test `{}` module target `{}` does not match `{target}`",
+                test.id, module.target
+            ));
+        }
+        if module.package_bytes.len() as u64 > thot_core::sandbox_protocol::MAX_NATIVE_MODULE_BYTES
+        {
+            return Err(format!(
+                "test `{}` module exceeds the transfer size limit",
+                test.id
+            ));
+        }
+        module
+            .reference
+            .validate()
+            .map_err(|error| format!("test `{}` has invalid module metadata: {error}", test.id))?;
+        let manifest = parse_test_module_manifest(&module.manifest_bytes)
+            .map_err(|error| format!("test `{}` has an invalid manifest: {error}", test.id))?;
+        let pinned = manifest.reference().map_err(|error| {
+            format!(
+                "test `{}` has an invalid manifest reference: {error}",
+                test.id
+            )
+        })?;
+        if pinned != module.reference {
+            return Err(format!(
+                "test `{}` module reference conflicts with its manifest",
+                test.id
+            ));
+        }
+        manifest
+            .verify_package_bytes(&module.package_bytes)
+            .map_err(|error| {
+                format!(
+                    "test `{}` module bytes do not match the manifest: {error}",
+                    test.id
+                )
+            })?;
+        let Some(operation) = test.builtin.as_ref().or_else(|| {
+            module
+                .reference
+                .capabilities
+                .iter()
+                .any(|cap| cap.id == thot_core::native_test::CAPABILITY)
+                .then(|| test.argv.first())
+                .flatten()
+        }) else {
+            if module.guest_path.ends_with("/module") {
+                return Err(format!(
+                    "test {} declares a legacy ELF ABI in a native plan",
+                    test.id
+                ));
+            }
+            continue;
+        };
+        if test.builtin.is_some()
+            && (!module
+                .reference
+                .capabilities
+                .iter()
+                .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1)
+                || !module
+                    .reference
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap.id == "module.linux-x86_64-elf" && cap.version == 1))
+        {
+            return Err(format!(
+                "test `{}` lacks the native JSON ELF capabilities",
+                test.id
+            ));
+        }
+        let digest = &module.reference.package_sha256;
+        let actual_digest = format!("{:x}", Sha256::digest(&module.package_bytes));
+        if actual_digest != *digest {
+            return Err(format!(
+                "test `{}` module digest changed after resolution",
+                test.id
+            ));
+        }
+        let manifest_digest = format!("{:x}", Sha256::digest(&module.manifest_bytes));
+        if let Some(previous) = metadata_by_digest.get(digest) {
+            let previous_manifest = format!("{:x}", Sha256::digest(&previous.manifest_bytes));
+            if previous.reference.module_id != module.reference.module_id
+                || previous.reference.version != module.reference.version
+                || previous_manifest != manifest_digest
+                || previous.reference.capabilities != module.reference.capabilities
+                || previous.package_bytes != module.package_bytes
+            {
+                return Err(format!("conflicting metadata for module digest `{digest}`"));
+            }
+        } else {
+            total_bytes = total_bytes.saturating_add(module.package_bytes.len() as u64);
+            if total_bytes > thot_core::sandbox_protocol::MAX_NATIVE_PLAN_BYTES {
+                return Err("native module offer exceeds the plan transfer size limit".into());
+            }
+            metadata_by_digest.insert(digest.clone(), module);
+        }
+        blobs.insert(digest.clone(), module);
+        operations.push(OfferedOperation {
+            test_id: test.id.clone(),
+            operation: operation.clone(),
+            module_id: module.reference.module_id.clone(),
+            version: module.reference.version.clone(),
+            manifest_sha256: manifest_digest,
+            executable_sha256: digest.clone(),
+            length: module.package_bytes.len() as u64,
+            capabilities: module.reference.capabilities.clone(),
+        });
+    }
+    let offer = ModuleOffer {
+        run_id: run_id.into(),
+        unit_id: unit_id.into(),
+        target: ALPINE_NATIVE_TARGET.into(),
+        process_abi: thot_core::native_test::VERSION,
+        operations,
+    };
+    Ok((offer, blobs))
 }
 
 fn stage_path(
@@ -3326,6 +3691,133 @@ fn dependency_has_pending_result(
 mod tests {
     use super::*;
 
+    fn test_module(package_bytes: Vec<u8>, version: &str) -> ResolvedTestModule {
+        let package_sha256 = format!("{:x}", Sha256::digest(&package_bytes));
+        let capabilities = vec![
+            thot_core::sandbox_contracts::PlatformCapability {
+                id: "module.linux-x86_64-elf".into(),
+                version: 1,
+            },
+            thot_core::sandbox_contracts::PlatformCapability {
+                id: thot_core::native_test::CAPABILITY.into(),
+                version: 1,
+            },
+        ];
+        let manifest_bytes = serde_json::to_vec(&TestModuleManifest {
+            manifest_version: TEST_MODULE_MANIFEST_VERSION,
+            module_id: "thot.test.family".into(),
+            version: version.into(),
+            package_sha256: package_sha256.clone(),
+            capabilities: capabilities.clone(),
+            assets: vec![],
+        })
+        .unwrap();
+        ResolvedTestModule {
+            reference: TestModuleReference {
+                module_id: "thot.test.family".into(),
+                version: version.into(),
+                package_sha256,
+                manifest_version: TEST_MODULE_MANIFEST_VERSION,
+                capabilities,
+            },
+            manifest_bytes,
+            package_bytes,
+            prior_results_parameter: None,
+            parameter_specs: Default::default(),
+            guest_path: "/work/.thot/modules/test/module".into(),
+            target: ALPINE_NATIVE_TARGET.into(),
+        }
+    }
+
+    #[test]
+    fn installed_catalogue_rejects_duplicate_operation_keys() {
+        let entry = r#"{"module_id":"thot.demo","manifest":"module.json","package":"module","target":"x86_64-unknown-linux-musl","capabilities":[],"prior_results_parameter":null,"parameter_specs":{}}"#;
+        let catalogue = format!(r#"{{"demo/run":{entry},"demo/run":{entry}}}"#);
+        assert!(serde_json::from_str::<InstalledCatalogue>(&catalogue).is_err());
+    }
+
+    #[test]
+    fn libvirt_offer_pins_four_operations_but_one_family_blob() {
+        let example =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+        let (config, _) = settings::load(&example).unwrap();
+        let platform = &config.sandbox_platforms[0];
+        let module = test_module(b"shared family module".to_vec(), "1.0.0");
+        let modules = platform
+            .tests
+            .iter()
+            .map(|test| {
+                (
+                    test.id.clone(),
+                    test_module(module.package_bytes.clone(), "1.0.0"),
+                )
+            })
+            .collect();
+        let (offer, blobs) =
+            build_module_offer("run", "unit", platform, &modules, ALPINE_NATIVE_TARGET).unwrap();
+        assert_eq!(offer.operations.len(), 4);
+        assert_eq!(blobs.len(), 1);
+        let mut conflicting = modules.clone();
+        conflicting
+            .get_mut("libvirt-start-vm")
+            .unwrap()
+            .reference
+            .version = "2.0.0".into();
+        assert!(
+            build_module_offer("run", "unit", platform, &conflicting, ALPINE_NATIVE_TARGET)
+                .is_err()
+        );
+        assert!(
+            build_module_offer(
+                "run",
+                "unit",
+                platform,
+                &modules,
+                "aarch64-unknown-linux-musl"
+            )
+            .is_err()
+        );
+        let mut duplicate_platform = platform.clone();
+        duplicate_platform
+            .tests
+            .push(duplicate_platform.tests[0].clone());
+        assert!(
+            build_module_offer(
+                "run",
+                "unit",
+                &duplicate_platform,
+                &modules,
+                ALPINE_NATIVE_TARGET
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn extern_digest_tracks_bytes_and_paths_cannot_escape_extern_root() {
+        let project = TemporaryDirectory::create().unwrap();
+        let extern_dir = project.0.join("extern");
+        fs::create_dir_all(&extern_dir).unwrap();
+        let file = extern_dir.join("inspect.sh");
+        fs::write(&file, b"#!/bin/sh\necho one\n").unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+        let (config, _) = settings::load(&fixture).unwrap();
+        let platform = &config.sandbox_platforms[0];
+        let first = resolve_extern_operation(&project.0, platform, "extern/inspect.sh").unwrap();
+        fs::write(&file, b"#!/bin/sh\necho two\n").unwrap();
+        let second = resolve_extern_operation(&project.0, platform, "extern/inspect.sh").unwrap();
+        assert_ne!(first.digest, second.digest);
+        assert!(resolve_extern_operation(&project.0, platform, "extern/../escape").is_err());
+        #[cfg(unix)]
+        {
+            let outside = project.0.join("outside.sh");
+            fs::write(&outside, b"#!/bin/sh\necho outside\n").unwrap();
+            std::os::unix::fs::symlink(&outside, extern_dir.join("linked.sh")).unwrap();
+            assert!(resolve_extern_operation(&project.0, platform, "extern/linked.sh").is_err());
+        }
+    }
+
     #[test]
     fn nested_kvm_kernel_workaround_is_platform_owned_and_upgrade_persistent() {
         assert_eq!(KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS, &["no-kvmapf"]);
@@ -3426,50 +3918,15 @@ mod tests {
     }
 
     #[test]
-    fn ova_and_pdf_tests_receive_only_their_matching_paths() {
+    fn ova_example_declares_a_named_file_parameter() {
         let project =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
         let (project, _) = settings::load(&project).unwrap();
-        let students = serde_yaml::from_str("students: [{student_id: student1}]").unwrap();
-        let assignments = serde_yaml::from_str(
-            "assignments: [{student_id: student1, deliverables: [{deliverable_id: pdf}, {deliverable_id: ova}]}]",
-        ).unwrap();
-        let inventory =
-            [("pdf", "Student Report.pdf"), ("ova", "Student VM.OVA")].map(|(id, name)| {
-                serde_json::from_value(serde_json::json!({
-                    "provider_id": id, "name": name, "size_bytes": 42
-                }))
-                .unwrap()
-            });
-        let roster = validate_assignments(&students, &assignments, "test", &inventory).unwrap();
-        let selections = &roster[0].selections;
         let [import, ..] = project.sandbox_platforms[0].tests.as_slice() else {
             panic!("OVA example must declare an import test");
         };
-        let paths = [
-            "/work/submission.ova".into(),
-            "/work/.thot/deliveries/2".into(),
-        ];
-        let ova = import.delivery_matcher().unwrap().unwrap();
         assert_eq!(import.builtin.as_deref(), Some("libvirt/import_ova"));
-        assert_eq!(
-            matching_deliveries(selections, |name| ova.is_match(name)),
-            vec![1]
-        );
-        let mut pdf_test = import.clone();
-        pdf_test.deliverable_filter = Some(r"(?i).*\.pdf".into());
-        let pdf = pdf_test.delivery_matcher().unwrap().unwrap();
-        assert_eq!(
-            matching_deliveries(selections, |name| pdf.is_match(name)),
-            vec![0]
-        );
-        assert_eq!(
-            delivery_arguments(&["review".into(), "{deliverables}".into()], &[0], &paths),
-            ["review", "/work/submission.ova"]
-        );
-        assert!(matching_deliveries(selections, |name| name.ends_with(".txt")).is_empty());
-        pdf_test.deliverable_filter = Some("[".into());
-        assert!(pdf_test.delivery_matcher().is_err());
+        assert_eq!(import.parameters["ova"], "$.student.lab_vm");
     }
 
     #[test]
