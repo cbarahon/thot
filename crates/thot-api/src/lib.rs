@@ -17,6 +17,13 @@ mod assignments;
 mod delivery_runs;
 mod maintenance;
 mod reports;
+mod sandbox_runs;
+
+/// Used by socket-activated daemon hosts to keep the service alive while a
+/// sandbox run is executing in a blocking worker.
+pub fn sandbox_runs_active() -> bool {
+    sandbox_runs::has_active_runs()
+}
 
 #[derive(Clone)]
 struct StudentState {
@@ -42,6 +49,7 @@ pub fn router_with_runs(
     assignments_service: AssignmentService,
 ) -> Router {
     router(students)
+        .merge(sandbox_runs::router())
         .merge(delivery_runs::router(runs.clone()))
         .merge(maintenance::router(runs.clone()))
         .merge(reports::router(runs))

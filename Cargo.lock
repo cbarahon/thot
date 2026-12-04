@@ -2469,9 +2469,11 @@ dependencies = [
  "sqlx",
  "thot-core",
  "thot-engine",
+ "thot-kvm-alpine",
  "tokio",
  "tower",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

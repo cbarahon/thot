@@ -14,29 +14,40 @@ fn root(project: &Path) -> PathBuf {
 }
 pub fn validate_project(project: &Path, show_effective: bool) -> Result<()> {
     let project = project.canonicalize()?;
-    let (config, runtime) = thot_kvm_alpine::settings::load(&project)?;
-    thot_kvm_alpine::validate_builtins(&project, &config)?;
+    let validation = thot_kvm_alpine::validate_project(&project)?;
     if show_effective {
-        println!("project:\n{}", serde_yaml::to_string(&config)?);
-        println!("runtime defaults:\n{}", serde_yaml::to_string(&runtime)?);
-        let plan = thot_kvm_alpine::effective_test_plan(&project, &config)?;
+        println!("project:\n{}", serde_yaml::to_string(&validation.config)?);
         println!(
-            "effective test parameter plan:\n{}",
-            serde_yaml::to_string(&plan)?
+            "runtime defaults:\n{}",
+            serde_yaml::to_string(&validation.runtime)?
+        );
+        println!(
+            "validated effective test plan:\n{}",
+            serde_json::to_string_pretty(&validation.effective_plan)?
         );
     } else {
         println!(
             "Project `{}` ({}) is valid: {} sandbox platform(s), {} evaluation test(s).",
-            config.name,
-            config.project_id,
-            config.sandbox_platforms.len(),
-            config
+            validation.config.name,
+            validation.config.project_id,
+            validation.config.sandbox_platforms.len(),
+            validation
+                .config
                 .sandbox_platforms
                 .iter()
                 .map(|platform| platform.tests.len())
                 .sum::<usize>()
         );
     }
+    Ok(())
+}
+
+pub fn validate_distribution(root: &Path, target: &str) -> Result<()> {
+    thot_kvm_alpine::validate_distribution(root, target)?;
+    println!(
+        "Native module distribution is valid for {target}: {}",
+        root.display()
+    );
     Ok(())
 }
 pub fn is_sandbox(project: &Path) -> Result<bool> {

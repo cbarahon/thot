@@ -57,7 +57,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(%address, %database, "thotd started");
     thot_service::serve(address, app, move || {
         let service = run_service.clone();
-        async move { service.active_run_exists().await.unwrap_or(true) }
+        async move {
+            service.active_run_exists().await.unwrap_or(true) || thot_api::sandbox_runs_active()
+        }
     })
     .await?;
     Ok(())

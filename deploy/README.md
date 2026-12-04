@@ -56,6 +56,41 @@ The agent creates an Ed25519 key pair on first startup and logs its public key. 
 
 Set `THOT_VBOX_AGENT_URL` in `/etc/thot/thotd.env` to the agent URL. If the service listens beyond loopback, configure a protected `auth_token` in the agent file and set the same `THOT_VBOX_AGENT_TOKEN` for `thotd`. Keep the agent on a trusted network and firewall its HTTP port.
 
+## Sandbox project API
+
+`thotd` also exposes `POST /api/v1/sandbox/projects/validate` and
+`POST /api/v1/sandbox/runs` for `configuration.thot.yaml` projects. The request
+body is `{"project_path":"/srv/thot-projects/course"}`; run creation may also
+include `delivery_directory`. Poll
+`GET /api/v1/sandbox/runs/{run_id}?project_path=/srv/thot-projects/course` for
+the verified run status. The API binds to loopback by default. Project and
+delivery paths must be readable by `thotd`; results are written under the
+project's `results/` directory.
+
+This API executes the same local KVM worker as `thot run`. Prepare the daemon
+host with the [KVM Alpine CLI host requirements](#kvm-alpine-cli-host), then
+grant the `thotd` account the required `kvm`, `libvirt`, and `libvirt-qemu`
+access, for example on Debian with `sudo usermod -aG kvm,libvirt,libvirt-qemu thotd`.
+Create the configured storage directory writable by `thotd` and the QEMU group:
+
+```sh
+sudo install -d -o thotd -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-alpine-poc
+sudo systemctl edit thotd
+```
+
+Add this to the service drop-in, then restart `thotd` after updating group
+membership and the drop-in:
+
+```ini
+[Service]
+ReadWritePaths=/var/lib/libvirt/images/thot-alpine-poc
+```
+
+Set
+`THOT_ALPINE_AGENT` only when the packaged `/usr/local/bin/thot-alpine-agent`
+path is not suitable. The legacy `/api/v1/runs` VM Activity workflow remains
+separate while its project format is migrated.
+
 ## Project files and run layout
 
 A project is an unpacked directory or supported `.thot.gz`, `.thot.tgz`, or `.thot.zip` archive. Its canonical configuration is `configuration.thot.yaml` (legacy `configuration.yaml` is accepted). Rosters use `students.csv` or `students.yaml`; assignments use `assignments.yaml` or `assignments.json`. Deliverables are selected by `delivery_folder` or a CLI/API override.

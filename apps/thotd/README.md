@@ -1,6 +1,6 @@
 # `thotd` engine service
 
-`thotd` validates projects, schedules submissions, stores normalized test results, and calculates grades. VirtualBox tests are submitted to the separate `thot-virtualbox-agent` HTTP service; that service connects to the configured host over SSH and runs `VBoxManage`. See [`deploy/README.md`](../../deploy/README.md) and [`apps/thot-virtualbox-agent/README.md`](../thot-virtualbox-agent/README.md) for setup. The CLI uses the daemon API and never invokes `VBoxManage` itself.
+`thotd` validates projects, schedules submissions, stores normalized test results, and calculates grades. Sandbox-format projects use the same project validator and native KVM runner as the CLI through the sandbox API routes below. Legacy VirtualBox activity projects still use the separate `thot-virtualbox-agent` HTTP service until their configuration and assessment flow are migrated. See [`deploy/README.md`](../../deploy/README.md) and [`apps/thot-virtualbox-agent/README.md`](../thot-virtualbox-agent/README.md) for setup.
 
 ## Project and run files
 
@@ -21,6 +21,9 @@ External tests are trusted instructor programs and run with daemon-account permi
 - `GET /health`
 - `POST /import/students`, `GET /get/students`
 - `POST /api/v1/runs`, `GET /api/v1/runs/{run_id}`, `POST /api/v1/runs/{run_id}/cancel`
+- `POST /api/v1/sandbox/projects/validate` with `{"project_path":"/srv/thot-projects/course"}`
+- `POST /api/v1/sandbox/runs` with `{"project_path":"/srv/thot-projects/course"}`; optional `delivery_directory` overrides the project's delivery source
+- `GET /api/v1/sandbox/runs/{run_id}?project_path=/srv/thot-projects/course`
 - `GET /api/v1/expedients/{expedient_id}`, `POST /api/v1/expedients/{expedient_id}/cleanup`
 - `GET /api/v1/reports/runs`
 - `GET /api/v1/reports/deliveries?run_id=...&view=summary|tests|checks`

@@ -62,7 +62,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             jobs::validate_project(&project, false)?;
             Ok(())
         }
+        [cmd, root, target] if cmd == "validate-distribution" => {
+            jobs::validate_distribution(Path::new(root), target)?;
+            Ok(())
+        }
         [cmd, sub, project, flag] if cmd == "config" && sub == "show" && flag == "--effective" => {
+            jobs::validate_project(Path::new(project), true)?;
+            Ok(())
+        }
+        [cmd, sub, flag, project] if cmd == "config" && sub == "show" && flag == "--effective" => {
             jobs::validate_project(Path::new(project), true)?;
             Ok(())
         }
@@ -721,6 +729,11 @@ Submissions and rosters
   thot deliveries list [PROJECT] | get NAME [PROJECT] [--output FILE]
   thot import students CSV | get students [csv]
   thot assignments guess | get | import FILE [--json]
+
+Project validation
+  thot validate [PROJECT]         Validate operations and resolved bindings
+  thot config show --effective [PROJECT]
+  thot validate-distribution DIR TARGET
 
 Reports and archives
   thot report [RUN_ID] [--json | --csv | --html FILE]              (sandbox)

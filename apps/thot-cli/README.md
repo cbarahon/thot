@@ -27,6 +27,7 @@ thot status [RUN_ID] [--watch]
 thot log [RUN_ID] [--follow]
 thot validate [PROJECT]
 thot config show [PROJECT] --effective
+thot validate-distribution <DIR> <TARGET>
 thot report [RUN_ID] [--json|--csv|--html FILE]  # sandbox
 thot archive export RUN_DIR ARCHIVE.zip | import ARCHIVE.zip DEST_DIR
 thot run list

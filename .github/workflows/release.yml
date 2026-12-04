@@ -72,6 +72,7 @@ jobs:
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-ssh "${package_dir}/thot-test-ssh"
           python3 packaging/native-tests/catalogue.py "${package_dir}" "${GITHUB_REF_NAME}"
           printf '%s\n' "${GITHUB_REF_NAME}" > "${package_dir}/VERSION"
+          target/release/thot validate-distribution "${package_dir}" x86_64-unknown-linux-musl
           install -m 0755 deploy/install.sh dist/thot-install.sh
           tar -C "${package_dir}" -czf dist/thot-linux-x86_64-unknown-linux-gnu.tar.gz \
             thot thotd thotd.service thotd.env.example thotd.socket thot-virtualbox-agent.socket sandbox-defaults.yaml \

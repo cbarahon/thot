@@ -100,6 +100,8 @@ For each family register the spec, target and packaging entry together. An opera
 
 ### 9. Cut over authoring, packaging and release
 
+**Status: initial CLI/daemon integration and release validation are implemented; end-to-end migration and qualification remain open.** `thot validate`, effective-plan display, daemon project validation/submission, and local worker execution share the sandbox project validator. Sandbox API runs use the same native KVM runner and remain active for socket-service lifetime tracking. Release packaging validates its generated catalogue against packaged executable bytes, manifests, target, capabilities and ABI. Legacy VM Activity routes and HTTP-agent assets remain until their projects and assessment flow are migrated; qualification gates below have not been completed.
+
 Update CLI templates/help, example projects and extern scripts, README and guides, daemon/API configuration loaders, release workflow, deploy/install.sh, build targets and catalogue generator. Remove retired transport decoders, fallback dispatch, test-level expectations and obsolete fixtures. Ship one coherent runner/agent/catalogue/SDK set. Keep unrelated preparation actions and delivery-provider services intact.
 
 - validate_distribution(root: &Path, target: &Target) -> Result<DistributionManifest, ReleaseError> checks every advertised operation against its packaged executable, capability spec, target, digest and ABI. Reject dangling or duplicate entries.

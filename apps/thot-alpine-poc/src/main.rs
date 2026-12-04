@@ -77,6 +77,7 @@ pub fn run_with_id(
     id: uuid::Uuid,
     delivery: Option<&str>,
 ) -> Result<(), String> {
+    validate_project(project_path)?;
     let mut repository = None;
     let result = execute_project(project_path, agent_path, id, delivery, &mut repository);
     if let Err(error) = &result
@@ -85,6 +86,114 @@ pub fn run_with_id(
         repo.mark_failed(error)?;
     }
     result
+}
+
+/// Validate a sandbox project through the same settings, operation resolver,
+/// binding compiler and effective-plan path used immediately before execution.
+pub struct ProjectValidation {
+    pub config: SandboxProject,
+    pub runtime: settings::Runtime,
+    pub effective_plan: serde_json::Value,
+}
+
+pub fn validate_project(project_path: &Path) -> Result<ProjectValidation, String> {
+    let project = project_path
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve project directory: {error}"))?;
+    let (config, runtime) = settings::load(&project)?;
+    validate_builtins(&project, &config)?;
+    let effective_plan = effective_test_plan(&project, &config)?;
+    Ok(ProjectValidation {
+        config,
+        runtime,
+        effective_plan,
+    })
+}
+
+/// Verify that every operation advertised by an installed distribution has
+/// one valid target, manifest and digest-checked executable.
+pub fn validate_distribution(root: &Path, target: &str) -> Result<(), String> {
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+
+    if target != ALPINE_NATIVE_TARGET {
+        return Err(format!("unsupported native distribution target `{target}`"));
+    }
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve distribution directory: {error}"))?;
+    let bytes = read_project_file_bounded(&root, "catalogue.json", 1024 * 1024)?;
+    let catalogue: InstalledCatalogue =
+        serde_json::from_slice(&bytes).map_err(|error| format!("invalid catalogue: {error}"))?;
+    if catalogue.0.is_empty() {
+        return Err("native catalogue contains no operations".into());
+    }
+    let mut identities = BTreeMap::<String, (String, String)>::new();
+    for (operation, entry) in &catalogue.0 {
+        validate_catalogue_entry(operation, entry)?;
+        if entry.target != target {
+            return Err(format!(
+                "operation `{operation}` targets `{}`, expected `{target}`",
+                entry.target
+            ));
+        }
+        let valid_operation = operation.split_once('/').is_some_and(|(family, name)| {
+            !family.is_empty()
+                && !name.is_empty()
+                && family
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+                && !name.contains('/')
+        });
+        if !valid_operation || operation.starts_with("extern/") {
+            return Err(format!("invalid packaged operation `{operation}`"));
+        }
+        let package_path = project_input(&root, &entry.package)?;
+        let metadata = fs::symlink_metadata(&package_path)
+            .map_err(|error| format!("cannot inspect package `{}`: {error}", entry.package))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(format!("package `{}` is not a regular file", entry.package));
+        }
+        #[cfg(unix)]
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(format!("package `{}` is not executable", entry.package));
+        }
+        let package = read_project_file_bounded(&root, &entry.package, 512 * 1024 * 1024)?;
+        let manifest_bytes = read_project_file_bounded(&root, &entry.manifest, 1024 * 1024)?;
+        let manifest: TestModuleManifest = serde_json::from_slice(&manifest_bytes)
+            .map_err(|error| format!("invalid manifest `{}`: {error}", entry.manifest))?;
+        let reference = manifest.reference().map_err(|error| error.to_string())?;
+        manifest
+            .verify_package_bytes(&package)
+            .map_err(|error| error.to_string())?;
+        if reference.module_id != entry.module_id
+            || reference.package_sha256 != format!("{:x}", Sha256::digest(&package))
+            || reference.capabilities != entry.capabilities
+            || !reference
+                .capabilities
+                .iter()
+                .any(|capability| capability.id == "module.native-args" && capability.version == 2)
+            || !reference.capabilities.iter().any(|capability| {
+                capability.id == "module.linux-x86_64-elf" && capability.version == 1
+            })
+        {
+            return Err(format!(
+                "catalogue metadata for `{operation}` does not match its manifest"
+            ));
+        }
+        let identity = (reference.version, reference.package_sha256);
+        if let Some(previous) = identities.insert(entry.module_id.clone(), identity.clone())
+            && previous != identity
+        {
+            return Err(format!(
+                "module `{}` is advertised with conflicting versions or package digests",
+                entry.module_id
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn execute_project(

@@ -8,7 +8,7 @@ local folders and Google Drive. The included Alpine KVM workflow is a
 lightweight, usable CLI path; it is still a limited platform implementation,
 not the complete managed sandbox service described in the architecture docs.
 
-Run an evaluation with `thot run` from its project directory. The project selects the KVM worker or HTTP engine. The command returns immediately with a run ID. Use `thot status`, `thot log` and `thot report` from the same folder.
+Run an evaluation with `thot run` from its project directory. Sandbox-format projects use the local KVM worker; daemon users can submit the same format through `/api/v1/sandbox/runs`. Legacy project configurations continue through the existing HTTP engine while their assessment flow is migrated. The command returns immediately with a run ID. Use `thot status`, `thot log` and `thot report` from the same folder.
 
 ## Install
 
