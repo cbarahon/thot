@@ -59,4 +59,14 @@ pub struct BoundTest {
     pub test_id: String,
     pub operation: String,
     pub parameters: std::collections::BTreeMap<String, BoundValue>,
+    #[serde(default)]
+    pub specs: std::collections::BTreeMap<String, ParameterSpec>,
+}
+
+/// Values ready for the guest ABI after resource references have been projected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuestParameters {
+    pub test_id: String,
+    pub operation: String,
+    pub parameters: std::collections::BTreeMap<String, Value>,
 }

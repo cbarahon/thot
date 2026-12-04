@@ -54,4 +54,4 @@ The native catalogue compiler copies each operation's target, family executable 
 
 ## Current boundary
 
-This is the typed binding layer. It does not itself acquire remote resources or grant guest network access. Native operation catalogue entries do not designate a `delivery_parameter`; file parameters are ordinary typed bindings. General-purpose immutable file intake and virtiofs projection are implemented in a later migration sprint, so declaring `kind: file` alone does not grant filesystem access.
+This is the typed binding and guest-path projection layer. It does not itself acquire remote resources or grant guest network access. Native operation catalogue entries do not designate a `delivery_parameter`; file parameters are ordinary typed bindings. Alpine projects file and directory references only after the selected resources have been acquired and verified, using the current staged-input transport. General-purpose immutable leases and virtiofs exchange are separate migration sprints, so declaring `kind: file` alone does not grant filesystem access.

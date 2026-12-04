@@ -12,6 +12,12 @@ pub struct TestTemplate {
     pub specs: BTreeMap<String, ParameterSpec>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum BindingOutcome {
+    Ready(BoundTest),
+    MissingRequired(BindingError),
+}
+
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 #[error("test `{test_id}` parameter `{parameter}`: {message}")]
 pub struct BindingError {
@@ -199,6 +205,83 @@ pub fn bind_test(
         test_id: template.id.clone(),
         operation: template.operation.clone(),
         parameters: result,
+        specs: template.specs.clone(),
+    })
+}
+
+/// Bind a task while keeping ordinary missing inputs distinct from invalid
+/// selectors, ambiguous scalar matches, and type errors.
+pub fn bind_task(
+    template: &TestTemplate,
+    properties: &Map<String, Value>,
+    origins: &BTreeMap<String, crate::student_context::PropertyOrigin>,
+) -> Result<BindingOutcome, BindingError> {
+    match bind_test(template, properties, origins) {
+        Ok(task) => Ok(BindingOutcome::Ready(task)),
+        Err(error)
+            if error.message.contains("required parameter is missing")
+                || error.message.contains("matched no student value") =>
+        {
+            Ok(BindingOutcome::MissingRequired(error))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Replace declared file and directory references with paths from a verified
+/// guest exchange. Other parameter kinds pass through unchanged.
+pub fn project_inputs(
+    task: &BoundTest,
+    guest_paths: &BTreeMap<String, String>,
+) -> Result<thot_core::test_binding::GuestParameters, BindingError> {
+    let mut parameters = BTreeMap::new();
+    for (name, bound) in &task.parameters {
+        let spec = task.specs.get(name);
+        let value = if spec
+            .is_some_and(|spec| matches!(spec.kind, InputKind::File | InputKind::Directory))
+        {
+            project_resource_value(&task.test_id, name, &bound.value, guest_paths)?
+        } else {
+            bound.value.clone()
+        };
+        parameters.insert(name.clone(), value);
+    }
+    Ok(thot_core::test_binding::GuestParameters {
+        test_id: task.test_id.clone(),
+        operation: task.operation.clone(),
+        parameters,
+    })
+}
+
+fn project_resource_value(
+    test_id: &str,
+    parameter: &str,
+    value: &Value,
+    guest_paths: &BTreeMap<String, String>,
+) -> Result<Value, BindingError> {
+    if let Value::Array(values) = value {
+        return values
+            .iter()
+            .map(|value| project_resource_value(test_id, parameter, value, guest_paths))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array);
+    }
+    if let Some(locator) = value
+        .get("locator")
+        .and_then(Value::as_str)
+        .or_else(|| value.as_str())
+    {
+        let path = guest_paths.get(locator).ok_or_else(|| BindingError {
+            test_id: test_id.into(),
+            parameter: parameter.into(),
+            message: format!("resource {locator:?} has no verified guest path"),
+        })?;
+        return Ok(Value::String(path.clone()));
+    }
+    Err(BindingError {
+        test_id: test_id.into(),
+        parameter: parameter.into(),
+        message: "file or directory binding is not a resource reference".into(),
     })
 }
 

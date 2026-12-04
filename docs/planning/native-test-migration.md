@@ -22,6 +22,8 @@ Gate: four libvirt operations need one binary transfer; a changed extern executa
 
 ### 3. Bind inputs before scheduling
 
+**Status: implemented for the current Alpine staging transport.** The runner compiles typed parameter bindings before VM provisioning, derives scheduling and file selections from the bound task, and projects declared file/directory parameters to verified guest paths. Student tests with missing required inputs are skipped independently. Immutable leases and virtiofs exchange remain in the student-input migration.
+
 Reuse engine/student_context.rs and test_binding.rs. Coordinate with [student input migration](student-inputs-virtiofs-migration.md) for immutable acquisition, leases and guest projection. Replace Alpine matching_deliveries, delivery_arguments and implicit path insertion; remove filename-based clone admission. Keep source identity and selection order through materialization.
 
 - bind_task(op: &ResolvedOperation, test: &TestSpec, student: &StudentContext) -> Result<BindingOutcome, BindError> returns typed values or a missing-required-input outcome. Ambiguous selections and wrong types identify test and parameter.

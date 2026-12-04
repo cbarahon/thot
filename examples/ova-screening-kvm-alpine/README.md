@@ -277,12 +277,9 @@ assignments:
       - deliverable: "student-one-report.pdf"
 ```
 
-The bundled tests select OVA filenames, regardless of case. Assign exactly
-one OVA per student for the import test. The OVA can appear anywhere in the
-list. Thot leaves the PDF unstaged until a test selects it. To add a PDF
-test later, set `deliverable_filter: '(?i).*\.pdf'` and include
-`'{deliverables}'` as a separate entry in `argv`. See the
-[delivery guide](../../docs/guides/delivery-agents.md#filter-deliveries-for-a-test).
+The bundled tests use the legacy OVA assignment adapter. For new v4 tests,
+bind each file parameter to a named resource property in the student's
+assignment; see the [parameter binding contract](../../docs/architecture/test-parameter-bindings.md).
 
 ## 8. Run and review
 

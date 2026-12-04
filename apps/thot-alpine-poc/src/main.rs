@@ -107,11 +107,6 @@ fn execute_project(
         .map_err(|e| e.to_string())?
         .into_bytes();
     let p = &config.sandbox_platforms[0];
-    let delivery_matchers = p
-        .tests
-        .iter()
-        .map(SandboxTest::delivery_matcher)
-        .collect::<Result<Vec<_>, _>>()?;
     let preparation_scripts = resolve_preparation_scripts(&project, p)?;
     let input_root = default_student_input_root(&config);
     let mut delivery_agent = build_agent(
@@ -129,27 +124,22 @@ fn execute_project(
         p.lifecycle.student_clone.name_prefix.as_str(),
         &delivery_inventory,
     )?;
-    let needs_vm = roster.iter().any(|entry| {
-        let selections = &entry.selections;
-        selections.iter().any(|selected| {
-            delivery_matchers.iter().any(|matcher| {
-                matcher
-                    .as_ref()
-                    .is_none_or(|regex| regex.is_match(&selected.info.name))
-            })
-        })
-    });
-    let test_modules = if needs_vm || p.tests.iter().all(|test| test.builtin.is_none()) {
+    // Native tests are scheduled from their binding plan. A scalar-only test
+    // therefore needs a VM even when the student has no file assignments.
+    let mut needs_vm =
+        !roster.is_empty() && !p.tests.is_empty() && config.schema_version != "thot.dev/v4";
+    let test_modules = if p.tests.iter().any(|test| test.builtin.is_some()) {
         resolve_test_modules(&project, p)?
     } else {
         Default::default()
     };
     if config.schema_version == "thot.dev/v4" {
-        for (index, test) in p.tests.iter().enumerate() {
+        for test in &p.tests {
             let Some(module) = test_modules.get(&test.id) else {
                 continue;
             };
             if module.parameter_specs.is_empty() {
+                needs_vm = true;
                 continue;
             }
             let Some(operation) = test.builtin.as_ref() else {
@@ -165,24 +155,27 @@ fn execute_project(
                 &catalog,
             )?;
             for entry in &roster {
-                let has_delivery = entry.selections.iter().any(|selected| {
-                    delivery_matchers[index]
-                        .as_ref()
-                        .is_none_or(|regex| regex.is_match(&selected.info.name))
-                });
-                if !has_delivery {
-                    continue;
-                }
                 if let Some(template) = templates.first() {
-                    thot_engine::test_binding::bind_test(
+                    match thot_engine::test_binding::bind_task(
                         template,
                         &entry.context.properties,
                         &entry.context.origins,
-                    )
-                    .map_err(|error| error.to_string())?;
+                    ) {
+                        Ok(thot_engine::test_binding::BindingOutcome::Ready(_)) => {
+                            needs_vm = true;
+                        }
+                        Ok(thot_engine::test_binding::BindingOutcome::MissingRequired(_)) => (),
+                        Err(error) => return Err(format!("{}: {error}", test.id)),
+                    }
                 }
             }
         }
+    }
+    if config.schema_version == "thot.dev/v4"
+        && p.tests.iter().any(|test| test.builtin.is_none())
+        && !roster.is_empty()
+    {
+        needs_vm = true;
     }
     let protocol = if p.tests.iter().any(|test| test.builtin.is_some()) {
         ALPINE_PROTOCOL_VERSION
@@ -318,18 +311,57 @@ fn execute_project(
     for (index, entry) in roster.into_iter().enumerate() {
         let id = entry.context.student_id.clone();
         let selections = entry.selections;
-        let test_deliveries = delivery_matchers
-            .iter()
-            .map(|matcher| {
-                matching_deliveries(&selections, |name| {
-                    matcher.as_ref().is_none_or(|regex| regex.is_match(name))
-                })
-            })
-            .collect::<Vec<_>>();
-        let needed: std::collections::HashSet<_> =
-            test_deliveries.iter().flatten().copied().collect();
+        // Bindings select resources by stable locator, preserving each
+        // assignment's identity and order through staging.
+        let mut needed = std::collections::HashSet::new();
+        let mut student_has_runnable_test = config.schema_version == "thot.dev/v4"
+            && p.tests.iter().any(|test| test.builtin.is_none());
+        if config.schema_version == "thot.dev/v4" {
+            for test in &p.tests {
+                let (Some(operation), Some(module)) =
+                    (test.builtin.as_ref(), test_modules.get(&test.id))
+                else {
+                    continue;
+                };
+                if module.parameter_specs.is_empty() {
+                    student_has_runnable_test = true;
+                    continue;
+                }
+                let specs = std::collections::BTreeMap::from([(
+                    operation.clone(),
+                    module.parameter_specs.clone(),
+                )]);
+                let templates = thot_engine::test_binding::compile_tests(
+                    std::slice::from_ref(test),
+                    &config.schema_version,
+                    &specs,
+                )?;
+                if let Some(template) = templates.first()
+                    && let thot_engine::test_binding::BindingOutcome::Ready(task) =
+                        thot_engine::test_binding::bind_task(
+                            template,
+                            &entry.context.properties,
+                            &entry.context.origins,
+                        )
+                        .map_err(|error| error.to_string())?
+                {
+                    student_has_runnable_test = true;
+                    for locator in bound_resource_locators(&task) {
+                        if let Some(position) = selections
+                            .iter()
+                            .position(|selected| selected_locator(selected) == locator)
+                        {
+                            needed.insert(position);
+                        }
+                    }
+                }
+            }
+        } else {
+            needed.extend(0..selections.len());
+            student_has_runnable_test = !p.tests.is_empty();
+        }
         let has_assignments = !selections.is_empty();
-        if needed.is_empty() {
+        if !student_has_runnable_test {
             let results = p
                 .tests
                 .iter()
@@ -365,16 +397,18 @@ fn execute_project(
                 "{id}: assigned deliveries exceed the configured byte limit"
             ));
         }
-        if selections.len() > 1
-            && p.inputs.iter().any(|input| {
-                let destination = input.copy_to.replace("{student_id}", &id);
-                let normalized = Path::new(&destination).components().collect::<PathBuf>();
-                let reserved = Path::new("/work/.thot/deliveries");
-                normalized.starts_with(reserved) || reserved.starts_with(&normalized)
-            })
-        {
+        if p.inputs.iter().any(|input| {
+            let destination = input.copy_to.replace("{student_id}", &id);
+            let normalized = Path::new(&destination).components().collect::<PathBuf>();
+            ["/work/.thot/deliveries", "/work/.thot/inputs"]
+                .iter()
+                .map(Path::new)
+                .any(|reserved| {
+                    normalized.starts_with(reserved) || reserved.starts_with(&normalized)
+                })
+        }) {
             return Err(format!(
-                "{id}: configured input destination overlaps /work/.thot/deliveries"
+                "{id}: configured input destination overlaps a reserved student input path"
             ));
         }
         progress(format!(
@@ -562,7 +596,7 @@ fn execute_project(
             runtime.transfer_timeout_seconds,
         );
         let mut provenances = Vec::with_capacity(selections.len());
-        let mut delivery_paths = vec![String::new(); selections.len()];
+        let mut guest_paths_by_locator = std::collections::BTreeMap::new();
         for (position, selected) in selections.iter().enumerate() {
             if !needed.contains(&position) {
                 continue;
@@ -594,20 +628,15 @@ fn execute_project(
                         selected.info.name
                     ));
                 }
-                let guest_paths = if position == 0 {
-                    p.inputs
-                        .iter()
-                        .filter(|input| input.role == "student-deliverable")
-                        .map(|input| input.copy_to.replace("{student_id}", &id))
-                        .collect::<Vec<_>>()
-                } else {
-                    vec![format!("/work/.thot/deliveries/{}", position + 1)]
-                };
+                let guest_path = format!("/work/.thot/inputs/{}", position + 1);
                 delivery_budget.deadline =
                     Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
-                for path in &guest_paths {
-                    stage_input(&mut stream, &acquired.path, path, &mut delivery_budget)?;
-                }
+                stage_input(
+                    &mut stream,
+                    &acquired.path,
+                    &guest_path,
+                    &mut delivery_budget,
+                )?;
                 let provenance = DeliveryProvenance {
                     source_kind: match config.delivery_agent.as_ref() {
                         Some(DeliveryAgentConfig::Gdrive { .. }) => "gdrive",
@@ -631,14 +660,14 @@ fn execute_project(
                     acquired_at: chrono::Utc::now().to_rfc3339(),
                     sha256: acquired.sha256.clone(),
                 };
-                Ok((provenance, guest_paths))
+                Ok((provenance, guest_path))
             })();
             let released = delivery_agent.release(&acquired);
-            let (provenance, guest_paths) = result?;
+            let (provenance, guest_path) = result?;
             released.map_err(|error| format!("could not release delivery for {id}: {error}"))?;
-            delivery_paths[position].clone_from(&guest_paths[0]);
+            guest_paths_by_locator.insert(selected_locator(selected), guest_path.clone());
             let mut record = serde_json::to_value(provenance).map_err(|error| error.to_string())?;
-            record["guest_paths"] = serde_json::json!(guest_paths);
+            record["guest_paths"] = serde_json::json!([guest_path]);
             provenances.push(record);
             progress(format!(
                 "{id}: verified staged delivery {:?} ({} bytes, sha256 {})",
@@ -694,13 +723,8 @@ fn execute_project(
         }
         let mut test_results: Vec<TestResult> = Vec::new();
         let mut infrastructure_pending = false;
-        for (test, matching_positions) in p.tests.iter().zip(test_deliveries) {
+        for test in &p.tests {
             progress(format!("{id}: checking {}", test.id));
-            if matching_positions.is_empty() {
-                progress(format!("{id}: {} not delivered", test.id));
-                test_results.push((test.id.clone(), false, not_delivered(test)));
-                continue;
-            }
             let blocked = test.requires.iter().any(|dependency| {
                 !test_results
                     .iter()
@@ -729,7 +753,7 @@ fn execute_project(
                 package_path: module.guest_path.clone().into(),
                 capabilities: module.reference.capabilities.clone(),
             });
-            let mut argv = delivery_arguments(&test.argv, &matching_positions, &delivery_paths);
+            let mut argv = test.argv.clone();
             let resolved = test_modules.get(&test.id);
             if let Some(operation) = &test.builtin {
                 let mut parameters = test.parameters.clone();
@@ -749,17 +773,24 @@ fn execute_project(
                         &specs,
                     )?;
                     if let Some(template) = templates.first() {
-                        let bound = thot_engine::test_binding::bind_test(
+                        let bound = match thot_engine::test_binding::bind_task(
                             template,
                             &entry.context.properties,
                             &entry.context.origins,
+                        ) {
+                            Ok(thot_engine::test_binding::BindingOutcome::Ready(bound)) => bound,
+                            Ok(thot_engine::test_binding::BindingOutcome::MissingRequired(_)) => {
+                                test_results.push((test.id.clone(), false, not_delivered(test)));
+                                continue;
+                            }
+                            Err(error) => return Err(error.to_string()),
+                        };
+                        let projected = thot_engine::test_binding::project_inputs(
+                            &bound,
+                            &guest_paths_by_locator,
                         )
-                        .map_err(|error| error.to_string())?;
-                        parameters = bound
-                            .parameters
-                            .into_iter()
-                            .map(|(key, value)| (key, value.value))
-                            .collect();
+                        .map_err(|error| format!("{id}: {error}"))?;
+                        parameters = projected.parameters.into_iter().collect();
                     }
                 }
                 argv = vec![
@@ -2934,27 +2965,46 @@ enum DeliverySelector {
     ProviderId(String),
 }
 
-fn matching_deliveries(
-    selections: &[SelectedDelivery],
-    matches: impl Fn(&str) -> bool,
-) -> Vec<usize> {
-    selections
-        .iter()
-        .enumerate()
-        .filter_map(|(position, selection)| matches(&selection.info.name).then_some(position))
-        .collect()
+fn selected_locator(selected: &SelectedDelivery) -> String {
+    match selected.info.provider_id.as_deref() {
+        Some(provider_id) => format!("gdrive:{provider_id}"),
+        None => format!("file:{}", selected.info.name),
+    }
 }
 
-fn delivery_arguments(argv: &[String], positions: &[usize], paths: &[String]) -> Vec<String> {
-    let mut arguments = Vec::new();
-    for arg in argv {
-        if arg == "{deliverables}" {
-            arguments.extend(positions.iter().map(|&position| paths[position].clone()));
-        } else {
-            arguments.push(arg.clone());
+fn bound_resource_locators(task: &thot_core::test_binding::BoundTest) -> Vec<String> {
+    fn collect(value: &serde_json::Value, output: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    collect(value, output);
+                }
+            }
+            _ => {
+                if let Some(locator) = value
+                    .get("locator")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| value.as_str())
+                {
+                    output.push(locator.to_owned());
+                }
+            }
         }
     }
-    arguments
+
+    let mut locators = Vec::new();
+    for (name, value) in &task.parameters {
+        if task.specs.get(name).is_some_and(|spec| {
+            matches!(
+                spec.kind,
+                thot_core::test_binding::InputKind::File
+                    | thot_core::test_binding::InputKind::Directory
+            )
+        }) {
+            collect(&value.value, &mut locators);
+        }
+    }
+    locators
 }
 
 fn read_project_file(project: &std::path::Path, relative: &str) -> Result<Vec<u8>, String> {
@@ -4005,15 +4055,8 @@ assignments:
             roster[1].context.properties["deliverables"],
             serde_json::json!(["file:vm.ova", "file:report.pdf"])
         );
-        for (entry, expected) in roster.iter().zip([(0, 0), (1, 1), (1, 1), (1, 0), (0, 1)]) {
-            let selections = &entry.selections;
-            assert_eq!(
-                (
-                    matching_deliveries(selections, |name| name.ends_with(".ova")).len(),
-                    matching_deliveries(selections, |name| name.ends_with(".pdf")).len()
-                ),
-                expected
-            );
+        for (entry, count) in roster.iter().zip([0, 2, 2, 1, 1]) {
+            assert_eq!(entry.selections.len(), count);
         }
         assert!(
             validate_assignments(&students, &assignments, "test", &inventory[..1])

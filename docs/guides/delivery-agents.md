@@ -158,38 +158,32 @@ assignments:
 Use names or provider IDs from the project's configured source. Every group
 member appears in the roster and in exactly one assignment. The runner
 evaluates each student separately with the assigned set. The first file goes
-to the configured `student-deliverable` destination, such as
-`/work/submission.ova`. Additional files are available at
-`/work/.thot/deliveries/2`, `/work/.thot/deliveries/3`, and so on, without
-filename extensions. These paths retain their assignment positions when a
-filter excludes an earlier file.
+to the student's assignment context in reviewed order. New v4 tests refer to
+resources by named property; the runner resolves each selected property to a
+verified guest path for that test. Tests do not depend on filenames or
+assignment positions to identify an input.
 
-### Filter deliveries for a test
+### Bind resources to tests
 
-Set `deliverable_filter` on a sandbox test to match a regular expression
-against the entire original filename. For example, `'(?i).*\.pdf'` selects
-PDF filenames regardless of extension case, and `'report-.*\.pdf'` requires
-the prefix `report-`. Use single quotes around the expression in YAML.
+In `thot.dev/v4`, declare named resources in assignments and bind each
+operation's file parameter to the intended student property. This keeps two
+files for one student distinct and allows scalar-only tests to run without a
+delivery. A missing required resource skips only its consuming test. See the
+[parameter binding contract](../architecture/test-parameter-bindings.md) for
+selector, cardinality, and operation declaration details.
 
 ```yaml
-- id: review-pdf
-  deliverable_filter: '(?i).*\.pdf'
-  argv: [review-pdf, '{deliverables}']
+tests:
+  - id: review-pdf
+    test: pdf/review
+    parameters:
+      document: $.student.pdf
 ```
 
-In `argv`, the standalone `'{deliverables}'` argument expands to one guest
-path per matching delivery in assignment order. The paths can differ from
-the original filenames. A test without matching deliveries is recorded as **Not delivered**, with
-empty output. Checks that require it earn zero points. The report still
-includes the student, and Thot skips VM creation for students with no
-matching files. Omitting the filter selects all assigned
-deliveries and keeps existing commands working.
-
-Thot stages only the files selected by at least one test, applying the delivery
-limits to that set and recording its guest paths in the result's
-`deliverables` list. Tests for the same student share the guest. The filter
-controls which paths Thot passes in the command arguments and keeps files
-that no test needs out of the guest.
+Alpine currently verifies and stages selected files through the existing
+transport before replacing declared file parameters with their guest paths.
+Immutable leases and virtiofs exchange are tracked separately in the
+[student input migration](../planning/student-inputs-virtiofs-migration.md).
 
 For daemon projects, `assignments guess/get/import` keep the existing API
 and assignment format. The daemon lists OVA candidates through the configured
