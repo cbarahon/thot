@@ -1,0 +1,15 @@
+{
+  "module_id": "thot.test.ssh",
+  "package": "thot-test-ssh",
+  "target": "x86_64-unknown-linux-musl",
+  "capabilities": ["network.tcp-connect", "network.ssh-password-auth"],
+  "operations": ["ssh/get_host_info"],
+  "parameter_specs": {
+    "ssh/get_host_info": {
+      "host": {"kind": "text", "required": false, "default": "127.0.0.1"},
+      "port": {"kind": "integer", "required": false, "default": 2222},
+      "user": {"kind": "text", "required": true},
+      "pass": {"kind": "text", "required": true}
+    }
+  }
+}

@@ -38,7 +38,7 @@ awk -v asset="${ASSET}" '$2 == asset { print; count++ } END { if (count != 1) ex
 (cd "${temporary_dir}" && sha256sum --check --status asset-checksum) || fail "release archive checksum verification failed"
 
 tar -tzf "${temporary_dir}/${ASSET}" | awk '
-    $0 !~ /^(thot|thotd|thotd\.socket|thot-virtualbox-agent\.socket|sandbox-defaults\.yaml|thotd\.service|thotd\.env\.example|thot-virtualbox-agent|thot-alpine-agent|thot-virtualbox-agent\.service|thot-virtualbox-agent\.config\.yaml\.example|thot-test-libvirt|thot-test-libvirt\.json|thot-test-stats|thot-test-stats\.json|thot-test-disk|thot-test-disk\.json|catalogue\.json|VERSION)$/ { bad=1 }
+    $0 !~ /^(thot|thotd|thotd\.socket|thot-virtualbox-agent\.socket|sandbox-defaults\.yaml|thotd\.service|thotd\.env\.example|thot-virtualbox-agent|thot-alpine-agent|thot-virtualbox-agent\.service|thot-virtualbox-agent\.config\.yaml\.example|thot-test-libvirt|thot-test-libvirt\.json|thot-test-stats|thot-test-stats\.json|thot-test-disk|thot-test-disk\.json|thot-test-network|thot-test-network\.json|thot-test-ssh|thot-test-ssh\.json|catalogue\.json|VERSION)$/ { bad=1 }
     END { exit bad }
 ' || fail "release archive contains an unexpected path"
 tar -xzf "${temporary_dir}/${ASSET}" -C "${temporary_dir}"
@@ -96,6 +96,10 @@ if [[ -f "${temporary_dir}/catalogue.json" ]]; then
     install -o root -g root -m 0644 "${temporary_dir}/thot-test-stats.json" "${module_dir}/thot-test-stats.json"
     install -o root -g root -m 0755 "${temporary_dir}/thot-test-disk" "${module_dir}/thot-test-disk"
     install -o root -g root -m 0644 "${temporary_dir}/thot-test-disk.json" "${module_dir}/thot-test-disk.json"
+    install -o root -g root -m 0755 "${temporary_dir}/thot-test-network" "${module_dir}/thot-test-network"
+    install -o root -g root -m 0644 "${temporary_dir}/thot-test-network.json" "${module_dir}/thot-test-network.json"
+    install -o root -g root -m 0755 "${temporary_dir}/thot-test-ssh" "${module_dir}/thot-test-ssh"
+    install -o root -g root -m 0644 "${temporary_dir}/thot-test-ssh.json" "${module_dir}/thot-test-ssh.json"
     install -o root -g root -m 0644 "${temporary_dir}/catalogue.json" "${module_dir}/catalogue.json"
 fi
 install -o root -g root -m 0644 "${temporary_dir}/VERSION" "${INSTALL_ROOT}/share/thot/VERSION"

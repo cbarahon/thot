@@ -68,6 +68,8 @@ jobs:
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-libvirt "${package_dir}/thot-test-libvirt"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-stats "${package_dir}/thot-test-stats"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-disk "${package_dir}/thot-test-disk"
+          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-network "${package_dir}/thot-test-network"
+          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-ssh "${package_dir}/thot-test-ssh"
           python3 packaging/native-tests/catalogue.py "${package_dir}" "${GITHUB_REF_NAME}"
           printf '%s\n' "${GITHUB_REF_NAME}" > "${package_dir}/VERSION"
           install -m 0755 deploy/install.sh dist/thot-install.sh
@@ -75,7 +77,8 @@ jobs:
             thot thotd thotd.service thotd.env.example thotd.socket thot-virtualbox-agent.socket sandbox-defaults.yaml \
             thot-virtualbox-agent thot-alpine-agent thot-virtualbox-agent.service \
             thot-virtualbox-agent.config.yaml.example thot-test-libvirt thot-test-libvirt.json thot-test-stats thot-test-stats.json \
-            thot-test-disk thot-test-disk.json catalogue.json VERSION
+            thot-test-disk thot-test-disk.json thot-test-network thot-test-network.json thot-test-ssh thot-test-ssh.json \
+            catalogue.json VERSION
           cd dist
           sha256sum thot-linux-x86_64-unknown-linux-gnu.tar.gz thot-install.sh > SHA256SUMS
 
