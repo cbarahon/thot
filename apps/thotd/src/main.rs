@@ -47,17 +47,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         DeliveryRunService::connect(&database, config.artifact_root.clone(), runtime).await?;
     let assignment_service = AssignmentService::connect(&database).await?;
 
-    let app = thot_api::router_with_runs(
+    let agent_path = env::var_os("THOT_ALPINE_AGENT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/usr/local/bin/thot-alpine-agent"));
+    let sandbox_runs = thot_api::SandboxRunService::connect(&database, agent_path).await?;
+
+    let sandbox_activity = sandbox_runs.clone();
+    let app = thot_api::router_with_native_sandbox(
         StudentService::new(student_repository),
         run_service.clone(),
         assignment_service,
+        sandbox_runs,
     );
     let bind_ip = config.bind_host.parse()?;
     let address = SocketAddr::new(bind_ip, config.bind_port);
     tracing::info!(%address, %database, "thotd started");
     thot_service::serve(address, app, move || {
         let service = run_service.clone();
-        async move { service.active_run_exists().await.unwrap_or(true) }
+        let sandbox = sandbox_activity.clone();
+        async move {
+            service.active_run_exists().await.unwrap_or(true)
+                || sandbox.active_run_exists().await.unwrap_or(true)
+        }
     })
     .await?;
     Ok(())

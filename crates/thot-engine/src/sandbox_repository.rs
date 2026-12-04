@@ -597,6 +597,55 @@ fn collect_artifact_references(value: &serde_json::Value, found: &mut Vec<Artifa
 
 /// Export a verified completed run as an uncompressed ZIP. Student deliveries
 /// are often already compressed disk images, so recompressing them wastes CPU.
+/// Read student reports from the verified committed revision of a portable run.
+pub fn read_run_results(run_dir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let verification = ProjectRunRepository::verify_run(run_dir)?;
+    if verification.status != RunStatus::Complete {
+        return Err("only a completed verified run has publishable results".into());
+    }
+    let run_path = run_dir.join("run.json");
+    let snapshot: RunSnapshot =
+        serde_json::from_slice(&read_bounded_file(&run_path, 4 * 1024 * 1024)?)
+            .map_err(|error| format!("invalid run manifest: {error}"))?;
+    let revision_id = snapshot
+        .current_revision
+        .ok_or("completed run has no revision")?;
+    let revision_path = run_dir
+        .join("revisions")
+        .join(revision_id)
+        .join("revision.json");
+    let revision: RunRevision =
+        serde_json::from_slice(&read_bounded_file(&revision_path, 4 * 1024 * 1024)?)
+            .map_err(|error| format!("invalid run revision: {error}"))?;
+    let mut reports = Vec::with_capacity(revision.result_paths.len());
+    for relative in revision.result_paths {
+        let path = run_dir.join(safe_relative_path(&relative)?);
+        let bytes = read_bounded_file(&path, 32 * 1024 * 1024)?;
+        let report = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("invalid student result {relative:?}: {error}"))?;
+        reports.push(report);
+    }
+    Ok(reports)
+}
+
+/// Read and re-hash one content-addressed artifact before serving it.
+pub fn read_run_artifact(run_dir: &Path, digest: &str, maximum: u64) -> Result<Vec<u8>, String> {
+    thot_core::sandbox_contracts::validate_sha256(digest).map_err(|error| error.to_string())?;
+    let verification = ProjectRunRepository::verify_run(run_dir)?;
+    if verification.status != RunStatus::Complete {
+        return Err("artifacts are available only for completed verified runs".into());
+    }
+    let path = run_dir
+        .join("artifacts/sha256")
+        .join(&digest[..2])
+        .join(digest);
+    let bytes = read_bounded_file(&path, maximum)?;
+    if sha256(&bytes) != digest {
+        return Err("artifact digest does not match its content address".into());
+    }
+    Ok(bytes)
+}
+
 pub fn export_run_archive(run_dir: &Path, destination: &Path) -> Result<(), String> {
     let verification = ProjectRunRepository::verify_run(run_dir)?;
     if verification.status != RunStatus::Complete {

@@ -24,3 +24,8 @@ External tests are trusted instructor programs and run with daemon-account permi
 - `GET /api/v1/expedients/{expedient_id}`, `POST /api/v1/expedients/{expedient_id}/cleanup`
 - `GET /api/v1/reports/runs`
 - `GET /api/v1/reports/deliveries?run_id=...&view=summary|tests|checks`
+
+
+## Native KVM sandbox API
+
+`thotd` can launch the same native `SandboxProject` workflow as `thot run` through `POST /api/v1/sandbox/runs`; poll `GET /api/v1/sandbox/runs/{run_id}` for state and results. The daemon serves report projections (`instructor`, `student`, `export`) and verified content-addressed artifacts. See [the native daemon run contract](../../docs/architecture/native-daemon-runs.md) for request shape, status/failure semantics, agent configuration and storage permissions. Set `THOT_ALPINE_AGENT` if the installed agent is not at `/usr/local/bin/thot-alpine-agent`. The daemon service account must have KVM/libvirt access and writable access to the configured native runtime storage.

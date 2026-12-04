@@ -17,6 +17,7 @@ mod assignments;
 mod delivery_runs;
 mod maintenance;
 mod reports;
+mod sandbox_runs;
 
 #[derive(Clone)]
 struct StudentState {
@@ -108,3 +109,15 @@ impl IntoResponse for ApiError {
         (self.1, Json(json!({"error": self.0}))).into_response()
     }
 }
+
+/// Build the daemon router with the native KVM sandbox run adapter enabled.
+pub fn router_with_native_sandbox(
+    students: StudentService,
+    runs: DeliveryRunService,
+    assignments_service: AssignmentService,
+    sandbox: sandbox_runs::SandboxRunService,
+) -> Router {
+    router_with_runs(students, runs, assignments_service).merge(sandbox_runs::router(sandbox))
+}
+
+pub use sandbox_runs::SandboxRunService;
