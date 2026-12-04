@@ -27,6 +27,7 @@ fn report(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut run_dir = None;
     let mut format = "table";
     let mut output_path = None;
+    let mut projection = thot_engine::sandbox_reports::ReportProjection::Instructor;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -35,6 +36,17 @@ fn report(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     return Err("choose one report format".into());
                 }
                 format = args[index].trim_start_matches("--");
+            }
+            "--view" => {
+                index += 1;
+                projection = match args.get(index).map(String::as_str) {
+                    Some("instructor") => {
+                        thot_engine::sandbox_reports::ReportProjection::Instructor
+                    }
+                    Some("student") => thot_engine::sandbox_reports::ReportProjection::Student,
+                    Some("export") => thot_engine::sandbox_reports::ReportProjection::Export,
+                    _ => return Err("--view requires instructor, student, or export".into()),
+                };
             }
             "--html" => {
                 if format != "table" || output_path.is_some() {
@@ -51,7 +63,7 @@ fn report(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }
             value if run_dir.is_none() => run_dir = Some(PathBuf::from(value)),
             _ => {
-                return Err("usage: thot sandbox report RUN_DIR [--json|--csv|--html FILE]".into());
+                return Err("usage: thot sandbox report RUN_DIR [--view instructor|student|export] [--json|--csv|--html FILE]".into());
             }
         }
         index += 1;
@@ -66,6 +78,7 @@ fn report(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
     let reports = load_student_reports(&run_dir)?;
+    let reports = thot_engine::sandbox_reports::project_reports(&reports, projection);
     let rendered = match format {
         "json" => format!("{}\n", serde_json::to_string_pretty(&reports)?),
         "csv" => render_csv(&reports)?,

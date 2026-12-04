@@ -739,7 +739,7 @@ Daemon run management
 Advanced options
   thot run [PROJECT] [--deliveries DIR] [--agent PATH]
   thot [--host HOST] [--port PORT] COMMAND
-  thot sandbox report RUN_DIR [--json|--csv|--html FILE]
+  thot sandbox report RUN_DIR [--view instructor|student|export] [--json|--csv|--html FILE]
 "#
     );
 }
