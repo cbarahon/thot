@@ -1,4 +1,5 @@
 //! Purpose: Creates per-test artifact directories and atomically stores output and expedients.
+use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -59,6 +60,42 @@ pub fn read_report(path: &Path) -> io::Result<serde_json::Value> {
     }
     let yaml: serde_yaml::Value = serde_yaml::from_slice(&bytes).map_err(io::Error::other)?;
     serde_json::to_value(yaml).map_err(io::Error::other)
+}
+
+/// Load a persisted execution observation by its integrity-checked reference.
+/// This supports report correction and regrade without executing student work.
+pub fn read_observation(
+    run_dir: &Path,
+    reference: &crate::sandbox_repository::ObservationReference,
+) -> io::Result<serde_json::Value> {
+    let relative = Path::new(&reference.relative_path);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(io::Error::other(
+            "observation reference escapes the run directory",
+        ));
+    }
+    let run_root = run_dir.canonicalize()?;
+    let path = run_root.join(relative);
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(&run_root) || !canonical.is_file() {
+        return Err(io::Error::other(
+            "observation reference resolves outside the run directory",
+        ));
+    }
+    if fs::metadata(&canonical)?.len() > 1024 * 1024 {
+        return Err(io::Error::other(
+            "saved observation exceeds the 1 MiB record limit",
+        ));
+    }
+    let bytes = fs::read(canonical)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != reference.sha256 {
+        return Err(io::Error::other("saved observation digest does not match"));
+    }
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {

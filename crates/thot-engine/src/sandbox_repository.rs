@@ -12,6 +12,7 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
 };
+use thot_core::native_test::AttemptKey;
 use thot_core::sandbox_contracts::{
     ArtifactReference, DeliveryProvenance, RunJournalEvent, RunRevision, RunSnapshot, RunStatus,
     validate_sha256,
@@ -34,6 +35,12 @@ pub struct RunVerification {
     pub status: RunStatus,
     pub revision_id: Option<String>,
     pub verified_files: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObservationReference {
+    pub relative_path: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +261,91 @@ impl ProjectRunRepository {
             media_type: media_type.into(),
             relative_path,
             complete,
+        })
+    }
+
+    /// Persist one immutable execution observation under its attempt identity.
+    /// An exact replay is idempotent; a conflicting replay is rejected.
+    pub fn save_observation(
+        &mut self,
+        key: &AttemptKey,
+        record: &serde_json::Value,
+    ) -> Result<ObservationReference, String> {
+        if self.snapshot.status != RunStatus::Running
+            || key.run_id != self.snapshot.run_id
+            || key.unit_id.trim().is_empty()
+            || key.platform_id.trim().is_empty()
+            || key.test_id.trim().is_empty()
+            || key.repetition == 0
+            || key.attempt == 0
+        {
+            return Err("observation attempt identity is invalid or outside this run".into());
+        }
+        let bytes = serde_json::to_vec(record).map_err(json_error)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("execution observation exceeds the 1 MiB record limit".into());
+        }
+        let key_value = serde_json::to_value(key).map_err(json_error)?;
+        if record["task_id"].as_str().is_none_or(str::is_empty)
+            || record["status"].as_str().is_none_or(str::is_empty)
+            || record["run_id"] != key.run_id
+            || record["student_unit_id"] != key.unit_id
+            || record.get("attempt_key") != Some(&key_value)
+        {
+            return Err(
+                "execution observation is missing or mismatches its attempt identity".into(),
+            );
+        }
+        for field in ["stdout_artifact", "stderr_artifact"] {
+            let artifact = &record[field];
+            let relative = artifact["relative_path"]
+                .as_str()
+                .ok_or("execution observation is missing stream evidence")?;
+            let relative = safe_relative_path(relative)?;
+            let path = self.run_dir.join(relative);
+            let digest = artifact["sha256"]
+                .as_str()
+                .ok_or("stream evidence is missing its digest")?;
+            let size = artifact["size_bytes"]
+                .as_u64()
+                .ok_or("stream evidence is missing its size")?;
+            if !path.is_file()
+                || fs::metadata(&path)
+                    .map_err(|error| error.to_string())?
+                    .len()
+                    != size
+                || hash_file(&path)? != digest
+            {
+                return Err(
+                    "execution observation references missing or corrupt stream evidence".into(),
+                );
+            }
+        }
+        let relative_path = format!(
+            "observations/{}/{}/{:04}-{:04}.json",
+            safe_filename(&key.unit_id),
+            safe_filename(&key.test_id),
+            key.repetition,
+            key.attempt
+        );
+        let path = self.run_dir.join(&relative_path);
+        let digest = sha256(&bytes);
+        if path.exists() {
+            if hash_file(&path)? != digest
+                || fs::read(&path).map_err(|error| error.to_string())? != bytes
+            {
+                return Err("conflicting observation replay for the same attempt".into());
+            }
+        } else {
+            write_new_file(&path, &bytes)?;
+            self.append_event(
+                "test.observation_saved",
+                serde_json::json!({"key": key, "relative_path": relative_path, "sha256": digest}),
+            )?;
+        }
+        Ok(ObservationReference {
+            relative_path,
+            sha256: digest,
         })
     }
 

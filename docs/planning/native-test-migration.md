@@ -68,6 +68,8 @@ Gate: demonstrate zero-exit shorthand, combined regex/exit predicate, recovery o
 
 ### 7. Grade and persist separately
 
+**Status: core Alpine observation/check/grading path implemented; sprint remains open.** Test execution now persists immutable attempt records with scoped identity and verified stdout/stderr artifact references. The engine evaluates each configured check directly from completed observations (optional JSONPath predicate, default exit-code-zero rule), then applies rubric criteria or independent evaluation items. Reports contain observations and separate check outcomes; the test-assessment shortcut has been removed. The store exposes digest-verified observation reads, which the Alpine grading path uses. The current authored check model does not yet adapt every existing property/statistics/CSV check kind, and CLI/API revision workflows plus live/archive/regrade equivalence remain open. Compile checks pass; the sprint's behavior and integration gates have not been executed.
+
 Update engine/checks.rs, evaluation.rs, rubrics.rs, sandbox_repository.rs and test_result_store.rs, Alpine persist_student_result and daemon result projection. Adapt CLI reports/regrade, API views, expedients and archive export/import to a common observation. Preserve bounded evidence and attempt identity. Remove the sandbox shortcut that converts a test's own assessment into a check result.
 
 - save_observation(key: &AttemptKey, record: &ExecutionRecord) -> Result<RecordRef, StoreError> commits streams, metadata and references once; reject conflicting replay or missing evidence.

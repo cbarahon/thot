@@ -47,7 +47,18 @@ All listed requirements must hold. Reference an earlier invocation in the same u
 
 A skipped, timed out, or interrupted invocation cannot satisfy a completion prerequisite. Preserve the upstream cause, including infrastructure pending, on the dependent skip. The shared engine decides whether to run or skip from execution records, before launching a dependent; it does not use grades for scheduling. Provider-owned cleanup still runs after partial failure or cancellation.
 
-Tests report observations. Checks select properties and apply predicates (regex, JSONPath, extraction and typed comparisons) using the [check reference](../implementation/vm-activity-reference.md#checks). A check on exit_code can accept any configured value. Define the convenience check pass over completed observations with code zero, including every repetition. Checks own academic pass/fail, aggregation and rubric inputs. An unmet scheduling condition produces evidence about why a task was skipped. It does not itself assign a grade.
+Tests report observations. A check names one or more test IDs and can declare a JSONPath `predicate`; the expression is evaluated independently against each completed observation. Without a predicate, the check requires completed execution with exit code zero. An explicit predicate can accept a nonzero exit or combine exit, output, regex and other observation fields. Checks own academic pass/fail, aggregation and rubric inputs; they never consume a test's own assessment. Infrastructure-unavailable evidence keeps a check pending, while an empty predicate match fails it. An unmet scheduling condition produces evidence about why a task was skipped. It does not itself assign a grade.
+
+For example, one recovery observation can fail the default check and pass a separately configured check:
+
+```yaml
+evaluation:
+  normal_exit:
+    tests: [recover]
+  recovered_after_error:
+    tests: [recover]
+    predicate: '$[?(@.exit_code == 2 && search(@.stdout, "recovered"))]'
+```
 
 ## Executable and evidence contract
 
@@ -62,6 +73,6 @@ Sort parameter names for reproducible invocations. Decode using the operation sp
 
 The host pins needed executables and manifests. The authenticated sandbox agent accepts an offer scoped to the unit and target, requests missing digests once, verifies staged bytes and seals the allowed invocations before execution. Student file exchange has its own lifecycle. Guest-local privilege and tool requirements belong to the operation capability, including libvirt authority inside the disposable clone.
 
-Keep a bounded stdin context for platform invocation identity, selected prior observations (statistics/aggregation) and declared artifact roles. Parameters travel once, in argv. Platform modules use SDK stdout events for progress and exactly one terminal observation or explicit platform error. The agent unwraps these events, preserving module diagnostics and distinguishing process/protocol failure from the reported observation code. Ordinary extern programs use process stdout, stderr and exit status directly. In both cases the agent measures duration and captures bounded stdout/stderr with truncation indicators. Record nullable exit code when unavailable, status, diagnostics, unit/attempt identity and module/input provenance. Checks and regrading read these same persisted fields.
+Keep a bounded stdin context for platform invocation identity, selected prior observations (statistics/aggregation) and declared artifact roles. Parameters travel once, in argv. Platform modules use SDK stdout events for progress and exactly one terminal observation or explicit platform error. The agent unwraps these events, preserving module diagnostics and distinguishing process/protocol failure from the reported observation code. Ordinary extern programs use process stdout, stderr and exit status directly. In both cases the agent measures duration and captures bounded stdout/stderr with truncation indicators. Record nullable exit code when unavailable, status, diagnostics, unit/attempt identity and module/input provenance. The run store saves each attempt as an immutable record with digest-verified stream references; checks and later regrading consume those observations.
 
 Remove deliverable_filter, action, capture, expect_exit_code, expected_stdout, comparison, builtin, project-supplied argv and test-level package/manifest selection. Reject obsolete keys with a diagnostic. Replace the former process request and wire launch routes, including shell-specific reserved exit codes. A protocol mismatch identifies the components to update before a run. Archived design records describe implementation history only.

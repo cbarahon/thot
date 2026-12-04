@@ -356,7 +356,7 @@ fn execute_project(
                 .iter()
                 .map(|test| (test.id.clone(), not_delivered(test)))
                 .collect();
-            persist_student_result(
+            if persist_student_result(
                 run_repository,
                 p,
                 StudentResult {
@@ -368,7 +368,9 @@ fn execute_project(
                     cleanup_status: "not_required",
                     infrastructure_pending: false,
                 },
-            )?;
+            )? {
+                students_with_failed_tests += 1;
+            }
             continue;
         }
         let agent = agent
@@ -737,8 +739,7 @@ fn execute_project(
                         format!("required test `{test_id}` has unavailable evidence: {cause}"),
                     ),
                 };
-                let skipped =
-                    serde_json::json!({"status":"skipped","assessment":assessment,"reason":reason});
+                let skipped = serde_json::json!({"status":"skipped","pending":assessment == "pending","reason":reason});
                 test_results.push((test.id.clone(), skipped));
                 continue;
             }
@@ -916,13 +917,6 @@ fn execute_project(
             {
                 return Err("agent returned a result for a different task or student unit".into());
             }
-            let passed = thot_engine::sandbox::assess_sandbox_observation(
-                result.exit_code,
-                result.timed_out,
-                test.expect_exit_code,
-                test.expected_stdout.as_deref(),
-                &result.stdout,
-            );
             infrastructure_pending |= matches!(
                 result.status,
                 ExecutionStatus::ResourceExceeded
@@ -931,21 +925,11 @@ fn execute_project(
                     | ExecutionStatus::Interrupted
                     | ExecutionStatus::Unsupported
             );
-            let assessment = if infrastructure_pending
-                && result.status != ExecutionStatus::Completed
-                && result.status != ExecutionStatus::TimedOut
-            {
-                "pending"
-            } else if passed {
-                "passed"
-            } else {
-                "failed"
-            };
             progress(format!(
-                "{id}: {} {assessment} (exit {:?}, {} ms)",
-                test.id, result.exit_code, result.elapsed_ms
+                "{id}: {} observed status {:?}, exit {:?}, {} ms",
+                test.id, result.status, result.exit_code, result.elapsed_ms
             ));
-            if !passed {
+            if result.status != ExecutionStatus::Completed || result.exit_code != Some(0) {
                 eprintln!(
                     "  diagnostic: {:?}   stderr: {:?}",
                     result.diagnostics.chars().take(512).collect::<String>(),
@@ -962,7 +946,20 @@ fn execute_project(
                 "text/plain; charset=utf-8",
                 !result.truncated,
             )?;
-            let v = serde_json::json!({"status":execution_status_name(result.status),"assessment":assessment,"exit_code":result.exit_code,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"duration_ms":result.elapsed_ms,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
+            let mut v = serde_json::json!({"task_id":result.task_id,"run_id":result.run_id,"student_unit_id":result.student_unit_id,"status":execution_status_name(result.status),"exit_code":result.exit_code,"signal":result.signal,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"duration_ms":result.elapsed_ms,"timed_out":result.timed_out,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
+            let attempt_key = thot_core::native_test::AttemptKey {
+                run_id: run_id.clone(),
+                unit_id: unit_id.clone(),
+                platform_id: p.id.clone(),
+                test_id: test.id.clone(),
+                repetition: 1,
+                attempt: 1,
+            };
+            v["attempt_key"] =
+                serde_json::to_value(&attempt_key).map_err(|error| error.to_string())?;
+            let observation_ref = run_repository.save_observation(&attempt_key, &v)?;
+            v["observation_ref"] =
+                serde_json::to_value(observation_ref).map_err(|error| error.to_string())?;
             test_results.push((test.id.clone(), v));
         }
         let seed_path = root.join(format!("seed-{id}.iso"));
@@ -974,13 +971,7 @@ fn execute_project(
             && !seed_path.exists()
             && !work_path.exists();
         let cleanup_status = if cleanup_clean { "clean" } else { "failed" };
-        if test_results
-            .iter()
-            .any(|(_, result)| result["assessment"] == "failed")
-        {
-            students_with_failed_tests += 1;
-        }
-        persist_student_result(
+        if persist_student_result(
             run_repository,
             p,
             StudentResult {
@@ -992,7 +983,9 @@ fn execute_project(
                 cleanup_status,
                 infrastructure_pending,
             },
-        )?;
+        )? {
+            students_with_failed_tests += 1;
+        }
         if !cleanup_clean {
             return Err(format!(
                 "cleanup failed for `{id}`; run was left incomplete and no later delivery was started"
@@ -1027,7 +1020,7 @@ fn not_delivered(test: &SandboxTest) -> serde_json::Value {
         None => "No delivery was assigned to this student.".into(),
     };
     serde_json::json!({
-        "status": "skipped", "assessment": "not_delivered", "reason": reason,
+        "status": "skipped", "reason": reason,
         "stdout": "", "stderr": "", "exit_code": null
     })
 }
@@ -1036,7 +1029,7 @@ fn persist_student_result(
     run_repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
     p: &SandboxPlatform,
     result: StudentResult<'_>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let StudentResult {
         id,
         run_id,
@@ -1048,53 +1041,52 @@ fn persist_student_result(
     } = result;
     let cleanup_clean = cleanup_status != "failed";
     let result_path = run_repository.run_dir().join(format!("{id}.json"));
-    let checks = p
+    let persisted_results = persisted_observations(run_repository.run_dir(), &test_results)?;
+    let history = observation_history(&persisted_results);
+    let check_outcomes = p
         .evaluation
         .checks
         .iter()
-        .map(|(name, check)| (name.clone(), check.tests.clone()))
+        .map(|(name, check)| {
+            (
+                name.clone(),
+                thot_engine::sandbox::evaluate_check(check, &history),
+            )
+        })
         .collect::<std::collections::HashMap<_, _>>();
-    let test_passed = test_results
+    let mut check_json = check_outcomes
         .iter()
-        .map(|(test_id, result)| (test_id.clone(), result["assessment"] == "passed"))
-        .collect::<std::collections::HashMap<_, _>>();
+        .map(|(name, outcome)| {
+            let (status, cause) = match outcome {
+                thot_engine::sandbox::CheckOutcome::Passed => ("passed", None),
+                thot_engine::sandbox::CheckOutcome::Failed => ("failed", None),
+                thot_engine::sandbox::CheckOutcome::Pending { cause } => {
+                    ("pending", Some(cause.as_str()))
+                }
+            };
+            serde_json::json!({"check":name,"status":status,"reason":cause})
+        })
+        .collect::<Vec<_>>();
+    check_json.sort_by(|left, right| left["check"].as_str().cmp(&right["check"].as_str()));
     let (grade, grade_scale, earned, item_results, grade_pending) = if let Some(rubric) =
         &p.evaluation.rubric
     {
-        let criteria = rubric
-            .criteria
-            .iter()
-            .map(|criterion| (criterion.check.clone(), criterion.points))
-            .collect::<Vec<_>>();
-        let evaluated =
-            thot_engine::sandbox::evaluate_sandbox_rubric(&checks, &test_passed, &criteria)?;
+        let evaluated = thot_engine::sandbox::grade_checks(&check_outcomes, &rubric.criteria)?;
+        let pending = evaluated.iter().any(|criterion| criterion.pending);
         let calculated_grade = evaluated
             .iter()
             .map(|criterion| criterion.earned_points)
-            .sum::<u32>();
-        let grade = (!infrastructure_pending).then_some(calculated_grade);
-        let earned = evaluated.iter().map(|criterion| serde_json::json!({"check":criterion.check,"points":criterion.earned_points,"maximum":criterion.maximum_points})).collect::<Vec<_>>();
-        (grade, rubric.scale, earned, Vec::new(), grade.is_none())
-    } else {
-        use thot_engine::sandbox::{SandboxItemStatus, SandboxTestAssessment};
-        let assessments = test_results
+            .sum();
+        let grade = (!pending).then_some(calculated_grade);
+        let earned = evaluated
             .iter()
-            .map(|(test_id, result)| {
-                let assessment = match result["assessment"].as_str().unwrap_or("pending") {
-                    "passed" => SandboxTestAssessment::Passed,
-                    "failed" => SandboxTestAssessment::Failed,
-                    "skipped" => SandboxTestAssessment::Skipped,
-                    "not_delivered" => SandboxTestAssessment::NotDelivered,
-                    _ => SandboxTestAssessment::Pending,
-                };
-                (test_id.clone(), assessment)
-            })
-            .collect::<std::collections::HashMap<_, _>>();
-        let evaluated = thot_engine::sandbox::evaluate_sandbox_items(
-            &checks,
-            &assessments,
-            &p.evaluation.items,
-        )?;
+            .map(|criterion| serde_json::json!({"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points}))
+            .collect::<Vec<_>>();
+        (grade, rubric.scale, earned, Vec::new(), pending)
+    } else {
+        use thot_engine::sandbox::SandboxItemStatus;
+        let evaluated =
+            thot_engine::sandbox::evaluate_items_from_checks(&check_outcomes, &p.evaluation.items)?;
         let grade_pending = evaluated
             .iter()
             .any(|item| item.status == SandboxItemStatus::Pending);
@@ -1105,6 +1097,9 @@ fn persist_student_result(
         let item_results = evaluated.iter().map(|item| serde_json::json!({"id":item.id,"title":item.title,"status":match item.status {SandboxItemStatus::Complete => "complete", SandboxItemStatus::Pending => "pending"},"grade":item.grade,"scale":item.scale,"criteria":item.criteria.iter().map(|criterion| serde_json::json!({"check":criterion.check,"status":if criterion.pending{"pending"}else{"complete"},"points":if criterion.pending{None}else{Some(criterion.earned_points)},"maximum":criterion.maximum_points})).collect::<Vec<_>>()})).collect::<Vec<_>>();
         (grade, grade_scale, earned, item_results, grade_pending)
     };
+    let any_failed_check = check_outcomes
+        .values()
+        .any(|outcome| *outcome == thot_engine::sandbox::CheckOutcome::Failed);
     let mut primary_provenance = provenances
         .first()
         .cloned()
@@ -1120,7 +1115,7 @@ fn persist_student_result(
         .into_iter()
         .map(|(test_id, result)| serde_json::json!({"test_id":test_id,"result":result}))
         .collect();
-    let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
+    let report = serde_json::json!({"schema_version":"thot.result/v4","student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"checks":check_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
     thot_engine::test_result_store::persist_report(&result_path, &report)
         .map_err(|error| error.to_string())?;
     run_repository.append_event(
@@ -1142,7 +1137,7 @@ fn persist_student_result(
     } else {
         println!("{id}: pending infrastructure review");
     }
-    Ok(())
+    Ok(any_failed_check)
 }
 
 fn prepare_baseline(
@@ -2169,7 +2164,7 @@ fn select_native_prior_results(
         .map(|(name, result)| {
             serde_json::json!({
                 "test_id": name,
-                "status": result["assessment"],
+                "status": result["status"],
                 "exit_code": result["exit_code"],
                 "stdout": result["stdout"],
                 "stderr": result["stderr"],
@@ -3863,6 +3858,26 @@ fn observation_history(results: &[TestResult]) -> Vec<thot_engine::sandbox::Obse
         .collect()
 }
 
+fn persisted_observations(
+    run_dir: &std::path::Path,
+    results: &[TestResult],
+) -> Result<Vec<TestResult>, String> {
+    results
+        .iter()
+        .map(|(test_id, result)| {
+            let observation = if let Some(reference) = result.get("observation_ref") {
+                let reference: thot_engine::sandbox_repository::ObservationReference =
+                    serde_json::from_value(reference.clone()).map_err(|error| error.to_string())?;
+                thot_engine::test_result_store::read_observation(run_dir, &reference)
+                    .map_err(|error| error.to_string())?
+            } else {
+                result.clone()
+            };
+            Ok((test_id.clone(), observation))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4147,7 +4162,6 @@ mod tests {
             assert_eq!(tests.len(), 4);
             for test in tests {
                 assert_eq!(test["result"]["status"], "skipped");
-                assert_eq!(test["result"]["assessment"], "not_delivered");
                 assert_eq!(test["result"]["stdout"], "");
                 assert_eq!(test["result"]["stderr"], "");
                 assert!(test["result"]["exit_code"].is_null());

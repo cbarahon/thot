@@ -1,6 +1,8 @@
 use serde_json::Value;
 use std::collections::HashMap;
-use thot_core::sandbox_project::{Requirement, SandboxEvaluationItem};
+use thot_core::sandbox_project::{
+    Requirement, SandboxCheck, SandboxCriterion, SandboxEvaluationItem,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservationRecord {
@@ -22,6 +24,106 @@ pub enum LaunchDecision {
     Run,
     Skip { test_id: String, reason: String },
     Pending { test_id: String, cause: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Passed,
+    Failed,
+    Pending { cause: String },
+}
+
+/// Evaluate configured checks directly from execution evidence. A check can
+/// use its own JSONPath over the same observation; no test assessment is read.
+pub fn evaluate_check(check: &SandboxCheck, records: &[ObservationRecord]) -> CheckOutcome {
+    let mut pending = None;
+    for test_id in &check.tests {
+        let matching = records
+            .iter()
+            .filter(|record| record.test_id == *test_id)
+            .collect::<Vec<_>>();
+        if matching.is_empty() {
+            pending.get_or_insert_with(|| format!("test `{test_id}` has no saved observation"));
+            continue;
+        }
+        for record in matching {
+            if record.observation["pending"] == true {
+                pending.get_or_insert_with(|| {
+                    record.observation["reason"]
+                        .as_str()
+                        .unwrap_or("upstream observation is pending")
+                        .to_owned()
+                });
+                continue;
+            }
+            match record.execution_status {
+                Some(thot_core::sandbox_protocol::ExecutionStatus::Completed) => {}
+                Some(
+                    thot_core::sandbox_protocol::ExecutionStatus::TimedOut
+                    | thot_core::sandbox_protocol::ExecutionStatus::ResourceExceeded
+                    | thot_core::sandbox_protocol::ExecutionStatus::PlatformError
+                    | thot_core::sandbox_protocol::ExecutionStatus::Cancelled
+                    | thot_core::sandbox_protocol::ExecutionStatus::Interrupted
+                    | thot_core::sandbox_protocol::ExecutionStatus::Unsupported,
+                )
+                | None
+                    if record.observation["status"] != "skipped" =>
+                {
+                    pending.get_or_insert_with(|| {
+                        record.observation["diagnostics"]
+                            .as_str()
+                            .unwrap_or("execution evidence is unavailable")
+                            .to_owned()
+                    });
+                    continue;
+                }
+                _ => return CheckOutcome::Failed,
+            }
+            let satisfied = if let Some(predicate) = &check.predicate {
+                serde_json_path::JsonPath::parse(predicate).is_ok_and(|path| {
+                    !path
+                        .query(&Value::Array(vec![record.observation.clone()]))
+                        .all()
+                        .is_empty()
+                })
+            } else {
+                record.observation["exit_code"] == 0
+            };
+            if !satisfied {
+                return CheckOutcome::Failed;
+            }
+        }
+    }
+    pending.map_or(CheckOutcome::Passed, |cause| CheckOutcome::Pending {
+        cause,
+    })
+}
+
+pub fn grade_checks(
+    outcomes: &HashMap<String, CheckOutcome>,
+    criteria: &[SandboxCriterion],
+) -> Result<Vec<SandboxCriterionResult>, String> {
+    criteria
+        .iter()
+        .map(|criterion| {
+            let outcome = outcomes.get(&criterion.check).ok_or_else(|| {
+                format!(
+                    "evaluation references undefined check `{}`",
+                    criterion.check
+                )
+            })?;
+            Ok(SandboxCriterionResult {
+                check: criterion.check.clone(),
+                earned_points: if *outcome == CheckOutcome::Passed {
+                    criterion.points
+                } else {
+                    0
+                },
+                maximum_points: criterion.points,
+                pending: matches!(outcome, CheckOutcome::Pending { .. }),
+            })
+        })
+        .collect()
 }
 
 /// Evaluate each prerequisite repetition against its persisted observation.
@@ -52,7 +154,7 @@ pub fn evaluate_requirement(req: &Requirement, records: &[ObservationRecord]) ->
                     | thot_core::sandbox_protocol::ExecutionStatus::Interrupted
                     | thot_core::sandbox_protocol::ExecutionStatus::Unsupported
             )
-        ) || record.observation["assessment"] == "pending"
+        ) || record.observation["pending"] == true
         {
             return Gate::UpstreamUnavailable {
                 test_id: test_id.into(),
@@ -139,60 +241,15 @@ pub struct SandboxEvaluationItemResult {
     pub criteria: Vec<SandboxCriterionResult>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SandboxTestAssessment {
-    Passed,
-    Failed,
-    NotDelivered,
-    Skipped,
-    Pending,
-}
-
-/// Grades v3 items independently. Missing or infrastructure-pending evidence
-/// keeps only the affected item pending; completed items retain their grade.
-pub fn evaluate_sandbox_items(
-    checks: &HashMap<String, Vec<String>>,
-    assessments: &HashMap<String, SandboxTestAssessment>,
+pub fn evaluate_items_from_checks(
+    outcomes: &HashMap<String, CheckOutcome>,
     items: &[SandboxEvaluationItem],
 ) -> Result<Vec<SandboxEvaluationItemResult>, String> {
     items
         .iter()
         .map(|item| {
-            let mut pending = false;
-            let mut criteria = Vec::with_capacity(item.criteria.len());
-            for criterion in &item.criteria {
-                let tests = checks.get(&criterion.check).ok_or_else(|| {
-                    format!(
-                        "evaluation references undefined check `{}`",
-                        criterion.check
-                    )
-                })?;
-                if tests.is_empty() {
-                    return Err(format!("check `{}` references no tests", criterion.check));
-                }
-                let states = tests
-                    .iter()
-                    .map(|test_id| {
-                        assessments.get(test_id).copied().ok_or_else(|| {
-                            format!(
-                                "check `{}` references unknown test `{test_id}`",
-                                criterion.check
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let criterion_pending = states.contains(&SandboxTestAssessment::Pending);
-                pending |= criterion_pending;
-                let passed = states
-                    .iter()
-                    .all(|state| *state == SandboxTestAssessment::Passed);
-                criteria.push(SandboxCriterionResult {
-                    check: criterion.check.clone(),
-                    earned_points: if passed { criterion.points } else { 0 },
-                    maximum_points: criterion.points,
-                    pending: criterion_pending,
-                });
-            }
+            let criteria = grade_checks(outcomes, &item.criteria)?;
+            let pending = criteria.iter().any(|criterion| criterion.pending);
             let grade = (!pending).then(|| criteria.iter().map(|row| row.earned_points).sum());
             Ok(SandboxEvaluationItemResult {
                 id: item.id.clone(),
@@ -210,117 +267,66 @@ pub fn evaluate_sandbox_items(
         .collect()
 }
 
-/// Evaluates a completed task observation against one declared exact-output check.
-pub fn evaluate_sandbox_test(
-    exit_code: Option<i32>,
-    timed_out: bool,
-    expected_exit_code: i32,
-    expected_stdout: Option<&str>,
-    stdout: &str,
-) -> bool {
-    !timed_out
-        && exit_code == Some(expected_exit_code)
-        && expected_stdout.is_none_or(|expected| expected == stdout)
-}
-
-/// Transitional convenience assessment for legacy result reports. Scheduling
-/// uses `decide_launch` and never consumes this academic outcome.
-pub fn assess_sandbox_observation(
-    exit_code: Option<i32>,
-    timed_out: bool,
-    expected_exit_code: i32,
-    expected_stdout: Option<&str>,
-    stdout: &str,
-) -> bool {
-    !timed_out
-        && exit_code == Some(expected_exit_code)
-        && expected_stdout.is_none_or(|expected| expected == stdout)
-}
-
-/// Applies a weighted rubric check over the test IDs explicitly named by the professor.
-pub fn evaluate_sandbox_rubric(
-    checks: &HashMap<String, Vec<String>>,
-    test_passed: &HashMap<String, bool>,
-    criteria: &[(String, u32)],
-) -> Result<Vec<SandboxCriterionResult>, String> {
-    criteria
-        .iter()
-        .map(|(check, maximum_points)| {
-            let tests = checks
-                .get(check)
-                .ok_or_else(|| format!("rubric references undefined check `{check}`"))?;
-            if tests.is_empty()
-                || tests
-                    .iter()
-                    .any(|test_id| !test_passed.contains_key(test_id))
-            {
-                return Err(format!(
-                    "check `{check}` references no tests or an unknown test ID"
-                ));
-            }
-            let passed = tests
-                .iter()
-                .all(|test_id| test_passed.get(test_id).copied().unwrap_or(false));
-            Ok(SandboxCriterionResult {
-                check: check.clone(),
-                earned_points: if passed { *maximum_points } else { 0 },
-                maximum_points: *maximum_points,
-                pending: false,
-            })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn exact_test_check_requires_exit_and_stdout() {
-        assert!(evaluate_sandbox_test(
-            Some(0),
-            false,
-            0,
-            Some("42\n"),
-            "42\n"
-        ));
-        assert!(!evaluate_sandbox_test(
-            Some(0),
-            false,
-            0,
-            Some("42\n"),
-            "425\n"
-        ));
-        assert!(!evaluate_sandbox_test(Some(0), true, 0, None, ""));
-        assert!(!evaluate_sandbox_test(None, false, 0, None, ""));
+    fn independent_checks_can_reach_different_outcomes_from_one_observation() {
+        let record = ObservationRecord {
+            test_id: "recover".into(),
+            repetition: 1,
+            execution_status: Some(thot_core::sandbox_protocol::ExecutionStatus::Completed),
+            observation: serde_json::json!({"status":"completed","exit_code":2,"stdout":"recovered"}),
+        };
+        let default_check = SandboxCheck {
+            tests: vec!["recover".into()],
+            predicate: None,
+        };
+        let recovery_check = SandboxCheck {
+            tests: vec!["recover".into()],
+            predicate: Some(r#"$[?(@.exit_code == 2 && search(@.stdout, "recover"))]"#.into()),
+        };
+        assert_eq!(
+            evaluate_check(&default_check, std::slice::from_ref(&record)),
+            CheckOutcome::Failed
+        );
+        assert_eq!(
+            evaluate_check(&recovery_check, &[record]),
+            CheckOutcome::Passed
+        );
     }
 
     #[test]
-    fn weighted_rubric_uses_each_referenced_test() {
-        let checks = HashMap::from([
-            ("syntax_check".into(), vec!["syntax".into()]),
-            ("functional_check".into(), vec!["sum-result".into()]),
-        ]);
-        let passed = HashMap::from([("syntax".into(), true), ("sum-result".into(), false)]);
-        let results = evaluate_sandbox_rubric(
-            &checks,
-            &passed,
-            &[("syntax_check".into(), 2), ("functional_check".into(), 8)],
-        )
-        .unwrap();
-        assert_eq!(results[0].earned_points, 2);
-        assert_eq!(results[1].earned_points, 0);
+    fn unavailable_observation_keeps_its_check_pending_with_the_cause() {
+        let record = ObservationRecord {
+            test_id: "boot".into(),
+            repetition: 1,
+            execution_status: Some(thot_core::sandbox_protocol::ExecutionStatus::PlatformError),
+            observation: serde_json::json!({"status":"platform_error","diagnostics":"guest agent disconnected"}),
+        };
+        let check = SandboxCheck {
+            tests: vec!["boot".into()],
+            predicate: None,
+        };
+        assert_eq!(
+            evaluate_check(&check, &[record]),
+            CheckOutcome::Pending {
+                cause: "guest agent disconnected".into()
+            }
+        );
     }
 
     #[test]
-    fn v3_items_are_independent_when_one_has_infrastructure_pending_evidence() {
-        let checks = HashMap::from([
-            ("layout".into(), vec!["partitions".into()]),
-            ("boot".into(), vec!["boot-windows".into()]),
-        ]);
-        let assessments = HashMap::from([
-            ("partitions".into(), SandboxTestAssessment::Passed),
-            ("boot-windows".into(), SandboxTestAssessment::Pending),
+    fn infrastructure_unavailability_keeps_only_its_item_pending() {
+        let outcomes = HashMap::from([
+            ("layout".into(), CheckOutcome::Passed),
+            (
+                "boot".into(),
+                CheckOutcome::Pending {
+                    cause: "guest agent disconnected".into(),
+                },
+            ),
         ]);
         let items = vec![
             SandboxEvaluationItem {
@@ -344,18 +350,11 @@ mod tests {
                 }],
             },
         ];
-        let results = evaluate_sandbox_items(&checks, &assessments, &items).unwrap();
+        let results = evaluate_items_from_checks(&outcomes, &items).unwrap();
         assert_eq!(results[0].grade, Some(10));
         assert_eq!(results[0].status, SandboxItemStatus::Complete);
         assert_eq!(results[1].grade, None);
         assert_eq!(results[1].status, SandboxItemStatus::Pending);
         assert!(results[1].criteria[0].pending);
-
-        let mut assessments = assessments;
-        assessments.insert("boot-windows".into(), SandboxTestAssessment::NotDelivered);
-        let results = evaluate_sandbox_items(&checks, &assessments, &items).unwrap();
-        assert_eq!(results[0].grade, Some(10));
-        assert_eq!(results[1].grade, Some(0));
-        assert_eq!(results[1].status, SandboxItemStatus::Complete);
     }
 }

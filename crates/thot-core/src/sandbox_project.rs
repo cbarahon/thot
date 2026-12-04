@@ -449,6 +449,10 @@ pub struct SandboxEvaluationItem {
 #[serde(deny_unknown_fields)]
 pub struct SandboxCheck {
     pub tests: Vec<String>,
+    /// Optional JSONPath predicate evaluated against each completed observation.
+    /// Without one, the check requires a completed observation with exit code zero.
+    #[serde(default)]
+    pub predicate: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -840,6 +844,15 @@ impl SandboxProject {
                     {
                         return Err(format!(
                             "check `{}` must reference configured test IDs",
+                            criterion.check
+                        ));
+                    }
+                    if let Some(predicate) = &check.predicate
+                        && (predicate.trim().is_empty()
+                            || predicate.parse::<serde_json_path::JsonPath>().is_err())
+                    {
+                        return Err(format!(
+                            "check `{}` has an invalid JSONPath predicate",
                             criterion.check
                         ));
                     }
