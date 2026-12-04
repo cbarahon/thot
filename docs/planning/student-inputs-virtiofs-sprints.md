@@ -1,6 +1,6 @@
 # Sprint plan: student inputs and virtiofs
 
-**Status: implementation backlog.** This plan schedules the [migration design](student-inputs-virtiofs-migration.md) as independently reviewable deliveries. Complete sprints in order unless noted. Each closes with merged code, compatibility notes, documentation and its acceptance evidence. Retain the existing VSOCK chunk transfer until Sprint 8 passes.
+**Status: Sprints 0–7 implemented; Sprint 8 qualification is in progress.** This plan schedules the [migration design](student-inputs-virtiofs-migration.md) as independently reviewable deliveries. Each sprint closes with merged code, compatibility notes, documentation and acceptance evidence. Retain the existing VSOCK chunk transfer until Sprint 8 passes.
 
 ## Sprint rules
 
@@ -80,7 +80,7 @@ The existing OVA delivery parameter remains the compatibility adapter that provi
 
 ## Sprint 5 — Host virtiofs lifecycle and agent negotiation
 
-**Status: implementation complete; acceptance qualification remains open.** Added a per-unit exchange manager with immutable input exports, a host-mounted tmpfs bounded by byte/inode limits, owner journals, durable journal replacement and reboot recovery. Libvirt launch attaches the two virtiofs devices with shared memfd memory. Protocol 4 is negotiated only when enabled; the guest validates the authenticated unit, mounts fixed tags read-only/writable, verifies the input manifest digest and returns `ExchangeReady`, rolling back mounts on readiness failure. The default remains VSOCK. Enabling this mode currently requires the runner process to have root privileges for per-unit tmpfs mounts; the guest delivery path is not yet switched to these shares (Sprint 6). No real nested KVM run has qualified this production lifecycle.
+**Status: implementation complete; host acceptance is under Sprint 8.** Added a per-unit exchange manager with immutable input exports, a host-mounted tmpfs bounded by byte/inode limits, owner journals, durable journal replacement and reboot recovery. Libvirt launch attaches the two virtiofs devices with shared memfd memory. Protocol 4 is negotiated only when enabled; the guest validates the authenticated unit, mounts fixed tags read-only/writable, verifies the input manifest digest and returns `ExchangeReady`, rolling back mounts on readiness failure. Sprint 6 switched selected input delivery to these shares in opt-in mode. The default remains VSOCK. Enabling this mode currently requires the runner process to have root privileges for per-unit tmpfs mounts.
 
 **Goal:** Expose selected files read-only and bounded output space writable to Alpine.
 
@@ -94,7 +94,7 @@ The current implementation uses fixed guest mount points `/run/thot/inputs` and 
 
 ## Sprint 6 — Bind test inputs and collect outputs
 
-**Status: implementation complete; qualification and producer coverage remain open.** The Alpine runner resolves typed file/directory bindings to selected immutable leases, exports only those inputs, projects legacy `/work` paths read-only, and keeps VSOCK delivery for non-virtiofs compatibility. Native ABI v2 declares per-attempt outputs; the SDK produces a manifest, the agent verifies files independently, and the host streams verified bytes into the run repository before protocol-v5 acknowledgement. Output references and attempt evidence are journaled before acknowledgement. `cargo check --workspace` passes. No packaged operation currently declares output specs, so an end-to-end output-producing module and the negative-path acceptance matrix remain open. The real nested-KVM lifecycle has not been qualified; keep virtiofs opt-in.
+**Status: implementation complete; qualification is under Sprint 8.** The Alpine runner resolves typed file/directory bindings to selected immutable leases, exports only those inputs, projects legacy `/work` paths read-only, and keeps VSOCK delivery for non-virtiofs compatibility. Native ABI v2 declares per-attempt outputs; the SDK produces a manifest, the agent verifies files independently, and the host streams verified bytes into the run repository before protocol-v5 acknowledgement. Output references and attempt evidence are journaled before acknowledgement. A packaged `thot.test.output-fixture` module now exercises declared-file output collection near the default quota. It is a qualification fixture, not a production assessment operation. The broader negative-path matrix and nested-KVM qualification remain open; keep virtiofs opt-in.
 
 **Goal:** Execute old and new tests using shared input paths, then securely publish declared artifacts.
 
@@ -118,9 +118,13 @@ The current implementation uses fixed guest mount points `/run/thot/inputs` and 
 
 ## Sprint 8 — Qualification, rollout and legacy retirement
 
+**Status: in progress.** The first full-size attempt on 2026-12-04 selected the exact 11,963,662,848-byte OVA and completed its immutable Drive acquisition. At the last reachable host sample, Thot was copying and hashing the first unit's per-unit virtiofs export; no student VM or output tmpfs was visible in that sample. Host memory showed 11,722,208 KiB available and the root filesystem had 75,117,989,888 bytes free. The host then became unreachable over both IPv4 and IPv6. Its final run state, cleanup state and whether a guest launched after the last sample are unknown. Do not count this as a passed or failed VM lifecycle, or as Sprint 8 acceptance. See the [attempt evidence](evidence/student-inputs-virtiofs-sprint-8-20261204.md). Resume by restoring host access, inspecting the run journal and owned exchange/domain state, and cleaning only verified Thot-owned leftovers.
+
 **Goal:** Prove correctness, performance and recovery before changing defaults.
 
-**Scope:** Run the real 11,963,662,848-byte OVA through import/start/stop/destroy over the new virtiofs path. Compare full time to completed import, peak resources, SHA-256, disk traffic and cleanup against the already-qualified VSOCK baseline from Sprint 0. Repeat with multiple students, duplicate/shared submissions, near-quota outputs, cancellation and restarts. Keep Debian `no-kvmapf` enabled for the comparison and observe kernel/APF evidence separately. Test supported host/agent version pairs and rollback.
+**Qualification thresholds (set before the run):** use identical host, agent, guest baseline and OVA for both transports. Require exact SHA-256 equality at host lease, guest-visible input and import result. For a paired run, require virtiofs input-ready time at least 20% below VSOCK's final staged-file time and full time to completed import no more than 10% slower than VSOCK; otherwise keep VSOCK as the default and investigate. During either run require at least 2 GiB `MemAvailable` and 20 GiB free on the storage filesystem, with no OOM, kernel APF warning or unexpected host restart. Report acquisition separately from per-unit export, guest input-ready, import, start/stop/destroy and cleanup.
+
+**Scope:** Run the real 11,963,662,848-byte OVA through import/start/stop/destroy over the new virtiofs path. Compare full time to completed import, peak resources, SHA-256, disk traffic and cleanup against the already-qualified VSOCK baseline from Sprint 0; a paired VSOCK rerun is needed because the captured Sprint 0 throughput is only a partial interval and uses a different OVA size. Repeat with multiple students, duplicate/shared submissions, near-quota outputs, cancellation and restarts. Keep Debian `no-kvmapf` enabled for the comparison and observe kernel/APF evidence separately. Test supported host/agent version pairs and rollback.
 
 **Acceptance:** Repeated valid OVA runs over virtiofs complete with matching digest, no delivery chunk messages, clean share/domain teardown and no cross-unit access. Demonstrate equivalent grading outcomes to the passed VSOCK baseline. Cancellation/reboot leaves no unowned domain, mounted export or partially committed artifact. Set quantitative performance thresholds before qualification and report achieved values. Document rollback preserving old runs. Remove legacy chunk transport only after its compatibility window closes.
 
