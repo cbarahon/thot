@@ -1,0 +1,25 @@
+{
+  "module_id": "thot.test.disk",
+  "package": "thot-test-disk",
+  "target": "x86_64-unknown-linux-musl",
+  "capabilities": [],
+  "operations": [
+    "libguestfs/disk_info",
+    "libguestfs/linux_rootfs_info",
+    "libguestfs/linux_tinycore_info"
+  ],
+  "parameter_specs": {
+    "libguestfs/disk_info": {
+      "disk_path": {"kind": "file", "required": true, "max_bytes": 137438953472},
+      "disk_name": {"kind": "text", "required": false}
+    },
+    "libguestfs/linux_rootfs_info": {
+      "disk_path": {"kind": "file", "required": true, "max_bytes": 137438953472},
+      "disk_name": {"kind": "text", "required": false}
+    },
+    "libguestfs/linux_tinycore_info": {
+      "disk_path": {"kind": "file", "required": true, "max_bytes": 137438953472},
+      "disk_name": {"kind": "text", "required": false}
+    }
+  }
+}

@@ -12,6 +12,10 @@ path = "src/libvirt.rs"
 name = "thot-test-stats"
 path = "src/stats.rs"
 
+[[bin]]
+name = "thot-test-disk"
+path = "src/disk.rs"
+
 [dependencies]
 thot-core = { path = "../../crates/thot-core" }
 thot-test-sdk = { path = "../../crates/thot-test-sdk" }
@@ -25,6 +29,7 @@ tar = "0.4"
 flate2 = "1"
 roxmltree = "0.21"
 libc = "0.2"
+regex.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
