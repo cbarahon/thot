@@ -11,7 +11,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use thot_core::native_test::{ModuleError, Observation, TestRequest};
+use thot_core::native_test::{
+    AttemptContext, ModuleError, Observation, Operation, OperationSpecs, Parameters,
+};
 use thot_test_sdk::{TestContext, parameters, serve};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -93,17 +95,31 @@ struct Descriptor {
 }
 
 fn main() -> ExitCode {
-    serve(run)
+    serve(&operation_specs(), run)
+}
+
+fn operation_specs() -> OperationSpecs {
+    #[derive(Deserialize)]
+    struct CatalogueEntry {
+        parameter_specs: OperationSpecs,
+    }
+    serde_json::from_str::<CatalogueEntry>(include_str!(
+        "../../../packaging/native-tests/libvirt.json"
+    ))
+    .expect("packaged libvirt operation specs are valid")
+    .parameter_specs
 }
 
 fn run(
-    req: &TestRequest,
+    operation: &Operation,
+    values: &Parameters,
+    _: &AttemptContext,
     ctx: &mut TestContext<'_>,
 ) -> std::result::Result<Observation, ModuleError> {
-    let result = match req.operation.as_str() {
-        "libvirt/import_ova" => import(parameters(req)?, ctx),
+    let result = match operation.as_str() {
+        "libvirt/import_ova" => import(parameters(values)?, ctx),
         "libvirt/start_vm" | "libvirt/stop_vm" | "libvirt/destroy_vm" => {
-            lifecycle(parameters(req)?, &req.operation)
+            lifecycle(parameters(values)?, operation)
         }
         _ => {
             return Err(ModuleError::InvalidRequest {

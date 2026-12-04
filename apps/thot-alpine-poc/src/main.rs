@@ -754,6 +754,7 @@ fn execute_project(
                 capabilities: module.reference.capabilities.clone(),
             });
             let mut argv = test.argv.clone();
+            let mut native_context = None;
             let resolved = test_modules.get(&test.id);
             if let Some(operation) = &test.builtin {
                 let mut parameters = test.parameters.clone();
@@ -793,50 +794,74 @@ fn execute_project(
                         parameters = projected.parameters.into_iter().collect();
                     }
                 }
-                argv = vec![
-                    operation.clone(),
-                    serde_json::to_string(&parameters).map_err(|e| e.to_string())?,
-                ];
+                let is_native = module_launch.as_ref().is_some_and(|module| {
+                    module.capabilities.iter().any(|cap| {
+                        cap.id == thot_core::native_test::CAPABILITY
+                            && cap.version == thot_core::native_test::CAPABILITY_VERSION
+                    })
+                });
+                if is_native {
+                    let prior_results = resolved
+                        .and_then(|module| module.prior_results_parameter.as_ref())
+                        .map(|parameter| {
+                            select_native_prior_results(parameters.get(parameter), &test_results)
+                        })
+                        .transpose()?
+                        .unwrap_or_default();
+                    let context = thot_core::native_test::AttemptContext {
+                        schema_version: thot_core::native_test::VERSION,
+                        key: thot_core::native_test::AttemptKey {
+                            run_id: run_id.clone(),
+                            unit_id: unit_id.clone(),
+                            platform_id: p.id.clone(),
+                            test_id: test.id.clone(),
+                            repetition: 1,
+                            attempt: 1,
+                        },
+                        prior_results,
+                        artifact_roles: Default::default(),
+                    };
+                    context.validate().map_err(str::to_owned)?;
+                    let operation_specs = std::collections::BTreeMap::from([(
+                        operation.clone(),
+                        resolved
+                            .ok_or_else(|| format!("{}: operation was not resolved", test.id))?
+                            .parameter_specs
+                            .clone(),
+                    )]);
+                    argv = thot_core::native_test::encode_args(
+                        operation,
+                        &parameters.into_iter().collect(),
+                        &operation_specs,
+                    )
+                    .map_err(|error| format!("{}: {error}", test.id))?
+                    .into_iter()
+                    .map(|argument| {
+                        argument.into_string().map_err(|_| {
+                            format!("{}: encoded native argument is not UTF-8", test.id)
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                    native_context = Some(context);
+                } else {
+                    argv = vec![
+                        operation.clone(),
+                        serde_json::to_string(&parameters).map_err(|e| e.to_string())?,
+                    ];
+                }
             }
             if module_launch.as_ref().is_some_and(|module| {
-                module
-                    .capabilities
-                    .iter()
-                    .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1)
+                module.capabilities.iter().any(|cap| {
+                    cap.id == thot_core::native_test::CAPABILITY
+                        && cap.version == thot_core::native_test::CAPABILITY_VERSION
+                })
             }) {
-                let [operation, parameters] = argv.as_slice() else {
+                if native_context.is_none() {
                     return Err(format!(
-                        "{}: native module requires operation and JSON parameters",
+                        "{}: native module is missing attempt context",
                         test.id
                     ));
-                };
-                let parameters: serde_json::Map<String, serde_json::Value> =
-                    serde_json::from_str(parameters).map_err(|error| {
-                        format!("{}: invalid native parameters: {error}", test.id)
-                    })?;
-                let prior_results = resolved
-                    .and_then(|m| m.prior_results_parameter.as_ref())
-                    .map(|parameter| {
-                        select_native_prior_results(parameters.get(parameter), &test_results)
-                    })
-                    .transpose()?
-                    .unwrap_or_default();
-                let request = thot_core::native_test::TestRequest {
-                    schema_version: thot_core::native_test::VERSION,
-                    key: thot_core::native_test::AttemptKey {
-                        run_id: run_id.clone(),
-                        unit_id: unit_id.clone(),
-                        platform_id: p.id.clone(),
-                        test_id: test.id.clone(),
-                        repetition: 1,
-                        attempt: 1,
-                    },
-                    operation: operation.clone(),
-                    parameters,
-                    prior_results,
-                };
-                request.validate().map_err(str::to_owned)?;
-                argv = vec![serde_json::to_string(&request).map_err(|error| error.to_string())?];
+                }
             }
             let request = ExecuteTaskRequest {
                 task_id: uuid::Uuid::new_v4().to_string(),
@@ -856,6 +881,7 @@ fn execute_project(
                 stdout_limit: p.limits.stdout_bytes,
                 stderr_limit: p.limits.stderr_bytes,
                 is_preparation: false,
+                native_context,
                 module: module_launch,
             };
             let deadline = Instant::now() + Duration::from_secs(u64::from(request.timeout) + 15);
@@ -2366,10 +2392,10 @@ fn resolve_test_modules(
             .capabilities
             .iter()
             .any(|c| c.id == "module.linux-x86_64-elf" && c.version == 1);
-        let json_abi = manifest
-            .capabilities
-            .iter()
-            .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1);
+        let json_abi = manifest.capabilities.iter().any(|cap| {
+            cap.id == thot_core::native_test::CAPABILITY
+                && cap.version == thot_core::native_test::CAPABILITY_VERSION
+        });
         if (test.builtin.is_some() && !json_abi)
             || (json_abi
                 && (!native
@@ -2378,7 +2404,7 @@ fn resolve_test_modules(
                     if !operation.is_empty() && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(parameters).is_ok()))))
         {
             return Err(format!(
-                "test `{}` requires a native ELF module with a JSON request",
+                "test `{}` requires a native ELF module with the current argument ABI",
                 test.id
             ));
         }
@@ -3540,16 +3566,14 @@ fn build_module_offer<'a>(
             continue;
         };
         if test.builtin.is_some()
-            && (!module
+            && (!module.reference.capabilities.iter().any(|cap| {
+                cap.id == thot_core::native_test::CAPABILITY
+                    && cap.version == thot_core::native_test::CAPABILITY_VERSION
+            }) || !module
                 .reference
                 .capabilities
                 .iter()
-                .any(|cap| cap.id == thot_core::native_test::CAPABILITY && cap.version == 1)
-                || !module
-                    .reference
-                    .capabilities
-                    .iter()
-                    .any(|cap| cap.id == "module.linux-x86_64-elf" && cap.version == 1))
+                .any(|cap| cap.id == "module.linux-x86_64-elf" && cap.version == 1))
         {
             return Err(format!(
                 "test `{}` lacks the native JSON ELF capabilities",
@@ -3592,6 +3616,7 @@ fn build_module_offer<'a>(
             executable_sha256: digest.clone(),
             length: module.package_bytes.len() as u64,
             capabilities: module.reference.capabilities.clone(),
+            parameter_specs: module.parameter_specs.clone(),
         });
     }
     let offer = ModuleOffer {
@@ -3750,7 +3775,7 @@ mod tests {
             },
             thot_core::sandbox_contracts::PlatformCapability {
                 id: thot_core::native_test::CAPABILITY.into(),
-                version: 1,
+                version: thot_core::native_test::CAPABILITY_VERSION,
             },
         ];
         let manifest_bytes = serde_json::to_vec(&TestModuleManifest {

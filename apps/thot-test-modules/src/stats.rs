@@ -1,7 +1,10 @@
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, process::ExitCode};
-use thot_core::native_test::{ModuleError, Observation, TestRequest};
+use thot_core::native_test::{
+    AttemptContext, ModuleError, Observation, Operation, OperationSpecs,
+    Parameters as NativeParameters,
+};
 use thot_test_logic::statistics::summarize_results;
 use thot_test_sdk::{TestContext, parameters, serve};
 
@@ -14,7 +17,7 @@ enum Selectors {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Parameters {
+struct StatsParameters {
     tests: Selectors,
     property: String,
     #[serde(default)]
@@ -26,11 +29,28 @@ struct Parameters {
 }
 
 fn main() -> ExitCode {
-    serve(run)
+    serve(&operation_specs(), run)
 }
 
-fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, ModuleError> {
-    let input: Parameters = parameters(request)?;
+fn operation_specs() -> OperationSpecs {
+    #[derive(Deserialize)]
+    struct CatalogueEntry {
+        parameter_specs: OperationSpecs,
+    }
+    serde_json::from_str::<CatalogueEntry>(include_str!(
+        "../../../packaging/native-tests/stats.json"
+    ))
+    .expect("packaged statistics operation specs are valid")
+    .parameter_specs
+}
+
+fn run(
+    operation: &Operation,
+    values: &NativeParameters,
+    request: &AttemptContext,
+    _: &mut TestContext<'_>,
+) -> Result<Observation, ModuleError> {
+    let input: StatsParameters = parameters(values)?;
     let selectors = match input.tests {
         Selectors::String(tests) => tests,
         Selectors::List(tests) => tests.join(","),
@@ -49,7 +69,7 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         .filter_map(|(key, value)| value.map(|value| (key.into(), value))),
     );
     let summarize = |rows: &[Value]| {
-        let observation = summarize_results(&request.operation, &params, rows)?;
+        let observation = summarize_results(operation, &params, rows)?;
         serde_yaml::to_string(&observation).map_err(|error| error.to_string())
     };
     Ok(match summarize(&request.prior_results) {

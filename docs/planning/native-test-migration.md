@@ -1,6 +1,6 @@
 # Test module implementation sprints
 
-The [accepted contract](../architecture/test-modules.md) defines the first release. All sprints below are open. Existing foundations include typed bindings, a digest catalogue, Alpine offers, two Rust family binaries and the VM activity check evaluator. These do not yet implement the complete contract. Signatures below are proposed Rust interfaces (domain types abbreviated). Err denotes a typed planning, protocol, infrastructure or storage failure. Student observations and ordinary predicate misses are values, not exceptions.
+The [accepted contract](../architecture/test-modules.md) defines the first release. Sprint status is recorded inline below. Existing foundations include typed bindings, a digest catalogue, Alpine offers, two Rust family binaries and the VM activity check evaluator; the migration completes their integration into the shared contract. Signatures below are proposed Rust interfaces (domain types abbreviated). Err denotes a typed planning, protocol, infrastructure or storage failure. Student observations and ordinary predicate misses are values, not exceptions.
 
 ### 1. Parse one authoring format
 
@@ -32,6 +32,8 @@ Reuse engine/student_context.rs and test_binding.rs. Coordinate with [student in
 Gate: two different named files reach their respective tests, a scalar-only test runs with no delivery, and a missing OVA blocks only consumers. Reuse the resource workstream's lease/cleanup fixtures.
 
 ### 4. Implement the executable interface
+
+**Status: implemented; qualification remains.** The shared ABI is version 2: sorted operation and `name=value` arguments carry parameters, while bounded stdin carries attempt identity, prior observations and artifact-role context. The SDK validates arguments against packaged operation specs and emits sequenced progress plus one terminal event. Focused workspace targets compile; direct-binary edge cases and event failure gates have not been run. Extern shell processes remain on the existing process capture path pending Sprint 5 launch unification.
 
 Replace thot-core/native_test.rs request encoding and thot-test-sdk::serve/decode_request. Update apps/thot-test-modules/src/libvirt.rs and stats.rs, reuse thot-test-logic. Drop the SDK's former run/context-file CLI convention. Keep bounded progress and terminal result decoding.
 

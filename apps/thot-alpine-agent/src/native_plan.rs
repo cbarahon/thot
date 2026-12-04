@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use thot_core::{
-    native_test::{self, TestRequest},
+    native_test::{self, OperationSpecs},
     sandbox_contracts::PlatformCapability,
     sandbox_protocol::{
         ALPINE_NATIVE_TARGET, ExecuteTaskRequest, MAX_NATIVE_MODULE_BYTES, MAX_NATIVE_PLAN_BYTES,
@@ -139,49 +139,58 @@ impl NativePlan {
         let Some(module) = &task.module else {
             return Ok(());
         };
-        if !module
-            .capabilities
-            .iter()
-            .any(|cap| cap.id == native_test::CAPABILITY && cap.version == 1)
-        {
+        if !module.capabilities.iter().any(|cap| {
+            cap.id == native_test::CAPABILITY && cap.version == native_test::CAPABILITY_VERSION
+        }) {
             if module
                 .capabilities
                 .iter()
                 .any(|cap| cap.id == "module.linux-x86_64-elf")
             {
-                return Err("protocol 3 requires the native JSON ABI for ELF modules");
+                return Err("protocol 3 requires the native argument ABI for ELF modules");
             }
             return Ok(());
         }
-        let [json] = task.argv.as_slice() else {
-            return Err("expected one native request");
+        let context = task
+            .native_context
+            .as_ref()
+            .ok_or("native task is missing attempt context")?;
+        context.validate()?;
+        let Some(entry) = self.offer.as_ref().and_then(|offer| {
+            offer.operations.iter().find(|entry| {
+                entry.test_id == context.key.test_id
+                    && entry.module_id == module.module_id
+                    && entry.version == module.version
+                    && entry.executable_sha256 == module.package_sha256
+                    && self.blob_path(entry) == module.package_path
+                    && entry.capabilities == module.capabilities
+            })
+        }) else {
+            return Err("native task does not match the sealed offer");
         };
-        let request: TestRequest =
-            serde_json::from_str(json).map_err(|_| "invalid native request")?;
+        let specs =
+            OperationSpecs::from([(entry.operation.clone(), entry.parameter_specs.clone())]);
+        let args = task
+            .argv
+            .iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>();
+        let (operation, _) = native_test::decode_args(&args, &specs)
+            .map_err(|_| "invalid native operation arguments")?;
+        if operation != entry.operation {
+            return Err("native task operation does not match the sealed offer");
+        }
         if !self.sealed
-            || !self.offer.as_ref().is_some_and(|offer| {
-                offer.operations.iter().any(|entry| {
-                    entry.test_id == request.key.test_id
-                        && entry.operation == request.operation
-                        && entry.module_id == module.module_id
-                        && entry.version == module.version
-                        && entry.executable_sha256 == module.package_sha256
-                        && self.blob_path(entry) == module.package_path
-                        && entry.capabilities == module.capabilities
-                })
+            || self.offer.as_ref().is_none_or(|offer| {
+                context.key.run_id != offer.run_id || context.key.unit_id != offer.unit_id
             })
         {
             return Err("native task does not match the sealed offer");
         }
-        let offer = self.offer.as_ref().expect("sealed offer");
-        request.validate()?;
-        if request.key.run_id != offer.run_id || request.key.unit_id != offer.unit_id {
-            return Err("native request is outside the sealed clone");
-        }
         if !self.attempts.insert((
-            request.key.test_id,
-            request.key.repetition,
-            request.key.attempt,
+            context.key.test_id.clone(),
+            context.key.repetition,
+            context.key.attempt,
         )) {
             return Err("native test attempt has already started in this clone");
         }
@@ -190,10 +199,15 @@ impl NativePlan {
 }
 
 fn has_capability(entry: &OfferedOperation, name: &str) -> bool {
+    let version = if name == native_test::CAPABILITY {
+        native_test::CAPABILITY_VERSION
+    } else {
+        1
+    };
     entry
         .capabilities
         .iter()
-        .any(|cap| cap.id == name && cap.version == 1)
+        .any(|cap| cap.id == name && cap.version == version)
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -245,9 +259,17 @@ mod tests {
                     .into_iter()
                     .map(|id| PlatformCapability {
                         id: id.into(),
-                        version: 1,
+                        version: if id == native_test::CAPABILITY {
+                            native_test::CAPABILITY_VERSION
+                        } else {
+                            1
+                        },
                     })
                     .collect(),
+                parameter_specs: serde_json::from_str(
+                    r#"{"tests":{"kind":"text","cardinality":"many","required":true},"property":{"kind":"text","required":true},"JSONPath":{"kind":"query","required":true}}"#,
+                )
+                .unwrap(),
             }],
         }
     }
@@ -305,7 +327,7 @@ mod tests {
         assert!(plan.seal(&digest).is_err());
         fs::write(&path, blob).unwrap();
         plan.seal(&digest).unwrap();
-        let mut request = TestRequest {
+        let context = native_test::AttemptContext {
             schema_version: native_test::VERSION,
             key: native_test::AttemptKey {
                 run_id: "run".into(),
@@ -315,16 +337,20 @@ mod tests {
                 repetition: 1,
                 attempt: 1,
             },
-            operation: "stats/regex_extract".into(),
-            parameters: Default::default(),
             prior_results: vec![],
+            artifact_roles: Default::default(),
         };
         let mut task = ExecuteTaskRequest {
             task_id: "task".into(),
             run_id: "run".into(),
             student_unit_id: "unit".into(),
             working_dir: "/work".into(),
-            argv: vec![serde_json::to_string(&request).unwrap()],
+            argv: vec![
+                "stats/regex_extract".into(),
+                "tests=[\"x\"]".into(),
+                "property=stdout".into(),
+                "JSONPath=$.x".into(),
+            ],
             limits: ExecutionLimits {
                 cpu_time_limit: 0,
                 memory_limit: 0,
@@ -337,6 +363,7 @@ mod tests {
             stdout_limit: 1024,
             stderr_limit: 1024,
             is_preparation: false,
+            native_context: Some(context),
             module: Some(ModuleLaunch {
                 module_id: entry.module_id.clone(),
                 version: entry.version.clone(),
@@ -346,8 +373,7 @@ mod tests {
             }),
         };
         assert!(plan.check_task(&task).is_err());
-        request.operation.clone_from(&entry.operation);
-        task.argv[0] = serde_json::to_string(&request).unwrap();
+        task.argv[0] = entry.operation.clone();
         assert!(plan.check_task(&task).is_ok());
         assert!(plan.check_task(&task).is_err());
     }

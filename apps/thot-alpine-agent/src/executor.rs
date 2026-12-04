@@ -43,38 +43,35 @@ pub async fn execute_task(
         None => (PathBuf::from(&task.argv[0]), task.argv[1..].to_vec()),
     };
     let native = task.module.as_ref().is_some_and(|module| {
-        module
-            .capabilities
-            .iter()
-            .any(|cap| cap.id == native_test::CAPABILITY && cap.version == 1)
+        module.capabilities.iter().any(|cap| {
+            cap.id == native_test::CAPABILITY && cap.version == native_test::CAPABILITY_VERSION
+        })
     });
     let (args, input) = if native {
-        let [json] = task.argv.as_slice() else {
+        let Some(context) = task.native_context.as_ref() else {
             return Ok(early_result(
                 &task,
                 ExecutionStatus::PlatformError,
-                "expected one native request",
+                "native task is missing attempt context",
             ));
         };
-        let request = match serde_json::from_str::<native_test::TestRequest>(json) {
-            Ok(request)
-                if json.len() <= native_test::MAX_REQUEST_BYTES
-                    && request.validate().is_ok()
-                    && request.key.run_id == task.run_id
-                    && request.key.unit_id == task.student_unit_id
+        let input = match native_test::encode_context(context) {
+            Ok(input)
+                if context.key.run_id == task.run_id
+                    && context.key.unit_id == task.student_unit_id
                     && !task.is_preparation =>
             {
-                request
+                input
             }
             _ => {
                 return Ok(early_result(
                     &task,
                     ExecutionStatus::PlatformError,
-                    "invalid native request",
+                    "invalid native attempt context",
                 ));
             }
         };
-        (vec!["run".to_owned()], Some(serde_json::to_vec(&request)?))
+        (args, Some(input))
     } else {
         (args, None)
     };
@@ -155,7 +152,7 @@ pub async fn execute_task(
     let err_limit = task.stderr_limit.min(task.limits.output_limits.stderr);
     let process_group = child.id();
     let output_limit = if native {
-        native_test::MAX_REQUEST_BYTES
+        native_test::MAX_CONTEXT_BYTES
     } else {
         out_limit
     };
@@ -330,7 +327,7 @@ fn validate_module_launch_at(
     {
         return Err((
             ExecutionStatus::Unsupported,
-            "native JSON ABI requires an ELF module".into(),
+            "native argument ABI requires an ELF module".into(),
         ));
     }
     let path = &module.package_path;
@@ -409,7 +406,7 @@ pub fn capabilities() -> Vec<PlatformCapability> {
     let mut available = vec![
         PlatformCapability {
             id: native_test::CAPABILITY.into(),
-            version: 1,
+            version: native_test::CAPABILITY_VERSION,
         },
         PlatformCapability {
             id: "module.linux-x86_64-elf".into(),

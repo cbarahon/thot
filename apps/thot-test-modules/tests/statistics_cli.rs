@@ -6,7 +6,7 @@ use std::{
 use thot_core::native_test::decode_output;
 
 #[test]
-fn native_statistics_accept_selected_observations_on_stdin() {
+fn native_statistics_accept_typed_arguments_and_context_on_stdin() {
     for (operation, parameters) in [
         (
             "stats/regex_extract",
@@ -25,12 +25,10 @@ fn native_statistics_accept_selected_observations_on_stdin() {
             }),
         ),
     ] {
-        let request = json!({
-            "schema_version": 1,
+        let context = json!({
+            "schema_version": 2,
             "key": {"run_id":"run","unit_id":"sample-unit","platform_id":"alpine",
                 "test_id":"summary","repetition":1,"attempt":1},
-            "operation": operation,
-            "parameters": parameters,
             "prior_results": [
                 {"test_id":"sample_01","stdout":"value: 2"},
                 {"test_id":"sample_02","stdout":"value: 8"},
@@ -38,8 +36,17 @@ fn native_statistics_accept_selected_observations_on_stdin() {
                 {"test_id":"another","stdout":"value: 100"},
             ]
         });
-        let mut child = Command::new(env!("CARGO_BIN_EXE_thot-test-stats"))
-            .arg("run")
+        let mut command = Command::new(env!("CARGO_BIN_EXE_thot-test-stats"));
+        command.arg(operation);
+        for (name, value) in parameters.as_object().unwrap() {
+            let encoded = if value.is_string() {
+                value.as_str().unwrap().to_owned()
+            } else {
+                value.to_string()
+            };
+            command.arg(format!("{name}={encoded}"));
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -48,7 +55,7 @@ fn native_statistics_accept_selected_observations_on_stdin() {
             .stdin
             .take()
             .unwrap()
-            .write_all(request.to_string().as_bytes())
+            .write_all(context.to_string().as_bytes())
             .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());

@@ -105,6 +105,8 @@ pub struct OfferedOperation {
     pub executable_sha256: String,
     pub length: u64,
     pub capabilities: Vec<PlatformCapability>,
+    #[serde(default)]
+    pub parameter_specs: std::collections::BTreeMap<String, crate::test_binding::ParameterSpec>,
 }
 
 impl OfferedOperation {
@@ -151,6 +153,8 @@ pub struct ExecuteTaskRequest {
     pub stdout_limit: usize,
     pub stderr_limit: usize,
     pub is_preparation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_context: Option<crate::native_test::AttemptContext>,
     #[serde(default)]
     pub module: Option<ModuleLaunch>,
 }

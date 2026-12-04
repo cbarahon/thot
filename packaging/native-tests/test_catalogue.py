@@ -41,7 +41,8 @@ class CatalogueCompilerTests(unittest.TestCase):
         catalogue.compile_catalogue(self.specs, self.dist, "1.2.3")
         entry = json.loads((self.dist / "catalogue.json").read_text())["demo/run"]
         self.assertEqual(entry["target"], "x86_64-unknown-linux-musl")
-        self.assertEqual(entry["capabilities"][1]["id"], "module.native-json")
+        self.assertEqual(entry["capabilities"][1]["id"], "module.native-args")
+        self.assertEqual(entry["capabilities"][1]["version"], 2)
         self.assertEqual(entry["parameter_specs"]["value"]["kind"], "text")
         self.assertNotIn("delivery_parameter", entry)
 

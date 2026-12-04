@@ -64,12 +64,9 @@ def compile_catalogue(spec_directory, directory, version):
             "version": version,
             "package_sha256": digest,
             "capabilities": [
-                {"id": name, "version": 1}
-                for name in [
-                    "module.linux-x86_64-elf",
-                    "module.native-json",
-                    *spec["capabilities"],
-                ]
+                {"id": "module.linux-x86_64-elf", "version": 1},
+                {"id": "module.native-args", "version": 2},
+                *[{"id": name, "version": 1} for name in spec["capabilities"]],
             ],
         }
         (directory / manifest_name).write_text(json.dumps(manifest, indent=2) + "\n")
