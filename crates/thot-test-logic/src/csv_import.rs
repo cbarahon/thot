@@ -41,7 +41,7 @@ pub fn parse_process_result(
     if external_id.is_some() == delivery_name.is_some() {
         return Err("import/csv requires exactly one of external_id or delivery_name".into());
     }
-    let mut rows = parse_csv(&content)?;
+    let mut rows = parse_csv(content)?;
     if rows.is_empty() {
         return Err("CSV input is empty".into());
     }

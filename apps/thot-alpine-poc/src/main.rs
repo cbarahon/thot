@@ -1019,7 +1019,9 @@ fn execute_project(
                         ));
                         continue;
                     };
-                    let path = if runtime.virtiofs_enabled {
+                    // Disk inspection uses the original image suffix to select its format.
+                    let path = if runtime.virtiofs_enabled && !operation.starts_with("libguestfs/")
+                    {
                         &legacy_delivery_paths[*position]
                     } else {
                         &delivery_paths[*position]

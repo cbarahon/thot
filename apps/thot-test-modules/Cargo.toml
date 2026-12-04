@@ -30,7 +30,6 @@ path = "src/ssh.rs"
 
 [dependencies]
 regex.workspace = true
-ssh2 = { workspace = true, features = ["vendored-openssl"] }
 thot-core = { path = "../../crates/thot-core" }
 thot-test-sdk = { path = "../../crates/thot-test-sdk" }
 thot-test-logic = { path = "../../crates/thot-test-logic" }
@@ -43,6 +42,12 @@ tar = "0.4"
 flate2 = "1"
 roxmltree = "0.21"
 libc = "0.2"
+
+[target.'cfg(target_env = "musl")'.dependencies]
+ssh2 = { workspace = true, features = ["vendored-openssl"] }
+
+[target.'cfg(not(target_env = "musl"))'.dependencies]
+ssh2.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
