@@ -4,6 +4,8 @@ The check operations and property predicates below inform the first-release chec
 
 The [native test migration plan](../planning/native-test-migration.md) specifies the proposed Rust modules, agent protocol, executable interface and compatibility gates.
 
+The engine adapters documented here remain available to their existing VM Activity consumers. The Alpine `thot.dev/v4` native module migration is tracked separately; Sprint 8a adds native data-module counterparts while those legacy routes remain in place.
+
 This reference covers the daemon workflow (`thot run create`). The engine sends VirtualBox operations to the VirtualBox HTTP agent. For current host setup, use the [deployment guide](../../deploy/README.md). For the portable run folder and evidence layout, see the [daemon guide](../../apps/thotd/README.md). The earlier native-host POC guide described an older deployment.
 
 | Kind | Reference or methods | Purpose |

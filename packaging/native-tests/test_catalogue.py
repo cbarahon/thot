@@ -64,8 +64,14 @@ class CatalogueCompilerTests(unittest.TestCase):
         spec = json.loads(Path(__file__).with_name("stats.json").read_text())
         for operation in spec["operations"]:
             parameters = spec["parameter_specs"][operation]
-            self.assertNotIn("condition", parameters)
-            self.assertIn(spec["prior_results_parameter"], parameters)
+            prior_parameter = spec["prior_results_parameter"].get(operation)
+            if prior_parameter:
+                self.assertIn(prior_parameter, parameters)
+                self.assertEqual(parameters[prior_parameter]["cardinality"], "many")
+        self.assertIn("aggr/select", spec["operations"])
+        self.assertIn("aggr/join", spec["operations"])
+        self.assertIn("import/csv", spec["operations"])
+        self.assertNotIn("tests", spec["parameter_specs"]["import/csv"])
 
 
 if __name__ == "__main__":

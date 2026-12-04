@@ -1,23 +1,50 @@
 {
-  "module_id": "thot.stats",
+  "module_id": "thot.test.data",
   "package": "thot-test-stats",
   "target": "x86_64-unknown-linux-musl",
   "capabilities": [],
-  "prior_results_parameter": "tests",
-  "parameter_specs": {
-    "stats/regex_extract": {
-      "tests":{"kind":"text","cardinality":"many","required":true}, "property":{"kind":"text","required":true},
-      "data_type":{"kind":"text","required":false,"default":"text"},
-      "regex":{"kind":"text","required":true}
-    },
-    "stats/yaml_extract": {
-      "tests":{"kind":"text","cardinality":"many","required":true}, "property":{"kind":"text","required":true},
-      "data_type":{"kind":"text","cardinality":"one","required":false,"default":"text"},
-      "JSONPath":{"kind":"query","required":true}
-    }
-  },
   "operations": [
     "stats/regex_extract",
-    "stats/yaml_extract"
-  ]
+    "stats/yaml_extract",
+    "aggr/select",
+    "aggr/join",
+    "import/csv"
+  ],
+  "prior_results_parameter": {
+    "stats/regex_extract": "tests",
+    "stats/yaml_extract": "tests",
+    "aggr/select": "tests",
+    "aggr/join": "tests"
+  },
+  "parameter_specs": {
+    "stats/regex_extract": {
+      "tests": {"kind": "text", "cardinality": "many", "required": true},
+      "property": {"kind": "text", "required": true},
+      "data_type": {"kind": "text", "required": false, "default": "number"},
+      "regex": {"kind": "text", "required": true}
+    },
+    "stats/yaml_extract": {
+      "tests": {"kind": "text", "cardinality": "many", "required": true},
+      "property": {"kind": "text", "required": true},
+      "data_type": {"kind": "text", "required": false, "default": "number"},
+      "JSONPath": {"kind": "query", "required": true}
+    },
+    "aggr/select": {
+      "tests": {"kind": "text", "cardinality": "many", "required": true},
+      "property": {"kind": "text", "required": false, "default": "exit_code"},
+      "condition": {"kind": "text", "required": false, "default": "=="},
+      "value": {"kind": "any", "required": false, "default": 0}
+    },
+    "aggr/join": {
+      "tests": {"kind": "text", "cardinality": "many", "required": true},
+      "filter_property": {"kind": "text", "required": false},
+      "filter_condition": {"kind": "text", "required": false},
+      "filter_value": {"kind": "any", "required": false}
+    },
+    "import/csv": {
+      "filepath": {"kind": "file", "required": true, "max_bytes": 16777216},
+      "external_id": {"kind": "text", "required": false},
+      "delivery_name": {"kind": "text", "required": false}
+    }
+  }
 }

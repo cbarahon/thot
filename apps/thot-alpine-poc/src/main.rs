@@ -678,12 +678,14 @@ fn execute_project(
                 .map(|template| template.replace("{student_id}", &id))
                 .or(input.path.clone())
                 .ok_or("input missing source path")?;
+            let guest_destination = input.copy_to.replace("{student_id}", &id);
             stage_input(
                 &mut stream,
                 &project_input(&project, &source)?,
-                &input.copy_to.replace("{student_id}", &id),
+                &guest_destination,
                 &mut staging_budget,
             )?;
+            guest_paths_by_locator.insert(source, guest_destination);
         }
         let mut staged_modules = std::collections::HashSet::new();
         for module in test_modules.values() {

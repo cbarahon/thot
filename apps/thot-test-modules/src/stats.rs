@@ -50,6 +50,21 @@ fn run(
     request: &AttemptContext,
     _: &mut TestContext<'_>,
 ) -> Result<Observation, ModuleError> {
+    match operation.as_str() {
+        "stats/regex_extract" | "stats/yaml_extract" => run_stats(operation, values, request),
+        "aggr/select" | "aggr/join" => run_aggregation(operation, values, request),
+        "import/csv" => run_csv_import(values),
+        _ => Err(ModuleError::InvalidRequest {
+            message: format!("unsupported data operation {operation:?}"),
+        }),
+    }
+}
+
+fn run_stats(
+    operation: &str,
+    values: &NativeParameters,
+    request: &AttemptContext,
+) -> Result<Observation, ModuleError> {
     let input: StatsParameters = parameters(values)?;
     let selectors = match input.tests {
         Selectors::String(tests) => tests,
@@ -68,14 +83,14 @@ fn run(
         .into_iter()
         .filter_map(|(key, value)| value.map(|value| (key.into(), value))),
     );
-    let summarize = |rows: &[Value]| {
-        let observation = summarize_results(operation, &params, rows)?;
-        serde_yaml::to_string(&observation).map_err(|error| error.to_string())
-    };
-    Ok(match summarize(&request.prior_results) {
-        Ok(stdout) => Observation {
+    let outcome = match summarize_results(operation, &params, &request.prior_results) {
+        Ok(summary) => Observation {
             exit_code: 0,
-            stdout,
+            stdout: serde_yaml::to_string(&summary).map_err(|error| {
+                ModuleError::Infrastructure {
+                    message: format!("cannot serialize statistics observation: {error}"),
+                }
+            })?,
             stderr: String::new(),
         },
         Err(stderr) => Observation {
@@ -83,5 +98,39 @@ fn run(
             stdout: String::new(),
             stderr,
         },
+    };
+    Ok(outcome)
+}
+
+fn run_aggregation(
+    operation: &str,
+    values: &NativeParameters,
+    request: &AttemptContext,
+) -> Result<Observation, ModuleError> {
+    let outcome = thot_test_logic::aggregation::run(operation, values, &request.prior_results)
+        .map_err(|message| ModuleError::InvalidRequest { message })?;
+    Ok(Observation {
+        exit_code: outcome.exit_code,
+        stdout: outcome.stdout,
+        stderr: outcome.stderr,
+    })
+}
+
+fn run_csv_import(values: &NativeParameters) -> Result<Observation, ModuleError> {
+    let filepath = values
+        .get("filepath")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ModuleError::InvalidRequest {
+            message: "import/csv requires a staged filepath".into(),
+        })?;
+    let external_id = values.get("external_id").and_then(Value::as_str);
+    let delivery_name = values.get("delivery_name").and_then(Value::as_str);
+    let outcome =
+        thot_test_logic::csv_import::import_process_result(filepath, external_id, delivery_name)
+            .map_err(|message| ModuleError::InvalidRequest { message })?;
+    Ok(Observation {
+        exit_code: outcome.exit_code,
+        stdout: outcome.stdout,
+        stderr: outcome.stderr,
     })
 }

@@ -79,9 +79,13 @@ def compile_catalogue(spec_directory, directory, version):
         for operation in operations:
             validate_operation_name(operation)
             validate_parameter_specs(operation, parameter_catalogue.get(operation, {}))
-        prior_parameter = spec.get("prior_results_parameter")
-        if prior_parameter:
-            for operation in operations:
+        prior_parameters = spec.get("prior_results_parameter", {})
+        if isinstance(prior_parameters, str):
+            prior_parameters = {operation: prior_parameters for operation in operations}
+        if not isinstance(prior_parameters, dict) or set(prior_parameters) - set(operations):
+            raise ValueError(f"{spec_path}: prior_results_parameter must map operations to declared parameter names")
+        for operation, prior_parameter in prior_parameters.items():
+            if prior_parameter:
                 prior_spec = parameter_catalogue.get(operation, {}).get(prior_parameter)
                 if prior_spec is None:
                     raise ValueError(f"{spec_path}: {operation} does not declare prior_results_parameter {prior_parameter!r}")
@@ -102,7 +106,7 @@ def compile_catalogue(spec_directory, directory, version):
                 "package": package,
                 "target": target,
                 "capabilities": manifest["capabilities"],
-                "prior_results_parameter": spec.get("prior_results_parameter"),
+                "prior_results_parameter": prior_parameters.get(operation),
                 "parameter_specs": parameter_specs,
             }
     (directory / "catalogue.json").write_text(json.dumps(catalogue, indent=2) + "\n")

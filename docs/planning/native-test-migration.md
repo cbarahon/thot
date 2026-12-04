@@ -80,6 +80,8 @@ Gate: two checks judge one observation differently; a nonzero exit can earn full
 
 ### 8. Replace engine-side family dispatch in increments
 
+**8a status: implemented in the packaged Alpine data module; runtime qualification remains.** `thot-test-stats` now advertises `stats/regex_extract`, `stats/yaml_extract`, `aggr/select`, `aggr/join`, and `import/csv`. Statistics and aggregation operations receive only the selected same-unit prior observations; catalogue metadata now declares prior-result parameters per operation, so CSV import receives none. CSV inputs are declared as bounded file parameters and resolve through the staged instructor-input mapping. The old engine dispatch routes remain available to their existing consumers. Fixture tests cover typed selectors, ordered joins, recovery exit codes, quoted CSV fields and group delivery lookup; compile checks pass, but fixtures and Alpine runtime execution have not been run.
+
 Inventory in crates/thot-engine/src/tests/mod.rs. Move observation logic into family executables; keep checks, run-wide aggregation and rubric evaluation in the engine. CLI and daemon use the same validated plan and provider. Remove engine execution routes when replacing their consumers. Each row is an independently reviewable sprint with the common handler signature from sprint 4.
 
 | Increment | Changes and interface responsibilities | Completion evidence |
