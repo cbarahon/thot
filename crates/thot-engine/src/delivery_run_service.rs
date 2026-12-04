@@ -200,6 +200,7 @@ struct StudentExpedientWork {
     student_surname: Option<String>,
     student_email: String,
     student_external_id: String,
+    student_context: crate::student_context::StudentContext,
     delivery_id: Option<String>,
     delivery_filename: Option<String>,
     report_path: PathBuf,
@@ -479,13 +480,38 @@ impl DeliveryRunService {
                 "the project has no students; import a roster before assigning deliveries and creating a run".into(),
             ));
         }
-        let assignments = sqlx::query_as::<_, (i64, String, Option<String>, String, String, Option<String>, Option<String>)>(
-            "SELECT ps.student_id, ps.name, ps.surname, ps.email, ps.external_id, pa.delivery_id, d.original_filename FROM project_students ps LEFT JOIN project_assignments pa ON pa.project_id=ps.project_id AND pa.student_id=ps.student_id LEFT JOIN vm_activity_deliveries d ON d.delivery_id=pa.delivery_id WHERE ps.project_id=? ORDER BY ps.student_id",
+        let resource_assignments = sqlx::query_scalar::<_, String>(
+            "SELECT assignments_json FROM project_assignment_resources WHERE project_id=?",
+        )
+        .bind(&snapshot.project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let assignment_rows = if let Some(serialized) = resource_assignments {
+            let document: serde_json::Value =
+                serde_json::from_str(&serialized).map_err(|error| {
+                    ServiceError::Invalid(format!(
+                        "saved assignment resources are invalid: {error}"
+                    ))
+                })?;
+            document
+                .get("assignments")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .ok_or_else(|| {
+                    ServiceError::Invalid("saved assignments have no assignments array".into())
+                })?
+        } else {
+            crate::assignments::load_project_assignments_file(&snapshot.extracted_root)
+                .map_err(ServiceError::Invalid)?
+                .unwrap_or_default()
+        };
+        let students = sqlx::query_as::<_, (i64, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>)>(
+            "SELECT ps.student_id, ps.name, ps.surname, ps.email, ps.external_id, ps.group_name, ps.center, ps.birth_date, ps.properties_json, pa.delivery_id, d.original_filename FROM project_students ps LEFT JOIN project_assignments pa ON pa.project_id=ps.project_id AND pa.student_id=ps.student_id LEFT JOIN vm_activity_deliveries d ON d.delivery_id=pa.delivery_id WHERE ps.project_id=? ORDER BY ps.student_id",
         )
         .bind(&snapshot.project_id)
         .fetch_all(&self.pool)
         .await?;
-        let has_unassigned_students = assignments.iter().any(|assignment| assignment.5.is_none());
+        let has_unassigned_students = students.iter().any(|student| student.9.is_none());
         std::fs::create_dir_all(run_root.join("snapshot")).map_err(|error| {
             ServiceError::Internal(format!("cannot create run snapshot directory: {error}"))
         })?;
@@ -504,17 +530,42 @@ impl DeliveryRunService {
         std::fs::create_dir_all(run_root.join("reports")).map_err(|error| {
             ServiceError::Internal(format!("cannot create reports directory: {error}"))
         })?;
-        let mut student_work = Vec::with_capacity(assignments.len());
+        let mut student_work = Vec::with_capacity(students.len());
         for (
             student_id,
             student_name,
             student_surname,
             student_email,
             student_external_id,
+            group_name,
+            center,
+            birth_date,
+            properties_json,
             delivery_id,
             delivery_filename,
-        ) in assignments
+        ) in students
         {
+            let properties = serde_json::from_str(&properties_json).map_err(|error| {
+                ServiceError::Internal(format!("stored student properties are invalid: {error}"))
+            })?;
+            let roster = thot_core::StudentInput {
+                source_row: None,
+                name: student_name.clone(),
+                surname: student_surname.clone(),
+                email: student_email.clone(),
+                external_id: Some(student_external_id.clone()),
+                group_name,
+                center,
+                birth_date,
+                properties,
+            };
+            let student_context =
+                crate::student_context::join_student_from_assignment_rows_with_delivery(
+                    &roster,
+                    &assignment_rows,
+                    delivery_filename.as_deref(),
+                )
+                .map_err(|error| ServiceError::Invalid(error.to_string()))?;
             let base = format!(
                 "{}-{run_id}",
                 expedient_external_id_component(&student_external_id)
@@ -542,6 +593,7 @@ impl DeliveryRunService {
                 student_surname,
                 student_email,
                 student_external_id,
+                student_context,
                 delivery_id,
                 delivery_filename,
                 report_path,
@@ -816,6 +868,9 @@ impl DeliveryRunService {
                         "surname": student.student_surname,
                         "email": student.student_email,
                         "external_id": student.student_external_id
+                    });
+                    student_report["instructor_evidence"] = serde_json::json!({
+                        "student_context": student.student_context
                     });
                     student_report["source"]["delivery"] = serde_json::json!(work.info);
                     student_report["delivery_id"] = serde_json::json!(student.delivery_id);
@@ -1892,6 +1947,9 @@ fn unassigned_expedient_report(
             "surname": student.student_surname,
             "email": student.student_email,
             "external_id": student.student_external_id
+        },
+        "instructor_evidence": {
+            "student_context": student.student_context
         },
         "delivery_id": null,
         "delivery_filename": null,

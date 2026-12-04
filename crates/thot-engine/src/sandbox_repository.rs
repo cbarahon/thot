@@ -477,6 +477,7 @@ impl ProjectRunRepository {
                 if !path.is_file() {
                     return Err(format!("committed result is missing: {relative}"));
                 }
+                verify_result_artifacts(run_dir, &path)?;
                 verified_files += 1;
             }
         } else if snapshot.status == RunStatus::Complete {
@@ -533,6 +534,64 @@ impl ProjectRunRepository {
 
     fn evidence_manifest_digest(&self) -> Result<String, String> {
         evidence_digest(&self.run_dir)
+    }
+}
+
+fn verify_result_artifacts(run_dir: &Path, result_path: &Path) -> Result<(), String> {
+    let bytes = read_bounded_file(result_path, 64 * 1024 * 1024)?;
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        // Older result formats may use YAML or plain text. The run evidence
+        // digest continues to protect those files and their referenced data.
+        return Ok(());
+    };
+    let mut artifacts = Vec::new();
+    collect_artifact_references(&value, &mut artifacts);
+    for artifact in artifacts {
+        artifact.validate().map_err(|error| error.to_string())?;
+        let path = run_dir.join(safe_relative_path(&artifact.relative_path)?);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            format!(
+                "referenced artifact {} is unavailable: {error}",
+                artifact.relative_path
+            )
+        })?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() != artifact.size_bytes
+            || hash_file(&path)? != artifact.sha256
+        {
+            return Err(format!(
+                "referenced artifact {} does not match its stored identity",
+                artifact.relative_path
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_artifact_references(value: &serde_json::Value, found: &mut Vec<ArtifactReference>) {
+    if let Some(object) = value.as_object() {
+        if [
+            "sha256",
+            "size_bytes",
+            "media_type",
+            "relative_path",
+            "complete",
+        ]
+        .iter()
+        .all(|key| object.contains_key(*key))
+            && let Ok(artifact) = serde_json::from_value::<ArtifactReference>(value.clone())
+        {
+            found.push(artifact);
+            return;
+        }
+        for child in object.values() {
+            collect_artifact_references(child, found);
+        }
+    } else if let Some(items) = value.as_array() {
+        for item in items {
+            collect_artifact_references(item, found);
+        }
     }
 }
 

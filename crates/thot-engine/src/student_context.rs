@@ -12,6 +12,12 @@ pub struct StudentContext {
     pub origins: BTreeMap<String, PropertyOrigin>,
 }
 
+#[derive(Debug, Clone)]
+pub struct AssignmentProperty {
+    pub value: Value,
+    pub location: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum PropertyOrigin {
@@ -25,6 +31,8 @@ pub enum StudentContextError {
     MissingIdentity,
     #[error("assignment property {key:?} conflicts with the roster value")]
     ConflictingProperty { key: String },
+    #[error("assignment row {0} has a resources field that is not a mapping")]
+    InvalidAssignmentRow(usize),
     #[error("assignment property {0:?} is reserved for student identity")]
     ReservedProperty(String),
 }
@@ -34,6 +42,97 @@ pub enum StudentContextError {
 pub fn join_student(
     roster: &StudentInput,
     assignment_properties: &Map<String, Value>,
+) -> Result<StudentContext, StudentContextError> {
+    let assignments = assignment_properties
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                AssignmentProperty {
+                    value: value.clone(),
+                    location: "assignments".into(),
+                },
+            )
+        })
+        .collect();
+    join_student_with_properties(roster, &assignments)
+}
+
+/// Join the same student context from reviewed assignment rows. Individual and
+/// group rows are supported, and assignment locations are retained as origins.
+pub fn join_student_from_assignment_rows(
+    roster: &StudentInput,
+    rows: &[Value],
+) -> Result<StudentContext, StudentContextError> {
+    join_student_from_assignment_rows_with_delivery(roster, rows, None)
+}
+
+/// Add the legacy one-file assignment as the conventional `deliverable` value
+/// when the reviewed resource rows do not already declare it.
+pub fn join_student_from_assignment_rows_with_delivery(
+    roster: &StudentInput,
+    rows: &[Value],
+    legacy_filename: Option<&str>,
+) -> Result<StudentContext, StudentContextError> {
+    let identity = roster
+        .external_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(roster.email.as_str());
+    let mut assignments = BTreeMap::<String, AssignmentProperty>::new();
+    let mut has_deliverable = false;
+    for (index, row) in rows.iter().enumerate() {
+        let matches = ["student_external_id", "student_id"]
+            .iter()
+            .any(|key| row.get(key).and_then(Value::as_str) == Some(identity))
+            || ["student_external_ids", "student_ids"].iter().any(|key| {
+                row.get(key)
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(identity)))
+            });
+        if !matches {
+            continue;
+        }
+        let Some(resources) = row.get("resources") else {
+            continue;
+        };
+        let Some(resources) = resources.as_object() else {
+            return Err(StudentContextError::InvalidAssignmentRow(index + 1));
+        };
+        has_deliverable |= resources.contains_key("deliverable");
+        for (key, value) in resources {
+            if assignments
+                .insert(
+                    key.clone(),
+                    AssignmentProperty {
+                        value: value.clone(),
+                        location: format!("assignments row {} resources.{key}", index + 1),
+                    },
+                )
+                .is_some()
+            {
+                return Err(StudentContextError::ConflictingProperty { key: key.clone() });
+            }
+        }
+    }
+    if !has_deliverable && let Some(filename) = legacy_filename {
+        assignments.insert(
+            "deliverable".into(),
+            AssignmentProperty {
+                value: serde_json::json!({
+                    "name": filename,
+                    "locator": format!("file:{filename}")
+                }),
+                location: "legacy delivery assignment".into(),
+            },
+        );
+    }
+    join_student_with_properties(roster, &assignments)
+}
+
+fn join_student_with_properties(
+    roster: &StudentInput,
+    assignment_properties: &BTreeMap<String, AssignmentProperty>,
 ) -> Result<StudentContext, StudentContextError> {
     let student_id = roster
         .external_id
@@ -90,7 +189,8 @@ pub fn join_student(
             },
         );
     }
-    for (key, value) in assignment_properties {
+    for (key, assignment) in assignment_properties {
+        let value = &assignment.value;
         if is_reserved(key) {
             return Err(StudentContextError::ReservedProperty(key.clone()));
         }
@@ -104,7 +204,7 @@ pub fn join_student(
         origins.insert(
             key.clone(),
             PropertyOrigin::Assignment {
-                location: "assignments".into(),
+                location: assignment.location.clone(),
             },
         );
     }

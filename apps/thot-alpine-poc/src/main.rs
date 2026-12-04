@@ -1003,6 +1003,8 @@ fn execute_project(
             };
             let mut argv = delivery_arguments(&test.argv, &matching_positions, argv_paths);
             let resolved = test_modules.get(&test.id);
+            let mut parameter_projection =
+                Vec::<thot_engine::test_binding::BoundParameterProjection>::new();
             if let Some(operation) = &test.builtin {
                 let mut parameters = test.parameters.clone();
                 if let Some(parameter) = resolved.and_then(|m| m.delivery_parameter.as_ref()) {
@@ -1046,6 +1048,8 @@ fn execute_project(
                             &entry.context.origins,
                         )
                         .map_err(|error| error.to_string())?;
+                        parameter_projection =
+                            thot_engine::test_binding::binding_projection(template, &bound);
                         parameters = bound
                             .parameters
                             .into_iter()
@@ -1260,7 +1264,17 @@ fn execute_project(
                 !result.truncated,
             )?;
             let effective_passed = passed && output_error.is_none();
-            let v = serde_json::json!({"status":execution_status_name(result.status),"assessment":assessment,"exit_code":result.exit_code,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"artifacts":output_artifacts,"output_error":output_error,"duration_ms":result.elapsed_ms,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
+            let mut v = serde_json::json!({"status":execution_status_name(result.status),"assessment":assessment,"exit_code":result.exit_code,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"artifacts":output_artifacts,"output_error":output_error,"duration_ms":result.elapsed_ms,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
+            if !parameter_projection.is_empty() {
+                v["instructor_evidence"] = serde_json::json!({
+                    "parameter_projection": parameter_projection,
+                    "input_provenance": projection_input_provenance(
+                        &parameter_projection,
+                        &selections,
+                        &provenances,
+                    )
+                });
+            }
             run_repository.append_event(
                 "test.attempt_committed",
                 serde_json::json!({
@@ -1397,6 +1411,62 @@ fn resolve_bound_file_value(
             format!("bound file locator {locator:?} was not materialized for this test")
         })?;
     Ok(serde_json::Value::String(path.clone()))
+}
+
+fn projection_input_provenance(
+    projections: &[thot_engine::test_binding::BoundParameterProjection],
+    selections: &[SelectedDelivery],
+    provenances: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    fn locators(value: &serde_json::Value, found: &mut Vec<String>) {
+        if let Some(values) = value.as_array() {
+            for value in values {
+                locators(value, found);
+            }
+        } else if let Some(locator) = value
+            .as_str()
+            .or_else(|| value.get("locator").and_then(serde_json::Value::as_str))
+        {
+            found.push(locator.to_owned());
+        }
+    }
+
+    let mut result = Vec::new();
+    for projection in projections {
+        let mut selected_locators = Vec::new();
+        locators(&projection.value, &mut selected_locators);
+        for locator in selected_locators {
+            let position = if let Some(provider_id) = locator.strip_prefix("gdrive:") {
+                selections
+                    .iter()
+                    .position(|selected| selected.info.provider_id.as_deref() == Some(provider_id))
+            } else {
+                let name = locator.strip_prefix("file:").unwrap_or(&locator);
+                selections
+                    .iter()
+                    .position(|selected| selected.info.name == name)
+            };
+            let Some(selected) = position.and_then(|position| selections.get(position)) else {
+                continue;
+            };
+            let provenance = provenances.iter().find(|provenance| {
+                provenance["name"] == selected.info.name
+                    && provenance["provider_id"].as_str() == selected.info.provider_id.as_deref()
+            });
+            let Some(provenance) = provenance else {
+                continue;
+            };
+            result.push(serde_json::json!({
+                "parameter": projection.parameter,
+                "selector": locator,
+                "provider_id": provenance["provider_id"],
+                "revision": provenance["revision"],
+                "sha256": provenance["sha256"],
+                "size_bytes": provenance["size_bytes"]
+            }));
+        }
+    }
+    result
 }
 
 fn test_requires_delivery(test: &SandboxTest, module: Option<&ResolvedTestModule>) -> bool {

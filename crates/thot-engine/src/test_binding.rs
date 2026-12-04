@@ -12,6 +12,14 @@ pub struct TestTemplate {
     pub specs: BTreeMap<String, ParameterSpec>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct BoundParameterProjection {
+    pub parameter: String,
+    pub selector: String,
+    pub value: serde_json::Value,
+    pub origin: Option<String>,
+}
+
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 #[error("test `{test_id}` parameter `{parameter}`: {message}")]
 pub struct BindingError {
@@ -200,6 +208,30 @@ pub fn bind_test(
         operation: template.operation.clone(),
         parameters: result,
     })
+}
+
+/// Capture only student-selected values for instructor-side attempt evidence.
+/// Literal test parameters are intentionally omitted from the projection.
+pub fn binding_projection(
+    template: &TestTemplate,
+    bound: &BoundTest,
+) -> Vec<BoundParameterProjection> {
+    template
+        .parameters
+        .iter()
+        .filter_map(|(name, binding)| {
+            let Binding::StudentQuery { expression } = binding else {
+                return None;
+            };
+            let value = bound.parameters.get(name)?;
+            Some(BoundParameterProjection {
+                parameter: name.clone(),
+                selector: expression.clone(),
+                value: value.value.clone(),
+                origin: value.origin.clone(),
+            })
+        })
+        .collect()
 }
 
 fn selector_property(expression: &str) -> Option<&str> {
