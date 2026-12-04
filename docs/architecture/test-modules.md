@@ -7,7 +7,7 @@
 ```yaml
 tests:
   - id: import
-    test: libvirt/import_ova
+    test: VirtualBox/import_ova
     parameters:
       ova: $.student.lab_vm
       name: archlinux-dualboot
@@ -15,7 +15,7 @@ tests:
       max_memory_mib: 2048
     timeout_seconds: 3600
   - id: start
-    test: libvirt/start_vm
+    test: VirtualBox/start_vm
     parameters: {name: archlinux-dualboot}
     requires: [import]
   - id: inspect
@@ -42,6 +42,8 @@ sandbox_platforms:
 Bind complete student selectors using the [typed binding rules](test-parameter-bindings.md). File parameters resolve to verified guest paths. Plan scalar-only tasks even for a student with zero assigned files. A missing required student resource blocks that invocation with a recorded missing-input reason. Invalid selectors, ambiguous scalar bindings and acquisition failures have distinct diagnostics. Run each configured invocation per student unit. A list is an ordered parameter and does not imply repetition. A downstream VM operation can reuse clone-local state without receiving the OVA again.
 
 For `import/csv`, declare the project file under the platform's instructor inputs and bind its relative source path as the operation's `filepath`; the runner stages it and passes the verified guest path. Bind exactly one of `external_id` or `delivery_name` for the row key. Stats and aggregation operations declare `tests` as a many-valued prior-result selector; the agent receives only those earlier observations from the same unit.
+
+The Alpine nested-VM module advertises the four case-sensitive `VirtualBox/import_ova`, `VirtualBox/start_vm`, `VirtualBox/stop_vm` and `VirtualBox/destroy_vm` operations alongside its `libvirt/*` spellings. Both names use the same staged OVA and clone-owned libvirt domain implementation. The compatibility namespace does not invoke VirtualBox on the host. The module checks its `libvirt.system@1` capability before launch.
 
 The Alpine disk module advertises `libguestfs/disk_info`, `libguestfs/linux_rootfs_info` and `libguestfs/linux_tinycore_info`. Its `disk_path` is a staged guest-local file under `/work`, not a host path or imported VM manifest reference; `disk_name`, when supplied, must match that file's basename. The module checks for its required libguestfs executable at invocation time and reports an unavailable executable as infrastructure failure. The target image must include the tools required by the selected operation.
 

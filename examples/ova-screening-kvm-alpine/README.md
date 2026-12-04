@@ -244,8 +244,11 @@ If Drive contains duplicate names, keep `deliverable` and add
 `deliverable_id: "FILE_ID"` using the ID shown in the inventory. If you change
 the filename, update or remove the old ID. The standalone `deliveries get`
 command selects by name and cannot disambiguate by ID. For an initial test,
-use distinct names. The four `builtin` actions resolve to a Rust executable installed with Thot.
-The runner transfers the pinned executable into the disposable Alpine VM.
+use distinct names. The four case-sensitive `VirtualBox/` operations resolve to
+the installed native libvirt module. The runner transfers the pinned executable
+into the disposable Alpine VM. The retained operation namespace is an authoring
+compatibility name; it runs the imported system inside guest-local KVM/libvirt,
+not on a VirtualBox host agent.
 Thot also ships the separate preparation script that sets up guest-local
 libvirt and its permissions before any student tests. The KVM-Alpine platform
 also persists `no-kvmapf` in Alpine's extlinux source configuration, rebuilds

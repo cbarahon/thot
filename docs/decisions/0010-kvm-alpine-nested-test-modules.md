@@ -63,14 +63,15 @@ The agent selects the matching build and verifies its digest before launch.
 
 | Professor selects | Shared implementation | Adapter in the execution environment |
 |---|---|---|
-| `VirtualBox/import_ova` | Validate parameters and describe the imported appliance | Invoke local VBoxManage on the staged OVA. Return a clone-scoped VM handle for subsequent tests. |
+| `VirtualBox/import_ova` | Validate parameters and describe the imported appliance | Run the installed native libvirt module against the staged OVA inside the disposable Alpine clone. Return a clone-scoped VM handle for subsequent tests. The case-sensitive `VirtualBox/` namespace is retained for existing activity names; execution uses guest-local KVM/libvirt, not the professor host's VirtualBox installation. |
 | `libguestfs/disk_info` | Parse filesystem records and emit the existing disk observations | Resolve the imported disk handle inside the clone and invoke the installed libguestfs tools. |
 
 Extract the existing disk parser and observation builder into the worker once.
-Keep the legacy VirtualBox HTTP/SSH transport in its existing deployment.
 In a KVM clone, dispatch directly to the local tool adapter. Docker and host
 agents expose only operations allowed by their policies. All implementations
-use the same test identifiers, parameter schemas and result fixtures.
+use the same test identifiers, parameter schemas and result fixtures. The
+legacy VirtualBox HTTP adapter is a compatibility route while old daemon
+projects remain supported; it is not part of the KVM module path.
 
 Reuse the sealed baseline only while the base image, VM settings, agent,
 resolved package inventory and preparation script inputs match. Changes create

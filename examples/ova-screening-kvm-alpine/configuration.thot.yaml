@@ -1,6 +1,6 @@
 schema_version: thot.dev/v4
-project_id: ova-screening-archlinux-dualboot-libvirt
-name: Arch Linux dualboot OVA libvirt screening
+project_id: ova-screening-archlinux-dualboot
+name: Arch Linux dualboot OVA screening
 delivery_folder: deliveries
 delivery_limits: {max_bytes: 21474836480} # Accept submissions up to 20 GiB.
 
@@ -31,30 +31,41 @@ sandbox_platforms:
         - path: builtin/alpine-libvirt.sh
           sha256: bf4f0518895e231bba301594a5e2739f2995f5976b42bb0d48c0bc732a902bbe
           timeout_seconds: 180
+    extern:
+      tests/inspect-ova.sh:
+        parameter_specs:
+          ova: {kind: file, cardinality: one, required: true, max_bytes: 21474836480}
     tests:
-      - id: libvirt-import-ova
-        test: libvirt/import_ova
+      - id: ova-input
+        test: extern/tests/inspect-ova.sh
+        parameters: {ova: $.student.lab_vm}
+        timeout_seconds: 10
+      - id: virtualbox-import-ova
+        requires: [ova-input]
+        test: VirtualBox/import_ova
         parameters: {ova: $.student.lab_vm, name: archlinux-dualboot, max_vcpus: 2, max_memory_mib: 2048}
         timeout_seconds: 3600
-      - id: libvirt-start-vm
-        requires: [libvirt-import-ova]
-        test: libvirt/start_vm
+      - id: virtualbox-start-vm
+        requires: [virtualbox-import-ova]
+        test: VirtualBox/start_vm
         parameters: {name: archlinux-dualboot}
         timeout_seconds: 180
-      - id: libvirt-stop-vm
-        requires: [libvirt-start-vm]
-        test: libvirt/stop_vm
+      - id: virtualbox-stop-vm
+        requires: [virtualbox-start-vm]
+        test: VirtualBox/stop_vm
         parameters: {name: archlinux-dualboot}
         timeout_seconds: 180
-      - id: libvirt-destroy-vm
-        requires: [libvirt-import-ova]
-        test: libvirt/destroy_vm
+      - id: virtualbox-destroy-vm
+        requires: [virtualbox-import-ova]
+        test: VirtualBox/destroy_vm
         parameters: {name: archlinux-dualboot}
     evaluation:
+      ova_input_check:
+        tests: [ova-input]
       import_check:
-        tests: [libvirt-import-ova]
+        tests: [virtualbox-import-ova]
       lifecycle_check:
-        tests: [libvirt-start-vm, libvirt-stop-vm, libvirt-destroy-vm]
+        tests: [virtualbox-start-vm, virtualbox-stop-vm, virtualbox-destroy-vm]
       rubric:
         calculation: weighted_sum
         scale: 10
