@@ -12,6 +12,10 @@ path = "src/libvirt.rs"
 name = "thot-test-stats"
 path = "src/stats.rs"
 
+[[bin]]
+name = "thot-test-output-fixture"
+path = "src/output_fixture.rs"
+
 [dependencies]
 thot-core = { path = "../../crates/thot-core" }
 thot-test-sdk = { path = "../../crates/thot-test-sdk" }
