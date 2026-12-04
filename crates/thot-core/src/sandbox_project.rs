@@ -2,6 +2,156 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A first-release test declaration, parsed independently of execution plans.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestSpec {
+    pub id: String,
+    pub test: String,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub requires: Vec<Requirement>,
+    #[serde(default)]
+    pub timeout_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Requirement {
+    Test(String),
+    Predicate {
+        test: String,
+        #[serde(rename = "JSONPath")]
+        json_path: String,
+    },
+}
+
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+#[error("{message}")]
+pub struct ConfigError {
+    pub message: String,
+}
+
+/// Parse one authoring test. Serde's path-bearing errors retain the offending field.
+pub fn parse_test(value: serde_yaml::Value) -> Result<TestSpec, ConfigError> {
+    let test: TestSpec = serde_yaml::from_value(value).map_err(|error| ConfigError {
+        message: error.to_string(),
+    })?;
+    if !valid_id(&test.id) {
+        return Err(ConfigError {
+            message: format!("test.id: invalid identifier `{}`", test.id),
+        });
+    }
+    if test.test.split_once('/').is_none() {
+        return Err(ConfigError {
+            message: "test: expected family/operation reference".into(),
+        });
+    }
+    if !valid_operation_reference(&test.test) {
+        return Err(ConfigError {
+            message: format!("test: invalid operation reference `{}`", test.test),
+        });
+    }
+    if test.timeout_seconds == Some(0) {
+        return Err(ConfigError {
+            message: "timeout_seconds: must be positive".into(),
+        });
+    }
+    for requirement in &test.requires {
+        if let Requirement::Predicate { json_path, .. } = requirement
+            && (json_path.trim().is_empty()
+                || json_path.parse::<serde_json_path::JsonPath>().is_err())
+        {
+            return Err(ConfigError {
+                message: format!("requires: invalid JSONPath `{json_path}`"),
+            });
+        }
+    }
+    Ok(test)
+}
+
+fn valid_operation_reference(reference: &str) -> bool {
+    let Some((family, operation)) = reference.split_once('/') else {
+        return false;
+    };
+    valid_id(family)
+        && if family == "extern" {
+            let path = std::path::Path::new(operation);
+            !operation.is_empty()
+                && !operation.contains('\\')
+                && !operation.chars().any(char::is_control)
+                && !path.is_absolute()
+                && path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+        } else {
+            valid_id(operation)
+        }
+}
+
+/// Resolve prerequisite references and enforce declaration order.
+pub fn compile_requirements(
+    test: &TestSpec,
+    earlier: &[String],
+) -> Result<Vec<Requirement>, ConfigError> {
+    for req in &test.requires {
+        let id = match req {
+            Requirement::Test(id) | Requirement::Predicate { test: id, .. } => id,
+        };
+        if !earlier.iter().any(|candidate| candidate == id) {
+            return Err(ConfigError {
+                message: format!(
+                    "test `{}` requires unknown, forward, or cross-platform test `{id}`",
+                    test.id
+                ),
+            });
+        }
+    }
+    Ok(test.requires.clone())
+}
+
+#[cfg(test)]
+mod authoring_tests {
+    use super::*;
+
+    #[test]
+    fn parses_contract_examples_and_defaults() {
+        let examples = [
+            "id: import\ntest: libvirt/import_ova\nparameters: {name: demo, ova: $.student.lab_vm}\ntimeout_seconds: 3600\n",
+            "id: start\ntest: libvirt/start_vm\nparameters: {name: demo}\nrequires: [import]\n",
+            "id: inspect\ntest: extern/tests/inspect.sh\nrequires:\n  - import\n  - test: start\n    JSONPath: '$[?(@.exit_code == 0)]'\n",
+        ];
+        let parsed = examples
+            .iter()
+            .map(|yaml| parse_test(serde_yaml::from_str(yaml).unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(parsed[0].timeout_seconds, Some(3600));
+        assert_eq!(parsed[1].timeout_seconds, None);
+        assert_eq!(parsed[2].test, "extern/tests/inspect.sh");
+        assert_eq!(
+            compile_requirements(&parsed[2], &["import".into(), "start".into()])
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn rejects_legacy_syntax_and_bad_prerequisites() {
+        let old: serde_yaml::Value =
+            serde_yaml::from_str("id: old\naction: exec\nargv: [echo, ok]\ntimeout_seconds: 10\n")
+                .unwrap();
+        assert!(parse_test(old).is_err());
+        let bad: serde_yaml::Value = serde_yaml::from_str("id: inspect\ntest: family/op\nrequires:\n - test: first\n   JSONPath: '$[?(@.exit_code ==]'\n").unwrap();
+        assert!(parse_test(bad).is_err());
+        let spec =
+            parse_test(serde_yaml::from_str("id: b\ntest: family/op\nrequires: [a]\n").unwrap())
+                .unwrap();
+        assert!(compile_requirements(&spec, &[]).is_err());
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxProject {

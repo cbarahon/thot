@@ -30,6 +30,17 @@ fn main() -> ExitCode {
 }
 
 fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, ModuleError> {
+    if matches!(request.operation.as_str(), "aggr/select" | "aggr/join") {
+        let values = request.parameters.clone().into_iter().collect();
+        let result =
+            thot_test_logic::aggregation::run(&request.operation, &values, &request.prior_results)
+                .map_err(|message| ModuleError::InvalidRequest { message })?;
+        return Ok(Observation {
+            exit_code: result.exit_code,
+            stdout: result.stdout,
+            stderr: result.stderr,
+        });
+    }
     let input: Parameters = parameters(request)?;
     let selectors = match input.tests {
         Selectors::String(tests) => tests,

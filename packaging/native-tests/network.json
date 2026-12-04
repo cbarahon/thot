@@ -1,0 +1,32 @@
+{
+  "module_id": "thot.test.network",
+  "package": "thot-test-network",
+  "capabilities": [
+    "network.tcp-connect",
+    "network.nmap"
+  ],
+  "operations": {
+    "network/nmap": null
+  },
+  "parameter_specs": {
+    "network/nmap": {
+      "host": {
+        "kind": "text",
+        "required": true
+      },
+      "ports": {
+        "kind": "text",
+        "required": false
+      },
+      "top_ports": {
+        "kind": "integer",
+        "required": false,
+        "default": 1000
+      },
+      "exclude-ports": {
+        "kind": "text",
+        "required": false
+      }
+    }
+  }
+}

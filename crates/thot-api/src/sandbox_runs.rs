@@ -37,6 +37,7 @@ pub struct SandboxRunRecord {
 pub struct StartSandboxRun {
     pub project_path: String,
     #[serde(default)]
+    #[serde(alias = "delivery_directory")]
     pub delivery_path: Option<String>,
 }
 
@@ -233,6 +234,10 @@ fn run_directory(record: &SandboxRunRecord) -> Result<PathBuf, String> {
 
 pub(super) fn router(service: SandboxRunService) -> Router {
     Router::new()
+        .route(
+            "/api/v1/sandbox/projects/validate",
+            axum::routing::post(validate_project),
+        )
         .route("/api/v1/sandbox/runs", get(list_runs).post(start_run))
         .route("/api/v1/sandbox/runs/{run_id}", get(get_run))
         .route(
@@ -240,6 +245,19 @@ pub(super) fn router(service: SandboxRunService) -> Router {
             get(get_artifact),
         )
         .with_state(Arc::new(service))
+}
+
+async fn validate_project(
+    Json(request): Json<StartSandboxRun>,
+) -> Result<Json<Value>, SandboxApiError> {
+    tokio::task::spawn_blocking(move || {
+        let path = FsPath::new(&request.project_path).canonicalize().map_err(|e| SandboxApiError::bad_request(e.to_string()))?;
+        let (config, _) = thot_kvm_alpine::settings::load(&path).map_err(SandboxApiError::bad_request)?;
+        thot_kvm_alpine::validate_builtins(&path, &config).map_err(SandboxApiError::bad_request)?;
+        let mut plan = thot_kvm_alpine::effective_test_plan(&path, &config).map_err(SandboxApiError::bad_request)?;
+        redact_sensitive_parameters(&mut plan);
+        Ok(Json(json!({"project_path": path, "valid": true, "project_id": config.project_id, "effective_plan": plan})))
+    }).await.map_err(|e| SandboxApiError::internal(e.to_string()))?
 }
 
 async fn list_runs(
@@ -315,5 +333,37 @@ impl SandboxApiError {
 impl IntoResponse for SandboxApiError {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+
+fn redact_sensitive_parameters(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, value) in object.iter_mut() {
+                let key = key.to_ascii_lowercase();
+                if [
+                    "password",
+                    "passwd",
+                    "pass",
+                    "secret",
+                    "token",
+                    "credential",
+                    "auth",
+                ]
+                .iter()
+                .any(|marker| key.contains(marker))
+                {
+                    *value = serde_json::json!("[REDACTED]");
+                } else {
+                    redact_sensitive_parameters(value);
+                }
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                redact_sensitive_parameters(value);
+            }
+        }
+        _ => {}
     }
 }

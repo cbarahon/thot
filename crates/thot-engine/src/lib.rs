@@ -18,6 +18,7 @@ pub mod rubrics;
 pub mod sandbox;
 pub mod sandbox_reports;
 pub mod sandbox_repository;
+pub mod sandbox_requirements;
 pub mod stats;
 pub mod storage;
 pub mod student_context;

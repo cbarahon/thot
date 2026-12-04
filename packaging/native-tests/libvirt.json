@@ -1,22 +1,111 @@
 {
   "module_id": "thot.libvirt.ova-vm",
   "package": "thot-test-libvirt",
-  "capabilities": ["libvirt.system"],
+  "capabilities": [
+    "libvirt.system"
+  ],
   "operations": {
     "libvirt/import_ova": "ova",
     "libvirt/start_vm": null,
     "libvirt/stop_vm": null,
-    "libvirt/destroy_vm": null
+    "libvirt/destroy_vm": null,
+    "VirtualBox/import_ova": "ova",
+    "VirtualBox/start_vm": null,
+    "VirtualBox/stop_vm": null,
+    "VirtualBox/destroy_vm": null
   },
   "parameter_specs": {
     "libvirt/import_ova": {
-      "ova": {"kind":"file","cardinality":"one","required":true,"max_bytes":21474836480},
-      "name": {"kind":"text","cardinality":"one","required":true},
-      "max_vcpus": {"kind":"integer","cardinality":"one","required":false,"default":32},
-      "max_memory_mib": {"kind":"integer","cardinality":"one","required":false,"default":65536}
+      "ova": {
+        "kind": "file",
+        "cardinality": "one",
+        "required": true,
+        "max_bytes": 21474836480
+      },
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      },
+      "max_vcpus": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 32
+      },
+      "max_memory_mib": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 65536
+      }
     },
-    "libvirt/start_vm": {"name":{"kind":"text","cardinality":"one","required":true}},
-    "libvirt/stop_vm": {"name":{"kind":"text","cardinality":"one","required":true}},
-    "libvirt/destroy_vm": {"name":{"kind":"text","cardinality":"one","required":true}}
+    "libvirt/start_vm": {
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      }
+    },
+    "libvirt/stop_vm": {
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      }
+    },
+    "libvirt/destroy_vm": {
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      }
+    },
+    "VirtualBox/import_ova": {
+      "ova": {
+        "kind": "file",
+        "cardinality": "one",
+        "required": true,
+        "max_bytes": 21474836480
+      },
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      },
+      "max_vcpus": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 32
+      },
+      "max_memory_mib": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 65536
+      }
+    },
+    "VirtualBox/start_vm": {
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      }
+    },
+    "VirtualBox/stop_vm": {
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      }
+    },
+    "VirtualBox/destroy_vm": {
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      }
+    }
   }
 }

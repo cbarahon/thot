@@ -5,18 +5,91 @@
   "prior_results_parameter": "tests",
   "parameter_specs": {
     "stats/regex_extract": {
-      "tests":{"kind":"text","cardinality":"many","required":true}, "property":{"kind":"text","required":true},
-      "data_type":{"kind":"text","required":false,"default":"text"}, "condition":{"kind":"text","required":true},
-      "regex":{"kind":"text","required":true}
+      "tests": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": true
+      },
+      "property": {
+        "kind": "text",
+        "required": true
+      },
+      "data_type": {
+        "kind": "text",
+        "required": false,
+        "default": "text"
+      },
+      "regex": {
+        "kind": "text",
+        "required": true
+      }
     },
     "stats/yaml_extract": {
-      "tests":{"kind":"text","cardinality":"many","required":true}, "property":{"kind":"text","required":true},
-      "data_type":{"kind":"text","required":false,"default":"text"}, "condition":{"kind":"text","required":true},
-      "JSONPath":{"kind":"query","required":true}
+      "tests": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": true
+      },
+      "property": {
+        "kind": "text",
+        "required": true
+      },
+      "data_type": {
+        "kind": "text",
+        "required": false,
+        "default": "text"
+      },
+      "JSONPath": {
+        "kind": "query",
+        "required": true
+      }
+    },
+    "aggr/select": {
+      "tests": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": true
+      },
+      "property": {
+        "kind": "text",
+        "required": false,
+        "default": "exit_code"
+      },
+      "condition": {
+        "kind": "text",
+        "required": false,
+        "default": "=="
+      },
+      "value": {
+        "kind": "any",
+        "required": false,
+        "default": 0
+      }
+    },
+    "aggr/join": {
+      "tests": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": true
+      },
+      "filter_property": {
+        "kind": "text",
+        "required": false
+      },
+      "filter_condition": {
+        "kind": "text",
+        "required": false
+      },
+      "filter_value": {
+        "kind": "any",
+        "required": false
+      }
     }
   },
   "operations": {
     "stats/regex_extract": null,
-    "stats/yaml_extract": null
+    "stats/yaml_extract": null,
+    "aggr/select": null,
+    "aggr/join": null
   }
 }

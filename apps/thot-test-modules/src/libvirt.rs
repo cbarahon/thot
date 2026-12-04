@@ -101,10 +101,15 @@ fn run(
     ctx: &mut TestContext<'_>,
 ) -> std::result::Result<Observation, ModuleError> {
     let result = match req.operation.as_str() {
-        "libvirt/import_ova" => import(parameters(req)?, ctx),
-        "libvirt/start_vm" | "libvirt/stop_vm" | "libvirt/destroy_vm" => {
-            lifecycle(parameters(req)?, &req.operation)
+        "libvirt/import_ova" | "VirtualBox/import_ova" => {
+            import(parameters(req)?, &req.operation, ctx)
         }
+        "libvirt/start_vm"
+        | "VirtualBox/start_vm"
+        | "libvirt/stop_vm"
+        | "VirtualBox/stop_vm"
+        | "libvirt/destroy_vm"
+        | "VirtualBox/destroy_vm" => lifecycle(parameters(req)?, &req.operation),
         _ => {
             return Err(ModuleError::InvalidRequest {
                 message: "unsupported libvirt operation".into(),
@@ -520,7 +525,7 @@ fn quote(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn import(params: Import, ctx: &mut TestContext<'_>) -> Result<Value> {
+fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<Value> {
     if !(1..=default_cpu()).contains(&params.max_vcpus)
         || !(128..=default_memory()).contains(&params.max_memory_mib)
     {
@@ -671,7 +676,7 @@ fn import(params: Import, ctx: &mut TestContext<'_>) -> Result<Value> {
         ));
     }
     Ok(
-        json!({"operation":"libvirt/import_ova","status":"imported","domain_name":owner.domain,"domain_uuid":owner.uuid,
+        json!({"operation":operation,"status":"imported","domain_name":owner.domain,"domain_uuid":owner.uuid,
         "summary":{"descriptor":descriptor,"disks":disk_observations,"vcpus":cpu,"memory_mib":memory,"requested_vcpus":ovf.cpu,
             "requested_memory_mib":ovf.memory,"network_adapters_omitted":ovf.networks,"network_isolated":true,
             "firmware":if ovf.efi {"efi"} else {"bios"},"verified_manifest":hashes,"ova_size_bytes":size,
@@ -729,7 +734,7 @@ fn lifecycle(params: Vm, action: &str) -> Result<Value> {
     let state = || virsh(&["domstate", uuid], 30).map(|s| s.trim().to_owned());
     let off = |s: &str| matches!(s, "shut off" | "shutoff" | "crashed");
     let summary = match action {
-        "libvirt/start_vm" => {
+        "libvirt/start_vm" | "VirtualBox/start_vm" => {
             let already_running = state()? == "running";
             if !already_running {
                 virsh(&["start", uuid], 120)?;
@@ -742,7 +747,7 @@ fn lifecycle(params: Vm, action: &str) -> Result<Value> {
             }
             json!({"status":observed,"start_method":if already_running {"already_running"} else {"started"},"acceleration":"kvm"})
         }
-        "libvirt/stop_vm" => {
+        "libvirt/stop_vm" | "VirtualBox/stop_vm" => {
             let mut method = "already_off";
             if !off(&state()?) {
                 virsh(&["shutdown", "--mode", "acpi", uuid], 30)?;
@@ -761,7 +766,7 @@ fn lifecycle(params: Vm, action: &str) -> Result<Value> {
             }
             json!({"status":"stopped","shutdown_method":method})
         }
-        "libvirt/destroy_vm" => {
+        "libvirt/destroy_vm" | "VirtualBox/destroy_vm" => {
             if !off(&state()?) {
                 virsh(&["destroy", uuid], 30)?;
             }

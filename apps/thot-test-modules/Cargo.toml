@@ -16,7 +16,21 @@ path = "src/stats.rs"
 name = "thot-test-output-fixture"
 path = "src/output_fixture.rs"
 
+[[bin]]
+name = "thot-test-disk"
+path = "src/disk.rs"
+
+[[bin]]
+name = "thot-test-network"
+path = "src/network.rs"
+
+[[bin]]
+name = "thot-test-ssh"
+path = "src/ssh.rs"
+
 [dependencies]
+regex.workspace = true
+ssh2 = { workspace = true, features = ["vendored-openssl"] }
 thot-core = { path = "../../crates/thot-core" }
 thot-test-sdk = { path = "../../crates/thot-test-sdk" }
 thot-test-logic = { path = "../../crates/thot-test-logic" }
