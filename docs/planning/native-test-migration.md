@@ -57,6 +57,8 @@ Gate: exercise real host/agent handshake, shared blob transfer, extern with inte
 
 ### 6. Schedule from observations
 
+**Status: implemented for the current Alpine runner; repetition and multi-provider qualification remain.** The shared engine now evaluates string and JSONPath prerequisites from completed observation records and distinguishes unsatisfied prerequisites from unavailable upstream evidence. Alpine scheduling calls the same launch decision before each test, carries the skip/pending cause into its result, and no longer stores a parallel `passed` flag with each result. Current execution produces one repetition per test; the engine requirement evaluator handles all supplied repetitions independently.
+
 Update Alpine execute_project and dependency_has_pending_result, and move dependency evaluation into the shared engine for daemon and CLI entry points. Remove the per-test passed boolean and inline evaluate_sandbox_test call. Evaluate in declaration order within the unit.
 
 - evaluate_requirement(req: &RequirementPlan, records: &[ExecutionRecord]) -> Result<Gate, PredicateError> returns Ready, Unsatisfied(reason), or UpstreamUnavailable(cause). Require a nonempty set of completed repetitions. Query each singleton array independently. A syntactically valid query with no selected node is false.

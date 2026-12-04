@@ -354,7 +354,7 @@ fn execute_project(
             let results = p
                 .tests
                 .iter()
-                .map(|test| (test.id.clone(), false, not_delivered(test)))
+                .map(|test| (test.id.clone(), not_delivered(test)))
                 .collect();
             persist_student_result(
                 run_repository,
@@ -712,25 +712,34 @@ fn execute_project(
         let mut infrastructure_pending = false;
         for test in &p.tests {
             progress(format!("{id}: checking {}", test.id));
-            let blocked = test.requires.iter().any(|dependency| {
-                !test_results
+            let requirements = if test.authoring_requirements.is_empty() {
+                test.requires
                     .iter()
-                    .any(|(id, ok, _)| id == dependency && *ok)
-            });
-            if blocked {
-                let pending_dependency =
-                    dependency_has_pending_result(&test.requires, &test_results);
-                let (execution_status, assessment, reason) = if pending_dependency {
-                    (
+                    .cloned()
+                    .map(thot_core::sandbox_project::Requirement::Test)
+                    .collect::<Vec<_>>()
+            } else {
+                test.authoring_requirements.clone()
+            };
+            let history = observation_history(&test_results);
+            let launch_decision = thot_engine::sandbox::decide_launch(&requirements, &history);
+            if launch_decision != thot_engine::sandbox::LaunchDecision::Run {
+                let (assessment, reason) = match launch_decision {
+                    thot_engine::sandbox::LaunchDecision::Run => unreachable!(),
+                    thot_engine::sandbox::LaunchDecision::Skip { test_id, reason } => (
                         "skipped",
+                        format!(
+                            "required test `{test_id}` did not satisfy its requirement: {reason}"
+                        ),
+                    ),
+                    thot_engine::sandbox::LaunchDecision::Pending { test_id, cause } => (
                         "pending",
-                        "required test has infrastructure-pending evidence",
-                    )
-                } else {
-                    ("skipped", "skipped", "required test did not pass")
+                        format!("required test `{test_id}` has unavailable evidence: {cause}"),
+                    ),
                 };
-                let skipped = serde_json::json!({"status":execution_status,"assessment":assessment,"reason":reason});
-                test_results.push((test.id.clone(), false, skipped));
+                let skipped =
+                    serde_json::json!({"status":"skipped","assessment":assessment,"reason":reason});
+                test_results.push((test.id.clone(), skipped));
                 continue;
             }
             let module_launch = test_modules.get(&test.id).map(|module| ModuleLaunch {
@@ -769,7 +778,7 @@ fn execute_project(
                         ) {
                             Ok(thot_engine::test_binding::BindingOutcome::Ready(bound)) => bound,
                             Ok(thot_engine::test_binding::BindingOutcome::MissingRequired(_)) => {
-                                test_results.push((test.id.clone(), false, not_delivered(test)));
+                                test_results.push((test.id.clone(), not_delivered(test)));
                                 continue;
                             }
                             Err(error) => return Err(error.to_string()),
@@ -907,7 +916,7 @@ fn execute_project(
             {
                 return Err("agent returned a result for a different task or student unit".into());
             }
-            let passed = thot_engine::sandbox::evaluate_sandbox_test(
+            let passed = thot_engine::sandbox::assess_sandbox_observation(
                 result.exit_code,
                 result.timed_out,
                 test.expect_exit_code,
@@ -954,7 +963,7 @@ fn execute_project(
                 !result.truncated,
             )?;
             let v = serde_json::json!({"status":execution_status_name(result.status),"assessment":assessment,"exit_code":result.exit_code,"stdout":result.stdout,"stderr":result.stderr,"stdout_artifact":stdout_artifact,"stderr_artifact":stderr_artifact,"duration_ms":result.elapsed_ms,"truncated":result.truncated,"diagnostics":result.diagnostics,"module":test_modules.get(&test.id).map(|module|serde_json::json!({"module_id":module.reference.module_id,"version":module.reference.version,"package_sha256":module.reference.package_sha256}))});
-            test_results.push((test.id.clone(), passed, v));
+            test_results.push((test.id.clone(), v));
         }
         let seed_path = root.join(format!("seed-{id}.iso"));
         let work_path = root.join(format!("seed-{id}"));
@@ -967,7 +976,7 @@ fn execute_project(
         let cleanup_status = if cleanup_clean { "clean" } else { "failed" };
         if test_results
             .iter()
-            .any(|(_, _, result)| result["assessment"] == "failed")
+            .any(|(_, result)| result["assessment"] == "failed")
         {
             students_with_failed_tests += 1;
         }
@@ -1000,7 +1009,7 @@ fn execute_project(
     Ok(())
 }
 
-type TestResult = (String, bool, serde_json::Value);
+type TestResult = (String, serde_json::Value);
 
 struct StudentResult<'a> {
     id: &'a str,
@@ -1047,7 +1056,7 @@ fn persist_student_result(
         .collect::<std::collections::HashMap<_, _>>();
     let test_passed = test_results
         .iter()
-        .map(|(test_id, passed, _)| (test_id.clone(), *passed))
+        .map(|(test_id, result)| (test_id.clone(), result["assessment"] == "passed"))
         .collect::<std::collections::HashMap<_, _>>();
     let (grade, grade_scale, earned, item_results, grade_pending) = if let Some(rubric) =
         &p.evaluation.rubric
@@ -1070,7 +1079,7 @@ fn persist_student_result(
         use thot_engine::sandbox::{SandboxItemStatus, SandboxTestAssessment};
         let assessments = test_results
             .iter()
-            .map(|(test_id, _, result)| {
+            .map(|(test_id, result)| {
                 let assessment = match result["assessment"].as_str().unwrap_or("pending") {
                     "passed" => SandboxTestAssessment::Passed,
                     "failed" => SandboxTestAssessment::Failed,
@@ -1109,7 +1118,7 @@ fn persist_student_result(
     )?;
     let test_json: Vec<_> = test_results
         .into_iter()
-        .map(|(test_id, _, result)| serde_json::json!({"test_id":test_id,"result":result}))
+        .map(|(test_id, result)| serde_json::json!({"test_id":test_id,"result":result}))
         .collect();
     let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
     thot_engine::test_result_store::persist_report(&result_path, &report)
@@ -2156,8 +2165,8 @@ fn select_native_prior_results(
     let selectors = native_result_selectors(selector)?;
     Ok(results
         .iter()
-        .filter(|(name, _, _)| selectors.contains(&name.as_str()))
-        .map(|(name, _, result)| {
+        .filter(|(name, _)| selectors.contains(&name.as_str()))
+        .map(|(name, result)| {
             serde_json::json!({
                 "test_id": name,
                 "status": result["assessment"],
@@ -3831,15 +3840,27 @@ fn open_staging_source(source: &std::path::Path) -> Result<fs::File, String> {
     })
 }
 
-fn dependency_has_pending_result(
-    dependencies: &[String],
-    results: &[(String, bool, serde_json::Value)],
-) -> bool {
-    dependencies.iter().any(|dependency| {
-        results
-            .iter()
-            .any(|(id, _, result)| id == dependency && result["assessment"] == "pending")
-    })
+fn observation_history(results: &[TestResult]) -> Vec<thot_engine::sandbox::ObservationRecord> {
+    results
+        .iter()
+        .map(
+            |(test_id, observation)| thot_engine::sandbox::ObservationRecord {
+                test_id: test_id.clone(),
+                repetition: 1,
+                execution_status: match observation["status"].as_str() {
+                    Some("completed") => Some(ExecutionStatus::Completed),
+                    Some("timed_out") => Some(ExecutionStatus::TimedOut),
+                    Some("resource_exceeded") => Some(ExecutionStatus::ResourceExceeded),
+                    Some("platform_error") => Some(ExecutionStatus::PlatformError),
+                    Some("cancelled") => Some(ExecutionStatus::Cancelled),
+                    Some("interrupted") => Some(ExecutionStatus::Interrupted),
+                    Some("unsupported") => Some(ExecutionStatus::Unsupported),
+                    _ => None,
+                },
+                observation: observation.clone(),
+            },
+        )
+        .collect()
 }
 
 #[cfg(test)]
@@ -4273,19 +4294,5 @@ assignments:
         assert!(active.exists());
         assert!(unmarked.exists());
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn dependency_skip_stays_pending_when_the_dependency_failed_infrastructure() {
-        let results = vec![(
-            "disk-inventory".into(),
-            false,
-            serde_json::json!({"assessment":"pending","status":"platform_error"}),
-        )];
-        assert!(dependency_has_pending_result(
-            &["disk-inventory".into()],
-            &results
-        ));
-        assert!(!dependency_has_pending_result(&["other".into()], &results));
     }
 }
