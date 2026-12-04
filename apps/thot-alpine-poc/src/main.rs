@@ -13,7 +13,7 @@ use thot_delivery::{DeliveryInfo, build_agent, default_student_input_root};
 // KVM's asynchronous page-fault path can leave nested guest vCPUs stuck in
 // kvm_async_pf_task_wait_schedule on some hosts. This is a platform-owned
 // boot policy for the Alpine guest that runs nested KVM, not the OVA guest.
-const KVM_ALPINE_PREPARATION_REVISION: u32 = 2;
+const KVM_ALPINE_PREPARATION_REVISION: u32 = 3;
 const KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS: &[&str] = &["no-kvmapf"];
 const KVM_ALPINE_KERNEL_ARGUMENT_SETUP: &str = r#"
 # Keep Thot's nested-KVM workaround in Alpine's source configuration so
@@ -177,11 +177,7 @@ fn execute_project(
     {
         needs_vm = true;
     }
-    let protocol = if p.tests.iter().any(|test| test.builtin.is_some()) {
-        ALPINE_PROTOCOL_VERSION
-    } else {
-        ALPINE_LEGACY_PROTOCOL_VERSION
-    };
+    let protocol = ALPINE_PROTOCOL_VERSION;
     let agent = if needs_vm {
         for input in &p.inputs {
             if let Some(path) = &input.path {
@@ -200,14 +196,7 @@ fn execute_project(
             .map_err(|error| format!("cannot execute the Alpine guest agent: {error}"))?;
         let installed = String::from_utf8_lossy(&agent_version.stdout);
         let expected = format!("{} protocol={protocol}", p.lifecycle.agent.version);
-        let newer = format!(
-            "{} protocol={ALPINE_PROTOCOL_VERSION}",
-            p.lifecycle.agent.version
-        );
-        if !agent_version.status.success()
-            || (installed.trim() != expected
-                && !(protocol == ALPINE_LEGACY_PROTOCOL_VERSION && installed.trim() == newer))
-        {
+        if !agent_version.status.success() || installed.trim() != expected {
             return Err(format!(
                 "guest agent version mismatch; project requires {expected}"
             ));
@@ -548,9 +537,7 @@ fn execute_project(
             AgentResponse::Handshake(answer)
                 if answer.protocol_version == protocol && answer.nonce == handshake.nonce =>
             {
-                if protocol == ALPINE_PROTOCOL_VERSION
-                    && answer.native_target.as_deref() != Some(ALPINE_NATIVE_TARGET)
-                {
+                if answer.native_target.as_deref() != Some(ALPINE_NATIVE_TARGET) {
                     return Err("guest agent lacks the installed native module target".into());
                 }
                 answer.capabilities
@@ -575,12 +562,12 @@ fn execute_project(
                 }
             }
         }
-        let offered = if protocol == ALPINE_PROTOCOL_VERSION {
+        let offered = if test_modules.is_empty() {
+            Default::default()
+        } else {
             let deadline =
                 Instant::now() + Duration::from_secs(runtime.transfer_timeout_seconds.into());
             negotiate_modules(&mut stream, &run_id, &unit_id, p, &test_modules, deadline)?
-        } else {
-            Default::default()
         };
         let mut staging_budget = StagingBudget::new(
             config
@@ -752,6 +739,7 @@ fn execute_project(
                 package_sha256: module.reference.package_sha256.clone(),
                 package_path: module.guest_path.clone().into(),
                 capabilities: module.reference.capabilities.clone(),
+                launch_kind: module.launch_kind,
             });
             let mut argv = test.argv.clone();
             let mut native_context = None;
@@ -794,20 +782,23 @@ fn execute_project(
                         parameters = projected.parameters.into_iter().collect();
                     }
                 }
-                let is_native = module_launch.as_ref().is_some_and(|module| {
-                    module.capabilities.iter().any(|cap| {
-                        cap.id == thot_core::native_test::CAPABILITY
-                            && cap.version == thot_core::native_test::CAPABILITY_VERSION
-                    })
-                });
-                if is_native {
-                    let prior_results = resolved
-                        .and_then(|module| module.prior_results_parameter.as_ref())
-                        .map(|parameter| {
-                            select_native_prior_results(parameters.get(parameter), &test_results)
-                        })
-                        .transpose()?
-                        .unwrap_or_default();
+                if let Some(module_launch) = &module_launch {
+                    let is_native = module_launch.launch_kind
+                        == thot_core::sandbox_protocol::ModuleLaunchKind::Native;
+                    let prior_results = if is_native {
+                        resolved
+                            .and_then(|module| module.prior_results_parameter.as_ref())
+                            .map(|parameter| {
+                                select_native_prior_results(
+                                    parameters.get(parameter),
+                                    &test_results,
+                                )
+                            })
+                            .transpose()?
+                    } else {
+                        None
+                    }
+                    .unwrap_or_default();
                     let context = thot_core::native_test::AttemptContext {
                         schema_version: thot_core::native_test::VERSION,
                         key: thot_core::native_test::AttemptKey {
@@ -829,7 +820,7 @@ fn execute_project(
                             .parameter_specs
                             .clone(),
                     )]);
-                    argv = thot_core::native_test::encode_args(
+                    let encoded = thot_core::native_test::encode_args(
                         operation,
                         &parameters.into_iter().collect(),
                         &operation_specs,
@@ -842,6 +833,11 @@ fn execute_project(
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                    argv = if is_native {
+                        encoded
+                    } else {
+                        encoded.into_iter().skip(1).collect()
+                    };
                     native_context = Some(context);
                 } else {
                     argv = vec![
@@ -850,18 +846,8 @@ fn execute_project(
                     ];
                 }
             }
-            if module_launch.as_ref().is_some_and(|module| {
-                module.capabilities.iter().any(|cap| {
-                    cap.id == thot_core::native_test::CAPABILITY
-                        && cap.version == thot_core::native_test::CAPABILITY_VERSION
-                })
-            }) {
-                if native_context.is_none() {
-                    return Err(format!(
-                        "{}: native module is missing attempt context",
-                        test.id
-                    ));
-                }
+            if module_launch.is_some() && native_context.is_none() {
+                return Err(format!("{}: module is missing attempt context", test.id));
             }
             let request = ExecuteTaskRequest {
                 task_id: uuid::Uuid::new_v4().to_string(),
@@ -1225,6 +1211,8 @@ fn prepare_baseline(
         "project_id": project_id,
         "platform_id": p.id,
         "platform_preparation_revision": KVM_ALPINE_PREPARATION_REVISION,
+        "guest_agent_version": p.lifecycle.agent.version,
+        "guest_agent_protocol": ALPINE_PROTOCOL_VERSION,
         "required_kernel_arguments": KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS,
         "template": base_manifest,
         "vcpu": p.lifecycle.template_vm.vcpu,
@@ -1778,6 +1766,7 @@ struct ResolvedTestModule {
     parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
     guest_path: String,
     target: String,
+    launch_kind: ModuleLaunchKind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2299,6 +2288,62 @@ fn resolve_test_modules(
             .as_ref()
             .is_some_and(|reference| reference.starts_with("extern/"))
         {
+            let operation = resolve_extern_operation(
+                project,
+                platform,
+                test.builtin.as_deref().expect("extern reference checked"),
+            )?;
+            let launch_kind = if operation.bytes.starts_with(b"#!") {
+                ModuleLaunchKind::ExternShell
+            } else {
+                ModuleLaunchKind::ExternElf
+            };
+            let mut capabilities = vec![thot_core::sandbox_contracts::PlatformCapability {
+                id: "process.argv".into(),
+                version: 1,
+            }];
+            capabilities.push(thot_core::sandbox_contracts::PlatformCapability {
+                id: match launch_kind {
+                    ModuleLaunchKind::ExternShell => "module.posix-shell",
+                    ModuleLaunchKind::ExternElf => "module.linux-x86_64-elf",
+                    ModuleLaunchKind::Native => unreachable!(),
+                }
+                .into(),
+                version: 1,
+            });
+            let reference = thot_core::sandbox_contracts::TestModuleReference {
+                module_id: "thot.extern".into(),
+                version: "1".into(),
+                package_sha256: operation.digest.clone(),
+                manifest_version: thot_core::sandbox_contracts::TEST_MODULE_MANIFEST_VERSION,
+                capabilities,
+            };
+            reference.validate().map_err(|error| error.to_string())?;
+            let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+                "manifest_version": reference.manifest_version,
+                "module_id": reference.module_id,
+                "version": reference.version,
+                "package_sha256": reference.package_sha256,
+                "capabilities": reference.capabilities,
+                "operation": operation.reference,
+                "launch_kind": format!("{launch_kind:?}").to_lowercase(),
+                "parameter_specs": operation.parameter_specs,
+            }))
+            .map_err(|error| error.to_string())?;
+            let guest_path = format!("/work/.thot/modules/{}/module", operation.digest);
+            modules.insert(
+                test.id.clone(),
+                ResolvedTestModule {
+                    reference,
+                    manifest_bytes,
+                    package_bytes: operation.bytes,
+                    prior_results_parameter: None,
+                    parameter_specs: operation.parameter_specs,
+                    guest_path,
+                    target: operation.target,
+                    launch_kind,
+                },
+            );
             continue;
         }
         let (
@@ -2435,8 +2480,7 @@ fn resolve_test_modules(
         let reference = manifest.reference().map_err(|error| error.to_string())?;
         let guest_path = format!(
             "/work/.thot/modules/{}/{}",
-            reference.package_sha256,
-            if native { "module" } else { "entrypoint.sh" }
+            reference.package_sha256, "module"
         );
         let module = ResolvedTestModule {
             reference,
@@ -2446,6 +2490,11 @@ fn resolve_test_modules(
             parameter_specs,
             guest_path,
             target: target.into(),
+            launch_kind: if native {
+                ModuleLaunchKind::Native
+            } else {
+                ModuleLaunchKind::ExternShell
+            },
         };
         if modules.insert(test.id.clone(), module).is_some() {
             return Err(format!(
@@ -3526,28 +3575,30 @@ fn build_module_offer<'a>(
             .reference
             .validate()
             .map_err(|error| format!("test `{}` has invalid module metadata: {error}", test.id))?;
-        let manifest = parse_test_module_manifest(&module.manifest_bytes)
-            .map_err(|error| format!("test `{}` has an invalid manifest: {error}", test.id))?;
-        let pinned = manifest.reference().map_err(|error| {
-            format!(
-                "test `{}` has an invalid manifest reference: {error}",
-                test.id
-            )
-        })?;
-        if pinned != module.reference {
-            return Err(format!(
-                "test `{}` module reference conflicts with its manifest",
-                test.id
-            ));
-        }
-        manifest
-            .verify_package_bytes(&module.package_bytes)
-            .map_err(|error| {
+        if module.launch_kind == ModuleLaunchKind::Native {
+            let manifest = parse_test_module_manifest(&module.manifest_bytes)
+                .map_err(|error| format!("test `{}` has an invalid manifest: {error}", test.id))?;
+            let pinned = manifest.reference().map_err(|error| {
                 format!(
-                    "test `{}` module bytes do not match the manifest: {error}",
+                    "test `{}` has an invalid manifest reference: {error}",
                     test.id
                 )
             })?;
+            if pinned != module.reference {
+                return Err(format!(
+                    "test `{}` module reference conflicts with its manifest",
+                    test.id
+                ));
+            }
+            manifest
+                .verify_package_bytes(&module.package_bytes)
+                .map_err(|error| {
+                    format!(
+                        "test `{}` module bytes do not match the manifest: {error}",
+                        test.id
+                    )
+                })?;
+        }
         let Some(operation) = test.builtin.as_ref().or_else(|| {
             module
                 .reference
@@ -3565,7 +3616,7 @@ fn build_module_offer<'a>(
             }
             continue;
         };
-        if test.builtin.is_some()
+        if module.launch_kind == ModuleLaunchKind::Native
             && (!module.reference.capabilities.iter().any(|cap| {
                 cap.id == thot_core::native_test::CAPABILITY
                     && cap.version == thot_core::native_test::CAPABILITY_VERSION
@@ -3576,7 +3627,26 @@ fn build_module_offer<'a>(
                 .any(|cap| cap.id == "module.linux-x86_64-elf" && cap.version == 1))
         {
             return Err(format!(
-                "test `{}` lacks the native JSON ELF capabilities",
+                "test `{}` lacks the native argument ELF capabilities",
+                test.id
+            ));
+        }
+        let expected_launch_capability = match module.launch_kind {
+            ModuleLaunchKind::Native => thot_core::native_test::CAPABILITY,
+            ModuleLaunchKind::ExternElf => "module.linux-x86_64-elf",
+            ModuleLaunchKind::ExternShell => "module.posix-shell",
+        };
+        if !module.reference.capabilities.iter().any(|cap| {
+            cap.id == expected_launch_capability
+                && cap.version
+                    == if module.launch_kind == ModuleLaunchKind::Native {
+                        thot_core::native_test::CAPABILITY_VERSION
+                    } else {
+                        1
+                    }
+        }) {
+            return Err(format!(
+                "test `{}` launch capability is not declared",
                 test.id
             ));
         }
@@ -3593,7 +3663,8 @@ fn build_module_offer<'a>(
             let previous_manifest = format!("{:x}", Sha256::digest(&previous.manifest_bytes));
             if previous.reference.module_id != module.reference.module_id
                 || previous.reference.version != module.reference.version
-                || previous_manifest != manifest_digest
+                || (module.launch_kind == ModuleLaunchKind::Native
+                    && previous_manifest != manifest_digest)
                 || previous.reference.capabilities != module.reference.capabilities
                 || previous.package_bytes != module.package_bytes
             {
@@ -3616,6 +3687,15 @@ fn build_module_offer<'a>(
             executable_sha256: digest.clone(),
             length: module.package_bytes.len() as u64,
             capabilities: module.reference.capabilities.clone(),
+            launch_kind: match module.launch_kind {
+                ModuleLaunchKind::Native => thot_core::sandbox_protocol::ModuleLaunchKind::Native,
+                ModuleLaunchKind::ExternElf => {
+                    thot_core::sandbox_protocol::ModuleLaunchKind::ExternElf
+                }
+                ModuleLaunchKind::ExternShell => {
+                    thot_core::sandbox_protocol::ModuleLaunchKind::ExternShell
+                }
+            },
             parameter_specs: module.parameter_specs.clone(),
         });
     }
@@ -3801,6 +3881,7 @@ mod tests {
             parameter_specs: Default::default(),
             guest_path: "/work/.thot/modules/test/module".into(),
             target: ALPINE_NATIVE_TARGET.into(),
+            launch_kind: ModuleLaunchKind::Native,
         }
     }
 

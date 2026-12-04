@@ -45,6 +45,8 @@ Gate: run the two binaries directly with array, empty string, spaces and equals-
 
 ### 5. Agent and provider launch
 
+**Status: implemented; qualification remains.** The Alpine runner and agent now negotiate one protocol version (v4), seal a single offer format for native modules and instructor extern programs, and dispatch pinned executables by launch kind. Native binaries use the versioned event ABI; extern ELF programs run directly and scripts run through `/bin/sh`, with named parameters passed as argv. Offer validation binds operation, test, digest, capabilities and attempt context; cached baseline identity includes the agent protocol. Focused compilation and runtime qualification gates remain to be recorded.
+
 Update thot-core/sandbox_protocol.rs and sandbox_contracts.rs, Alpine agent main.rs, native_plan.rs, executor.rs, host negotiate_modules and provider supervision. Replace v2/v3 selection and obsolete shell/ELF launch variants with one matching runner/agent wire version. Invalidate cached baselines carrying an obsolete agent. Keep authenticated bounded transfer, sealing, timeouts, cancellation and ownership checks.
 
 - seal_offer(offer: &ModuleOffer, store: &BlobStore) -> Result<SealedPlan, ProtocolError> verifies version, target, capabilities and every required digest; reject missing/corrupt bytes.

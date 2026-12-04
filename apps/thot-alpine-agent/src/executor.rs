@@ -20,8 +20,6 @@ use tokio::{
     time::{Duration, Instant, timeout},
 };
 
-const MODULE_INFRASTRUCTURE_EXIT_CODE: i32 = 75;
-
 pub async fn execute_task(
     task: ExecuteTaskRequest,
 ) -> Result<ExecuteTaskResult, Box<dyn std::error::Error>> {
@@ -43,9 +41,7 @@ pub async fn execute_task(
         None => (PathBuf::from(&task.argv[0]), task.argv[1..].to_vec()),
     };
     let native = task.module.as_ref().is_some_and(|module| {
-        module.capabilities.iter().any(|cap| {
-            cap.id == native_test::CAPABILITY && cap.version == native_test::CAPABILITY_VERSION
-        })
+        module.launch_kind == thot_core::sandbox_protocol::ModuleLaunchKind::Native
     });
     let (args, input) = if native {
         let Some(context) = task.native_context.as_ref() else {
@@ -199,7 +195,7 @@ pub async fn execute_task(
     } else {
         String::new()
     };
-    let mut execution = execution_status(timed_out, task.module.is_some(), exit_code);
+    let mut execution = execution_status(timed_out, signal.is_some());
     let mut exit_code = exit_code;
     let (mut stdout, mut stderr, mut truncated) =
         (stdout, stderr, stdout_truncated || stderr_truncated);
@@ -224,7 +220,7 @@ pub async fn execute_task(
             }
             failure => {
                 stdout.clear();
-                if !timed_out {
+                if !timed_out && signal.is_none() {
                     execution = ExecutionStatus::PlatformError;
                     diagnostic = match failure {
                         Ok(Err(
@@ -234,6 +230,9 @@ pub async fn execute_task(
                         Err(message) => message.into(),
                         Ok(Ok(_)) => unreachable!(),
                     };
+                } else if signal.is_some() {
+                    diagnostic =
+                        "native test process was interrupted before its terminal event".into();
                 }
             }
         }
@@ -257,7 +256,7 @@ pub async fn execute_task(
         resource_exceeded: false,
         platform_error: execution == ExecutionStatus::PlatformError,
         cancelled: false,
-        interrupted: false,
+        interrupted: execution == ExecutionStatus::Interrupted,
         truncated,
     })
 }
@@ -270,15 +269,11 @@ fn cap_text(value: &mut String, limit: usize) -> bool {
     true
 }
 
-fn execution_status(timed_out: bool, is_module: bool, exit_code: Option<i32>) -> ExecutionStatus {
+fn execution_status(timed_out: bool, interrupted: bool) -> ExecutionStatus {
     if timed_out {
         ExecutionStatus::TimedOut
-    } else if is_module && exit_code == Some(MODULE_INFRASTRUCTURE_EXIT_CODE) {
-        // Portable module ABI convention: exit 75 means the module could not
-        // perform its action because the sandbox platform was unavailable or
-        // misconfigured. Keep the assessment pending instead of grading it as
-        // a student failure.
-        ExecutionStatus::PlatformError
+    } else if interrupted {
+        ExecutionStatus::Interrupted
     } else {
         ExecutionStatus::Completed
     }
@@ -316,19 +311,41 @@ fn validate_module_launch_at(
             ));
         }
     }
-    if module
-        .capabilities
-        .iter()
-        .any(|cap| cap.id == native_test::CAPABILITY)
-        && !module
+    let has_capability = |id: &str, version: u16| {
+        module
             .capabilities
             .iter()
-            .any(|cap| cap.id == "module.linux-x86_64-elf" && cap.version == 1)
-    {
-        return Err((
-            ExecutionStatus::Unsupported,
-            "native argument ABI requires an ELF module".into(),
-        ));
+            .any(|cap| cap.id == id && cap.version == version)
+    };
+    use thot_core::sandbox_protocol::ModuleLaunchKind;
+    match module.launch_kind {
+        ModuleLaunchKind::Native
+            if !has_capability(native_test::CAPABILITY, native_test::CAPABILITY_VERSION)
+                || !has_capability("module.linux-x86_64-elf", 1) =>
+        {
+            return Err((
+                ExecutionStatus::Unsupported,
+                "native module launch requires the versioned argument ABI and ELF support".into(),
+            ));
+        }
+        ModuleLaunchKind::ExternElf
+            if !has_capability("process.argv", 1)
+                || !has_capability("module.linux-x86_64-elf", 1) =>
+        {
+            return Err((
+                ExecutionStatus::Unsupported,
+                "extern ELF launch capabilities are missing".into(),
+            ));
+        }
+        ModuleLaunchKind::ExternShell
+            if !has_capability("process.argv", 1) || !has_capability("module.posix-shell", 1) =>
+        {
+            return Err((
+                ExecutionStatus::Unsupported,
+                "extern shell launch capabilities are missing".into(),
+            ));
+        }
+        _ => {}
     }
     let path = &module.package_path;
     if !path.starts_with(module_root) || path == module_root {
@@ -354,6 +371,31 @@ fn validate_module_launch_at(
             "module package SHA-256 does not match its manifest".into(),
         ));
     }
+    let mut file = fs::File::open(path)
+        .map_err(|error| (ExecutionStatus::PlatformError, error.to_string()))?;
+    let mut header = [0u8; 20];
+    let read = file
+        .read(&mut header)
+        .map_err(|error| (ExecutionStatus::PlatformError, error.to_string()))?;
+    match module.launch_kind {
+        ModuleLaunchKind::Native | ModuleLaunchKind::ExternElf
+            if read != header.len()
+                || header[..6] != [0x7f, b'E', b'L', b'F', 2, 1]
+                || header[18..20] != [62, 0] =>
+        {
+            return Err((
+                ExecutionStatus::PlatformError,
+                "offered executable is not ELF".into(),
+            ));
+        }
+        ModuleLaunchKind::ExternShell if read < 2 || header[..2] != *b"#!" => {
+            return Err((
+                ExecutionStatus::PlatformError,
+                "offered shell module has no shebang".into(),
+            ));
+        }
+        _ => {}
+    }
     let canonical = path
         .canonicalize()
         .map_err(|error| (ExecutionStatus::PlatformError, error.to_string()))?;
@@ -363,11 +405,7 @@ fn validate_module_launch_at(
             "module path resolves outside its staging area".into(),
         ));
     }
-    if module
-        .capabilities
-        .iter()
-        .any(|c| c.id == "module.linux-x86_64-elf" && c.version == 1)
-    {
+    if module.launch_kind != thot_core::sandbox_protocol::ModuleLaunchKind::ExternShell {
         fs::set_permissions(&canonical, fs::Permissions::from_mode(0o555))
             .map_err(|e| (ExecutionStatus::PlatformError, e.to_string()))?;
         return Ok((canonical, module_args.to_vec()));
@@ -858,23 +896,10 @@ mod tests {
     use tokio::io::BufReader;
 
     #[test]
-    fn module_infrastructure_exit_is_not_a_student_failure() {
-        assert_eq!(
-            execution_status(false, true, Some(MODULE_INFRASTRUCTURE_EXIT_CODE)),
-            ExecutionStatus::PlatformError
-        );
-        assert_eq!(
-            execution_status(false, true, Some(1)),
-            ExecutionStatus::Completed
-        );
-        assert_eq!(
-            execution_status(false, false, Some(MODULE_INFRASTRUCTURE_EXIT_CODE)),
-            ExecutionStatus::Completed
-        );
-        assert_eq!(
-            execution_status(true, true, Some(MODULE_INFRASTRUCTURE_EXIT_CODE)),
-            ExecutionStatus::TimedOut
-        );
+    fn observed_exit_codes_are_observations_and_timeout_is_infrastructure() {
+        assert_eq!(execution_status(false, false), ExecutionStatus::Completed);
+        assert_eq!(execution_status(true, false), ExecutionStatus::TimedOut);
+        assert_eq!(execution_status(false, true), ExecutionStatus::Interrupted);
     }
 
     #[tokio::test]
@@ -906,6 +931,7 @@ mod tests {
                 id: "module.posix-shell".into(),
                 version: 1,
             }],
+            launch_kind: thot_core::sandbox_protocol::ModuleLaunchKind::ExternShell,
         };
         assert!(validate_module_launch_at(&module, &["arg".into()], &root).is_ok());
 
@@ -919,6 +945,7 @@ mod tests {
                 id: "module.linux-x86_64-elf".into(),
                 version: 1,
             }],
+            launch_kind: thot_core::sandbox_protocol::ModuleLaunchKind::ExternElf,
             ..module.clone()
         };
         let (program, args) =

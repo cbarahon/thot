@@ -77,8 +77,7 @@ impl NativePlan {
                     .capabilities
                     .iter()
                     .any(|required| !available.contains(required))
-                || !has_capability(entry, native_test::CAPABILITY)
-                || !has_capability(entry, "module.linux-x86_64-elf")
+                || !valid_launch_capabilities(entry)
             {
                 return Err("invalid module descriptor or unsupported capability");
             }
@@ -100,20 +99,21 @@ impl NativePlan {
 
     pub fn check_chunk(&self, chunk: &StageFileChunkRequest) -> Result<(), &'static str> {
         let path = Path::new(&chunk.file_path);
-        if !path.starts_with(&self.module_root)
-            || path.file_name().and_then(|s| s.to_str()) != Some("module")
-        {
+        if !path.starts_with(&self.module_root) {
             return Ok(());
         }
-        // Every native executable in v3 must be offered before transfer.
+        // Every executable in protocol v4 must be offered before transfer.
+        let Some(entry) = self.offer.as_ref().and_then(|offer| {
+            offer
+                .operations
+                .iter()
+                .find(|entry| path == self.blob_path(entry))
+        }) else {
+            return Err("unoffered module path");
+        };
         if self.sealed
-            || !self.offer.as_ref().is_some_and(|offer| {
-                offer.operations.iter().any(|entry| {
-                    path == self.blob_path(entry)
-                        && entry.length == chunk.total_size
-                        && entry.executable_sha256 == chunk.expected_sha256
-                })
-            })
+            || entry.length != chunk.total_size
+            || entry.executable_sha256 != chunk.expected_sha256
         {
             return Err("executable transfer was not offered");
         }
@@ -142,19 +142,13 @@ impl NativePlan {
         if !module.capabilities.iter().any(|cap| {
             cap.id == native_test::CAPABILITY && cap.version == native_test::CAPABILITY_VERSION
         }) {
-            if module
-                .capabilities
-                .iter()
-                .any(|cap| cap.id == "module.linux-x86_64-elf")
-            {
-                return Err("protocol 3 requires the native argument ABI for ELF modules");
-            }
-            return Ok(());
+            // Extern executables also carry attempt identity for scope and
+            // replay checks, but they do not receive the SDK context on stdin.
         }
         let context = task
             .native_context
             .as_ref()
-            .ok_or("native task is missing attempt context")?;
+            .ok_or("module task is missing attempt context")?;
         context.validate()?;
         let Some(entry) = self.offer.as_ref().and_then(|offer| {
             offer.operations.iter().find(|entry| {
@@ -164,17 +158,21 @@ impl NativePlan {
                     && entry.executable_sha256 == module.package_sha256
                     && self.blob_path(entry) == module.package_path
                     && entry.capabilities == module.capabilities
+                    && entry.launch_kind == module.launch_kind
             })
         }) else {
             return Err("native task does not match the sealed offer");
         };
         let specs =
             OperationSpecs::from([(entry.operation.clone(), entry.parameter_specs.clone())]);
-        let args = task
+        let mut args = task
             .argv
             .iter()
             .map(std::ffi::OsString::from)
             .collect::<Vec<_>>();
+        if entry.launch_kind != thot_core::sandbox_protocol::ModuleLaunchKind::Native {
+            args.insert(0, std::ffi::OsString::from(&entry.operation));
+        }
         let (operation, _) = native_test::decode_args(&args, &specs)
             .map_err(|_| "invalid native operation arguments")?;
         if operation != entry.operation {
@@ -198,16 +196,22 @@ impl NativePlan {
     }
 }
 
-fn has_capability(entry: &OfferedOperation, name: &str) -> bool {
-    let version = if name == native_test::CAPABILITY {
-        native_test::CAPABILITY_VERSION
-    } else {
-        1
+fn valid_launch_capabilities(entry: &OfferedOperation) -> bool {
+    use thot_core::sandbox_protocol::ModuleLaunchKind;
+    let has = |name: &str, version: u16| {
+        entry
+            .capabilities
+            .iter()
+            .any(|cap| cap.id == name && cap.version == version)
     };
-    entry
-        .capabilities
-        .iter()
-        .any(|cap| cap.id == name && cap.version == version)
+    match entry.launch_kind {
+        ModuleLaunchKind::Native => {
+            has(native_test::CAPABILITY, native_test::CAPABILITY_VERSION)
+                && has("module.linux-x86_64-elf", 1)
+        }
+        ModuleLaunchKind::ExternElf => has("module.linux-x86_64-elf", 1) && has("process.argv", 1),
+        ModuleLaunchKind::ExternShell => has("module.posix-shell", 1) && has("process.argv", 1),
+    }
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -266,6 +270,7 @@ mod tests {
                         },
                     })
                     .collect(),
+                launch_kind: thot_core::sandbox_protocol::ModuleLaunchKind::Native,
                 parameter_specs: serde_json::from_str(
                     r#"{"tests":{"kind":"text","cardinality":"many","required":true},"property":{"kind":"text","required":true},"JSONPath":{"kind":"query","required":true}}"#,
                 )
@@ -370,6 +375,7 @@ mod tests {
                 package_sha256: entry.executable_sha256.clone(),
                 package_path: path,
                 capabilities: entry.capabilities.clone(),
+                launch_kind: entry.launch_kind,
             }),
         };
         assert!(plan.check_task(&task).is_err());

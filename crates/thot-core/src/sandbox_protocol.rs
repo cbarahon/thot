@@ -22,7 +22,6 @@ pub enum AgentRequest {
     OfferModules(ModuleOffer),
     SealModules { plan_sha256: String },
     InstallPackage(InstallPackageRequest),
-    ExecuteTask(ExecuteTaskRequest),
     ExecuteTaskWithProgress(ExecuteTaskRequest),
     Sync(SyncRequest),
     Acknowledge(AcknowledgeRequest),
@@ -105,6 +104,7 @@ pub struct OfferedOperation {
     pub executable_sha256: String,
     pub length: u64,
     pub capabilities: Vec<PlatformCapability>,
+    pub launch_kind: ModuleLaunchKind,
     #[serde(default)]
     pub parameter_specs: std::collections::BTreeMap<String, crate::test_binding::ParameterSpec>,
 }
@@ -167,6 +167,15 @@ pub struct ModuleLaunch {
     /// Relative module package path under /work/.thot/modules/.
     pub package_path: PathBuf,
     pub capabilities: Vec<PlatformCapability>,
+    pub launch_kind: ModuleLaunchKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleLaunchKind {
+    Native,
+    ExternElf,
+    ExternShell,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,8 +265,7 @@ pub struct ProtocolErrorResponse {
     pub error_message: String,
 }
 
-pub const ALPINE_LEGACY_PROTOCOL_VERSION: u32 = 2;
-pub const ALPINE_PROTOCOL_VERSION: u32 = 3;
+pub const ALPINE_PROTOCOL_VERSION: u32 = 4;
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, data: &T) -> Result<(), ProtocolError> {
@@ -308,8 +316,8 @@ mod tests {
     }
 
     #[test]
-    fn protocol_v2_and_v3_handshake_fixtures_round_trip() {
-        for protocol_version in [ALPINE_LEGACY_PROTOCOL_VERSION, ALPINE_PROTOCOL_VERSION] {
+    fn protocol_v4_handshake_fixture_round_trips() {
+        for protocol_version in [ALPINE_PROTOCOL_VERSION] {
             let request = AgentRequest::Handshake(HandshakeRequest {
                 protocol_version,
                 run_id: "run-fixture".into(),
