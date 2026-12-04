@@ -200,7 +200,6 @@ struct StudentExpedientWork {
     student_surname: Option<String>,
     student_email: String,
     student_external_id: String,
-    student_context: crate::student_context::StudentContext,
     delivery_id: Option<String>,
     delivery_filename: Option<String>,
     report_path: PathBuf,
@@ -559,7 +558,7 @@ impl DeliveryRunService {
                 birth_date,
                 properties,
             };
-            let student_context =
+            let _student_context =
                 crate::student_context::join_student_from_assignment_rows_with_delivery(
                     &roster,
                     &assignment_rows,
@@ -593,7 +592,6 @@ impl DeliveryRunService {
                 student_surname,
                 student_email,
                 student_external_id,
-                student_context,
                 delivery_id,
                 delivery_filename,
                 report_path,
@@ -869,9 +867,11 @@ impl DeliveryRunService {
                         "email": student.student_email,
                         "external_id": student.student_external_id
                     });
-                    student_report["instructor_evidence"] = serde_json::json!({
-                        "student_context": student.student_context
-                    });
+                    // The joined context is execution input, not a report payload. Persisting
+                    // the complete object here would disclose unused roster attributes (and
+                    // potentially private URLs) through report and archive APIs. Selected
+                    // values and their origins belong in per-attempt binding evidence once
+                    // this legacy executor supports native bindings.
                     student_report["source"]["delivery"] = serde_json::json!(work.info);
                     student_report["delivery_id"] = serde_json::json!(student.delivery_id);
                     student_report["delivery_filename"] = serde_json::json!(student.delivery_filename);
@@ -1947,9 +1947,6 @@ fn unassigned_expedient_report(
             "surname": student.student_surname,
             "email": student.student_email,
             "external_id": student.student_external_id
-        },
-        "instructor_evidence": {
-            "student_context": student.student_context
         },
         "delivery_id": null,
         "delivery_filename": null,
