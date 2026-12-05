@@ -103,7 +103,24 @@ pub async fn execute_task(
             }
             declared_outputs = Some((expected, request.output_specs.clone()));
         }
-        (vec!["run".to_owned()], Some(serde_json::to_vec(&request)?))
+        let mut context = serde_json::to_value(&request)?;
+        let object = context
+            .as_object_mut()
+            .expect("serialized request is an object");
+        object.remove("operation");
+        object.remove("parameters");
+        let mut args = vec![request.operation];
+        for (name, value) in request.parameters {
+            if name.is_empty() || name.contains(['=', '\0']) {
+                return Ok(early_result(
+                    &task,
+                    ExecutionStatus::PlatformError,
+                    "invalid parameter name",
+                ));
+            }
+            args.push(format!("{name}={value}"));
+        }
+        (args, Some(serde_json::to_vec(&context)?))
     } else {
         (args, None)
     };

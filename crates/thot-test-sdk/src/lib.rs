@@ -80,6 +80,35 @@ pub fn serve(
                 validate_request(serde_json::from_value(value)?)
             })()
         }
+        [operation, parameters @ ..] if operation != "run" => (|| {
+            let invalid =
+                || io::Error::new(io::ErrorKind::InvalidInput, "invalid native arguments");
+            let mut context: serde_json::Map<String, serde_json::Value> =
+                decode_json(io::stdin().lock())?;
+            if context.contains_key("operation") || context.contains_key("parameters") {
+                return Err(invalid());
+            }
+            let mut values = serde_json::Map::new();
+            for argument in parameters {
+                let (name, encoded) = argument
+                    .to_str()
+                    .and_then(|arg| arg.split_once('='))
+                    .ok_or_else(invalid)?;
+                if name.is_empty()
+                    || values
+                        .insert(name.to_owned(), serde_json::from_str(encoded)?)
+                        .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            context.insert(
+                "operation".into(),
+                operation.to_str().ok_or_else(invalid)?.into(),
+            );
+            context.insert("parameters".into(), values.into());
+            validate_request(serde_json::from_value(context.into())?)
+        })(),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "usage: MODULE run [--context FILE --operation REF --params-file FILE]",
