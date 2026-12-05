@@ -102,6 +102,33 @@ pub fn compile_tests(
             }
             parameters.insert(name.clone(), binding);
         }
+        if schema == "thot.dev/v4" {
+            for (name, spec) in specs {
+                let value = match parameters.get(name) {
+                    Some(Binding::StudentQuery { .. }) => continue,
+                    Some(Binding::Literal(value)) => value,
+                    None => match &spec.default {
+                        Some(value) => value,
+                        None if spec.required => {
+                            return Err(format!(
+                                "test `{}` parameter `{name}` is required",
+                                test.id
+                            ));
+                        }
+                        None => continue,
+                    },
+                };
+                let values = match value {
+                    Value::Array(values) if spec.cardinality == Cardinality::Many => values,
+                    value => std::slice::from_ref(value),
+                };
+                for value in values {
+                    validate_value(value, spec).map_err(|error| {
+                        format!("test `{}` parameter `{name}`: {error}", test.id)
+                    })?;
+                }
+            }
+        }
         compiled.push(TestTemplate {
             id: test.id.clone(),
             operation: operation.into(),

@@ -205,7 +205,7 @@ fn execute_project(
                         &entry.context.properties,
                         &entry.context.origins,
                     )
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| format!("student `{}`: {error}", entry.context.student_id))?;
                 }
             }
         }
@@ -1527,13 +1527,13 @@ fn selected_positions_for_test(
             schema_version,
             &catalog,
         )?;
-        if let Some(template) = templates.first()
-            && let Ok(bound) = thot_engine::test_binding::bind_test(
+        if let Some(template) = templates.first() {
+            let bound = thot_engine::test_binding::bind_test(
                 template,
                 &context.properties,
                 &context.origins,
             )
-        {
+            .map_err(|error| format!("student `{}`: {error}", context.student_id))?;
             for (name, value) in bound.parameters {
                 if !module.parameter_specs.get(&name).is_some_and(|spec| {
                     matches!(
@@ -1544,7 +1544,12 @@ fn selected_positions_for_test(
                 }) {
                     continue;
                 }
-                collect_resource_positions(&value.value, selections, &mut positions);
+                if !collect_resource_positions(&value.value, selections, &mut positions) {
+                    return Err(format!(
+                        "student `{}`, test `{}`, parameter `{name}`: selected file is unavailable",
+                        context.student_id, test.id
+                    ));
+                }
             }
         }
     }
@@ -1555,18 +1560,17 @@ fn collect_resource_positions(
     value: &serde_json::Value,
     selections: &[SelectedDelivery],
     positions: &mut std::collections::BTreeSet<usize>,
-) {
+) -> bool {
     if let Some(values) = value.as_array() {
-        for value in values {
-            collect_resource_positions(value, selections, positions);
-        }
-        return;
+        return values
+            .iter()
+            .all(|value| collect_resource_positions(value, selections, positions));
     }
     let Some(locator) = value
         .as_str()
         .or_else(|| value.get("locator").and_then(serde_json::Value::as_str))
     else {
-        return;
+        return false;
     };
     let found = if let Some(provider_id) = locator.strip_prefix("gdrive:") {
         selections
@@ -1580,6 +1584,9 @@ fn collect_resource_positions(
     };
     if let Some(position) = found {
         positions.insert(position);
+        true
+    } else {
+        false
     }
 }
 
@@ -2546,21 +2553,19 @@ fn select_native_prior_results(
 
 pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), String> {
     for platform in &config.sandbox_platforms {
-        if platform.tests.iter().any(|test| test.builtin.is_some()) {
-            let modules = resolve_test_modules(project, platform)?;
-            let operations = platform
-                .tests
-                .iter()
-                .filter_map(|test| {
-                    let operation = test.builtin.as_ref()?;
-                    let module = modules.get(&test.id)?;
-                    Some((operation.clone(), module.parameter_specs.clone()))
-                })
-                .collect::<std::collections::BTreeMap<_, _>>();
+        let modules = resolve_test_modules(project, platform)?;
+        for test in &platform.tests {
+            let Some(operation) = &test.builtin else {
+                continue;
+            };
+            let mut specs = modules[&test.id].parameter_specs.clone();
+            if let Some(parameter) = &modules[&test.id].delivery_parameter {
+                specs.remove(parameter);
+            }
             thot_engine::test_binding::compile_tests(
-                &platform.tests,
+                std::slice::from_ref(test),
                 &config.schema_version,
-                &operations,
+                &std::collections::BTreeMap::from([(operation.clone(), specs)]),
             )?;
         }
     }
@@ -2629,16 +2634,6 @@ fn resolve_test_modules(
             let entry = entries
                 .get(reference)
                 .ok_or_else(|| format!("no installed Alpine module for {reference}"))?;
-            if entry
-                .delivery_parameter
-                .as_ref()
-                .is_some_and(|parameter| test.parameters.contains_key(parameter))
-            {
-                return Err(format!(
-                    "test {} supplies an agent-bound delivery parameter",
-                    test.id
-                ));
-            }
             if let Some(parameter) = &entry.prior_results_parameter {
                 let selections = native_result_selectors(test.parameters.get(parameter))
                     .map_err(|error| format!("test {}: {error}", test.id))?;
@@ -2655,7 +2650,10 @@ fn resolve_test_modules(
                 entry.manifest.as_str(),
                 entry.package.as_str(),
                 true,
-                entry.delivery_parameter.clone(),
+                entry
+                    .delivery_parameter
+                    .clone()
+                    .filter(|parameter| !test.parameters.contains_key(parameter)),
                 entry.prior_results_parameter.clone(),
                 entry.parameter_specs.clone(),
                 entry.output_specs.clone(),
