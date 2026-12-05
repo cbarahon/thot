@@ -23,12 +23,12 @@ def main():
             {"id": name, "version": 1}
             for name in [
                 "module.linux-x86_64-elf",
-                "module.native-json",
+                "module.native-args-context",
                 *spec["capabilities"],
             ]
         ]
         if any(spec.get("output_specs", {}).values()):
-            capabilities.append({"id": "module.native-json", "version": 2})
+            capabilities.append({"id": "module.native-args-context", "version": 2})
         manifest = {
             "manifest_version": 1,
             "module_id": spec["module_id"],

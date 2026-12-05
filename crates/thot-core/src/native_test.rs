@@ -5,7 +5,7 @@ use sha2::Digest;
 
 pub const VERSION: u32 = 1;
 pub const OUTPUT_ABI_VERSION: u32 = 2;
-pub const CAPABILITY: &str = "module.native-json";
+pub const CAPABILITY: &str = "module.native-args-context";
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 pub const MAX_EVENTS: usize = 4096;
 

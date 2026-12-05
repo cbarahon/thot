@@ -299,7 +299,7 @@ pub struct ProtocolErrorResponse {
 pub const ALPINE_LEGACY_PROTOCOL_VERSION: u32 = 2;
 pub const ALPINE_PROTOCOL_VERSION: u32 = 3;
 pub const ALPINE_VIRTIOFS_PROTOCOL_VERSION: u32 = 4;
-pub const ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION: u32 = 5;
+pub const ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION: u32 = 6;
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, data: &T) -> Result<(), ProtocolError> {
