@@ -78,3 +78,9 @@ The Alpine runner supports `sandbox_platforms[].network.student_tests` set to `a
 The native libvirt catalogue exposes canonical `libvirt/*` operations. The separate legacy VirtualBox service still executes actual VirtualBox lifecycle operations. The native VirtualBox module uses a prepared sandbox VBoxManage installation. Qualifying a sandbox that can run VirtualBox remains open. The VM Activity and Linux Competition projects depend on that work. See the [VM Activity migration notes](../../examples/vm-activity-poc/MIGRATION.md) and [Linux Competition migration notes](../../examples/linux-competition/MIGRATION.md).
 
 The OVA screening example uses the new test declaration syntax. Remaining work includes the other example and template conversions, a packaged provider for VirtualBox, evidence and regrade comparison, and removal of the legacy routes and transport after their consumers move. Final deployment tests remain deferred.
+
+## Work package 6 release checks
+
+The release workflow verifies the staged catalogue and manifests against the operation declarations and executable hashes before archiving the distribution. The check rejects missing packages, incorrect ELF targets and inconsistent catalogue metadata. Use the same version passed to generation when running `python3 packaging/native-tests/catalogue.py RELEASE_DIR VERSION --verify`.
+
+The fresh install, full-size OVA run, concurrent consumers and cancellation remain final qualification tasks. The virtiofs default and legacy transport retirement follow those gates.

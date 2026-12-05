@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
 """Build a release catalogue for the native binaries in the staging directory."""
+import argparse
 import hashlib
+import os
+import struct
 import json
-import sys
 from pathlib import Path
 
 
-def main():
-    directory = Path(sys.argv[1])
-    version = sys.argv[2].removeprefix("v")
+def distribution(directory, version):
+    manifests = {}
     catalogue = {}
     for spec_path in sorted(Path(__file__).parent.glob("*.json")):
         spec = json.loads(spec_path.read_text())
         package = spec["package"]
         manifest_name = f"{package}.json"
-        with (directory / package).open("rb") as binary:
+        path = directory / package
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f"{package}: expected a regular executable")
+        with path.open("rb") as binary:
+            header = binary.read(64)
+            if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01"
+                    or struct.unpack_from("<HH", header, 16)[0] not in (2, 3)
+                    or struct.unpack_from("<H", header, 18)[0] != 62):
+                raise ValueError(f"{package}: expected a Linux x86-64 ELF executable")
+            binary.seek(0)
             hasher = hashlib.sha256()
             for chunk in iter(lambda: binary.read(1024 * 1024), b""):
                 hasher.update(chunk)
@@ -36,10 +46,22 @@ def main():
             "package_sha256": digest,
             "capabilities": capabilities,
         }
-        (directory / manifest_name).write_text(json.dumps(manifest, indent=2) + "\n")
+        if manifest_name in manifests:
+            raise ValueError(f"duplicate module package: {package}")
+        manifests[manifest_name] = manifest
+        operations = spec["operations"]
+        for field in ("parameter_specs", "output_specs", "prior_results_parameters"):
+            if spec.get(field, {}).keys() - operations.keys():
+                raise ValueError(f"{package}: {field} references an unknown operation")
         for operation, parameter in spec["operations"].items():
             if operation in catalogue:
                 raise ValueError(f"duplicate catalogue operation: {operation}")
+            parameters = spec.get("parameter_specs", {}).get(operation, {})
+            prior = spec.get("prior_results_parameters", {}).get(operation)
+            if parameter is not None and parameters.get(parameter, {}).get("kind") not in ("file", "directory"):
+                raise ValueError(f"{operation}: delivery parameter must declare a file or directory")
+            if prior is not None and parameters.get(prior, {}).get("kind") != "text":
+                raise ValueError(f"{operation}: prior results selector must declare text")
             catalogue[operation] = {
                 "manifest": manifest_name,
                 "package": package,
@@ -48,7 +70,22 @@ def main():
                 "parameter_specs": spec.get("parameter_specs", {}).get(operation, {}),
                 "output_specs": spec.get("output_specs", {}).get(operation, []),
             }
-    (directory / "catalogue.json").write_text(json.dumps(catalogue, indent=2) + "\n")
+    return {**manifests, "catalogue.json": catalogue}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("--verify", action="store_true")
+    args = parser.parse_args()
+    for name, expected in distribution(args.directory, args.version.removeprefix("v")).items():
+        path = args.directory / name
+        if args.verify:
+            if path.is_symlink() or json.loads(path.read_text()) != expected:
+                raise ValueError(f"{name}: staged metadata differs from the release declarations or executable bytes")
+        else:
+            path.write_text(json.dumps(expected, indent=2) + "\n")
 
 
 if __name__ == "__main__":

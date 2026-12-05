@@ -73,6 +73,7 @@ jobs:
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-virtualbox "${package_dir}/thot-test-virtualbox"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-output-fixture "${package_dir}/thot-test-output-fixture"
           python3 packaging/native-tests/catalogue.py "${package_dir}" "${GITHUB_REF_NAME}"
+          python3 packaging/native-tests/catalogue.py "${package_dir}" "${GITHUB_REF_NAME}" --verify
           printf '%s\n' "${GITHUB_REF_NAME}" > "${package_dir}/VERSION"
           install -m 0755 deploy/install.sh dist/thot-install.sh
           tar -C "${package_dir}" -czf dist/thot-linux-x86_64-unknown-linux-gnu.tar.gz \
