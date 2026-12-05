@@ -1,0 +1,3 @@
+external_id,stdout,stderr,exit_code
+student1,accepted,,0
+student2,needs review,fixture diagnostic,2

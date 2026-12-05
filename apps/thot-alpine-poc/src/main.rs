@@ -131,6 +131,13 @@ fn execute_project(
         &delivery_inventory,
     )?;
     let test_modules = resolve_test_modules(&project, p)?;
+    if !runtime.virtiofs_enabled
+        && p.tests
+            .iter()
+            .any(|test| test.builtin.as_deref() == Some("import/csv"))
+    {
+        return Err("import/csv requires the virtiofs input exchange".into());
+    }
     for (test_id, module) in &test_modules {
         if module.output_specs.is_empty() {
             continue;
@@ -542,6 +549,46 @@ fn execute_project(
                     } else {
                         vec![format!("/work/.thot/deliveries/{}", position + 1)]
                     },
+                    lease,
+                });
+            }
+            for (position, test) in p.tests.iter().enumerate() {
+                if test.builtin.as_deref() != Some("import/csv") {
+                    continue;
+                }
+                let (file, name) = instructor_csv(&project, test)?;
+                let directory = file
+                    .parent()
+                    .and_then(Path::to_str)
+                    .ok_or("invalid CSV directory")?;
+                let mut source = thot_delivery::LocalFilesystemAgent::new(&project, directory)
+                    .map_err(|e| e.to_string())?;
+                let item = thot_delivery::DeliveryAgent::list(&mut source)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|item| item.name == name)
+                    .ok_or("CSV missing from instructor inventory")?;
+                if item.size_bytes > 16 * 1024 * 1024 {
+                    return Err("instructor CSV exceeds size limit".into());
+                }
+                let locator = thot_delivery::resolve_locator(
+                    &name,
+                    thot_core::test_binding::InputKind::File,
+                    thot_delivery::SourceConfig {
+                        default_scheme: thot_delivery::LocatorScheme::File,
+                        allow_gdrive: false,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                let lease = input_pool
+                    .as_ref()
+                    .ok_or("input pool unavailable")?
+                    .acquire(&mut source, &locator, &item)
+                    .map_err(|e| e.to_string())?;
+                exchange_inputs.push(share::ExchangeInput {
+                    slot: format!("instructor-{position:04}"),
+                    name,
+                    legacy_paths: vec![],
                     lease,
                 });
             }
@@ -1063,6 +1110,7 @@ fn execute_project(
                                 thot_core::test_binding::InputKind::File
                                     | thot_core::test_binding::InputKind::Directory
                             ) && module.delivery_parameter.as_deref() != Some(name.as_str())
+                                && operation != "import/csv"
                                 && let Some(value) = parameters.get_mut(name)
                             {
                                 *value = resolve_bound_file_value(
@@ -1073,6 +1121,23 @@ fn execute_project(
                             }
                         }
                     }
+                }
+                if operation == "import/csv" {
+                    let (_, name) = instructor_csv(&project, test)?;
+                    let position = p
+                        .tests
+                        .iter()
+                        .position(|candidate| candidate.id == test.id)
+                        .expect("planned test");
+                    parameters.insert(
+                        "filepath".into(),
+                        share::guest_input_path(
+                            &format!("instructor-{position:04}"),
+                            &name,
+                            false,
+                        )?
+                        .into(),
+                    );
                 }
                 argv = vec![
                     operation.clone(),
@@ -1472,6 +1537,9 @@ fn projection_input_provenance(
 }
 
 fn test_requires_delivery(test: &SandboxTest, module: Option<&ResolvedTestModule>) -> bool {
+    if test.builtin.as_deref() == Some("import/csv") {
+        return false;
+    }
     test.deliverable_filter.is_some()
         || module.is_some_and(|module| {
             module.delivery_parameter.is_some()
@@ -1496,16 +1564,17 @@ fn selected_positions_for_test(
     schema_version: &str,
 ) -> Result<Vec<usize>, String> {
     let mut positions = std::collections::BTreeSet::new();
-    let has_file_binding = module.is_some_and(|module| {
-        module.parameter_specs.iter().any(|(name, spec)| {
-            module.delivery_parameter.as_deref() != Some(name.as_str())
-                && matches!(
-                    spec.kind,
-                    thot_core::test_binding::InputKind::File
-                        | thot_core::test_binding::InputKind::Directory
-                )
-        })
-    });
+    let has_file_binding = test.builtin.as_deref() != Some("import/csv")
+        && module.is_some_and(|module| {
+            module.parameter_specs.iter().any(|(name, spec)| {
+                module.delivery_parameter.as_deref() != Some(name.as_str())
+                    && matches!(
+                        spec.kind,
+                        thot_core::test_binding::InputKind::File
+                            | thot_core::test_binding::InputKind::Directory
+                    )
+            })
+        });
     if !use_shared_inputs
         || matcher.is_some()
         || module.is_some_and(|m| m.delivery_parameter.is_some())
@@ -2283,6 +2352,25 @@ impl Drop for OwnedDomainCleanup {
     }
 }
 
+fn instructor_csv(project: &Path, test: &SandboxTest) -> Result<(PathBuf, String), String> {
+    let path = test
+        .parameters
+        .get("filepath")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("import/csv filepath must be an instructor-relative literal")?;
+    let root = project_input(project, "extern")?;
+    if root != project.join("extern") {
+        return Err("instructor root must not be a symlink".into());
+    }
+    let file = project_input(&root, path)?;
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid CSV filename")?
+        .to_owned();
+    Ok((file, name))
+}
+
 fn project_input(project: &std::path::Path, source: &str) -> Result<PathBuf, String> {
     let relative = std::path::Path::new(source);
     if relative.is_absolute()
@@ -2676,6 +2764,9 @@ fn resolve_test_modules(
                 },
             );
             continue;
+        }
+        if test.builtin.as_deref() == Some("import/csv") {
+            instructor_csv(project, test)?;
         }
         let (
             root,

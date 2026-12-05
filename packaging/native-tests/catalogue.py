@@ -44,7 +44,7 @@ def main():
                 "manifest": manifest_name,
                 "package": package,
                 "delivery_parameter": parameter,
-                "prior_results_parameter": spec.get("prior_results_parameter"),
+                "prior_results_parameter": spec.get("prior_results_parameters", {}).get(operation),
                 "parameter_specs": spec.get("parameter_specs", {}).get(operation, {}),
                 "output_specs": spec.get("output_specs", {}).get(operation, []),
             }

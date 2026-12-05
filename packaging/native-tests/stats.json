@@ -2,7 +2,6 @@
   "module_id": "thot.stats",
   "package": "thot-test-stats",
   "capabilities": [],
-  "prior_results_parameter": "tests",
   "parameter_specs": {
     "stats/regex_extract": {
       "tests": {
@@ -84,12 +83,32 @@
         "kind": "any",
         "required": false
       }
+    },
+    "import/csv": {
+      "filepath": {
+        "kind": "file",
+        "required": true,
+        "max_bytes": 16777216
+      },
+      "external_id": {
+        "kind": "text"
+      },
+      "delivery_name": {
+        "kind": "text"
+      }
     }
   },
   "operations": {
     "stats/regex_extract": null,
     "stats/yaml_extract": null,
     "aggr/select": null,
-    "aggr/join": null
+    "aggr/join": null,
+    "import/csv": null
+  },
+  "prior_results_parameters": {
+    "stats/regex_extract": "tests",
+    "stats/yaml_extract": "tests",
+    "aggr/select": "tests",
+    "aggr/join": "tests"
   }
 }

@@ -14,8 +14,8 @@ pub fn import_process_result(
         return Err("import/csv requires exactly one of external_id or delivery_name".into());
     }
     let path = Path::new(filepath);
-    if !path.is_absolute() || !path.starts_with("/work") {
-        return Err("import/csv filepath must be a staged guest path under /work".into());
+    if !path.is_absolute() || !(path.starts_with("/work") || path.starts_with("/run/thot/inputs")) {
+        return Err("import/csv filepath must be a staged guest input path".into());
     }
     let metadata =
         fs::symlink_metadata(path).map_err(|error| format!("cannot inspect CSV input: {error}"))?;
@@ -25,8 +25,8 @@ pub fn import_process_result(
     let canonical = path
         .canonicalize()
         .map_err(|error| format!("cannot resolve CSV input: {error}"))?;
-    if !canonical.starts_with("/work") {
-        return Err("CSV input resolves outside /work".into());
+    if !(canonical.starts_with("/work") || canonical.starts_with("/run/thot/inputs")) {
+        return Err("CSV input resolves outside guest input roots".into());
     }
     let content =
         fs::read_to_string(canonical).map_err(|error| format!("cannot read CSV input: {error}"))?;

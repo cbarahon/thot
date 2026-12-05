@@ -30,6 +30,27 @@ fn main() -> ExitCode {
 }
 
 fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, ModuleError> {
+    if request.operation == "import/csv" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CsvParameters {
+            filepath: String,
+            external_id: Option<String>,
+            delivery_name: Option<String>,
+        }
+        let input: CsvParameters = parameters(request)?;
+        let result = thot_test_logic::csv_import::import_process_result(
+            &input.filepath,
+            input.external_id.as_deref(),
+            input.delivery_name.as_deref(),
+        )
+        .map_err(|message| ModuleError::InvalidRequest { message })?;
+        return Ok(Observation {
+            exit_code: result.exit_code,
+            stdout: result.stdout,
+            stderr: result.stderr,
+        });
+    }
     if matches!(request.operation.as_str(), "aggr/select" | "aggr/join") {
         let values = request.parameters.clone().into_iter().collect();
         let result =
