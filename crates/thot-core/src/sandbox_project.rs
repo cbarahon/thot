@@ -219,8 +219,19 @@ pub struct SandboxPlatform {
     pub limits: SandboxLimits,
     pub network: SandboxNetwork,
     pub inputs: Vec<SandboxInput>,
+    #[serde(default, rename = "extern")]
+    pub extern_operations: BTreeMap<String, ExternOperation>,
     pub tests: Vec<SandboxTest>,
     pub evaluation: SandboxEvaluation,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternOperation {
+    #[serde(default)]
+    pub parameter_specs: BTreeMap<String, crate::test_binding::ParameterSpec>,
+    #[serde(default)]
+    pub output_specs: Vec<crate::native_test::OutputSpec>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -638,11 +649,10 @@ impl SandboxProject {
                             || !test.argv.is_empty()
                             || test.module.is_some()))
                     || (test.action == "builtin"
-                        && test.builtin.as_ref().is_none_or(|name| {
-                            name.split_once('/').is_none_or(|(family, operation)| {
-                                !valid_id(family) || !valid_id(operation)
-                            })
-                        }))
+                        && test
+                            .builtin
+                            .as_ref()
+                            .is_none_or(|name| !valid_operation_reference(name)))
                     || test.argv.first().is_some_and(|arg| arg == "{deliverables}")
                     || !matches!(test.action.as_str(), "exec" | "module" | "builtin")
                     || (test.action == "exec" && test.module.is_some())

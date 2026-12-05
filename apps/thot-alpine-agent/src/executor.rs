@@ -109,7 +109,19 @@ pub async fn execute_task(
             .expect("serialized request is an object");
         object.remove("operation");
         object.remove("parameters");
-        let mut args = vec![request.operation];
+        let mut args = if program == std::path::Path::new("/bin/sh") {
+            vec![
+                task.module
+                    .as_ref()
+                    .expect("native module")
+                    .package_path
+                    .to_string_lossy()
+                    .into_owned(),
+            ]
+        } else {
+            Vec::new()
+        };
+        args.push(request.operation);
         for (name, value) in request.parameters {
             if name.is_empty() || name.contains(['=', '\0']) {
                 return Ok(early_result(
@@ -492,20 +504,6 @@ fn validate_module_launch_at(
                 ),
             ));
         }
-    }
-    if module
-        .capabilities
-        .iter()
-        .any(|cap| cap.id == native_test::CAPABILITY)
-        && !module
-            .capabilities
-            .iter()
-            .any(|cap| cap.id == "module.linux-x86_64-elf" && cap.version == 1)
-    {
-        return Err((
-            ExecutionStatus::Unsupported,
-            "native JSON ABI requires an ELF module".into(),
-        ));
     }
     let path = &module.package_path;
     if !path.starts_with(module_root) || path == module_root {

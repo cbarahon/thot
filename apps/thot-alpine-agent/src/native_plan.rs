@@ -81,7 +81,9 @@ impl NativePlan {
                     .iter()
                     .any(|required| !available.contains(required))
                 || !has_capability(entry, native_test::CAPABILITY)
-                || !has_capability(entry, "module.linux-x86_64-elf")
+                || !(has_capability(entry, "module.linux-x86_64-elf")
+                    || (entry.operation.starts_with("extern/")
+                        && has_capability(entry, "module.posix-shell")))
             {
                 return Err("invalid module descriptor or unsupported capability");
             }

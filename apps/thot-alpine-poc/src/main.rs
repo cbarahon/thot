@@ -2617,6 +2617,66 @@ fn resolve_test_modules(
     let mut modules = std::collections::BTreeMap::new();
     let mut catalogue = None;
     for (position, test) in platform.tests.iter().enumerate() {
+        if let Some(path) = test
+            .builtin
+            .as_deref()
+            .and_then(|op| op.strip_prefix("extern/"))
+        {
+            let root = project_input(project, "extern")?;
+            if root
+                != project
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+                    .join("extern")
+            {
+                return Err("extern root must be a project directory".into());
+            }
+            let package_bytes = read_project_file_bounded(&root, path, 32 * 1024 * 1024)?;
+            let target = if package_bytes.starts_with(b"#!/bin/sh\n") {
+                "module.posix-shell"
+            } else if package_bytes.starts_with(b"\x7fELF\x02\x01")
+                && package_bytes.get(18..20) == Some(&[62, 0])
+            {
+                "module.linux-x86_64-elf"
+            } else {
+                return Err(format!("unsupported Alpine extern target for {path}"));
+            };
+            let spec = platform.extern_operations.get(path);
+            let output_specs = spec.map(|s| s.output_specs.clone()).unwrap_or_default();
+            let mut capabilities = vec![
+                serde_json::json!({"id":target,"version":1}),
+                serde_json::json!({"id":thot_core::native_test::CAPABILITY,"version":1}),
+            ];
+            if !output_specs.is_empty() {
+                thot_core::native_test::validate_output_specs(&output_specs)?;
+                capabilities
+                    .push(serde_json::json!({"id":thot_core::native_test::CAPABILITY,"version":2}));
+            }
+            let digest = format!("{:x}", Sha256::digest(&package_bytes));
+            let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+                "manifest_version":1,"module_id":format!("extern.{}", &digest[..32]),
+                "version":"1.0.0","package_sha256":digest,"capabilities":capabilities
+            }))
+            .map_err(|e| e.to_string())?;
+            let reference = parse_test_module_manifest(&manifest_bytes)
+                .map_err(|e| e.to_string())?
+                .reference()
+                .map_err(|e| e.to_string())?;
+            modules.insert(
+                test.id.clone(),
+                ResolvedTestModule {
+                    reference,
+                    manifest_bytes,
+                    package_bytes,
+                    delivery_parameter: None,
+                    prior_results_parameter: None,
+                    parameter_specs: spec.map(|s| s.parameter_specs.clone()).unwrap_or_default(),
+                    output_specs,
+                    guest_path: format!("/work/.thot/modules/{digest}/module"),
+                },
+            );
+            continue;
+        }
         let (
             root,
             manifest_path,

@@ -237,11 +237,6 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
                             }
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                    if spec.test.starts_with("extern/") {
-                        return Err(
-                            "named extern operations require the sealed extern launcher".into()
-                        );
-                    }
                     *test = serde_yaml::to_value(serde_json::json!({
                         "id": spec.id,
                         "builtin": spec.test,

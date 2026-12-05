@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let unit_id = args[5].clone();
     let mut stream = vsock::connect_to_vsock(host_cid, port)?;
     let mut staging = executor::StageStore::new();
+    let mut exchange_ready = false;
     let mut negotiated = None;
     let mut plan = native_plan::NativePlan::default();
     let mut pending_ack: Option<(String, Option<String>)> = None;
@@ -53,6 +54,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let request: AgentRequest = read_frame(&mut stream)?;
         if negotiated.is_none() && !matches!(&request, AgentRequest::Handshake(_)) {
             return Err("agent request before authentication".into());
+        }
+        if negotiated == Some(ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION)
+            && !exchange_ready
+            && matches!(
+                &request,
+                AgentRequest::OfferModules(_)
+                    | AgentRequest::ExecuteTask(_)
+                    | AgentRequest::ExecuteTaskWithProgress(_)
+            )
+        {
+            return Err("verified virtiofs exchange required before launch".into());
         }
         if pending_ack.is_some() && !matches!(&request, AgentRequest::Acknowledge(_)) {
             return Err(
@@ -98,7 +110,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .is_some_and(|version| version >= ALPINE_VIRTIOFS_PROTOCOL_VERSION) =>
             {
                 match virtiofs::mount_exchange(descriptor, &run_id, &unit_id) {
-                    Ok(ready) => AgentResponse::ExchangeReady(ready),
+                    Ok(ready) => {
+                        exchange_ready = true;
+                        AgentResponse::ExchangeReady(ready)
+                    }
                     Err(message) => protocol_error(&message),
                 }
             }
