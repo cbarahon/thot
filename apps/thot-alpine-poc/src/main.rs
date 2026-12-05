@@ -657,6 +657,9 @@ fn execute_project(
         ));
         user.push_str("\n  - path: /etc/thot-agent-token\n    permissions: '0400'\n    content: ");
         user.push_str(&yaml_quote(&token));
+        if p.network.student_tests == "allow" {
+            user.push_str("\n  - path: /etc/thot-student-network\n    permissions: '0444'\n    content: allow");
+        }
         user.push_str(
             "\nruncmd:\n  - [mkdir, -p, /work]\n  - [/usr/local/bin/thot-alpine-agent, '2', '",
         );
@@ -700,7 +703,12 @@ fn execute_project(
             "--disk".into(),
             seed_disk,
             "--network".into(),
-            "none".into(),
+            if p.network.student_tests == "allow" {
+                "network=default"
+            } else {
+                "none"
+            }
+            .into(),
             "--vsock".into(),
             "cid.auto=yes".into(),
             "--graphics".into(),

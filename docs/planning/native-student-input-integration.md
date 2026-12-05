@@ -70,3 +70,11 @@ The virtiofs session uses wire version 6. The guest accepts module offers and ta
 Each SDK executable receives the operation followed by one `name=JSON` argument per bound parameter. Bounded JSON stdin supplies the attempt key, prior observations and output context. Instructor externs follow the same event and output contract. Declare their parameter and output specs under the platform's `extern` mapping keyed by path relative to the project extern directory. The host reads a bounded POSIX shell script or x86-64 ELF, hashes its bytes and includes it in the module offer. Rebuild the guest agent and regenerate the installed catalogue with the matching binaries before qualification.
 
 Real mount, full-size delivery, cancellation and reconnection behavior still require the final deployment run. The older transports remain selectable during migration. Select virtiofs for work package 3 qualification.
+
+## Work packages 4 and 5 status
+
+The Alpine runner supports `sandbox_platforms[].network.student_tests` set to `allow` or `deny`. The shipped default is `allow`, which attaches the libvirt default network. An explicit `deny` omits the student NIC and network module capabilities. Prepare the guest with Nmap to advertise that operation. Final qualification needs both reachable and offline fixture runs.
+
+The native libvirt catalogue exposes canonical `libvirt/*` operations. The separate legacy VirtualBox service still executes actual VirtualBox lifecycle operations. A native VirtualBox provider and executable contract adapter remain open. The VM Activity and Linux Competition projects depend on that work. See the [VM Activity migration notes](../../examples/vm-activity-poc/MIGRATION.md) and [Linux Competition migration notes](../../examples/linux-competition/MIGRATION.md).
+
+The OVA screening example uses the new test declaration syntax. Remaining work includes the other example and template conversions, a packaged provider for VirtualBox, evidence and regrade comparison, and removal of the legacy routes and transport after their consumers move. Final deployment tests remain deferred.

@@ -638,8 +638,10 @@ impl SandboxProject {
                     "template_vm and platform resource limits must match for this provider".into(),
                 );
             }
-            if platform.network.student_tests != "deny" {
-                return Err("kvm-alpine student_tests network policy must be `deny`".into());
+            if !matches!(platform.network.student_tests.as_str(), "allow" | "deny") {
+                return Err(
+                    "kvm-alpine student_tests network policy must be `allow` or `deny`".into(),
+                );
             }
             for (name, check) in &platform.evaluation.checks {
                 if let Some(predicate) = &check.predicate {

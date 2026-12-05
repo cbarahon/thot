@@ -617,6 +617,20 @@ pub fn capabilities() -> Vec<PlatformCapability> {
             version: 1,
         },
     ];
+    if Path::new("/etc/thot-student-network").is_file() {
+        for id in ["network.tcp-connect", "network.ssh-password-auth"] {
+            available.push(PlatformCapability {
+                id: id.into(),
+                version: 1,
+            });
+        }
+        if Path::new("/usr/bin/nmap").is_file() {
+            available.push(PlatformCapability {
+                id: "network.nmap".into(),
+                version: 1,
+            });
+        }
+    }
     if ["/usr/bin/guestfish", "/usr/sbin/guestfish"]
         .iter()
         .any(|path| Path::new(path).is_file())

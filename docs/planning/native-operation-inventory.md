@@ -11,10 +11,6 @@ The published parameter, output and capability declarations are linked per row. 
 | `libvirt/start_vm` | [libvirt](../../packaging/native-tests/libvirt.json) | name | None | Nested VM lifecycle records the requested operation and outcome |
 | `libvirt/stop_vm` | [libvirt](../../packaging/native-tests/libvirt.json) | name | None | Nested VM lifecycle records the requested operation and outcome |
 | `libvirt/destroy_vm` | [libvirt](../../packaging/native-tests/libvirt.json) | name | None | Nested VM lifecycle records the requested operation and outcome |
-| `VirtualBox/import_ova` | [libvirt](../../packaging/native-tests/libvirt.json) | ova, name, max_vcpus, max_memory_mib | None | Nested VM lifecycle records the requested operation and outcome |
-| `VirtualBox/start_vm` | [libvirt](../../packaging/native-tests/libvirt.json) | name | None | Nested VM lifecycle records the requested operation and outcome |
-| `VirtualBox/stop_vm` | [libvirt](../../packaging/native-tests/libvirt.json) | name | None | Nested VM lifecycle records the requested operation and outcome |
-| `VirtualBox/destroy_vm` | [libvirt](../../packaging/native-tests/libvirt.json) | name | None | Nested VM lifecycle records the requested operation and outcome |
 | `network/nmap` | [network](../../packaging/native-tests/network.json) | host, ports, top_ports, exclude-ports | None | Authorized fixture service yields structured scan observations |
 | `test/output_fixture` | [output-fixture](../../packaging/native-tests/output-fixture.json) | size_bytes | None | Requested bytes produce a verified fixture artifact |
 | `ssh/get_host_info` | [ssh](../../packaging/native-tests/ssh.json) | host, port, user, pass | None | Authorized fixture service yields host information |

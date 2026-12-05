@@ -43,7 +43,7 @@ platform:
   network:
     template_install: allow-configured-alpine-mirror-only
     preparation: allow-configured-alpine-mirror-only
-    student_tests: deny
+    student_tests: allow
   inputs:
   - role: student-deliverable
     copy_to: /work/submission
