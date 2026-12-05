@@ -354,6 +354,8 @@ pub struct SandboxTest {
     pub action: String,
     #[serde(default)]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authoring_requirements: Vec<Requirement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin: Option<String>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -429,6 +431,8 @@ pub struct SandboxEvaluationItem {
 #[serde(deny_unknown_fields)]
 pub struct SandboxCheck {
     pub tests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -636,6 +640,13 @@ impl SandboxProject {
             }
             if platform.network.student_tests != "deny" {
                 return Err("kvm-alpine student_tests network policy must be `deny`".into());
+            }
+            for (name, check) in &platform.evaluation.checks {
+                if let Some(predicate) = &check.predicate {
+                    predicate
+                        .parse::<serde_json_path::JsonPath>()
+                        .map_err(|error| format!("check `{name}` has invalid JSONPath: {error}"))?;
+                }
             }
             let mut test_ids = std::collections::HashSet::new();
             for test in &platform.tests {

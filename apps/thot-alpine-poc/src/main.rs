@@ -1015,6 +1015,32 @@ fn execute_project(
                 test_results.push((test.id.clone(), false, not_delivered(test)));
                 continue;
             }
+            if !test.authoring_requirements.is_empty() {
+                use thot_engine::sandbox_requirements::{LaunchDecision, decide_launch};
+                let decision = decide_launch(
+                    &test.authoring_requirements,
+                    &observation_records(&test_results),
+                );
+                let (assessment, reason) = match decision {
+                    LaunchDecision::Run => ("", String::new()),
+                    LaunchDecision::Skip { test_id, reason } => {
+                        ("skipped", format!("{test_id}: {reason}"))
+                    }
+                    LaunchDecision::Pending { test_id, cause } => {
+                        ("pending", format!("{test_id}: {cause}"))
+                    }
+                };
+                if !assessment.is_empty() {
+                    test_results.push((
+                        test.id.clone(),
+                        false,
+                        serde_json::json!({
+                            "status":"skipped","assessment":assessment,"reason":reason
+                        }),
+                    ));
+                    continue;
+                }
+            }
             let blocked = test.requires.iter().any(|dependency| {
                 !test_results
                     .iter()
@@ -1661,6 +1687,33 @@ fn collect_resource_positions(
 
 type TestResult = (String, bool, serde_json::Value);
 
+fn observation_records(
+    results: &[TestResult],
+) -> Vec<thot_engine::sandbox_requirements::ObservationRecord> {
+    results
+        .iter()
+        .map(|(id, _, result)| {
+            let mut observation = result.clone();
+            observation["pending"] = (result["assessment"] == "pending").into();
+            thot_engine::sandbox_requirements::ObservationRecord {
+                test_id: id.clone(),
+                repetition: 1,
+                execution_status: match result["status"].as_str() {
+                    Some("completed") => Some(ExecutionStatus::Completed),
+                    Some("timed_out") => Some(ExecutionStatus::TimedOut),
+                    Some("resource_exceeded") => Some(ExecutionStatus::ResourceExceeded),
+                    Some("platform_error") => Some(ExecutionStatus::PlatformError),
+                    Some("cancelled") => Some(ExecutionStatus::Cancelled),
+                    Some("interrupted") => Some(ExecutionStatus::Interrupted),
+                    Some("unsupported") => Some(ExecutionStatus::Unsupported),
+                    _ => None,
+                },
+                observation,
+            }
+        })
+        .collect()
+}
+
 struct StudentResult<'a> {
     id: &'a str,
     run_id: &'a str,
@@ -1698,16 +1751,51 @@ fn persist_student_result(
     } = result;
     let cleanup_clean = cleanup_status != "failed";
     let result_path = run_repository.run_dir().join(format!("{id}.json"));
-    let checks = p
+    let mut checks = p
         .evaluation
         .checks
         .iter()
         .map(|(name, check)| (name.clone(), check.tests.clone()))
         .collect::<std::collections::HashMap<_, _>>();
-    let test_passed = test_results
+    let mut test_passed = test_results
         .iter()
         .map(|(test_id, passed, _)| (test_id.clone(), *passed))
         .collect::<std::collections::HashMap<_, _>>();
+    let records = observation_records(&test_results);
+    let mut predicate_assessments = std::collections::HashMap::new();
+    for (name, check) in &p.evaluation.checks {
+        let Some(expression) = &check.predicate else {
+            continue;
+        };
+        use thot_engine::sandbox::SandboxTestAssessment;
+        use thot_engine::sandbox_requirements::{LaunchDecision, decide_launch};
+        let requirements = check
+            .tests
+            .iter()
+            .map(|id| thot_core::sandbox_project::Requirement::Predicate {
+                test: id.clone(),
+                json_path: expression.clone(),
+            })
+            .collect::<Vec<_>>();
+        let mut assessment = SandboxTestAssessment::Passed;
+        for requirement in requirements {
+            match decide_launch(&[requirement], &records) {
+                LaunchDecision::Run => {}
+                LaunchDecision::Skip { .. } if assessment != SandboxTestAssessment::Pending => {
+                    assessment = SandboxTestAssessment::Failed;
+                }
+                LaunchDecision::Pending { .. } => {
+                    assessment = SandboxTestAssessment::Pending;
+                    break;
+                }
+                LaunchDecision::Skip { .. } => {}
+            }
+        }
+        let key = format!("#check:{name}");
+        checks.insert(name.clone(), vec![key.clone()]);
+        test_passed.insert(key.clone(), assessment == SandboxTestAssessment::Passed);
+        predicate_assessments.insert(key, assessment);
+    }
     let (grade, grade_scale, earned, item_results, grade_pending) = if let Some(rubric) =
         &p.evaluation.rubric
     {
@@ -1722,12 +1810,16 @@ fn persist_student_result(
             .iter()
             .map(|criterion| criterion.earned_points)
             .sum::<u32>();
-        let grade = (!infrastructure_pending).then_some(calculated_grade);
+        let grade = (!infrastructure_pending
+            && !predicate_assessments.values().any(|assessment| {
+                *assessment == thot_engine::sandbox::SandboxTestAssessment::Pending
+            }))
+        .then_some(calculated_grade);
         let earned = evaluated.iter().map(|criterion| serde_json::json!({"check":criterion.check,"points":criterion.earned_points,"maximum":criterion.maximum_points})).collect::<Vec<_>>();
         (grade, rubric.scale, earned, Vec::new(), grade.is_none())
     } else {
         use thot_engine::sandbox::{SandboxItemStatus, SandboxTestAssessment};
-        let assessments = test_results
+        let mut assessments = test_results
             .iter()
             .map(|(test_id, _, result)| {
                 let assessment = match result["assessment"].as_str().unwrap_or("pending") {
@@ -1740,6 +1832,7 @@ fn persist_student_result(
                 (test_id.clone(), assessment)
             })
             .collect::<std::collections::HashMap<_, _>>();
+        assessments.extend(predicate_assessments);
         let evaluated = thot_engine::sandbox::evaluate_sandbox_items(
             &checks,
             &assessments,
@@ -2623,9 +2716,9 @@ fn select_native_prior_results(
     results: &[TestResult],
 ) -> Result<Vec<serde_json::Value>, String> {
     let selectors = native_result_selectors(selector)?;
-    Ok(results
+    Ok(selectors
         .iter()
-        .filter(|(name, _, _)| selectors.contains(&name.as_str()))
+        .flat_map(|selector| results.iter().filter(move |(name, _, _)| name == selector))
         .map(|(name, _, result)| {
             serde_json::json!({
                 "test_id": name,
@@ -2689,6 +2782,7 @@ pub fn effective_test_plan(
             Ok(serde_json::json!({
                 "id":test.id,
                 "operation":test.builtin,
+                "requires": test.authoring_requirements,
                 "parameters":parameters,
                 "operation_parameter_specs":module.map(|m| &m.parameter_specs)
             }))

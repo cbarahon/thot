@@ -228,20 +228,11 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
                     let requirements =
                         thot_core::sandbox_project::compile_requirements(&spec, &earlier)
                             .map_err(|error| error.to_string())?;
-                    let requires = requirements
-                        .iter()
-                        .map(|requirement| match requirement {
-                            thot_core::sandbox_project::Requirement::Test(id) => Ok(id),
-                            thot_core::sandbox_project::Requirement::Predicate { .. } => {
-                                Err("observation predicates require the observation scheduler")
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
                     *test = serde_yaml::to_value(serde_json::json!({
                         "id": spec.id,
                         "builtin": spec.test,
                         "parameters": spec.parameters,
-                        "requires": requires,
+                        "authoring_requirements": requirements,
                     }))
                     .map_err(|error| error.to_string())?;
                     if let Some(timeout) = spec.timeout_seconds {

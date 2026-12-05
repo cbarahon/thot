@@ -447,6 +447,7 @@ mod tests {
             id: "t1".into(),
             action: "native".into(),
             requires: vec![],
+            authoring_requirements: vec![],
             builtin: Some("demo/check".into()),
             parameters: serde_json::Map::from_iter([(
                 "not_value".into(),
