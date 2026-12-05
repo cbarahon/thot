@@ -62,3 +62,11 @@ Close any additional rows discovered in step 1 with a migrated consumer and fixt
 - Extend distribution verification to compare installed bytes, digest, target, named-argument ABI, operation specs, output roles and required capabilities. Reject missing executables, duplicate operations and catalogue entries that cannot run on their advertised target.
 - Reproduce the full-size OVA export issue on a disposable nested-KVM host with resource monitoring and retained host logs. Record filesystem capacity, peak storage and memory, acquisition and export timing, guest mount and launch, artifact commit and final cleanup. Repeat with concurrent consumers and cancellation. The [last host run](evidence/student-inputs-virtiofs-sprint-8-20261204.md) stopped during export.
 - Once qualification passes, remove the opt-in switch and release a matched runner, agent, SDK and catalogue. Update installer, operator and author guides. Run format, lint and workspace tests and attach the clean-install and real-host results to the sprint tracker. Release requires evidence for every inventory row and an end-to-end run without legacy execution or deliverable transport.
+
+## Work package 3 implementation
+
+The virtiofs session uses wire version 6. The guest accepts module offers and task execution after mounting the authenticated unit's exchange. The offer pins process ABI 3, the Alpine target, executable digests, capabilities and declared outputs. The output-manifest schema version is independent of the process ABI.
+
+Each SDK executable receives the operation followed by one `name=JSON` argument per bound parameter. Bounded JSON stdin supplies the attempt key, prior observations and output context. Instructor externs follow the same event and output contract. Declare their parameter and output specs under the platform's `extern` mapping keyed by path relative to the project extern directory. The host reads a bounded POSIX shell script or x86-64 ELF, hashes its bytes and includes it in the module offer. Rebuild the guest agent and regenerate the installed catalogue with the matching binaries before qualification.
+
+Real mount, full-size delivery, cancellation and reconnection behavior still require the final deployment run. The older transports remain selectable during migration. Select virtiofs for work package 3 qualification.
