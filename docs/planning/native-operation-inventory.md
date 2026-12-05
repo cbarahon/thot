@@ -26,3 +26,9 @@ The published parameter, output and capability declarations are linked per row. 
 - The Alpine sum project uses `check-syntax.sh`, `check-sum.sh` and the POSIX sum module. Qualify syntax, exact stdout and exit status using the three shipped submissions. Preparation scripts are provider setup.
 - Engine `import/csv` takes an instructor CSV and produces typed rows without prior results. The packaged stats module exposes it without a prior selector. For final qualification, use an initial test with `filepath: fixtures/observations.csv` and `external_id: $.student.external_id`. The instructor file is projected read-only by virtiofs. The fixture has exit codes 0 and 2.
 - The engine also accepts instructor-owned `extern/*` paths. Verify sealed paths, argument mapping, stdout, stderr and exit status. Grade via project checks. Aggregation operations return observations for later consumers. Similarly named rubric checks evaluate evidence and do not launch modules.
+
+## Native VirtualBox
+
+The separate `thot-test-virtualbox` module provides `VirtualBox/import_ova`, `VirtualBox/start_vm`, `VirtualBox/stop_vm` and `VirtualBox/destroy_vm`. Platform preparation must install VBoxManage on the guest PATH and configure VirtualBox for the task user. The module derives a VM name from the run, unit and logical VM name. It returns VBoxManage exit status and streams as observations. [VirtualBox operation declarations](../../packaging/native-tests/virtualbox.json)
+
+Qualification still needs an appliance lifecycle run on a compatible platform, including cancellation and cleanup. The legacy service also provides import metadata filtering, network forwarding and storage configuration. Compare those features with the requirements of VM Activity and Linux Competition before retiring that service.

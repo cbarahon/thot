@@ -1,0 +1,44 @@
+{
+  "module_id": "thot.virtualbox.ova-vm",
+  "package": "thot-test-virtualbox",
+  "capabilities": [
+    "virtualbox.manage"
+  ],
+  "operations": {
+    "VirtualBox/import_ova": "ova",
+    "VirtualBox/start_vm": null,
+    "VirtualBox/stop_vm": null,
+    "VirtualBox/destroy_vm": null
+  },
+  "parameter_specs": {
+    "VirtualBox/import_ova": {
+      "name": {
+        "kind": "text",
+        "required": true
+      },
+      "ova": {
+        "kind": "file",
+        "required": true,
+        "max_bytes": 21474836480
+      }
+    },
+    "VirtualBox/start_vm": {
+      "name": {
+        "kind": "text",
+        "required": true
+      }
+    },
+    "VirtualBox/stop_vm": {
+      "name": {
+        "kind": "text",
+        "required": true
+      }
+    },
+    "VirtualBox/destroy_vm": {
+      "name": {
+        "kind": "text",
+        "required": true
+      }
+    }
+  }
+}

@@ -51,3 +51,7 @@ ssh2.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[[bin]]
+name = "thot-test-virtualbox"
+path = "src/virtualbox.rs"

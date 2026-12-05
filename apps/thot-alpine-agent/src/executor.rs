@@ -647,6 +647,19 @@ pub fn capabilities() -> Vec<PlatformCapability> {
             version: 1,
         });
     }
+    if [
+        "/usr/local/bin/VBoxManage",
+        "/usr/bin/VBoxManage",
+        "/bin/VBoxManage",
+    ]
+    .iter()
+    .any(|path| Path::new(path).is_file())
+    {
+        available.push(PlatformCapability {
+            id: "virtualbox.manage".into(),
+            version: 1,
+        });
+    }
     if libvirt_system_installed() {
         available.push(PlatformCapability {
             id: "libvirt.system".into(),
