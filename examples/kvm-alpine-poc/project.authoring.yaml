@@ -1,0 +1,12 @@
+tests:
+  - id: syntax
+    test: extern/tests/check-syntax.sh
+    parameters: {submission: $.student.sum_script}
+  - id: sum-result
+    test: extern/tests/check-sum.sh
+    parameters: {submission: $.student.sum_script, expected: "42"}
+    requires: [syntax]
+  - id: portable-module-sum
+    test: extern/modules/sum-check/entrypoint.sh
+    parameters: {submission: $.student.sum_script, expected: "42"}
+    requires: [syntax]

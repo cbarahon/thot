@@ -1,0 +1,5 @@
+assignments:
+  - student_id: student@example.invalid
+    resources:
+      lab_vm: demo.ova
+      documents: [report.pdf, appendix.pdf]

@@ -1,0 +1,25 @@
+tests:
+  - id: import
+    test: libvirt/import_ova
+    parameters: {name: linux_competition, ova: $.student.lab_vm}
+    timeout_seconds: 3600
+  - id: start
+    test: libvirt/start_vm
+    parameters: {name: linux_competition}
+    requires: [import]
+  - id: stop
+    test: libvirt/stop_vm
+    parameters: {name: linux_competition}
+    requires: [start]
+  - id: destroy
+    test: libvirt/destroy_vm
+    parameters: {name: linux_competition}
+    requires: [import]
+  - id: start-time
+    test: extern/tests/vm_start_time.py
+    parameters: {name: linux_competition}
+    requires: [import]
+  - id: start-time-stats
+    test: stats/yaml_extract
+    parameters: {tests: [start-time], property: stdout, JSONPath: {literal: $.elapsed_ms}}
+    requires: [start-time]

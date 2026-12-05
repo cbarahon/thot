@@ -1,0 +1,11 @@
+tests:
+  - id: import
+    test: libvirt/import_ova
+    parameters: {name: demo, ova: $.student.lab_vm}
+  - id: document
+    test: extern/tests/binding-fixture.sh
+    parameters:
+      pdf: '$.student.documents[0]'
+      website: $.student.website
+      account: $.student.github_account
+      label: {literal: $.example}

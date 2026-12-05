@@ -1,0 +1,17 @@
+tests:
+  - id: import
+    test: libvirt/import_ova
+    parameters: {name: archlinux-dualboot, ova: $.student.lab_vm}
+    timeout_seconds: 3600
+  - id: start
+    test: libvirt/start_vm
+    parameters: {name: archlinux-dualboot}
+    requires: [import]
+  - id: stop
+    test: libvirt/stop_vm
+    parameters: {name: archlinux-dualboot}
+    requires: [start]
+  - id: destroy
+    test: libvirt/destroy_vm
+    parameters: {name: archlinux-dualboot}
+    requires: [import]
