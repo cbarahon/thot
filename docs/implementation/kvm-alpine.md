@@ -232,7 +232,7 @@ A 5 MiB abandoned-directory fixture was removed by the next run, and the
 following three-student run passed with the expected 10/2/0 scores and no
 remaining guest domains.
 
-The supplied 8.49 GB OVA has not completed import on this host. With the final
+**Historical note (2026-11-25):** The supplied 8.49 GB OVA had not completed import on this host. With the final
 `0.1.46 protocol=2` agent pin and 100 GiB outer disk, a first retry exposed and
 then fixed manifest whitespace handling. A second retry reached extraction
 and conversion, but the host's 59 GiB filesystem filled. The disposable
@@ -241,6 +241,13 @@ and journal remain. Its OVF declares a 60 GiB disk and 4 GiB RAM, so a host
 with substantially more free storage is required. The synthetic smoke does
 not qualify actual disk conversion, EFI startup, nested KVM acceleration,
 multiboot menu behavior, Windows, or shared-data access.
+
+**Qualification update (2026-12-05):** a clean installation built from main
+commit `170d8b2` imported the supplied 8.49 GB OVA and passed import, start,
+stop and destroy with clean cleanup (10/10). The import took 329 seconds and
+the nested domain reported KVM acceleration. The guest OS was not boot-verified.
+This run used local delivery and opt-in virtiofs; its lowest sampled available
+memory was below the Sprint 8 threshold. See the [detailed evidence](../planning/evidence/ova-screening-main-qualification-20261205.md).
 
 ## Suggested POC success criteria
 

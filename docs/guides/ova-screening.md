@@ -5,17 +5,21 @@ test catalogue. The runner verifies the module digest and transfers the
 executable to the Alpine clone. The start operation queries the domain after
 launch and records its observed state.
 
-On 2026-12-02, test host `thot-poc-test.lan` completed all four native
-operations with a generated 64 MiB disk from a 70 KiB OVA. Run
-`3d4b7634-66ec-43ab-9423-6bcb81fb1a6b` scored 10/10 and reported clean
-cleanup. The domain was observed running after launch, and the stop action
-used forced power-off because the disk had no installed OS. The separate
-8.49 GB run `75b3cc23-ec58-4a58-8948-06d4674357a7` was marked interrupted.
-Its last complete log entry acknowledged 5.06 GB. A retry in
-`d8aeb324-5010-40ff-8121-2fe836c73c44` was accepted after the host came back,
-then SSH failed again before its result could be checked. Both attempts
-used protocol 2. Import and lifecycle for the large OVA remain unverified.
-The notes below describe the previous shell module.
+On 2026-12-05, a clean installation built from main commit
+`170d8b29563370d1313ace6a763e9495aa451b5d` completed all four native
+operations with the supplied 8.49 GB OVA over opt-in virtiofs. Run
+`c6729c8b-dbf6-4354-915b-5cef9b7b22fa` scored 10/10 and reported clean
+cleanup. Import took 329 seconds; start, stop and destroy also passed. The
+stop operation used forced power-off because the imported guest did not shut
+down. This run used a local delivery file, not Google Drive, and sampled only
+1.3 GiB of available memory at its lowest point, below the Sprint 8 threshold.
+It does not close concurrent, cancellation, recovery, Drive or paired-transport
+qualification. See the [run evidence](../planning/evidence/ova-screening-main-qualification-20261205.md).
+
+Earlier 2026-12-02 attempts used a synthetic OVA successfully, while an
+8.49 GB attempt was interrupted during input transfer. Those attempts predate
+the successful run above. The historical notes below also include behavior of
+the previous shell module.
 
 **Status (2026-11-25):** the Thot `libvirt-vm` module and its Alpine runtime
 dependencies pass a complete lifecycle smoke run using a small synthetic OVA.

@@ -10,11 +10,14 @@ Enter. When `sudo` asks for your computer password, type it and press Enter;
 the password will not appear as you type.
 
 **This is a real-world trial.** Google Drive authorization and downloading have
-not yet been tested end to end with a professor's account. The OVA workflow has
-passed a small synthetic test, but the large example OVA has not completed a
-full run. Start with a test file and test student, keep the originals, and do
-not use the resulting grades for consequential decisions without reviewing the
-evidence. Record any difficulty using the checklist at the end.
+not yet been tested end to end with a professor's account. On 2026-12-05, a
+clean-install build from main completed all four OVA operations with the
+supplied 8.49 GB file using a local delivery folder; the run scored 10/10 with
+clean cleanup. The run did not test Drive, boot the installed OS, or meet the
+Sprint 8 memory threshold. Start with a test file and test student, keep the
+originals, and do not use the resulting grades for consequential decisions
+without reviewing the evidence. See the [recorded run evidence](../../docs/planning/evidence/ova-screening-main-qualification-20261205.md)
+and record any difficulty using the checklist at the end.
 
 The example checks whether Thot can import an OVA and start, stop and remove its
 virtual machine. It does **not** check installed operating systems, partitions,
