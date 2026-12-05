@@ -3834,16 +3834,12 @@ fn negotiate_modules(
         run_id: run_id.into(),
         unit_id: unit_id.into(),
         target: ALPINE_NATIVE_TARGET.into(),
-        process_abi: if operations
-            .iter()
-            .any(|operation| !operation.output_specs.is_empty())
-        {
-            thot_core::native_test::OUTPUT_ABI_VERSION
-        } else {
-            thot_core::native_test::VERSION
-        },
+        process_abi: thot_core::native_test::PROCESS_ABI,
         operations,
     };
+    if offer.operations.is_empty() {
+        return Ok(Default::default());
+    }
     let digest = offer.digest().map_err(|error| error.to_string())?;
     write_frame(stream, &AgentRequest::OfferModules(offer)).map_err(|error| error.to_string())?;
     let missing = match read_frame(stream).map_err(|error| error.to_string())? {

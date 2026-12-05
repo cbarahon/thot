@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::Digest;
 
+/// Version of the named argv and bounded stdin process interface.
+pub const PROCESS_ABI: u32 = 3;
 pub const VERSION: u32 = 1;
 pub const OUTPUT_ABI_VERSION: u32 = 2;
 pub const CAPABILITY: &str = "module.native-args-context";

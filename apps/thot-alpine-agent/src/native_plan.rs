@@ -52,10 +52,7 @@ impl NativePlan {
             || offer.run_id != run_id
             || offer.unit_id != unit_id
             || offer.target != ALPINE_NATIVE_TARGET
-            || !matches!(
-                offer.process_abi,
-                native_test::VERSION | native_test::OUTPUT_ABI_VERSION
-            )
+            || offer.process_abi != native_test::PROCESS_ABI
             || offer.operations.is_empty()
             || offer.operations.len() > 256
         {
@@ -88,11 +85,10 @@ impl NativePlan {
                 return Err("invalid module descriptor or unsupported capability");
             }
             if !entry.output_specs.is_empty()
-                && (offer.process_abi != native_test::OUTPUT_ABI_VERSION
-                    || !entry.capabilities.iter().any(|capability| {
-                        capability.id == native_test::CAPABILITY
-                            && capability.version == native_test::OUTPUT_ABI_VERSION as u16
-                    }))
+                && (!entry.capabilities.iter().any(|capability| {
+                    capability.id == native_test::CAPABILITY
+                        && capability.version == native_test::OUTPUT_ABI_VERSION as u16
+                }))
             {
                 return Err("output declarations require native JSON ABI v2");
             }
@@ -249,7 +245,7 @@ mod tests {
             run_id: "run".into(),
             unit_id: "unit".into(),
             target: ALPINE_NATIVE_TARGET.into(),
-            process_abi: native_test::VERSION,
+            process_abi: native_test::PROCESS_ABI,
             operations: vec![OfferedOperation {
                 test_id: "test".into(),
                 operation: "stats/yaml_extract".into(),
