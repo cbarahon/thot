@@ -8,13 +8,16 @@ readonly INSTALL_ROOT="/usr/local"
 readonly DATA_ROOT="/var/lib/thot"
 readonly VERSION="${THOT_VERSION:-latest}"
 UNINSTALL=false
+CLEAN_UNINSTALL=false
 
 fail() {
     echo "thot installer: $*" >&2
     exit 1
 }
 
-if [[ "${1:-}" == "--uninstall" && "$#" -eq 1 ]]; then
+if [[ "${1:-}" == "--uninstall" ]]; then
+    [[ "$#" -le 2 && ( "$#" -eq 1 || "${2:-}" == "--clean" ) ]] || fail "usage: $0 --uninstall [--clean]"
+    [[ "$#" -eq 1 ]] || CLEAN_UNINSTALL=true
     [[ "$(id -u)" -eq 0 ]] || fail "run as root, for example: sudo bash thot-install.sh --uninstall"
     [[ -d /run/systemd/system ]] || fail "systemd is required"
     systemctl disable --now thotd.socket thotd.service thot-virtualbox-agent.socket thot-virtualbox-agent.service 2>/dev/null || true
@@ -29,10 +32,23 @@ if [[ "${1:-}" == "--uninstall" && "$#" -eq 1 ]]; then
     rm -f /etc/thot/thotd.env /etc/thot/thot-virtualbox-agent.config.yaml \
         /etc/thot/sandbox-defaults.yaml
     rm -rf "${INSTALL_ROOT}/share/thot"
-    rmdir /etc/thot/virtualbox-agent /etc/thot/projects/vms /etc/thot/projects /etc/thot 2>/dev/null || true
-    echo "Thot binaries and service configuration removed."
-    echo "Project data, VM images, and the thotd service account were preserved."
-    echo "Remove those manually only if you intend to delete their data."
+    if [[ "${CLEAN_UNINSTALL}" == true ]]; then
+        rm -rf -- "${DATA_ROOT}" /var/lib/libvirt/images/thot-alpine-poc /etc/thot/projects/vms
+        if getent passwd thotd >/dev/null; then
+            userdel thotd || fail "could not remove thotd account; inspect its remaining processes or files"
+        fi
+        if getent group thotd >/dev/null; then
+            groupdel thotd || fail "could not remove thotd group; it may still be in use"
+        fi
+        rmdir /etc/thot/virtualbox-agent /etc/thot 2>/dev/null || true
+        echo "Thot binaries, service state, daemon account, and default KVM-Alpine VM storage removed."
+        echo "Project directories were preserved."
+    else
+        rmdir /etc/thot/virtualbox-agent /etc/thot/projects/vms /etc/thot/projects /etc/thot 2>/dev/null || true
+        echo "Thot binaries and service configuration removed."
+        echo "Project data, VM images, and the thotd service account were preserved."
+        echo "Remove those manually only if you intend to delete their data."
+    fi
     exit 0
 fi
 
