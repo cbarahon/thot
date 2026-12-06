@@ -45,6 +45,32 @@ fn default_one() -> Cardinality {
 pub enum Binding {
     Literal(Value),
     StudentQuery { expression: String },
+    PriorResult(ResultBinding),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResultBinding {
+    pub test: String,
+    pub field: String,
+    #[serde(flatten)]
+    pub extractor: ResultExtractor,
+    pub on_missing: MissingResultPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "extractor", rename_all = "snake_case")]
+pub enum ResultExtractor {
+    Direct,
+    JsonPath { jsonpath: String },
+    Regex { regex: String, group: usize },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingResultPolicy {
+    #[default]
+    Review,
+    Skip,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -113,6 +113,7 @@ fn execute_project(
         .iter()
         .map(SandboxTest::delivery_matcher)
         .collect::<Result<Vec<_>, _>>()?;
+    let test_modules = resolve_test_modules(&project, p, &config.schema_version)?;
     let preparation_scripts = resolve_preparation_scripts(&project, p)?;
     let input_root = default_student_input_root(&config);
     let mut delivery_agent = build_agent(
@@ -130,7 +131,6 @@ fn execute_project(
         p.lifecycle.student_clone.name_prefix.as_str(),
         &delivery_inventory,
     )?;
-    let test_modules = resolve_test_modules(&project, p)?;
     if !runtime.virtiofs_enabled
         && p.tests
             .iter()
@@ -174,32 +174,6 @@ fn execute_project(
             })
         })
     });
-    // Validate the shared test declarations once. Student-specific binding errors
-    // are recorded per test below, so one student's data cannot abort the run.
-    if config.schema_version == "thot.dev/v4" {
-        for test in &p.tests {
-            let Some(module) = test_modules.get(&test.id) else {
-                continue;
-            };
-            if module.parameter_specs.is_empty() {
-                continue;
-            }
-            let Some(operation) = test.builtin.as_ref() else {
-                continue;
-            };
-            let mut specs = module.parameter_specs.clone();
-            if let Some(parameter) = &module.delivery_parameter
-                && !test.parameters.contains_key(parameter)
-            {
-                specs.remove(parameter);
-            }
-            thot_engine::test_binding::compile_tests(
-                std::slice::from_ref(test),
-                &config.schema_version,
-                &std::collections::BTreeMap::from([(operation.clone(), specs)]),
-            )?;
-        }
-    }
     let protocol = if runtime.virtiofs_enabled {
         ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION
     } else if p.tests.iter().any(|test| test.builtin.is_some()) {
@@ -411,7 +385,7 @@ fn execute_project(
         let needed: std::collections::HashSet<_> = test_deliveries
             .iter()
             .filter_map(|result| result.as_ref().ok())
-            .flatten()
+            .flat_map(|plan| &plan.positions)
             .copied()
             .collect();
         let has_assignments = !selections.is_empty();
@@ -420,7 +394,7 @@ fn execute_project(
                 || uses_student_selector(test, test_modules.get(&test.id), &config.schema_version)
                 || test_deliveries[index]
                     .as_ref()
-                    .map_or(true, |positions| !positions.is_empty())
+                    .map_or(true, |plan| !plan.positions.is_empty())
         });
         if !has_runnable_test {
             let results = p
@@ -1006,8 +980,11 @@ fn execute_project(
         let mut infrastructure_pending = false;
         for (test, planned_delivery) in p.tests.iter().zip(test_deliveries) {
             progress(format!("{id}: checking {}", test.id));
-            let matching_positions = match planned_delivery {
-                Ok(positions) => positions,
+            let StudentTestPlan {
+                positions: matching_positions,
+                bound,
+            } = match planned_delivery {
+                Ok(plan) => plan,
                 Err(reason) => {
                     progress(format!("{id}: {} needs review: {reason}", test.id));
                     infrastructure_pending = true;
@@ -1111,52 +1088,59 @@ fn execute_project(
                     };
                     parameters.insert(parameter.clone(), path.clone().into());
                 }
-                if config.schema_version == "thot.dev/v4"
-                    && let Some(module) = resolved
-                    && !module.parameter_specs.is_empty()
+                if let Some(module) = resolved
+                    && let Some(template) = &module.binding_template
+                    && let Some(bound) = bound
                 {
-                    let specs = std::collections::BTreeMap::from([(
-                        operation.clone(),
-                        module.parameter_specs.clone(),
-                    )]);
-                    let mut binding_test = test.clone();
-                    binding_test.parameters = parameters.clone();
-                    let templates = thot_engine::test_binding::compile_tests(
-                        std::slice::from_ref(&binding_test),
-                        &config.schema_version,
-                        &specs,
-                    )?;
-                    if let Some(template) = templates.first() {
-                        let bound = thot_engine::test_binding::bind_test(
-                            template,
-                            &entry.context.properties,
-                            &entry.context.origins,
-                        )
-                        .map_err(|error| error.to_string())?;
-                        parameter_projection =
-                            thot_engine::test_binding::binding_projection(template, &bound);
-                        parameters = bound
-                            .parameters
-                            .into_iter()
-                            .map(|(key, value)| (key, value.value))
-                            .collect();
-                        for (name, spec) in &module.parameter_specs {
-                            if matches!(
-                                spec.kind,
-                                thot_core::test_binding::InputKind::File
-                                    | thot_core::test_binding::InputKind::Directory
-                            ) && (module.delivery_parameter.as_deref() != Some(name.as_str())
-                                || uses_explicit_delivery(test, resolved, &config.schema_version))
-                                && operation != "import/csv"
-                                && let Some(value) = parameters.get_mut(name)
-                            {
-                                *value = resolve_bound_file_value(
-                                    value,
-                                    &selections,
-                                    &legacy_delivery_paths,
-                                )?;
-                            }
+                    use thot_engine::test_binding::{BindingResolution, resolve_result_inputs};
+                    let bound = match resolve_result_inputs(
+                        template,
+                        bound,
+                        &observation_records(&test_results),
+                    ) {
+                        Ok(BindingResolution::Ready(bound)) => bound,
+                        Ok(BindingResolution::Skip {
+                            parameter,
+                            source_test,
+                        }) => {
+                            test_results.push((test.id.clone(), false, serde_json::json!({
+                                "status": "skipped", "assessment": "skipped",
+                                "reason": format!("parameter `{parameter}`: source test `{source_test}` matched no values"),
+                                "binding_parameter": parameter, "source_test": source_test,
+                            })));
+                            continue;
                         }
+                        Err(error) => {
+                            infrastructure_pending = true;
+                            let mut result = binding_error_result(&error.to_string());
+                            result["binding_parameter"] = error.parameter.into();
+                            if let Some(source) = error.source_test {
+                                result["source_test"] = source.into();
+                            }
+                            test_results.push((test.id.clone(), false, result));
+                            continue;
+                        }
+                    };
+                    parameter_projection =
+                        thot_engine::test_binding::binding_projection(template, &bound);
+                    parameters.retain(|name, _| !template.specs.contains_key(name));
+                    for (name, value) in bound.parameters {
+                        let spec = &template.specs[&name];
+                        let value = if matches!(
+                            spec.kind,
+                            thot_core::test_binding::InputKind::File
+                                | thot_core::test_binding::InputKind::Directory
+                        ) && operation != "import/csv"
+                        {
+                            resolve_bound_file_value(
+                                &value.value,
+                                &selections,
+                                &legacy_delivery_paths,
+                            )?
+                        } else {
+                            value.value
+                        };
+                        parameters.insert(name, value);
                     }
                 }
                 if operation == "import/csv" {
@@ -1198,13 +1182,24 @@ fn execute_project(
                     serde_json::from_str(parameters).map_err(|error| {
                         format!("{}: invalid native parameters: {error}", test.id)
                     })?;
-                let prior_results = resolved
-                    .and_then(|m| m.prior_results_parameter.as_ref())
-                    .map(|parameter| {
-                        select_native_prior_results(parameters.get(parameter), &test_results)
-                    })
-                    .transpose()?
-                    .unwrap_or_default();
+                let prior_results = if let Some(parameter) =
+                    resolved.and_then(|m| m.prior_results_parameter.as_ref())
+                {
+                    match select_native_prior_results(parameters.get(parameter), &test_results) {
+                        Ok(results) => results,
+                        Err(reason) => {
+                            infrastructure_pending = true;
+                            test_results.push((
+                                test.id.clone(),
+                                false,
+                                binding_error_result(&format!("parameter `{parameter}`: {reason}")),
+                            ));
+                            continue;
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
                 let output_specs = resolved
                     .map(|module| module.output_specs.clone())
                     .unwrap_or_default();
@@ -1623,7 +1618,13 @@ fn test_requires_delivery(test: &SandboxTest, module: Option<&ResolvedTestModule
         })
 }
 
-/// Resolve a student's parameters and selected inputs before provisioning them.
+#[derive(Debug)]
+struct StudentTestPlan {
+    positions: Vec<usize>,
+    bound: Option<thot_core::test_binding::BoundTest>,
+}
+
+/// Resolve and stage the inputs that are available before running any test.
 fn plan_student_test(
     test: &SandboxTest,
     module: Option<&ResolvedTestModule>,
@@ -1632,54 +1633,19 @@ fn plan_student_test(
     matcher: Option<&regex::Regex>,
     use_shared_inputs: bool,
     schema_version: &str,
-) -> Result<Vec<usize>, String> {
-    if schema_version == "thot.dev/v4"
-        && let Some(module) = module
-        && !module.parameter_specs.is_empty()
-        && let Some(operation) = &test.builtin
-    {
-        let mut specs = module.parameter_specs.clone();
-        if let Some(parameter) = &module.delivery_parameter
-            && !test.parameters.contains_key(parameter)
-        {
-            specs.remove(parameter);
-        }
-        let catalog = std::collections::BTreeMap::from([(operation.clone(), specs)]);
-        let templates = thot_engine::test_binding::compile_tests(
-            std::slice::from_ref(test),
-            schema_version,
-            &catalog,
-        )?;
-        if let Some(template) = templates.first() {
-            thot_engine::test_binding::bind_test(template, &context.properties, &context.origins)
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    selected_positions_for_test(
-        test,
-        module,
-        context,
-        selections,
-        matcher,
-        use_shared_inputs,
-        schema_version,
-    )
-}
-
-fn binding_error_result(reason: &str) -> serde_json::Value {
-    serde_json::json!({"status": "skipped", "assessment": "pending", "reason": reason,
-        "stdout": "", "stderr": "", "exit_code": null})
-}
-
-fn selected_positions_for_test(
-    test: &SandboxTest,
-    module: Option<&ResolvedTestModule>,
-    context: &thot_engine::student_context::StudentContext,
-    selections: &[SelectedDelivery],
-    matcher: Option<&regex::Regex>,
-    use_shared_inputs: bool,
-    schema_version: &str,
-) -> Result<Vec<usize>, String> {
+) -> Result<StudentTestPlan, String> {
+    let bound = module
+        .and_then(|module| module.binding_template.as_ref())
+        .filter(|_| schema_version == "thot.dev/v4")
+        .map(|template| {
+            thot_engine::test_binding::bind_available_inputs(
+                template,
+                &context.properties,
+                &context.origins,
+            )
+        })
+        .transpose()
+        .map_err(|error| error.to_string())?;
     let mut positions = std::collections::BTreeSet::new();
     let has_file_binding = test.builtin.as_deref() != Some("import/csv")
         && module.is_some_and(|module| {
@@ -1705,48 +1671,35 @@ fn selected_positions_for_test(
     if (use_shared_inputs || uses_explicit_delivery(test, module, schema_version))
         && schema_version == "thot.dev/v4"
         && has_file_binding
+        && let (Some(module), Some(bound)) = (module, &bound)
     {
-        let module = module.expect("file binding has a module");
-        let mut specs = module.parameter_specs.clone();
-        if let Some(parameter) = &module.delivery_parameter
-            && !test.parameters.contains_key(parameter)
-        {
-            specs.remove(parameter);
-        }
-        let catalog =
-            std::collections::BTreeMap::from([(test.builtin.clone().unwrap_or_default(), specs)]);
-        let templates = thot_engine::test_binding::compile_tests(
-            std::slice::from_ref(test),
-            schema_version,
-            &catalog,
-        )?;
-        if let Some(template) = templates.first() {
-            let bound = thot_engine::test_binding::bind_test(
-                template,
-                &context.properties,
-                &context.origins,
-            )
-            .map_err(|error| format!("student `{}`: {error}", context.student_id))?;
-            for (name, value) in bound.parameters {
-                if !module.parameter_specs.get(&name).is_some_and(|spec| {
-                    matches!(
-                        spec.kind,
-                        thot_core::test_binding::InputKind::File
-                            | thot_core::test_binding::InputKind::Directory
-                    )
-                }) {
-                    continue;
-                }
-                if !collect_resource_positions(&value.value, selections, &mut positions) {
-                    return Err(format!(
-                        "student `{}`, test `{}`, parameter `{name}`: selected file is unavailable",
-                        context.student_id, test.id
-                    ));
-                }
+        for (name, value) in &bound.parameters {
+            if !module.parameter_specs.get(name).is_some_and(|spec| {
+                matches!(
+                    spec.kind,
+                    thot_core::test_binding::InputKind::File
+                        | thot_core::test_binding::InputKind::Directory
+                )
+            }) {
+                continue;
+            }
+            if !collect_resource_positions(&value.value, selections, &mut positions) {
+                return Err(format!(
+                    "student `{}`, test `{}`, parameter `{name}`: selected file is unavailable",
+                    context.student_id, test.id
+                ));
             }
         }
     }
-    Ok(positions.into_iter().collect())
+    Ok(StudentTestPlan {
+        positions: positions.into_iter().collect(),
+        bound,
+    })
+}
+
+fn binding_error_result(reason: &str) -> serde_json::Value {
+    serde_json::json!({"status": "skipped", "assessment": "pending", "reason": reason,
+        "stdout": "", "stderr": "", "exit_code": null})
 }
 
 fn collect_resource_positions(
@@ -2643,6 +2596,7 @@ struct ResolvedTestModule {
     delivery_parameter: Option<String>,
     prior_results_parameter: Option<String>,
     parameter_specs: std::collections::BTreeMap<String, thot_core::test_binding::ParameterSpec>,
+    binding_template: Option<thot_engine::test_binding::TestTemplate>,
     output_specs: Vec<thot_core::native_test::OutputSpec>,
     guest_path: String,
 }
@@ -2814,6 +2768,12 @@ fn select_native_prior_results(
     results: &[TestResult],
 ) -> Result<Vec<serde_json::Value>, String> {
     let selectors = native_result_selectors(selector)?;
+    if selectors
+        .iter()
+        .any(|selector| !results.iter().any(|(name, _, _)| name == selector))
+    {
+        return Err("native test selectors must refer to earlier tests on this platform".into());
+    }
     Ok(selectors
         .iter()
         .flat_map(|selector| results.iter().filter(move |(name, _, _)| name == selector))
@@ -2832,23 +2792,7 @@ fn select_native_prior_results(
 
 pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), String> {
     for platform in &config.sandbox_platforms {
-        let modules = resolve_test_modules(project, platform)?;
-        for test in &platform.tests {
-            let Some(operation) = &test.builtin else {
-                continue;
-            };
-            let mut specs = modules[&test.id].parameter_specs.clone();
-            if let Some(parameter) = &modules[&test.id].delivery_parameter
-                && !test.parameters.contains_key(parameter)
-            {
-                specs.remove(parameter);
-            }
-            thot_engine::test_binding::compile_tests(
-                std::slice::from_ref(test),
-                &config.schema_version,
-                &std::collections::BTreeMap::from([(operation.clone(), specs)]),
-            )?;
-        }
+        resolve_test_modules(project, platform, &config.schema_version)?;
     }
     Ok(())
 }
@@ -2860,7 +2804,7 @@ pub fn effective_test_plan(
 ) -> Result<serde_json::Value, String> {
     let mut platforms = Vec::new();
     for platform in &config.sandbox_platforms {
-        let modules = resolve_test_modules(project, platform)?;
+        let modules = resolve_test_modules(project, platform, &config.schema_version)?;
         let tests = platform.tests.iter().map(|test| {
             let module = modules.get(&test.id);
             let parameters = test.parameters.iter().map(|(key, value)| {
@@ -2876,6 +2820,7 @@ pub fn effective_test_plan(
                 let source = match binding {
                     thot_core::test_binding::Binding::Literal(value) => serde_json::json!({"kind":"literal","value":value}),
                     thot_core::test_binding::Binding::StudentQuery { expression } => serde_json::json!({"kind":"student_query","expression":expression}),
+                    thot_core::test_binding::Binding::PriorResult(source) => serde_json::json!({"kind":"prior_result","from_result":source}),
                 };
                 Ok((key.clone(), serde_json::json!({"binding":source,"spec":module.and_then(|m| m.parameter_specs.get(key))})))
             }).collect::<Result<serde_json::Map<_, _>, String>>()?;
@@ -2895,6 +2840,7 @@ pub fn effective_test_plan(
 fn resolve_test_modules(
     project: &std::path::Path,
     platform: &SandboxPlatform,
+    schema: &str,
 ) -> Result<std::collections::BTreeMap<String, ResolvedTestModule>, String> {
     let mut modules = std::collections::BTreeMap::new();
     let mut catalogue = None;
@@ -2953,6 +2899,7 @@ fn resolve_test_modules(
                     delivery_parameter: None,
                     prior_results_parameter: None,
                     parameter_specs: spec.map(|s| s.parameter_specs.clone()).unwrap_or_default(),
+                    binding_template: None,
                     output_specs,
                     guest_path: format!("/work/.thot/modules/{digest}/module"),
                 },
@@ -2980,14 +2927,36 @@ fn resolve_test_modules(
                 .get(reference)
                 .ok_or_else(|| format!("no installed Alpine module for {reference}"))?;
             if let Some(parameter) = &entry.prior_results_parameter {
-                let selections = native_result_selectors(test.parameters.get(parameter))
-                    .map_err(|error| format!("test {}: {error}", test.id))?;
-                if selections.iter().any(|name| {
-                    !platform.tests[..position]
-                        .iter()
-                        .any(|earlier| earlier.id == *name)
-                }) {
-                    return Err(format!("test {} must select only earlier tests", test.id));
+                use thot_core::test_binding::Binding;
+                let input = test.parameters.get(parameter);
+                let binding = if schema == "thot.dev/v4" {
+                    input
+                        .zip(entry.parameter_specs.get(parameter))
+                        .map(|(value, spec)| {
+                            thot_engine::test_binding::parse_binding(value, spec, schema)
+                        })
+                        .transpose()
+                        .map_err(|error| {
+                            format!("test {} parameter {parameter}: {error}", test.id)
+                        })?
+                } else {
+                    None
+                };
+                let literal = match &binding {
+                    Some(Binding::Literal(value)) => Some(value),
+                    Some(Binding::PriorResult(_) | Binding::StudentQuery { .. }) => None,
+                    None => input,
+                };
+                if literal.is_some() || binding.is_none() {
+                    let selections = native_result_selectors(literal)
+                        .map_err(|error| format!("test {}: {error}", test.id))?;
+                    if selections.iter().any(|name| {
+                        !platform.tests[..position]
+                            .iter()
+                            .any(|earlier| earlier.id == *name)
+                    }) {
+                        return Err(format!("test {} must select only earlier tests", test.id));
+                    }
                 }
             }
             (
@@ -2995,10 +2964,9 @@ fn resolve_test_modules(
                 entry.manifest.as_str(),
                 entry.package.as_str(),
                 true,
-                entry
-                    .delivery_parameter
-                    .clone()
-                    .filter(|parameter| !test.parameters.contains_key(parameter)),
+                entry.delivery_parameter.clone().filter(|parameter| {
+                    schema == "thot.dev/v4" || !test.parameters.contains_key(parameter)
+                }),
                 entry.prior_results_parameter.clone(),
                 entry.parameter_specs.clone(),
                 entry.output_specs.clone(),
@@ -3092,6 +3060,7 @@ fn resolve_test_modules(
             delivery_parameter,
             prior_results_parameter,
             parameter_specs,
+            binding_template: None,
             output_specs,
             guest_path,
         };
@@ -3102,7 +3071,42 @@ fn resolve_test_modules(
             ));
         }
     }
+    compile_module_bindings(&platform.tests, schema, &mut modules)?;
     Ok(modules)
+}
+
+fn compile_module_bindings(
+    tests: &[SandboxTest],
+    schema: &str,
+    modules: &mut std::collections::BTreeMap<String, ResolvedTestModule>,
+) -> Result<(), String> {
+    let contracts: std::collections::BTreeMap<_, _> = tests
+        .iter()
+        .filter_map(|test| {
+            let operation = test.builtin.as_ref()?;
+            let module = modules.get(&test.id)?;
+            if operation.starts_with("extern/") && module.parameter_specs.is_empty() {
+                return None;
+            }
+            let mut specs = module.parameter_specs.clone();
+            if let Some(parameter) = &module.delivery_parameter
+                && !test.parameters.contains_key(parameter)
+            {
+                specs.remove(parameter);
+            }
+            Some((test.id.as_str(), specs))
+        })
+        .collect();
+    let templates = thot_engine::test_binding::compile_platform_tests(tests, schema, |test, _| {
+        Ok(contracts.get(test.id.as_str()))
+    })?;
+    if schema == "thot.dev/v4" {
+        for template in templates {
+            let module = modules.get_mut(&template.id).expect("compiled module");
+            module.binding_template = Some(template);
+        }
+    }
+    Ok(())
 }
 
 fn execution_status_name(status: ExecutionStatus) -> &'static str {
@@ -4471,7 +4475,7 @@ mod tests {
         let specs =
             serde_json::from_value(manifest["parameter_specs"]["libvirt/import_ova"].clone())
                 .unwrap();
-        let module = ResolvedTestModule {
+        let mut module = ResolvedTestModule {
             reference: TestModuleReference {
                 module_id: "test".into(),
                 version: "1".into(),
@@ -4484,9 +4488,20 @@ mod tests {
             delivery_parameter: Some("ova".into()),
             prior_results_parameter: None,
             parameter_specs: specs,
+            binding_template: None,
             output_specs: vec![],
             guest_path: String::new(),
         };
+        let compile = |test: &SandboxTest, specs: &std::collections::BTreeMap<_, _>| {
+            thot_engine::test_binding::compile_platform_tests(
+                std::slice::from_ref(test),
+                "thot.dev/v4",
+                |_, _| Ok(Some(specs)),
+            )
+            .unwrap()
+            .pop()
+        };
+        module.binding_template = compile(test, &module.parameter_specs);
         let students =
             serde_yaml::from_str("students: [{student_id: s1}, {student_id: s2}]").unwrap();
         let assignments = serde_yaml::from_str("assignments: [{student_id: s1, resources: {ova: {name: vm.ova, locator: 'gdrive:ova-id'}, pdf: {name: doc.pdf, locator: 'gdrive:pdf-id'}}}]").unwrap();
@@ -4498,7 +4513,7 @@ mod tests {
         });
         let roster = validate_assignments(&students, &assignments, "gdrive", &inventory).unwrap();
         for shared in [false, true] {
-            let first = selected_positions_for_test(
+            let first = plan_student_test(
                 test,
                 Some(&module),
                 &roster[0].context,
@@ -4508,9 +4523,9 @@ mod tests {
                 "thot.dev/v4",
             )
             .unwrap();
-            assert_eq!(first.len(), 1);
-            assert_eq!(roster[0].selections[first[0]].info.name, "vm.ova");
-            let missing = selected_positions_for_test(
+            assert_eq!(first.positions.len(), 1);
+            assert_eq!(roster[0].selections[first.positions[0]].info.name, "vm.ova");
+            let missing = plan_student_test(
                 test,
                 Some(&module),
                 &roster[1].context,
@@ -4520,7 +4535,7 @@ mod tests {
                 "thot.dev/v4",
             )
             .unwrap();
-            assert!(missing.is_empty());
+            assert!(missing.positions.is_empty());
             assert!(uses_explicit_delivery(test, Some(&module), "thot.dev/v4"));
         }
         // A student with two assigned OVAs needs review; their other test and
@@ -4551,6 +4566,7 @@ mod tests {
         independent
             .parameters
             .insert("ova".into(), "$.student.missing".into());
+        module.binding_template = compile(&independent, &module.parameter_specs);
         assert!(
             plan_student_test(
                 &independent,
@@ -4562,8 +4578,10 @@ mod tests {
                 "thot.dev/v4"
             )
             .unwrap()
+            .positions
             .is_empty()
         );
+        module.binding_template = compile(test, &module.parameter_specs);
         assert_eq!(
             plan_student_test(
                 test,
@@ -4575,6 +4593,7 @@ mod tests {
                 "thot.dev/v4"
             )
             .unwrap()
+            .positions
             .len(),
             1
         );
@@ -4588,6 +4607,115 @@ mod tests {
             ),
             thot_engine::sandbox_requirements::LaunchDecision::Pending { .. }
         ));
+    }
+
+    #[test]
+    fn deferred_extern_plan_preserves_independent_test_and_cleanup_eligibility() {
+        use thot_engine::test_binding::resolve_result_inputs;
+
+        let scratch = TemporaryDirectory::create().unwrap();
+        let extern_dir = scratch.0.join("extern");
+        fs::create_dir(&extern_dir).unwrap();
+        for name in ["probe.sh", "consume.sh", "cleanup.sh"] {
+            fs::write(extern_dir.join(name), "#!/bin/sh\nexit 0\n").unwrap();
+        }
+        fs::write(
+            scratch.0.join("configuration.thot.yaml"),
+            r#"
+schema_version: thot.dev/v4
+project_id: deferred-test-fixture
+name: Deferred test fixture
+sandbox_platforms:
+  - id: alpine
+    extern:
+      consume.sh:
+        parameter_specs:
+          value: {kind: integer, required: true}
+    tests:
+      - {id: probe, test: extern/probe.sh}
+      - id: consumer
+        test: extern/consume.sh
+        parameters:
+          value: {from_result: {test: probe, field: "$.stdout", jsonpath: "$.absent"}}
+      - {id: independent, test: extern/probe.sh}
+      - {id: cleanup, test: extern/cleanup.sh, requires: [independent]}
+    evaluation:
+      cleanup_check: {tests: [cleanup]}
+      rubric:
+        calculation: weighted_sum
+        scale: 10
+        criteria: [{check: cleanup_check, points: 10}]
+"#,
+        )
+        .unwrap();
+        let (project, _) = settings::load(&scratch.0).unwrap();
+        let platform = &project.sandbox_platforms[0];
+        let modules = resolve_test_modules(&scratch.0, platform, &project.schema_version).unwrap();
+        let plan = effective_test_plan(&scratch.0, &project).unwrap();
+        assert_eq!(
+            plan["platforms"][0]["tests"][1]["parameters"]["value"]["binding"]["kind"],
+            "prior_result"
+        );
+        let student = thot_engine::student_context::StudentContext {
+            student_id: "synthetic".into(),
+            properties: Default::default(),
+            origins: Default::default(),
+        };
+        let consumer = &platform.tests[1];
+        let module = &modules[&consumer.id];
+        let inputs = plan_student_test(
+            consumer,
+            Some(module),
+            &student,
+            &[],
+            None,
+            true,
+            &project.schema_version,
+        )
+        .unwrap();
+        assert!(inputs.positions.is_empty());
+        let mut results = vec![(
+            "probe".into(),
+            true,
+            serde_json::json!({"status":"completed","stdout":"{}","exit_code":0}),
+        )];
+        let error = resolve_result_inputs(
+            module.binding_template.as_ref().unwrap(),
+            inputs.bound.unwrap(),
+            &observation_records(&results),
+        )
+        .unwrap_err();
+        assert_eq!(error.source_test.as_deref(), Some("probe"));
+        results.push((
+            consumer.id.clone(),
+            false,
+            binding_error_result(&error.to_string()),
+        ));
+        for test in &platform.tests[2..] {
+            let inputs = plan_student_test(
+                test,
+                modules.get(&test.id),
+                &student,
+                &[],
+                None,
+                true,
+                &project.schema_version,
+            )
+            .unwrap();
+            assert!(inputs.positions.is_empty());
+            assert!(matches!(
+                thot_engine::sandbox_requirements::decide_launch(
+                    &test.authoring_requirements,
+                    &observation_records(&results)
+                ),
+                thot_engine::sandbox_requirements::LaunchDecision::Run
+            ));
+            results.push((
+                test.id.clone(),
+                true,
+                serde_json::json!({"status":"completed","exit_code":0}),
+            ));
+        }
     }
 
     #[test]
@@ -4749,7 +4877,8 @@ assignments:
         let preparation = resolve_preparation_scripts(&project_root, platform).unwrap();
         assert_eq!(preparation.len(), 1);
         assert_eq!(preparation[0].path, "extern/preparation/verify-bash.sh");
-        let modules = resolve_test_modules(&project_root, platform).unwrap();
+        let modules =
+            resolve_test_modules(&project_root, platform, &project.schema_version).unwrap();
         let module = modules.get("portable-module-sum").unwrap();
         assert_eq!(module.reference.module_id, "thot.smoke.sum-check");
         assert_eq!(module.reference.package_sha256.len(), 64);

@@ -53,3 +53,35 @@ The native catalogue compiler copies each operation's declaration into its insta
 ## Current boundary
 
 Assignment-selected local and Drive files are frozen into private, content-addressed `InputLease`s; protocol 4 can publish selected assignments through unit-scoped virtiofs shares. File selectors are resolved against the student’s assigned resources and only selected inputs are staged. Virtiofs remains disabled by default.
+
+## Earlier test results
+
+A v4 parameter declared by a native operation or an extern can read an earlier
+test's result in the same platform and student run. The runner resolves this
+binding immediately before launch, after applying `requires`.
+
+```yaml
+parameters:
+  partition_number:
+    from_result:
+      test: inventory
+      field: "$.stdout"
+      jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'
+```
+
+`field` selects from the normalized observation, which includes `stdout`,
+`stderr`, and `exit_code`. Use `jsonpath` to decode a selected JSON or YAML
+text field, or `regex` with an optional numeric `group` (default 0, the whole
+match) to extract text. Omit both to bind the field directly. Captures for an
+integer parameter must parse as integers. A completed source can supply
+diagnostics after a nonzero exit. Add `requires` when the consumer also needs
+the source to pass.
+
+Selections must satisfy the destination type, cardinality, and size limit.
+Many-valued parameters preserve match order. By default, no matches leave the
+consumer pending. Set `on_missing: skip` for an optional consumer. Unavailable
+or truncated observations, invalid output, and invalid destination values leave
+the consumer pending. Other tests can continue. The effective plan shows the
+binding before a run, and attempt evidence records the source, field, and
+extractor. Result bindings accept value parameters. Files and directories use
+the staged input bindings described above.
