@@ -42,7 +42,15 @@ Delivery parameter: `disk_path`.
 Executable: `thot-test-libvirt`. Capabilities: `libvirt.system`.
 #### `libvirt/import_ova`
 
-Import an OVA into guest-local libvirt, subject to CPU and memory limits.
+Import an OVA into guest-local libvirt, subject to CPU and memory limits. When `ova` is omitted because a student selector matched nothing, the operation completes with exit code `2` and stderr `required OVA was not supplied`. Invalid OVA content uses exit code `1`; infrastructure failures are reported separately. A check can inspect this observation, for example:
+
+```yaml
+missing_ova:
+  tests: [import]
+  predicate: '$[?(@.exit_code == 2)]'
+```
+
+Sandbox weighted-sum rubrics currently award numeric points based on checks; detecting this code does not itself assign a null mark.
 
 | Parameter | Kind | Required | Default | Limit |
 |---|---|---|---|---|

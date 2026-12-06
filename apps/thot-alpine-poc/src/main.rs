@@ -162,7 +162,9 @@ fn execute_project(
     let needs_vm = roster.iter().any(|entry| {
         p.tests.iter().enumerate().any(|(index, test)| {
             let module = test_modules.get(&test.id);
-            if !test_requires_delivery(test, module) {
+            if !test_requires_delivery(test, module)
+                || uses_student_selector(test, module, &config.schema_version)
+            {
                 return true;
             }
             entry.selections.iter().any(|selected| {
@@ -181,7 +183,9 @@ fn execute_project(
                 continue;
             }
             let mut specs = module.parameter_specs.clone();
-            if let Some(parameter) = &module.delivery_parameter {
+            if let Some(parameter) = &module.delivery_parameter
+                && !test.parameters.contains_key(parameter)
+            {
                 specs.remove(parameter);
             }
             let Some(operation) = test.builtin.as_ref() else {
@@ -203,7 +207,14 @@ fn execute_project(
                     runtime.virtiofs_enabled,
                     &config.schema_version,
                 )?;
-                if test_requires_delivery(test, test_modules.get(&test.id)) && selected.is_empty() {
+                if test_requires_delivery(test, test_modules.get(&test.id))
+                    && selected.is_empty()
+                    && !uses_student_selector(
+                        test,
+                        test_modules.get(&test.id),
+                        &config.schema_version,
+                    )
+                {
                     continue;
                 }
                 if let Some(template) = templates.first() {
@@ -430,6 +441,7 @@ fn execute_project(
         let has_assignments = !selections.is_empty();
         let has_runnable_test = p.tests.iter().enumerate().any(|(index, test)| {
             !test_requires_delivery(test, test_modules.get(&test.id))
+                || uses_student_selector(test, test_modules.get(&test.id), &config.schema_version)
                 || !test_deliveries[index].is_empty()
         });
         if !has_runnable_test {
@@ -1018,6 +1030,7 @@ fn execute_project(
             progress(format!("{id}: checking {}", test.id));
             if matching_positions.is_empty()
                 && test_requires_delivery(test, test_modules.get(&test.id))
+                && !uses_student_selector(test, test_modules.get(&test.id), &config.schema_version)
             {
                 progress(format!("{id}: {} not delivered", test.id));
                 test_results.push((test.id.clone(), false, not_delivered(test)));
@@ -1088,7 +1101,9 @@ fn execute_project(
                 Vec::<thot_engine::test_binding::BoundParameterProjection>::new();
             if let Some(operation) = &test.builtin {
                 let mut parameters = test.parameters.clone();
-                if let Some(parameter) = resolved.and_then(|m| m.delivery_parameter.as_ref()) {
+                if let Some(parameter) = resolved.and_then(|m| m.delivery_parameter.as_ref())
+                    && !uses_explicit_delivery(test, resolved, &config.schema_version)
+                {
                     let [position] = matching_positions.as_slice() else {
                         test_results.push((
                             test.id.clone(),
@@ -1143,7 +1158,8 @@ fn execute_project(
                                 spec.kind,
                                 thot_core::test_binding::InputKind::File
                                     | thot_core::test_binding::InputKind::Directory
-                            ) && module.delivery_parameter.as_deref() != Some(name.as_str())
+                            ) && (module.delivery_parameter.as_deref() != Some(name.as_str())
+                                || uses_explicit_delivery(test, resolved, &config.schema_version))
                                 && operation != "import/csv"
                                 && let Some(value) = parameters.get_mut(name)
                             {
@@ -1570,6 +1586,38 @@ fn projection_input_provenance(
     result
 }
 
+fn uses_student_selector(
+    test: &SandboxTest,
+    module: Option<&ResolvedTestModule>,
+    schema: &str,
+) -> bool {
+    schema == "thot.dev/v4"
+        && module.is_some_and(|module| {
+            test.parameters.iter().any(|(name, value)| {
+                module
+                    .parameter_specs
+                    .get(name)
+                    .is_some_and(|spec| spec.kind != thot_core::test_binding::InputKind::Query)
+                    && value.as_str().is_some_and(|value| {
+                        value == "$.student"
+                            || value.starts_with("$.student.")
+                            || value.starts_with("$.student[")
+                    })
+            })
+        })
+}
+
+fn uses_explicit_delivery(
+    test: &SandboxTest,
+    module: Option<&ResolvedTestModule>,
+    schema: &str,
+) -> bool {
+    schema == "thot.dev/v4"
+        && module
+            .and_then(|m| m.delivery_parameter.as_ref())
+            .is_some_and(|name| test.parameters.contains_key(name))
+}
+
 fn test_requires_delivery(test: &SandboxTest, module: Option<&ResolvedTestModule>) -> bool {
     if test.builtin.as_deref() == Some("import/csv") {
         return false;
@@ -1601,7 +1649,8 @@ fn selected_positions_for_test(
     let has_file_binding = test.builtin.as_deref() != Some("import/csv")
         && module.is_some_and(|module| {
             module.parameter_specs.iter().any(|(name, spec)| {
-                module.delivery_parameter.as_deref() != Some(name.as_str())
+                (module.delivery_parameter.as_deref() != Some(name.as_str())
+                    || uses_explicit_delivery(test, Some(module), schema_version))
                     && matches!(
                         spec.kind,
                         thot_core::test_binding::InputKind::File
@@ -1609,18 +1658,24 @@ fn selected_positions_for_test(
                     )
             })
         });
-    if !use_shared_inputs
-        || matcher.is_some()
-        || module.is_some_and(|m| m.delivery_parameter.is_some())
+    if !uses_explicit_delivery(test, module, schema_version)
+        && (!use_shared_inputs
+            || matcher.is_some()
+            || module.is_some_and(|m| m.delivery_parameter.is_some()))
     {
         positions.extend(matching_deliveries(selections, |name| {
             matcher.is_none_or(|pattern| pattern.is_match(name))
         }));
     }
-    if use_shared_inputs && schema_version == "thot.dev/v4" && has_file_binding {
+    if (use_shared_inputs || uses_explicit_delivery(test, module, schema_version))
+        && schema_version == "thot.dev/v4"
+        && has_file_binding
+    {
         let module = module.expect("file binding has a module");
         let mut specs = module.parameter_specs.clone();
-        if let Some(parameter) = &module.delivery_parameter {
+        if let Some(parameter) = &module.delivery_parameter
+            && !test.parameters.contains_key(parameter)
+        {
             specs.remove(parameter);
         }
         let catalog =
@@ -2748,7 +2803,9 @@ pub fn validate_builtins(project: &Path, config: &SandboxProject) -> Result<(), 
                 continue;
             };
             let mut specs = modules[&test.id].parameter_specs.clone();
-            if let Some(parameter) = &modules[&test.id].delivery_parameter {
+            if let Some(parameter) = &modules[&test.id].delivery_parameter
+                && !test.parameters.contains_key(parameter)
+            {
                 specs.remove(parameter);
             }
             thot_engine::test_binding::compile_tests(
@@ -4343,7 +4400,9 @@ mod tests {
             "/work/submission.ova".into(),
             "/work/.thot/deliveries/2".into(),
         ];
-        let ova = import.delivery_matcher().unwrap().unwrap();
+        let mut ova_test = import.clone();
+        ova_test.deliverable_filter = Some(r"(?i).*\.ova".into());
+        let ova = ova_test.delivery_matcher().unwrap().unwrap();
         assert_eq!(import.builtin.as_deref(), Some("libvirt/import_ova"));
         assert_eq!(
             matching_deliveries(selections, |name| ova.is_match(name)),
@@ -4366,6 +4425,72 @@ mod tests {
     }
 
     #[test]
+    fn explicit_ova_selector_selects_assigned_drive_file_and_allows_missing_value() {
+        let project =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+        let (project, _) = settings::load(&project).unwrap();
+        let test = &project.sandbox_platforms[0].tests[0];
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../packaging/native-tests/libvirt.json"))
+                .unwrap();
+        let specs =
+            serde_json::from_value(manifest["parameter_specs"]["libvirt/import_ova"].clone())
+                .unwrap();
+        let module = ResolvedTestModule {
+            reference: TestModuleReference {
+                module_id: "test".into(),
+                version: "1".into(),
+                package_sha256: "0".repeat(64),
+                manifest_version: 1,
+                capabilities: vec![],
+            },
+            manifest_bytes: vec![],
+            package_bytes: vec![],
+            delivery_parameter: Some("ova".into()),
+            prior_results_parameter: None,
+            parameter_specs: specs,
+            output_specs: vec![],
+            guest_path: String::new(),
+        };
+        let students =
+            serde_yaml::from_str("students: [{student_id: s1}, {student_id: s2}]").unwrap();
+        let assignments = serde_yaml::from_str("assignments: [{student_id: s1, resources: {ova: {name: vm.ova, locator: 'gdrive:ova-id'}, pdf: {name: doc.pdf, locator: 'gdrive:pdf-id'}}}]").unwrap();
+        let inventory = [("ova-id", "vm.ova"), ("pdf-id", "doc.pdf")].map(|(id, name)| {
+            serde_json::from_value(
+                serde_json::json!({"provider_id": id, "name": name, "size_bytes": 42}),
+            )
+            .unwrap()
+        });
+        let roster = validate_assignments(&students, &assignments, "gdrive", &inventory).unwrap();
+        for shared in [false, true] {
+            let first = selected_positions_for_test(
+                test,
+                Some(&module),
+                &roster[0].context,
+                &roster[0].selections,
+                None,
+                shared,
+                "thot.dev/v4",
+            )
+            .unwrap();
+            assert_eq!(first.len(), 1);
+            assert_eq!(roster[0].selections[first[0]].info.name, "vm.ova");
+            let missing = selected_positions_for_test(
+                test,
+                Some(&module),
+                &roster[1].context,
+                &roster[1].selections,
+                None,
+                shared,
+                "thot.dev/v4",
+            )
+            .unwrap();
+            assert!(missing.is_empty());
+            assert!(uses_explicit_delivery(test, Some(&module), "thot.dev/v4"));
+        }
+    }
+
+    #[test]
     fn all_unassigned_run_persists_zero_grades_without_a_guest_agent() {
         let template =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
@@ -4383,6 +4508,12 @@ mod tests {
         }
         let scratch = TemporaryDirectory::create().unwrap();
         copy_tree(&template, &scratch.0);
+        // Exercise the legacy delivery contract independently of the v4 selector example.
+        let configuration = scratch.0.join("configuration.thot.yaml");
+        let contents = fs::read_to_string(&configuration)
+            .unwrap()
+            .replace("ova: \"$.student.ova\", ", "");
+        fs::write(configuration, contents).unwrap();
         fs::write(scratch.0.join("assignments.yaml"), "assignments: []").unwrap();
         fs::write(
             scratch.0.join("students.yaml"),

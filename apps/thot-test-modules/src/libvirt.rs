@@ -44,17 +44,14 @@ fn invalid(message: impl Into<String>) -> Failure {
 #[serde(deny_unknown_fields)]
 struct Import {
     name: String,
-    #[serde(default = "default_ova")]
-    ova: PathBuf,
+    #[serde(default)]
+    ova: Option<PathBuf>,
     #[serde(default = "default_cpu")]
     max_vcpus: u32,
     #[serde(default = "default_memory")]
     max_memory_mib: u64,
 }
 
-fn default_ova() -> PathBuf {
-    "/work/submission.ova".into()
-}
 fn default_cpu() -> u32 {
     32
 }
@@ -100,6 +97,13 @@ fn run(
     req: &TestRequest,
     ctx: &mut TestContext<'_>,
 ) -> std::result::Result<Observation, ModuleError> {
+    if req.operation == "libvirt/import_ova" && !req.parameters.contains_key("ova") {
+        return Ok(Observation {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr: "required OVA was not supplied".into(),
+        });
+    }
     let result = match req.operation.as_str() {
         "libvirt/import_ova" => import(parameters(req)?, &req.operation, ctx),
         "libvirt/start_vm" | "libvirt/stop_vm" | "libvirt/destroy_vm" => {
@@ -521,18 +525,22 @@ fn quote(value: &str) -> String {
 }
 
 fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<Value> {
+    let ova = params
+        .ova
+        .as_ref()
+        .ok_or_else(|| invalid("required OVA was not supplied"))?;
     if !(1..=default_cpu()).contains(&params.max_vcpus)
         || !(128..=default_memory()).contains(&params.max_memory_mib)
     {
         return Err(invalid("invalid CPU or memory cap"));
     }
-    if !params.ova.starts_with("/work")
-        || params.ova.canonicalize()? != params.ova
-        || !fs::symlink_metadata(&params.ova)?.is_file()
+    if !ova.starts_with("/work")
+        || ova.canonicalize()? != *ova
+        || !fs::symlink_metadata(ova)?.is_file()
     {
         return Err(invalid("OVA must be a staged regular file below /work"));
     }
-    let size = fs::metadata(&params.ova)?.len();
+    let size = fs::metadata(ova)?.len();
     if size == 0 || size > MAX_ARCHIVE {
         return Err(invalid("OVA size exceeds module limit"));
     }
@@ -551,7 +559,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     let source_root = root.join("source");
     fs::create_dir(&source_root)?;
     ctx.progress("extract")?;
-    let members = extract(&params.ova, &source_root, size)?;
+    let members = extract(ova, &source_root, size)?;
     ctx.progress("verify-manifest")?;
     let hashes = verify_manifest(&source_root, &members)?;
     let descriptors: Vec<_> = members.iter().filter(|p| extension(p, "ovf")).collect();
@@ -613,7 +621,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
         owner.disk_paths.push(target);
     }
     fs::remove_dir_all(&source_root)?;
-    let removed = match fs::remove_file(&params.ova) {
+    let removed = match fs::remove_file(ova) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => false,
         // Virtiofs projects the immutable shared input into the historical

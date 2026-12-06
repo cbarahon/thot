@@ -46,10 +46,10 @@ For example:
 }
 ```
 
-The native catalogue compiler copies each operation's declaration into its installed catalogue entry. Project validation checks operation and parameter names and parses selectors. Before provisioning a student's VM, the runner binds values for tests eligible for that student. A scalar parameter must resolve to one value; an absent required selector or multiple scalar matches is a configuration/binding error. A many-valued parameter preserves JSONPath match and list order. Selected file resources are checked against declared size limits using the inventory metadata available to the assignment.
+The native catalogue compiler copies each operation's declaration into its installed catalogue entry. Project validation checks operation and parameter names and parses selectors. Before provisioning a student's VM, the runner binds values for tests eligible for that student. A selector with no matches is omitted from the test invocation, allowing the operation to report a missing input. Multiple scalar matches are a configuration/binding error. A many-valued parameter preserves JSONPath match and list order. Selected file resources are checked against declared size limits using the inventory metadata available to the assignment.
 
 `thot config show --effective` prints an `effective test parameter plan` with each configured literal or selector and the operation spec. Runtime binding errors identify the test and parameter. Binding origin is retained in `BoundValue` for normalized planning and diagnostics.
 
 ## Current boundary
 
-Assignment-selected local and Drive files are frozen into private, content-addressed `InputLease`s; protocol 4 can publish selected assignments through unit-scoped virtiofs shares. Current test invocation still uses VSOCK compatibility staging, and no arbitrary JSONPath file binding is materialized into an exchange slot. Virtiofs remains disabled by default until the real nested OVA path is qualified.
+Assignment-selected local and Drive files are frozen into private, content-addressed `InputLease`s; protocol 4 can publish selected assignments through unit-scoped virtiofs shares. File selectors are resolved against the student’s assigned resources and only selected inputs are staged. Virtiofs remains disabled by default.

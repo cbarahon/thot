@@ -34,7 +34,7 @@ sandbox_platforms:
     tests:
       - id: libvirt-import-ova
         test: libvirt/import_ova
-        parameters: {name: archlinux-dualboot, max_vcpus: 2, max_memory_mib: 2048}
+        parameters: {ova: "$.student.ova", name: archlinux-dualboot, max_vcpus: 2, max_memory_mib: 2048}
         timeout_seconds: 3600
       - id: libvirt-start-vm
         requires: [libvirt-import-ova]

@@ -181,17 +181,7 @@ pub fn bind_test(
                     .map_err(|error| err(template, name, format!("invalid JSONPath: {error}")))?;
                 let selected = path.query(&root).all();
                 if selected.is_empty() {
-                    if let Some(default) = &spec.default {
-                        (vec![default.clone()], Some("operation default".into()))
-                    } else if spec.required {
-                        return Err(err(
-                            template,
-                            name,
-                            format!("selector `{expression}` matched no student value"),
-                        ));
-                    } else {
-                        continue;
-                    }
+                    continue;
                 } else {
                     let mut values = Vec::new();
                     for value in selected {
@@ -359,7 +349,7 @@ mod tests {
         );
     }
     #[test]
-    fn rejects_missing_and_ambiguous_scalar_matches() {
+    fn omits_missing_selectors_and_rejects_ambiguous_scalar_matches() {
         let (properties, origins) = props(serde_json::json!(["a", "b"]));
         let scalar = template(
             "$.student.files[*]".into(),
@@ -374,10 +364,10 @@ mod tests {
         );
         let missing = template("$.student.absent".into(), Cardinality::One, InputKind::Text);
         assert!(
-            bind_test(&missing, &properties, &origins)
-                .unwrap_err()
-                .message
-                .contains("matched no")
+            !bind_test(&missing, &properties, &origins)
+                .unwrap()
+                .parameters
+                .contains_key("value")
         );
     }
 

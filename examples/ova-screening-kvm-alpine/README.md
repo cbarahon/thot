@@ -226,10 +226,9 @@ but does not establish that evaluation works.
 
 The supplied [students.yaml](students.yaml) contains one test student,
 `student1`; [assignments.yaml](assignments.yaml) maps that student to
-`ArchLinux_Dualboot.ova`. If you used that exact filename, no edit is needed.
-Otherwise edit `assignments.yaml` with `nano assignments.yaml` and replace the
-name with the exact name shown by `thot deliveries list .`, including case and
-extension. Keep it quoted if it contains YAML special characters.
+`ArchLinux_Dualboot.ova` using the legacy assignment format. Before running,
+replace that entry with an `ova` resource as described below, using the exact
+filename and Drive file ID from the inventory.
 
 For more students, edit both files. Each student ID must match across the two
 files. For example:
@@ -250,14 +249,15 @@ students:
 schema_version: thot.dev/v2
 assignments:
   - student_id: student1
-    deliverable: "student-one.ova"
+    resources:
+      ova: {name: "student-one.ova", locator: "gdrive:FILE_ID_1"}
   - student_id: student2
-    deliverable: "student-two.ova"
+    resources:
+      ova: {name: "student-two.ova", locator: "gdrive:FILE_ID_2"}
 ```
 
-If Drive contains duplicate names, keep `deliverable` and add
-`deliverable_id: "FILE_ID"` using the ID shown in the inventory. If you change
-the filename, update or remove the old ID. The standalone `deliveries get`
+Use the file ID shown in the inventory in each `gdrive:` locator. If you change
+the file, update both its name and ID. The standalone `deliveries get`
 command selects by name and cannot disambiguate by ID. For an initial test,
 use distinct names. The four `builtin` actions resolve to a Rust executable installed with Thot.
 The runner transfers the pinned executable into the disposable Alpine VM.
@@ -276,11 +276,11 @@ thot assignments guess > proposed-assignments.yaml
 ```
 
 Review the draft and add any deliveries the guess missed before running
-`thot assignments import proposed-assignments.yaml`. For the bundled
-example's placeholder student, the filename may not resemble the student's
-name or ID. Keep the supplied assignment if it already points to the right
-file. Students with no assigned OVA still receive a report. Their OVA tests
-show **Not delivered**, and evaluation continues for the rest of the roster.
+`thot assignments import proposed-assignments.yaml`. The import test selects
+`$.student.ova`, so each student needs an `ova` resource in the imported
+assignment. The supplied legacy `deliverable` alone does not provide it. For
+the placeholder student, the filename may not resemble the student's name or
+ID, so guessing may miss it. Add `resources: {ova: {name: "ArchLinux_Dualboot.ova", locator: "gdrive:FILE_ID"}}` to that assignment, replacing `FILE_ID` with the actual Drive file ID. Replace any legacy deliverable entry for the same file with the resource entry; duplicate references to a file are rejected. If a student has multiple OVAs, select the intended entry in the configuration and review the list order. Students with no assigned OVA still receive a report. The import test reports exit code 2, and evaluation continues for the rest of the roster.
 
 You can assign one OVA and its PDF documentation to the same student:
 
