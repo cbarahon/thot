@@ -7,11 +7,36 @@ readonly ASSET="thot-linux-x86_64-unknown-linux-gnu.tar.gz"
 readonly INSTALL_ROOT="/usr/local"
 readonly DATA_ROOT="/var/lib/thot"
 readonly VERSION="${THOT_VERSION:-latest}"
+UNINSTALL=false
 
 fail() {
     echo "thot installer: $*" >&2
     exit 1
 }
+
+if [[ "${1:-}" == "--uninstall" && "$#" -eq 1 ]]; then
+    [[ "$(id -u)" -eq 0 ]] || fail "run as root, for example: sudo bash thot-install.sh --uninstall"
+    [[ -d /run/systemd/system ]] || fail "systemd is required"
+    systemctl disable --now thotd.socket thotd.service thot-virtualbox-agent.socket thot-virtualbox-agent.service 2>/dev/null || true
+    systemctl stop thotd.socket thotd.service thot-virtualbox-agent.socket thot-virtualbox-agent.service 2>/dev/null || true
+    rm -f /etc/systemd/system/thotd.socket /etc/systemd/system/thotd.service \
+        /etc/systemd/system/thot-virtualbox-agent.socket \
+        /etc/systemd/system/thot-virtualbox-agent.service
+    systemctl daemon-reload
+    systemctl reset-failed
+    rm -f "${INSTALL_ROOT}/bin/thot" "${INSTALL_ROOT}/bin/thot-alpine-agent" \
+        "${INSTALL_ROOT}/sbin/thotd" "${INSTALL_ROOT}/sbin/thot-virtualbox-agent"
+    rm -f /etc/thot/thotd.env /etc/thot/thot-virtualbox-agent.config.yaml \
+        /etc/thot/sandbox-defaults.yaml
+    rm -rf "${INSTALL_ROOT}/share/thot"
+    rmdir /etc/thot/virtualbox-agent /etc/thot/projects/vms /etc/thot/projects /etc/thot 2>/dev/null || true
+    echo "Thot binaries and service configuration removed."
+    echo "Project data, VM images, and the thotd service account were preserved."
+    echo "Remove those manually only if you intend to delete their data."
+    exit 0
+fi
+
+[[ "$#" -eq 0 ]] || fail "usage: $0 [--uninstall]"
 
 [[ "$(id -u)" -eq 0 ]] || fail "run as root, for example: sudo bash thot-install.sh"
 [[ "$(uname -s)" == "Linux" ]] || fail "this release supports Linux hosts only"
