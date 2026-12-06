@@ -355,3 +355,25 @@ before sharing diagnostics. Retry/backoff and resumable Drive downloads are
 not implemented; an interrupted download may need a new attempt. See the
 [OVA screening guide](../../docs/guides/ova-screening.md) for technical
 details and known limitations.
+
+### Pre-import inventory pilot
+
+The native disk catalogue exposes `ova/inspect_disks`. In a pilot configuration,
+place it before `libvirt/import_ova` and bind `ova: "$.student.ova"` for both
+operations. The report includes the SHA-256, OVF attachment order, partition
+metadata, and libguestfs root candidates. The importer reports the same archive
+SHA-256 and converts the same validated members. Each operation extracts its
+own copy in guest scratch. Keep the existing import and lifecycle checks for
+the pilot.
+
+Run [disk inspection preparation](extern/preparation/prepare-disk-inspection.sh)
+after the libvirt setup in the Alpine baseline. Use repositories that supply
+the listed libguestfs tools and a compatible bootable appliance. The script
+exercises VDI inventory and the appliance as the `thot` test account.
+
+For host qualification, run the inventory on an instructor-owned multiroot
+fixture and an authorized real OVA. Compare partition boundaries, UUIDs, EFI
+paths, and all root candidates with a manual read-only inspection. Verify that
+the OVA digest and disk order agree with the subsequent import. Record the
+run ID, elapsed times, and peak guest scratch use. The reported allocated bytes
+cover extracted archive files. Measure appliance scratch separately on the host.

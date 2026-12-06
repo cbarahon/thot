@@ -1,0 +1,686 @@
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256, Sha512};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, Read},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    thread,
+};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+const MAX_ARCHIVE: u64 = 20 * GIB;
+const MAX_DISKS: u64 = 128 * GIB;
+const OVF: &str = "http://schemas.dmtf.org/ovf/envelope/1";
+const RASD: &str =
+    "http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_ResourceAllocationSettingData";
+const VBOX: &str = "http://www.virtualbox.org/ovf/machine";
+
+type Result<T> = std::result::Result<T, OvaError>;
+
+#[derive(Debug)]
+pub(crate) enum OvaError {
+    Invalid(String),
+    Platform(String),
+}
+
+impl From<io::Error> for OvaError {
+    fn from(error: io::Error) -> Self {
+        Self::Platform(error.to_string())
+    }
+}
+
+pub(crate) fn invalid(message: impl Into<String>) -> OvaError {
+    OvaError::Invalid(message.into())
+}
+
+#[derive(Serialize)]
+struct Disk {
+    pub(crate) disk_id: String,
+    pub(crate) source: PathBuf,
+    pub(crate) capacity_bytes: u64,
+}
+
+pub(crate) struct Descriptor {
+    disks: Vec<Disk>,
+    pub(crate) cpu: u32,
+    pub(crate) memory: u64,
+    pub(crate) efi: bool,
+    pub(crate) firmware_source: String,
+    pub(crate) networks: usize,
+    pub(crate) source_ostype: Option<String>,
+}
+
+pub(crate) fn safe_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 41
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+}
+
+fn relative(value: &str) -> Result<PathBuf> {
+    if value.contains('\\')
+        || value.chars().any(char::is_control)
+        || value
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return Err(invalid("unsafe OVA member path"));
+    }
+    Ok(PathBuf::from(value))
+}
+
+pub(crate) fn require_space(path: &Path, required: u64) -> Result<()> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| invalid("invalid storage path"))?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let stat = unsafe { stat.assume_init() };
+    let available = (stat.f_bavail as u128) * (stat.f_frsize as u128);
+    if available < u128::from(required) {
+        return Err(OvaError::Platform(format!(
+            "insufficient disk space: need {required} bytes, have {available}"
+        )));
+    }
+    Ok(())
+}
+
+fn archive(path: &Path) -> Result<tar::Archive<Box<dyn Read>>> {
+    use std::io::BufRead;
+    let mut file = BufReader::new(File::open(path)?);
+    let stream: Box<dyn Read> = if file.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
+        Box::new(flate2::read::MultiGzDecoder::new(file))
+    } else {
+        Box::new(file)
+    };
+    Ok(tar::Archive::new(stream))
+}
+
+fn extract(path: &Path, dest: &Path, archive_size: u64) -> Result<HashSet<PathBuf>> {
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    let mut archive = archive(path)?;
+    for item in archive
+        .entries()
+        .map_err(|e| invalid(e.to_string()))?
+        .raw(true)
+    {
+        let mut item = item.map_err(|e| invalid(e.to_string()))?;
+        let name = item.path().map_err(|e| invalid(e.to_string()))?;
+        let name = relative(
+            name.to_str()
+                .ok_or_else(|| invalid("non-UTF-8 member name"))?,
+        )?;
+        if !item.header().entry_type().is_file() || !seen.insert(name.clone()) || seen.len() > 64 {
+            return Err(invalid(
+                "OVA contains an unsupported or duplicate member, or too many members",
+            ));
+        }
+        total = total
+            .checked_add(item.size())
+            .filter(|n| *n <= MAX_ARCHIVE)
+            .ok_or_else(|| invalid("OVA extraction exceeds size limit"))?;
+        require_space(dest, item.size() + archive_size)?;
+        let target = dest.join(name);
+        fs::create_dir_all(target.parent().expect("member has parent"))?;
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&target)?;
+        let copied = io::copy(&mut item, &mut output)?;
+        if copied != item.size() {
+            return Err(invalid("truncated OVA member"));
+        }
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644))?;
+    }
+    Ok(seen)
+}
+
+pub(crate) fn read_metadata(path: &Path) -> Result<String> {
+    let mut text = String::new();
+    File::open(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| invalid(format!("invalid archive metadata: {e}")))?;
+    if text.len() > 1024 * 1024 {
+        return Err(invalid("archive metadata exceeds size limit"));
+    }
+    Ok(text)
+}
+
+fn digest<D: Digest + io::Write>(path: &Path) -> Result<String>
+where
+    D::OutputSize: sha2::digest::generic_array::ArrayLength<u8>,
+{
+    let mut digest = D::new();
+    io::copy(&mut File::open(path)?, &mut digest)?;
+    let bytes = digest.finalize();
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn extension(path: &Path, suffix: &str) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case(suffix))
+}
+
+fn verify_manifest(root: &Path, members: &HashSet<PathBuf>) -> Result<Value> {
+    let manifests: Vec<_> = members.iter().filter(|p| extension(p, "mf")).collect();
+    let [manifest] = manifests.as_slice() else {
+        if manifests.is_empty() {
+            return Ok(json!({"present": false, "verified_entries": 0}));
+        }
+        return Err(invalid("OVA contains multiple manifests"));
+    };
+    let mut entries = HashSet::new();
+    for line in read_metadata(&root.join(manifest))?
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (algorithm, rest) = line
+            .split_once('(')
+            .ok_or_else(|| invalid("invalid OVA digest entry"))?;
+        let (name, rest) = rest
+            .split_once(')')
+            .ok_or_else(|| invalid("invalid OVA digest entry"))?;
+        let expected = rest
+            .trim_start()
+            .strip_prefix('=')
+            .ok_or_else(|| invalid("invalid OVA digest entry"))?
+            .trim();
+        let name = relative(name)?;
+        if !members.contains(&name) || !entries.insert(name.clone()) || &name == *manifest {
+            return Err(invalid("invalid or duplicate OVA digest member"));
+        }
+        let path = root.join(name);
+        let actual = match algorithm.trim() {
+            "SHA1" => digest::<sha1::Sha1>(&path)?,
+            "SHA256" => digest::<Sha256>(&path)?,
+            "SHA512" => digest::<Sha512>(&path)?,
+            _ => return Err(invalid("unsupported OVA manifest digest")),
+        };
+        if !expected.eq_ignore_ascii_case(&actual) {
+            return Err(invalid("OVA member digest mismatch"));
+        }
+    }
+    let mut uncovered: Vec<_> = members
+        .iter()
+        .filter(|member| *member != *manifest && !entries.contains(*member))
+        .collect();
+    uncovered.sort();
+    Ok(json!({"present":true,"verified_entries":entries.len(),"uncovered_members":uncovered}))
+}
+
+fn parse_descriptor(text: &str) -> Result<Descriptor> {
+    let doc = roxmltree::Document::parse(text).map_err(|e| invalid(format!("invalid OVF: {e}")))?;
+    let root = doc.root_element();
+    if !root.has_tag_name((OVF, "Envelope")) {
+        return Err(invalid("invalid OVF envelope"));
+    }
+    let mut refs = HashMap::new();
+    for file in root
+        .children()
+        .filter(|n| n.has_tag_name((OVF, "References")))
+        .flat_map(|n| n.children().filter(|f| f.has_tag_name((OVF, "File"))))
+    {
+        let id = file
+            .attribute((OVF, "id"))
+            .ok_or_else(|| invalid("OVF file lacks ID"))?;
+        let href = file
+            .attribute((OVF, "href"))
+            .ok_or_else(|| invalid("OVF file lacks path"))?;
+        if refs.insert(id, relative(href)?).is_some() {
+            return Err(invalid("duplicate OVF file ID"));
+        }
+    }
+    let mut disks = Vec::new();
+    let mut total = 0;
+    for disk in root
+        .children()
+        .filter(|n| n.has_tag_name((OVF, "DiskSection")))
+        .flat_map(|n| n.children().filter(|f| f.has_tag_name((OVF, "Disk"))))
+    {
+        let id = disk
+            .attribute((OVF, "diskId"))
+            .filter(|id| safe_name(id))
+            .ok_or_else(|| invalid("invalid OVF disk ID"))?;
+        if disks.iter().any(|d: &Disk| d.disk_id == id) {
+            return Err(invalid("duplicate OVF disk ID"));
+        }
+        let source = disk
+            .attribute((OVF, "fileRef"))
+            .and_then(|id| refs.get(id))
+            .ok_or_else(|| invalid("missing OVF disk source"))?;
+        if disk
+            .attribute((OVF, "capacityAllocationUnits"))
+            .is_some_and(|units| !units.eq_ignore_ascii_case("byte"))
+        {
+            return Err(invalid("unsupported OVF disk capacity units"));
+        }
+        let capacity = disk
+            .attribute((OVF, "capacity"))
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|n| (1..=MAX_DISKS).contains(n))
+            .ok_or_else(|| invalid("invalid OVF disk capacity"))?;
+        total += capacity;
+        if total > MAX_DISKS {
+            return Err(invalid("OVA exceeds virtual disk capacity limit"));
+        }
+        disks.push(Disk {
+            disk_id: id.into(),
+            source: source.clone(),
+            capacity_bytes: capacity,
+        });
+    }
+    if disks.is_empty() || disks.len() > 6 {
+        return Err(invalid("OVF must contain one to six SATA disks"));
+    }
+    let mut order = Vec::new();
+    let (mut cpu, mut memory, mut networks) = (1, 1024, 0);
+    for item in root.descendants().filter(|n| {
+        n.has_tag_name((OVF, "Item"))
+            && n.parent()
+                .is_some_and(|p| p.has_tag_name((OVF, "VirtualHardwareSection")))
+    }) {
+        let value = |tag| {
+            item.children()
+                .find(|n| n.has_tag_name((RASD, tag)))
+                .and_then(|n| n.text())
+                .map(str::trim)
+        };
+        match value("ResourceType") {
+            Some("3") => {
+                cpu = value("VirtualQuantity")
+                    .unwrap_or("1")
+                    .parse()
+                    .map_err(|_| invalid("invalid OVF CPU quantity"))?
+            }
+            Some("4") => {
+                memory = value("VirtualQuantity")
+                    .unwrap_or("1024")
+                    .parse()
+                    .map_err(|_| invalid("invalid OVF memory quantity"))?;
+                if value("AllocationUnits")
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("kilobyte"))
+                {
+                    memory /= 1024;
+                }
+            }
+            Some("17") => {
+                let id = value("HostResource")
+                    .and_then(|s| s.strip_prefix("ovf:/disk/"))
+                    .and_then(|id| disks.iter().position(|d| d.disk_id == id))
+                    .ok_or_else(|| invalid("OVF hardware refers to missing disk"))?;
+                if !order.contains(&id) {
+                    order.push(id);
+                }
+            }
+            Some("10") => networks += 1,
+            _ => {}
+        }
+    }
+    if cpu == 0 || memory < 128 {
+        return Err(invalid("invalid OVF resource quantities"));
+    }
+    let machine = root
+        .descendants()
+        .find(|node| node.has_tag_name((VBOX, "Machine")));
+    let firmware = machine.and_then(|machine| {
+        machine.descendants().find_map(|node| {
+            node.has_tag_name((OVF, "Firmware"))
+                .then(|| node.attribute("type"))
+                .flatten()
+        })
+    });
+    let efi = firmware.is_some_and(|value| value.eq_ignore_ascii_case("efi"));
+    let firmware_source = firmware.map_or_else(
+        || "default".to_owned(),
+        |value| format!("VirtualBox Firmware: {value}"),
+    );
+    let source_ostype = machine
+        .and_then(|node| node.attribute("OSType"))
+        .map(str::to_owned);
+    let mut indexed: Vec<_> = disks.into_iter().enumerate().collect();
+    indexed.sort_by_key(|(index, _)| {
+        order
+            .iter()
+            .position(|i| i == index)
+            .unwrap_or(order.len() + index)
+    });
+    Ok(Descriptor {
+        disks: indexed.into_iter().map(|(_, disk)| disk).collect(),
+        cpu,
+        memory,
+        efi,
+        firmware_source,
+        networks,
+        source_ostype,
+    })
+}
+
+pub(crate) fn bounded_output(program: &str, args: &[&str], seconds: u32) -> io::Result<Output> {
+    // Limit both runtime and the amount of output retained by this adapter.
+    let mut child = Command::new("timeout")
+        .args(["-k", "5", &seconds.to_string(), program])
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    fn drain(mut stream: impl Read) -> io::Result<Vec<u8>> {
+        let mut kept = Vec::new();
+        (&mut stream).take(1024 * 1024 + 1).read_to_end(&mut kept)?;
+        io::copy(&mut stream, &mut io::sink())?;
+        Ok(kept)
+    }
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (status, out, err) = thread::scope(|scope| {
+        let out = scope.spawn(|| drain(stdout));
+        let err = scope.spawn(|| drain(stderr));
+        (
+            child.wait(),
+            out.join().expect("stdout reader"),
+            err.join().expect("stderr reader"),
+        )
+    });
+    let status = status?;
+    let out = out?;
+    let err = err?;
+    if out.len() > 1024 * 1024 || err.len() > 1024 * 1024 {
+        return Err(io::Error::other(format!("{program} output exceeds 1 MiB")));
+    }
+    Ok(Output {
+        status,
+        stdout: out,
+        stderr: err,
+    })
+}
+
+pub(crate) fn tool(program: &str, args: &[&str], seconds: u32) -> Result<String> {
+    let Output {
+        status,
+        stdout: out,
+        stderr: err,
+    } = bounded_output(program, args, seconds)?;
+    if !status.success() {
+        let message = format!(
+            "{program} exited {status}: {}",
+            String::from_utf8_lossy(&err)
+                .chars()
+                .take(4000)
+                .collect::<String>()
+        );
+        return Err(
+            if program == "virsh" || status.code().is_none_or(|code| code >= 124) {
+                OvaError::Platform(message)
+            } else {
+                invalid(message)
+            },
+        );
+    }
+    String::from_utf8(out).map_err(|_| invalid("tool output is not UTF-8"))
+}
+
+pub(crate) fn path_str(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| invalid("invalid path encoding"))
+}
+
+pub(crate) struct SourceDisk {
+    pub(crate) disk_id: String,
+    pub(crate) member: PathBuf,
+    pub(crate) path: PathBuf,
+    pub(crate) format: &'static str,
+    pub(crate) virtual_bytes: u64,
+}
+
+pub(crate) struct ExtractedOva {
+    _scratch: tempfile::TempDir,
+    pub(crate) descriptor: Descriptor,
+    pub(crate) descriptor_member: PathBuf,
+    pub(crate) sha256: String,
+    pub(crate) size_bytes: u64,
+    pub(crate) extracted_allocated_bytes: u64,
+    pub(crate) manifest: Value,
+    pub(crate) disks: Vec<SourceDisk>,
+}
+
+pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<ExtractedOva> {
+    if ![Path::new("/work"), Path::new("/run/thot/inputs")]
+        .iter()
+        .any(|root| staged.starts_with(root))
+        || staged.canonicalize()? != staged
+        || !fs::symlink_metadata(staged)?.is_file()
+    {
+        return Err(invalid("OVA must be a staged regular file"));
+    }
+    let size_bytes = fs::metadata(staged)?.len();
+    if size_bytes == 0 || size_bytes > MAX_ARCHIVE {
+        return Err(invalid("OVA size exceeds module limit"));
+    }
+    let sha256 = digest::<Sha256>(staged)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("thot-ova-")
+        .tempdir_in(scratch_parent)?;
+    let root = scratch.path();
+    let members = extract(staged, root, size_bytes)?;
+    let extracted_allocated_bytes = members.iter().try_fold(0, |total, member| {
+        fs::metadata(root.join(member)).map(|metadata| total + metadata.blocks() * 512)
+    })?;
+    let manifest = verify_manifest(root, &members)?;
+    let descriptors: Vec<_> = members.iter().filter(|p| extension(p, "ovf")).collect();
+    let [member] = descriptors.as_slice() else {
+        return Err(invalid("OVA must contain one OVF descriptor"));
+    };
+    let descriptor = parse_descriptor(&read_metadata(&root.join(member))?)?;
+    let mut disks = Vec::new();
+    for disk in &descriptor.disks {
+        if !members.contains(&disk.source) {
+            return Err(invalid("OVF disk is missing from OVA"));
+        }
+        let path = root.join(&disk.source);
+        let format = if extension(&path, "vmdk") {
+            validate_vmdk_descriptor(&path)?;
+            "vmdk"
+        } else if extension(&path, "vdi") {
+            "vdi"
+        } else {
+            return Err(invalid("OVA disk format must be VMDK or VDI"));
+        };
+        let info = tool(
+            "qemu-img",
+            &["info", "-f", format, "--output=json", path_str(&path)?],
+            60,
+        )?;
+        let info: Value = serde_json::from_str(&info).map_err(|e| invalid(e.to_string()))?;
+        if info["virtual-size"].as_u64() != Some(disk.capacity_bytes)
+            || info.get("backing-filename").is_some()
+        {
+            return Err(invalid(
+                "OVA disk has an unexpected capacity or backing image",
+            ));
+        }
+        disks.push(SourceDisk {
+            disk_id: disk.disk_id.clone(),
+            member: disk.source.clone(),
+            path,
+            format,
+            virtual_bytes: disk.capacity_bytes,
+        });
+    }
+    Ok(ExtractedOva {
+        _scratch: scratch,
+        descriptor,
+        descriptor_member: (*member).clone(),
+        sha256,
+        size_bytes,
+        extracted_allocated_bytes,
+        manifest,
+        disks,
+    })
+}
+
+// Inspect the embedded descriptor before QEMU can resolve any external extents.
+fn validate_vmdk_descriptor(path: &Path) -> Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(path)?;
+    let mut header = [0; 44];
+    file.read_exact(&mut header)
+        .map_err(|e| invalid(format!("invalid VMDK header: {e}")))?;
+    let offset = u64::from_le_bytes(header[28..36].try_into().unwrap());
+    let sectors = u64::from_le_bytes(header[36..44].try_into().unwrap());
+    if &header[..4] != b"KDMV" || offset == 0 || !(1..=2048).contains(&sectors) {
+        return Err(invalid("VMDK must have a bounded embedded descriptor"));
+    }
+    let start = offset
+        .checked_mul(512)
+        .ok_or_else(|| invalid("invalid VMDK descriptor offset"))?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = vec![0; sectors as usize * 512];
+    file.read_exact(&mut data)
+        .map_err(|e| invalid(format!("invalid VMDK descriptor: {e}")))?;
+    let descriptor = std::str::from_utf8(data.split(|b| *b == 0).next().unwrap())
+        .map_err(|_| invalid("invalid VMDK descriptor encoding"))?;
+    let mut extents = 0;
+    for line in descriptor.lines().map(str::trim) {
+        let key = line
+            .split_once('=')
+            .map(|(key, value)| (key.trim(), value.trim()));
+        if key.is_some_and(|(key, value)| {
+            key.eq_ignore_ascii_case("parentCID") && !value.eq_ignore_ascii_case("ffffffff")
+        }) || key.is_some_and(|(key, _)| key.eq_ignore_ascii_case("parentFileNameHint"))
+        {
+            return Err(invalid("VMDK references a parent image"));
+        }
+        if matches!(
+            line.split_whitespace().next(),
+            Some("RW" | "RDONLY" | "NOACCESS")
+        ) {
+            extents += 1;
+            let fields: Vec<_> = line.split('"').collect();
+            if fields.len() != 3
+                || !fields[2].trim().is_empty()
+                || fields[0].split_whitespace().nth(2) != Some("SPARSE")
+                || path.file_name().and_then(|name| name.to_str()) != Some(fields[1])
+            {
+                return Err(invalid("VMDK references an unsupported or external extent"));
+            }
+        }
+    }
+    if extents != 1 {
+        return Err(invalid("VMDK must contain a single extent"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ovf_matches_disk_ids_and_hardware_order() {
+        let xml = format!(
+            r#"<Envelope xmlns="{OVF}" xmlns:ovf="{OVF}" xmlns:rasd="{RASD}" xmlns:vbox="{VBOX}">
+              <References><File ovf:id="a" ovf:href="a.vmdk"/><File ovf:id="b" ovf:href="b.vdi"/></References>
+              <DiskSection><Disk ovf:diskId="a" ovf:fileRef="a" ovf:capacity="512"/>
+                           <Disk ovf:diskId="b" ovf:fileRef="b" ovf:capacity="1024"/></DiskSection>
+              <VirtualSystem><VirtualHardwareSection>
+                <Item><rasd:ResourceType>17</rasd:ResourceType><rasd:HostResource>ovf:/disk/b</rasd:HostResource></Item>
+                <Item><rasd:ResourceType>3</rasd:ResourceType><rasd:VirtualQuantity>4</rasd:VirtualQuantity></Item>
+                <Item><rasd:ResourceType>10</rasd:ResourceType></Item>
+              </VirtualHardwareSection></VirtualSystem>
+              <vbox:Machine><Hardware><Firmware type="EFI"/></Hardware></vbox:Machine>
+            </Envelope>"#
+        );
+        let descriptor = parse_descriptor(&xml).unwrap();
+        assert_eq!(descriptor.disks[0].source, Path::new("b.vdi"));
+        assert_eq!(descriptor.disks[1].capacity_bytes, 512);
+        assert_eq!(descriptor.cpu, 4);
+        assert_eq!(descriptor.networks, 1);
+        assert!(descriptor.efi);
+        assert!(parse_descriptor(&xml.replace("b.vdi", "../b.vdi")).is_err());
+    }
+
+    #[test]
+    fn checks_digest_entries_and_rejects_duplicate_members() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("input.ova");
+        let target = temp.path().join("output");
+        fs::create_dir(&target).unwrap();
+        let payload = b"descriptor";
+        let manifest = format!("SHA256 (sample.ovf) = {:x}\n", Sha256::digest(payload));
+        let build_archive = |duplicate: bool| {
+            let mut builder = tar::Builder::new(File::create(&archive).unwrap());
+            for (name, data) in [
+                ("sample.ovf", payload.as_slice()),
+                ("sample.mf", manifest.as_bytes()),
+            ]
+            .into_iter()
+            .chain(duplicate.then_some(("sample.ovf", payload.as_slice())))
+            {
+                let mut header = tar::Header::new_ustar();
+                header.set_mode(0o644);
+                header.set_size(data.len() as u64);
+                builder.append_data(&mut header, name, data).unwrap();
+            }
+            builder.finish().unwrap();
+        };
+        build_archive(false);
+        let members = extract(&archive, &target, fs::metadata(&archive).unwrap().len()).unwrap();
+        assert_eq!(
+            verify_manifest(&target, &members).unwrap()["verified_entries"],
+            1
+        );
+        fs::write(target.join("sample.ovf"), b"modified").unwrap();
+        assert!(verify_manifest(&target, &members).is_err());
+        let duplicate_target = temp.path().join("duplicates");
+        fs::create_dir(&duplicate_target).unwrap();
+        build_archive(true);
+        assert!(matches!(
+            extract(&archive, &duplicate_target, fs::metadata(&archive).unwrap().len()),
+            Err(OvaError::Invalid(message)) if message.contains("duplicate")
+        ));
+    }
+
+    #[test]
+    fn rejects_external_vmdk_extents_and_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("disk.vmdk");
+        let write = |descriptor: &str| {
+            let mut data = vec![0; 1024];
+            data[..4].copy_from_slice(b"KDMV");
+            data[28..36].copy_from_slice(&1u64.to_le_bytes());
+            data[36..44].copy_from_slice(&1u64.to_le_bytes());
+            data[512..512 + descriptor.len()].copy_from_slice(descriptor.as_bytes());
+            fs::write(&image, data).unwrap();
+        };
+        write("parentCID=ffffffff\nRW 128 SPARSE \"disk.vmdk\"\n");
+        assert!(validate_vmdk_descriptor(&image).is_ok());
+        write("parentCID=ffffffff\nRW 128 SPARSE \"../external.vmdk\"\n");
+        assert!(validate_vmdk_descriptor(&image).is_err());
+        write("parentCID=01234567\nRW 128 SPARSE \"disk.vmdk\"\n");
+        assert!(validate_vmdk_descriptor(&image).is_err());
+    }
+
+    #[test]
+    fn rejects_dtd_and_non_normal_archive_paths() {
+        assert!(parse_descriptor("<!DOCTYPE Envelope><Envelope/>").is_err());
+        for path in ["../disk", "/disk", "a//b", "./disk", "a\\b", "disk\n"] {
+            assert!(relative(path).is_err(), "{path:?}");
+        }
+        assert!(relative("sub/disk.vmdk").is_ok());
+    }
+}

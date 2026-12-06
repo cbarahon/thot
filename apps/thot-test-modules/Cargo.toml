@@ -49,7 +49,6 @@ ssh2 = { workspace = true, features = ["vendored-openssl"] }
 [target.'cfg(not(target_env = "musl"))'.dependencies]
 ssh2.workspace = true
 
-[dev-dependencies]
 tempfile = "3"
 
 [[bin]]

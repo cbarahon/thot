@@ -1,3 +1,6 @@
+mod inventory;
+mod ova;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
@@ -5,7 +8,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
 use thot_test_sdk::{TestContext, parameters, serve};
@@ -34,13 +37,12 @@ fn main() -> std::process::ExitCode {
 
 fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, ModuleError> {
     let operation = &request.operation;
+    if operation == "ova/inspect_disks" {
+        return inventory::inspect_ova(request);
+    }
     let parameters: DiskParameters = parameters(request)?;
     let disk = resolve_disk(parameters)?;
-    let objects = match command_csv(
-        "virt-filesystems",
-        &["--all", "--long", "--uuid", "--csv", "-a"],
-        &disk,
-    )? {
+    let objects = match storage_inventory(&disk, Instant::now() + Duration::from_secs(120))? {
         Ok(objects) => objects,
         Err(observation) => return Ok(observation),
     };
@@ -120,20 +122,31 @@ fn resolve_disk(parameters: DiskParameters) -> Result<Disk, ModuleError> {
     })
 }
 
-fn command_csv(
-    tool: &str,
-    prefix: &[&str],
+fn image_args(disk: &Disk) -> [String; 3] {
+    [
+        format!("--format={}", disk.format),
+        "-a".into(),
+        disk.path.display().to_string(),
+    ]
+}
+
+fn storage_inventory(
     disk: &Disk,
+    deadline: Instant,
 ) -> Result<Result<Vec<Value>, Observation>, ModuleError> {
-    let args = prefix
-        .iter()
-        .map(|value| (*value).to_owned())
-        .chain([
-            format!("--format={}", disk.format),
-            disk.path.display().to_string(),
-        ])
+    storage_objects(image_args(disk).into_iter(), deadline)
+}
+
+fn storage_objects(
+    images: impl Iterator<Item = String>,
+    deadline: Instant,
+) -> Result<Result<Vec<Value>, Observation>, ModuleError> {
+    let args = ["--all", "--long", "--uuid", "--csv"]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(images)
         .collect::<Vec<_>>();
-    let output = run_tool(tool, &args)?;
+    let output = run_tool_until("virt-filesystems", &args, deadline)?;
     if !output.status.success() {
         return Ok(Err(Observation {
             exit_code: output.status.code().unwrap_or(1),
@@ -149,12 +162,10 @@ fn command_csv(
 fn disk_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleError> {
     let usage = run_tool(
         "virt-df",
-        &[
-            format!("--format={}", disk.format),
-            "--csv".into(),
-            "-a".into(),
-            disk.path.display().to_string(),
-        ],
+        &["--csv".into()]
+            .into_iter()
+            .chain(image_args(disk))
+            .collect::<Vec<_>>(),
     )
     .ok()
     .filter(|output| output.status.success())
@@ -174,13 +185,10 @@ fn disk_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleErro
 }
 
 fn rootfs_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleError> {
-    let args = [
-        format!("--format={}", disk.format),
-        "--no-applications".into(),
-        "--no-icon".into(),
-        "-a".into(),
-        disk.path.display().to_string(),
-    ];
+    let args = ["--no-applications".into(), "--no-icon".into()]
+        .into_iter()
+        .chain(image_args(disk))
+        .collect::<Vec<_>>();
     let output = run_tool("virt-inspector", &args)?;
     if !output.status.success() {
         return Ok(Observation {
@@ -252,12 +260,10 @@ fn rootfs_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleEr
 }
 
 fn guest_accounts(disk: &Disk, guest_path: &str, groups: bool) -> Vec<Value> {
-    let args = [
-        format!("--format={}", disk.format),
-        "-a".into(),
-        disk.path.display().to_string(),
-        guest_path.into(),
-    ];
+    let args = image_args(disk)
+        .into_iter()
+        .chain([guest_path.into()])
+        .collect::<Vec<_>>();
     run_tool("virt-cat", &args)
         .ok()
         .filter(|output| output.status.success())
@@ -271,16 +277,11 @@ fn tinycore_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, Module
         let Some(device) = filesystem["name"].as_str() else {
             continue;
         };
-        let args = [
-            format!("--format={}", disk.format),
-            "-lR".into(),
-            "--csv".into(),
-            "-a".into(),
-            disk.path.display().to_string(),
-            "-m".into(),
-            format!("{device}:/"),
-            "/".into(),
-        ];
+        let args = ["-lR".into(), "--csv".into()]
+            .into_iter()
+            .chain(image_args(disk))
+            .chain(["-m".into(), format!("{device}:/"), "/".into()])
+            .collect::<Vec<_>>();
         let output = run_tool("virt-ls", &args)?;
         if !output.status.success() {
             continue;
@@ -326,18 +327,18 @@ fn tinycore_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, Module
         std::process::id(),
         std::thread::current().name().unwrap_or("worker")
     ));
-    let args = [
-        "--ro".into(),
-        format!("--format={}", disk.format),
-        "-a".into(),
-        disk.path.display().to_string(),
-        "-m".into(),
-        format!("{device}:/"),
-        "--".into(),
-        "download".into(),
-        guest_path.clone(),
-        local_path.display().to_string(),
-    ];
+    let args = ["--ro".into()]
+        .into_iter()
+        .chain(image_args(disk))
+        .chain([
+            "-m".into(),
+            format!("{device}:/"),
+            "--".into(),
+            "download".into(),
+            guest_path.clone(),
+            local_path.display().to_string(),
+        ])
+        .collect::<Vec<_>>();
     let downloaded = run_tool("guestfish", &args)?;
     if !downloaded.status.success() {
         return Ok(Observation {
@@ -589,17 +590,38 @@ fn parse_accounts(text: &str, groups: bool) -> Vec<Value> {
 }
 
 fn run_tool(tool: &str, args: &[String]) -> Result<std::process::Output, ModuleError> {
-    let mut command = Command::new(tool);
-    command.args(args).env("LC_ALL", "C").stdin(Stdio::null());
-    command
-        .output()
-        .map_err(|error| ModuleError::Infrastructure {
-            message: if error.kind() == std::io::ErrorKind::NotFound {
-                format!("required guest tool {tool} is unavailable on PATH")
-            } else {
-                format!("cannot run guest tool {tool}: {error}")
-            },
-        })
+    run_tool_until(tool, args, Instant::now() + Duration::from_secs(120))
+}
+
+fn run_tool_until(
+    tool: &str,
+    args: &[String],
+    deadline: Instant,
+) -> Result<std::process::Output, ModuleError> {
+    let infrastructure = |message| ModuleError::Infrastructure { message };
+    let seconds = deadline.saturating_duration_since(Instant::now()).as_secs();
+    if seconds == 0 {
+        return Err(infrastructure(format!(
+            "{tool}: inspection deadline exhausted"
+        )));
+    }
+    let output = ova::bounded_output(
+        tool,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        seconds as u32,
+    )
+    .map_err(|error| infrastructure(format!("cannot run {tool}: {error}")))?;
+    if output.status.code().is_none_or(|code| code >= 124) {
+        return Err(infrastructure(format!(
+            "{tool} exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(4000)
+                .collect::<String>()
+        )));
+    }
+    Ok(output)
 }
 
 fn parse_filesystems_csv(output: &str) -> Result<Vec<Value>, String> {

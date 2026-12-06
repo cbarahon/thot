@@ -5,7 +5,8 @@
   "operations": {
     "libguestfs/disk_info": "disk_path",
     "libguestfs/linux_rootfs_info": "disk_path",
-    "libguestfs/linux_tinycore_info": "disk_path"
+    "libguestfs/linux_tinycore_info": "disk_path",
+    "ova/inspect_disks": "ova"
   },
   "parameter_specs": {
     "libguestfs/disk_info": {
@@ -39,6 +40,13 @@
       "disk_name": {
         "kind": "text",
         "required": false
+      }
+    },
+    "ova/inspect_disks": {
+      "ova": {
+        "kind": "file",
+        "required": true,
+        "max_bytes": 21474836480
       }
     }
   }
