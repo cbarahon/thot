@@ -1,0 +1,204 @@
+<div
+  style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; line-height: 1.6; color: #333; background-color: #fdfdfd; border: 1px solid #e1e4e8; border-radius: 8px; padding: 25px 30px; margin: 20px 0; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
+  <h2
+    style="color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 12px; margin-top: 0; margin-bottom: 24px; font-size: 1.8rem;">
+    Projecte: Desplegament avançat de Sistemes Operatius amb Dual Boot</h2>
+  <p
+    style="background-color: #ebf5fb; color: #154360; padding: 18px; border-radius: 6px; border-left: 4px solid #2980b9; margin-bottom: 24px; font-style: italic; font-size: 1.05rem;">
+    En aquest projecte posarem en pràctica els conceptes del procés d'arrancada
+    (UEFI), particionament de discos i sistemes d'arxius. Simularem un cas real
+    d'administració de sistemes on hem de preparar un equip des de zero,
+    redimensionant l'emmagatzematge posteriorment per establir un espai de
+    treball dual compartit.</p>
+  <h3
+    style="color: #2980b9; margin-top: 32px; margin-bottom: 16px; font-size: 1.3rem;">
+    🔹 Fase 0: Conceptes previs</h3>
+  <p style="margin-bottom: 16px; font-size: 1.05rem;">Abans de començar amb la
+    configuració de les màquines virtuals, inclou al teu informe una breu
+    resposta a aquestes qüestions:</p>
+  <ul
+    style="background: #f8f9fa; padding: 20px 20px 20px 40px; border-radius: 6px; border-left: 4px solid #3498db; margin-bottom: 24px;">
+    <li style="margin-bottom: 10px;">Quines diferències principals hi ha entre
+      el procés d'arrancada d'un firmware <em
+        style="font-style: italic;">legacy</em> BIOS i una UEFI?</li>
+    <li style="margin-bottom: 0;">Compara els esquemes de particions MBR i GPT.
+      Quines limitacions de mida del disc i de nombre de particions principals
+      resol el GPT?</li>
+  </ul>
+  <h3
+    style="color: #2980b9; margin-top: 32px; margin-bottom: 16px; font-size: 1.3rem;">
+    🔹 Fase 1: Instal·lació pas a pas d'Arch Linux (Base)</h3>
+  <p style="margin-bottom: 16px; font-size: 1.05rem;">Instal·larem Arch Linux
+    manualment, sense utilitzar cap instal·lador automatitzat. Això et permetrà
+    entendre com es prepara, formata i es munta manualment l'arbre de directoris
+    i l'arrancada del sistema.</p>
+  <ul
+    style="background: #f8f9fa; padding: 20px 20px 20px 40px; border-radius: 6px; border-left: 4px solid #3498db; margin-bottom: 24px;">
+    <li style="margin-bottom: 10px;">Crea una màquina virtual amb <strong
+        style="color: #1e272e;">firmware UEFI</strong>, 4GB de RAM i un disc dur
+      de 60GB.</li>
+    <li style="margin-bottom: 10px;">Arranca l'equip amb la ISO d'Arch Linux.
+    </li>
+    <li style="margin-bottom: 10px;">Fes el particionament manual del disc
+      utilitzant l'eina <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">fdisk</code>
+      o <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">cgdisk</code>:
+      <ul
+        style="background: transparent; border: none; padding: 10px 10px 10px 25px; margin-bottom: 0;">
+        <li style="margin-bottom: 10px;">Crea una partició per a l'arrancada
+          UEFI: <strong style="color: #1e272e;">EFI System Partition
+            (ESP)</strong> de 500MB (tipus EFI).</li>
+        <li style="margin-bottom: 0;">Crea una partició arrel (<code
+            style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">/</code>)
+          <strong style="color: #1e272e;">ocupant tot l'espai restant del
+            disc</strong>, simulant que de moment només necessitem aquest
+          sistema.</li>
+      </ul>
+    </li>
+    <li style="margin-bottom: 10px;">Formata les particions. Utilitza <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">FAT32</code>
+      per a l'ESP i escull un sistema d'arxius modern (com <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">ext4</code>
+      o <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">btrfs</code>)
+      per a l'arrel.</li>
+    <li style="margin-bottom: 10px;">Munta l'arrel a <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">/mnt</code>
+      i l'ESP dins de l'arrel. Instal·la el sistema base amb <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">pacstrap</code>,
+      genera el <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">fstab</code>
+      i fes <em style="font-style: italic;">chroot</em>.</li>
+    <li style="margin-bottom: 10px;">Realitza les configuracions bàsiques
+      (usuari root, localització, zona horària) i instal·la el gestor
+      d'arrancada <strong style="color: #1e272e;">GRUB</strong>.</li>
+    <li style="margin-bottom: 0;">Reinicia, comprova que arranca per si sol i
+      documenta tot el procés amb captures.</li>
+  </ul>
+  <h3
+    style="color: #2980b9; margin-top: 32px; margin-bottom: 16px; font-size: 1.3rem;">
+    🔹 Fase 2: Reconfiguració del disc i Dual Boot amb Windows</h3>
+  <p style="margin-bottom: 16px; font-size: 1.05rem;">Ara tenim un Linux ocupant
+    tot el disc, però els requeriments han canviat: hem d'incloure-hi Windows
+    (versió <strong style="color: #1e272e;">10 o 11 LTSC IoT</strong>
+    recomanada) i un espai on compartir fitxers lliurement entre ambdós
+    sistemes.</p>
+  <ul
+    style="background: #f8f9fa; padding: 20px 20px 20px 40px; border-radius: 6px; border-left: 4px solid #3498db; margin-bottom: 24px;">
+    <li style="margin-bottom: 10px;">Arranca la màquina virtual amb una ISO
+      "Live" que contingui eines gràfiques de gestió de discos (com
+      SystemRescueCD o GParted Live).</li>
+    <li style="margin-bottom: 10px;"><strong style="color: #1e272e;">Redueix
+        (<em style="font-style: italic;">shrink</em>)</strong> la partició arrel
+      de Linux, deixant-la en uns 20GB. Assegura't de no trencar el sistema
+      d'arxius en reduir-lo.</li>
+    <li style="margin-bottom: 10px;">Apaga la ISO Live i arranca l'instal·lador
+      de Windows. En l'espai no assignat que has alliberat, crea la partició per
+      a Windows i instal·la'l. <em style="font-style: italic;">Nota: Veuràs que
+        Windows identifica la partició EFI que ja havies creat, i col·locarà els
+        seus arxius d'arrancada allí dins sense destruir la partició.</em></li>
+    <li style="margin-bottom: 10px;">Des de Windows, accedeix a l'administrador
+      de discos i crea una darrera partició amb l'espai sobrant (uns 10-15GB),
+      anomenada "DADES". Quin <strong style="color: #1e272e;">sistema
+        d'arxius</strong> has escollit per aquesta partició perquè tant Windows
+      com Linux hi puguin llegir i escriure nativament sense problemes de
+      permisos? (Justifica-ho).</li>
+    <li style="margin-bottom: 0;">Fixa't que ara el PC arrenca només a Windows
+      (ha ignorat GRUB). Des d'Arch Linux (entrant des d'una Live CD, o
+      reordenant l'arrancada EFI des de la configuració de la VM), <strong
+        style="color: #1e272e;">re-configura el GRUB</strong> instal·lant el
+      paquet <code
+        style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">os-prober</code>
+      perquè trobi Windows, actualitzi el menú, i et torni a donar l'opció de
+      triar què arrancar.</li>
+  </ul>
+  <h3
+    style="color: #2980b9; margin-top: 32px; margin-bottom: 16px; font-size: 1.3rem;">
+    🔹 Fase 3: Tasques d'administració (RA de configuració i manteniment)</h3>
+  <p style="margin-bottom: 16px; font-size: 1.05rem;">Ara que la infraestructura
+    de doble arrancada està llesta, farem algunes tasques bàsiques en els dos
+    sistemes:</p>
+  <ul
+    style="background: #f8f9fa; padding: 20px 20px 20px 40px; border-radius: 6px; border-left: 4px solid #3498db; margin-bottom: 24px;">
+    <li style="margin-bottom: 10px;"><strong style="color: #1e272e;">A
+        Windows:</strong>
+      <ul
+        style="background: transparent; border: none; padding: 10px 10px 10px 25px; margin-bottom: 0;">
+        <li style="margin-bottom: 10px;">Obre l'Administrador de Dispositius i
+          documenta com reconeix el sistema el maquinari genèric virtualitzat.
+        </li>
+        <li style="margin-bottom: 0;">Accedeix a les opcions de <em
+            style="font-style: italic;">Windows Update</em>. Configura les
+          <strong style="color: #1e272e;">Hores Actives</strong> perquè no
+          interrompi en horari de matins, i aplica l'opció de pausar les
+          actualitzacions temporalment. Esmenta les maneres en què forçaries la
+          deshabilitació completa si l'empresa ho requerís per algun motiu.</li>
+      </ul>
+    </li>
+    <li style="margin-bottom: 0;"><strong style="color: #1e272e;">A Arch
+        Linux:</strong>
+      <ul
+        style="background: transparent; border: none; padding: 10px 10px 10px 25px; margin-bottom: 0;">
+        <li style="margin-bottom: 10px;">Per poder accedir ràpid a les dades,
+          configura el muntatge automàtic de la partició compartida "DADES"
+          afegint una línia al fitxer <code
+            style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">/etc/fstab</code>.
+          Verifica que funciona reiniciant l'equip.</li>
+        <li style="margin-bottom: 10px;">Llista els mòduls del nucli relacionats
+          amb els dispositius carregats actualment a memòria (similar als <em
+            style="font-style: italic;">drivers</em>) executant <code
+            style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">lsmod</code>
+          i <code
+            style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">lspci
+            -k</code>.</li>
+        <li style="margin-bottom: 0;">Actualitza el sistema utilitzant <code
+            style="background-color: #eef1f6; color: #c0392b; padding: 2px 6px; border-radius: 4px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.95em;">pacman
+            -Syu</code>. Explica què és el model de llançament <strong
+            style="color: #1e272e;">Rolling Release</strong> d'Arch Linux i
+          quines diferències principals té respecte a les versions de Windows o
+          Ubuntu que havies vist anteriorment.</li>
+      </ul>
+    </li>
+  </ul>
+  <h3
+    style="color: #2980b9; margin-top: 32px; margin-bottom: 16px; font-size: 1.3rem;">
+    🔹 Fase 4: Triple Boot amb Alpine Linux <span
+      style="background-color: #f39c12; color: white; padding: 3px 8px; border-radius: 12px; font-size: 0.8rem; margin-left: 10px; vertical-align: middle;">Opcional
+      - Repta't!</span></h3>
+  <p style="margin-bottom: 16px; font-size: 1.05rem;">Si la configuració
+    anterior t'ha funcionat a la perfecció, pots provar d'afegir un tercer
+    sistema operatiu ultra-lleuger.</p>
+  <ul
+    style="background: #f8f9fa; padding: 20px 20px 20px 40px; border-radius: 6px; border-left: 4px solid #3498db; margin-bottom: 24px;">
+    <li style="margin-bottom: 10px;">Fes lloc reduint de nou alguna de les
+      particions (amb alliberar 2 o 3 GB d'espai és suficient).</li>
+    <li style="margin-bottom: 10px;">Instal·la <strong
+        style="color: #1e272e;">Alpine Linux</strong> des de la seva ISO en el
+      nou espai buit.</li>
+    <li style="margin-bottom: 10px;">Durant la instal·lació, has de
+      configurar-ho de manera que utilitzi la mateixa partició EFI existent,
+      però no cal instal·lar un nou GRUB.</li>
+    <li style="margin-bottom: 0;">Des del teu Arch Linux base, regenera el menú
+      de GRUB perquè també detecti Alpine, aconseguint un equip amb Triple Boot
+      operatiu de Linux Complet, Windows i Linux ultra-lleuger.</li>
+  </ul>
+  <h3
+    style="color: #2980b9; margin-top: 32px; margin-bottom: 16px; font-size: 1.3rem;">
+    🔹 Lliurament</h3>
+  <p style="margin-bottom: 16px; font-size: 1.05rem;">Per superar aquesta
+    activitat s'hauran de lliurar dues coses:</p>
+  <ul
+    style="background: #f8f9fa; padding: 20px 20px 20px 40px; border-radius: 6px; border-left: 4px solid #3498db; margin-bottom: 24px;">
+    <li style="margin-bottom: 10px;">Un <strong style="color: #1e272e;">document
+        (PDF)</strong> que contingui les explicacions, justificacions, i les
+      pertinents <strong style="color: #1e272e;">captures de pantalla</strong>
+      pas a pas que demostrin que tu has creat l'entorn. Utilitza un codi de
+      colors per les respostes, i redacta un apartat de <em
+        style="font-style: italic;">troubleshooting</em> detallant els errors
+      que has trobat en muntar la pràctica i com els has solucionat.</li>
+    <li style="margin-bottom: 0;">L'arxiu <strong
+        style="color: #1e272e;">OVA</strong> resultant d'exportar la màquina
+      virtual un cop completada i configurada tota la pràctica.</li>
+  </ul>
+</div>

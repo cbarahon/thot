@@ -174,58 +174,30 @@ fn execute_project(
             })
         })
     });
+    // Validate the shared test declarations once. Student-specific binding errors
+    // are recorded per test below, so one student's data cannot abort the run.
     if config.schema_version == "thot.dev/v4" {
-        for (index, test) in p.tests.iter().enumerate() {
+        for test in &p.tests {
             let Some(module) = test_modules.get(&test.id) else {
                 continue;
             };
             if module.parameter_specs.is_empty() {
                 continue;
             }
+            let Some(operation) = test.builtin.as_ref() else {
+                continue;
+            };
             let mut specs = module.parameter_specs.clone();
             if let Some(parameter) = &module.delivery_parameter
                 && !test.parameters.contains_key(parameter)
             {
                 specs.remove(parameter);
             }
-            let Some(operation) = test.builtin.as_ref() else {
-                continue;
-            };
-            let catalog = std::collections::BTreeMap::from([(operation.clone(), specs)]);
-            let templates = thot_engine::test_binding::compile_tests(
+            thot_engine::test_binding::compile_tests(
                 std::slice::from_ref(test),
                 &config.schema_version,
-                &catalog,
+                &std::collections::BTreeMap::from([(operation.clone(), specs)]),
             )?;
-            for entry in &roster {
-                let selected = selected_positions_for_test(
-                    test,
-                    test_modules.get(&test.id),
-                    &entry.context,
-                    &entry.selections,
-                    delivery_matchers[index].as_ref(),
-                    runtime.virtiofs_enabled,
-                    &config.schema_version,
-                )?;
-                if test_requires_delivery(test, test_modules.get(&test.id))
-                    && selected.is_empty()
-                    && !uses_student_selector(
-                        test,
-                        test_modules.get(&test.id),
-                        &config.schema_version,
-                    )
-                {
-                    continue;
-                }
-                if let Some(template) = templates.first() {
-                    thot_engine::test_binding::bind_test(
-                        template,
-                        &entry.context.properties,
-                        &entry.context.origins,
-                    )
-                    .map_err(|error| format!("student `{}`: {error}", entry.context.student_id))?;
-                }
-            }
         }
     }
     let protocol = if runtime.virtiofs_enabled {
@@ -425,7 +397,7 @@ fn execute_project(
             .iter()
             .enumerate()
             .map(|(index, test)| {
-                selected_positions_for_test(
+                plan_student_test(
                     test,
                     test_modules.get(&test.id),
                     &entry.context,
@@ -435,14 +407,20 @@ fn execute_project(
                     &config.schema_version,
                 )
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        let needed: std::collections::HashSet<_> =
-            test_deliveries.iter().flatten().copied().collect();
+            .collect::<Vec<_>>();
+        let needed: std::collections::HashSet<_> = test_deliveries
+            .iter()
+            .filter_map(|result| result.as_ref().ok())
+            .flatten()
+            .copied()
+            .collect();
         let has_assignments = !selections.is_empty();
         let has_runnable_test = p.tests.iter().enumerate().any(|(index, test)| {
             !test_requires_delivery(test, test_modules.get(&test.id))
                 || uses_student_selector(test, test_modules.get(&test.id), &config.schema_version)
-                || !test_deliveries[index].is_empty()
+                || test_deliveries[index]
+                    .as_ref()
+                    .map_or(true, |positions| !positions.is_empty())
         });
         if !has_runnable_test {
             let results = p
@@ -1026,8 +1004,17 @@ fn execute_project(
         }
         let mut test_results: Vec<TestResult> = Vec::new();
         let mut infrastructure_pending = false;
-        for (test, matching_positions) in p.tests.iter().zip(test_deliveries) {
+        for (test, planned_delivery) in p.tests.iter().zip(test_deliveries) {
             progress(format!("{id}: checking {}", test.id));
+            let matching_positions = match planned_delivery {
+                Ok(positions) => positions,
+                Err(reason) => {
+                    progress(format!("{id}: {} needs review: {reason}", test.id));
+                    infrastructure_pending = true;
+                    test_results.push((test.id.clone(), false, binding_error_result(&reason)));
+                    continue;
+                }
+            };
             if matching_positions.is_empty()
                 && test_requires_delivery(test, test_modules.get(&test.id))
                 && !uses_student_selector(test, test_modules.get(&test.id), &config.schema_version)
@@ -1634,6 +1621,54 @@ fn test_requires_delivery(test: &SandboxTest, module: Option<&ResolvedTestModule
                         )
                 })
         })
+}
+
+/// Resolve a student's parameters and selected inputs before provisioning them.
+fn plan_student_test(
+    test: &SandboxTest,
+    module: Option<&ResolvedTestModule>,
+    context: &thot_engine::student_context::StudentContext,
+    selections: &[SelectedDelivery],
+    matcher: Option<&regex::Regex>,
+    use_shared_inputs: bool,
+    schema_version: &str,
+) -> Result<Vec<usize>, String> {
+    if schema_version == "thot.dev/v4"
+        && let Some(module) = module
+        && !module.parameter_specs.is_empty()
+        && let Some(operation) = &test.builtin
+    {
+        let mut specs = module.parameter_specs.clone();
+        if let Some(parameter) = &module.delivery_parameter
+            && !test.parameters.contains_key(parameter)
+        {
+            specs.remove(parameter);
+        }
+        let catalog = std::collections::BTreeMap::from([(operation.clone(), specs)]);
+        let templates = thot_engine::test_binding::compile_tests(
+            std::slice::from_ref(test),
+            schema_version,
+            &catalog,
+        )?;
+        if let Some(template) = templates.first() {
+            thot_engine::test_binding::bind_test(template, &context.properties, &context.origins)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    selected_positions_for_test(
+        test,
+        module,
+        context,
+        selections,
+        matcher,
+        use_shared_inputs,
+        schema_version,
+    )
+}
+
+fn binding_error_result(reason: &str) -> serde_json::Value {
+    serde_json::json!({"status": "skipped", "assessment": "pending", "reason": reason,
+        "stdout": "", "stderr": "", "exit_code": null})
 }
 
 fn selected_positions_for_test(
@@ -4488,6 +4523,71 @@ mod tests {
             assert!(missing.is_empty());
             assert!(uses_explicit_delivery(test, Some(&module), "thot.dev/v4"));
         }
+        // A student with two assigned OVAs needs review; their other test and
+        // the next student's test can still be planned independently.
+        let mut ambiguous = roster[0].context.clone();
+        ambiguous.properties.insert(
+            "ova".into(),
+            serde_json::json!([
+                {"name":"vm.ova", "locator":"gdrive:ova-id"},
+                {"name":"other.ova", "locator":"gdrive:other-id"}
+            ]),
+        );
+        let reason = plan_student_test(
+            test,
+            Some(&module),
+            &ambiguous,
+            &roster[0].selections,
+            None,
+            true,
+            "thot.dev/v4",
+        )
+        .unwrap_err();
+        assert!(reason.contains("found a list of 2"), "{reason}");
+        let result = binding_error_result(&reason);
+        assert_eq!(result["assessment"], "pending");
+        assert!(result["exit_code"].is_null());
+        let mut independent = test.clone();
+        independent
+            .parameters
+            .insert("ova".into(), "$.student.missing".into());
+        assert!(
+            plan_student_test(
+                &independent,
+                Some(&module),
+                &ambiguous,
+                &roster[0].selections,
+                None,
+                true,
+                "thot.dev/v4"
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            plan_student_test(
+                test,
+                Some(&module),
+                &roster[0].context,
+                &roster[0].selections,
+                None,
+                true,
+                "thot.dev/v4"
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let records = observation_records(&[(test.id.clone(), false, result)]);
+        assert!(matches!(
+            thot_engine::sandbox_requirements::decide_launch(
+                &[thot_core::sandbox_project::Requirement::Test(
+                    test.id.clone()
+                )],
+                &records
+            ),
+            thot_engine::sandbox_requirements::LaunchDecision::Pending { .. }
+        ));
     }
 
     #[test]

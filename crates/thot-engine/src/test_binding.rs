@@ -210,6 +210,20 @@ pub fn bind_test(
                 ),
             ));
         }
+        if spec.cardinality == Cardinality::One
+            && values.len() == 1
+            && let Value::Array(items) = &values[0]
+            && spec.kind != InputKind::Any
+        {
+            return Err(err(
+                template,
+                name,
+                format!(
+                    "scalar parameter requires exactly one value, found a list of {}",
+                    items.len()
+                ),
+            ));
+        }
         for value in &values {
             validate_value(value, spec).map_err(|message| err(template, name, message))?;
         }

@@ -46,7 +46,7 @@ For example:
 }
 ```
 
-The native catalogue compiler copies each operation's declaration into its installed catalogue entry. Project validation checks operation and parameter names and parses selectors. Before provisioning a student's VM, the runner binds values for tests eligible for that student. A selector with no matches is omitted from the test invocation, allowing the operation to report a missing input. Multiple scalar matches are a configuration/binding error. A many-valued parameter preserves JSONPath match and list order. Selected file resources are checked against declared size limits using the inventory metadata available to the assignment.
+The native catalogue compiler copies each operation's declaration into its installed catalogue entry. Project validation checks operation and parameter names and parses selectors. Before provisioning a student's VM, the runner binds values for tests eligible for that student. A selector with no matches is omitted from the test invocation, allowing the operation to report a missing input. Multiple scalar matches leave the affected test and grade pending for review; independent tests and other students continue. Tests that require the affected test remain pending. A many-valued parameter preserves JSONPath match and list order. Selected file resources are checked against declared size limits using the inventory metadata available to the assignment.
 
 `thot config show --effective` prints an `effective test parameter plan` with each configured literal or selector and the operation spec. Runtime binding errors identify the test and parameter. Binding origin is retained in `BoundValue` for normalized planning and diagnostics.
 

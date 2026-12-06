@@ -1,8 +1,12 @@
 schema_version: thot.dev/v4
 project_id: ova-screening-archlinux-dualboot-libvirt
 name: Arch Linux dualboot OVA libvirt screening
-delivery_folder: deliveries
+# delivery_folder: deliveries
 delivery_limits: {max_bytes: 21474836480} # Accept submissions up to 20 GiB.
+
+delivery_agent:
+  kind: gdrive
+  folder_url: https://drive.google.com/drive/folders/19lkYs-NBJLuts5RcwePqhCNalGYtsZ7zPJZtJdQPj2gIHwUwTeRd7wPGU3ZNmaxCjCmH55EJ?usp=drive_link
 
 sandbox_platforms:
   - id: ova-screening
@@ -61,3 +65,7 @@ sandbox_platforms:
         criteria:
           - {check: import_check, points: 4}
           - {check: lifecycle_check, points: 6}
+
+runtime:
+  virtiofs_enabled: true
+  
