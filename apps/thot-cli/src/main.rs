@@ -47,7 +47,30 @@ struct FileConfig {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let options = parse_args(std::env::args().skip(1))?;
+    let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
+    if raw_args.as_slice() == ["--version"] || raw_args.as_slice() == ["-V"] {
+        println!("thot CLI {}", env!("CARGO_PKG_VERSION"));
+        println!("thot engine {}", env!("CARGO_PKG_VERSION"));
+        for (name, binary) in [
+            ("thotd", "/usr/local/sbin/thotd"),
+            ("thot-alpine-agent", "/usr/local/bin/thot-alpine-agent"),
+            (
+                "thot-virtualbox-agent",
+                "/usr/local/sbin/thot-virtualbox-agent",
+            ),
+        ] {
+            let version = std::process::Command::new(binary)
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                .unwrap_or_else(|| "not installed or unavailable".into());
+            println!("{name} {version}");
+        }
+        return Ok(());
+    }
+    let options = parse_args(raw_args.into_iter())?;
     if options.help || options.command.is_empty() || options.command.iter().any(|s| s == "--help") {
         print_usage();
         return Ok(());

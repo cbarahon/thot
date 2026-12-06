@@ -243,7 +243,7 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
         }
     }
     let reports_dir = project.join("results").join(id.to_string());
-    let mut reports = fs::read_dir(&reports_dir)
+    let reports = fs::read_dir(&reports_dir)
         .ok()
         .into_iter()
         .flatten()
@@ -255,13 +255,24 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
         .filter_map(|entry| fs::read(entry.path()).ok())
         .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .collect::<Vec<_>>();
-    reports.sort_by_key(|row| row["student_id"].as_str().unwrap_or("").to_owned());
-    let log_text = String::from_utf8_lossy(&tail);
-    let current = log_text
-        .lines()
-        .rev()
-        .find(|line| line.contains(": checking ") || line.contains(" running in Alpine"))
-        .unwrap_or("");
+    let reports = reports
+        .into_iter()
+        .filter_map(|row| {
+            let id = row["student_id"].as_str()?.to_owned();
+            Some((id, row))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let log_text = fs::read_to_string(dir.join("worker.log")).unwrap_or_default();
+    let (config, _) = thot_kvm_alpine::settings::load(project)?;
+    let roster = thot_kvm_alpine::read_students_file(project, &config.students_file)?;
+    let students = roster["students"]
+        .as_sequence()
+        .ok_or("students file must contain a students list")?;
+    let all_tests = config
+        .sandbox_platforms
+        .iter()
+        .map(|platform| platform.tests.len())
+        .sum::<usize>();
     let headers = [
         "Student",
         "State",
@@ -271,9 +282,14 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
         "Infra failures",
         "Current test",
     ];
-    let mut rows = Vec::with_capacity(reports.len());
-    for report in reports {
-        let tests = report["tests"].as_array().cloned().unwrap_or_default();
+    let mut rows = Vec::with_capacity(students.len());
+    for student_record in students {
+        let student = student_record["student_id"].as_str().unwrap_or("?");
+        let report = reports.get(student);
+        let tests = report
+            .and_then(|report| report["tests"].as_array())
+            .cloned()
+            .unwrap_or_default();
         let passed = tests
             .iter()
             .filter(|test| test["result"]["assessment"] == "passed")
@@ -282,25 +298,61 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
             .iter()
             .filter(|test| test["result"]["assessment"] == "pending")
             .count();
-        let total = tests.len();
-        let student = report["student_id"].as_str().unwrap_or("?");
-        let finished = report["assessment_status"]
-            .as_str()
-            .map(|_| "yes")
+        let total = all_tests;
+        let state = if report.is_some_and(|report| report["delivery_status"] == "not_delivered") {
+            "X"
+        } else if report.is_some_and(|report| report["infrastructure_pending"] == true) && !active {
+            "error"
+        } else if report.is_some_and(|report| report["assessment_status"] == "complete") {
+            "ok"
+        } else if active && log_text.contains(&format!("{student}: checking ")) {
+            "running"
+        } else if report.is_some() {
+            "error"
+        } else if active {
+            "pending"
+        } else {
+            "error"
+        };
+        let student_lines = log_text
+            .lines()
+            .filter(|line| {
+                line.contains(&format!("{student}: checking "))
+                    || line.contains(&format!("{student}: removing the disposable student VM"))
+            })
+            .collect::<Vec<_>>();
+        let test_lines = student_lines
+            .iter()
+            .filter(|line| line.contains(&format!("{student}: checking ")))
+            .copied()
+            .collect::<Vec<_>>();
+        let started = test_lines
+            .first()
+            .and_then(|line| line.split_whitespace().next())
             .unwrap_or("-");
-        let test = current
-            .split_once(": ")
-            .filter(|(who, _)| *who == student)
-            .map(|(_, what)| what)
+        let finished = if matches!(state, "ok" | "X" | "error") {
+            student_lines
+                .last()
+                .and_then(|line| line.split_whitespace().next())
+                .unwrap_or("-")
+        } else {
+            "-"
+        };
+        let current = test_lines
+            .last()
+            .and_then(|line| {
+                line.split_once(&format!("{student}: checking "))
+                    .map(|(_, test)| test)
+            })
             .unwrap_or("-");
         rows.push(vec![
             student.to_owned(),
-            "✓".to_owned(),
-            "-".to_owned(),
+            state.to_owned(),
+            started.to_owned(),
             finished.to_owned(),
             format!("{passed}/{total}"),
             infra.to_string(),
-            test.to_owned(),
+            current.to_owned(),
         ]);
     }
     print_aligned_table(&headers, &rows)?;
