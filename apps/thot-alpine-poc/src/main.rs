@@ -1802,50 +1802,30 @@ fn persist_student_result(
     } = result;
     let cleanup_clean = cleanup_status != "failed";
     let result_path = run_repository.run_dir().join(format!("{id}.json"));
-    let mut checks = p
-        .evaluation
-        .checks
-        .iter()
-        .map(|(name, check)| (name.clone(), check.tests.clone()))
-        .collect::<std::collections::HashMap<_, _>>();
+    let records = observation_records(&test_results);
+    let mut checks = std::collections::HashMap::new();
     let mut test_passed = test_results
         .iter()
         .map(|(test_id, passed, _)| (test_id.clone(), *passed))
         .collect::<std::collections::HashMap<_, _>>();
-    let records = observation_records(&test_results);
     let mut predicate_assessments = std::collections::HashMap::new();
+    let mut check_states = std::collections::HashMap::new();
+    let mut check_reports = serde_json::Map::new();
     for (name, check) in &p.evaluation.checks {
-        let Some(expression) = &check.predicate else {
-            continue;
-        };
         use thot_engine::sandbox::SandboxTestAssessment;
-        use thot_engine::sandbox_requirements::{LaunchDecision, decide_launch};
-        let requirements = check
-            .tests
-            .iter()
-            .map(|id| thot_core::sandbox_project::Requirement::Predicate {
-                test: id.clone(),
-                json_path: expression.clone(),
-            })
-            .collect::<Vec<_>>();
-        let mut assessment = SandboxTestAssessment::Passed;
-        for requirement in requirements {
-            match decide_launch(&[requirement], &records) {
-                LaunchDecision::Run => {}
-                LaunchDecision::Skip { .. } if assessment != SandboxTestAssessment::Pending => {
-                    assessment = SandboxTestAssessment::Failed;
-                }
-                LaunchDecision::Pending { .. } => {
-                    assessment = SandboxTestAssessment::Pending;
-                    break;
-                }
-                LaunchDecision::Skip { .. } => {}
-            }
-        }
         let key = format!("#check:{name}");
+        let (assessment, diagnostic) =
+            thot_engine::sandbox::evaluate_sandbox_check(check, &records, None);
         checks.insert(name.clone(), vec![key.clone()]);
         test_passed.insert(key.clone(), assessment == SandboxTestAssessment::Passed);
         predicate_assessments.insert(key, assessment);
+        check_states.insert(name.clone(), assessment);
+        check_reports.insert(name.clone(), serde_json::json!({
+            "assessment": match assessment { SandboxTestAssessment::Passed => "passed", SandboxTestAssessment::Failed => "failed", SandboxTestAssessment::Pending => "pending", SandboxTestAssessment::NotDelivered => "not_delivered", SandboxTestAssessment::Skipped => "skipped" },
+            "review": if check.review.as_deref() == Some("instructor") { "pending" } else { "not_required" },
+            "evidence_tests": check.tests,
+            "diagnostic": diagnostic
+        }));
     }
     let (grade, grade_scale, earned, item_results, grade_pending) = if let Some(rubric) =
         &p.evaluation.rubric
@@ -1861,12 +1841,27 @@ fn persist_student_result(
             .iter()
             .map(|criterion| criterion.earned_points)
             .sum::<u32>();
-        let grade = (!infrastructure_pending
-            && !predicate_assessments.values().any(|assessment| {
-                *assessment == thot_engine::sandbox::SandboxTestAssessment::Pending
-            }))
+        let grade = (!thot_engine::sandbox::sandbox_rubric_has_pending_check(
+            &rubric.criteria,
+            &check_states,
+        ))
         .then_some(calculated_grade);
-        let earned = evaluated.iter().map(|criterion| serde_json::json!({"check":criterion.check,"points":criterion.earned_points,"maximum":criterion.maximum_points})).collect::<Vec<_>>();
+        let earned = evaluated
+            .iter()
+            .map(|criterion| {
+                let pending = check_states
+                    .get(&criterion.check)
+                    .is_some_and(|assessment| {
+                        *assessment == thot_engine::sandbox::SandboxTestAssessment::Pending
+                    });
+                serde_json::json!({
+                    "check": criterion.check,
+                    "status": if pending { "pending" } else { "complete" },
+                    "points": if pending { None } else { Some(criterion.earned_points) },
+                    "maximum": criterion.maximum_points
+                })
+            })
+            .collect::<Vec<_>>();
         (grade, rubric.scale, earned, Vec::new(), grade.is_none())
     } else {
         use thot_engine::sandbox::{SandboxItemStatus, SandboxTestAssessment};
@@ -1914,7 +1909,7 @@ fn persist_student_result(
         .into_iter()
         .map(|(test_id, _, result)| serde_json::json!({"test_id":test_id,"result":result}))
         .collect();
-    let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
+    let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"checks":check_reports,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
     thot_engine::test_result_store::persist_report(&result_path, &report)
         .map_err(|error| error.to_string())?;
     run_repository.append_event(
@@ -2516,6 +2511,9 @@ fn instructor_csv(project: &Path, test: &SandboxTest) -> Result<(PathBuf, String
 }
 
 fn project_input(project: &std::path::Path, source: &str) -> Result<PathBuf, String> {
+    let project_root = project
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve project directory: {error}"))?;
     let relative = std::path::Path::new(source);
     if relative.is_absolute()
         || relative
@@ -2526,11 +2524,11 @@ fn project_input(project: &std::path::Path, source: &str) -> Result<PathBuf, Str
             "project input path is not a safe relative path: {source}"
         ));
     }
-    let canonical = project
+    let canonical = project_root
         .join(relative)
         .canonicalize()
         .map_err(|e| format!("cannot resolve project input `{source}`: {e}"))?;
-    if !canonical.starts_with(project) {
+    if !canonical.starts_with(&project_root) {
         return Err(format!("project input escapes project directory: {source}"));
     }
     Ok(canonical)
@@ -4357,9 +4355,14 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
         let (config, _) = settings::load(&project).unwrap();
         let scripts = resolve_preparation_scripts(&project, &config.sandbox_platforms[0]).unwrap();
-        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts.len(), 2);
         assert_eq!(scripts[0].path, "builtin/alpine-libvirt.sh");
         assert!(scripts[0].bytes.starts_with(b"#!/bin/sh\n"));
+        assert_eq!(
+            scripts[1].path,
+            "extern/preparation/prepare-disk-inspection.sh"
+        );
+        assert!(scripts[1].bytes.starts_with(b"#!/bin/sh\n"));
     }
 
     #[test]
@@ -4458,9 +4461,11 @@ mod tests {
             });
         let roster = validate_assignments(&students, &assignments, "test", &inventory).unwrap();
         let selections = &roster[0].selections;
-        let [import, ..] = project.sandbox_platforms[0].tests.as_slice() else {
-            panic!("OVA example must declare an import test");
-        };
+        let import = project.sandbox_platforms[0]
+            .tests
+            .iter()
+            .find(|test| test.builtin.as_deref() == Some("libvirt/import_ova"))
+            .expect("OVA example must declare an import test");
         let paths = [
             "/work/submission.ova".into(),
             "/work/.thot/deliveries/2".into(),
@@ -4494,7 +4499,11 @@ mod tests {
         let project =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
         let (project, _) = settings::load(&project).unwrap();
-        let test = &project.sandbox_platforms[0].tests[0];
+        let test = project.sandbox_platforms[0]
+            .tests
+            .iter()
+            .find(|test| test.id == "import")
+            .expect("OVA example must declare an import test");
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../../../packaging/native-tests/libvirt.json"))
                 .unwrap();
@@ -4885,12 +4894,25 @@ sandbox_platforms:
         }
         let scratch = TemporaryDirectory::create().unwrap();
         copy_tree(&template, &scratch.0);
-        // Exercise the legacy delivery contract independently of the v4 selector example.
+        // Keep this no-delivery test independent of the example's runnable boot
+        // captures and result bindings.
         let configuration = scratch.0.join("configuration.thot.yaml");
-        let contents = fs::read_to_string(&configuration)
+        let mut contents: serde_yaml::Value =
+            serde_yaml::from_slice(&fs::read(&configuration).unwrap()).unwrap();
+        contents["sandbox_platforms"][0]["tests"] = serde_yaml::from_str(
+            "- id: import\n  test: libvirt/import_ova\n  parameters: {name: student-multiboot}\n  timeout_seconds: 3600\n",
+        )
+        .unwrap();
+        contents["sandbox_platforms"][0]["evaluation"] = serde_yaml::from_str(
+            "import_check:\n  tests: [import]\nrubric:\n  calculation: weighted_sum\n  scale: 10\n  criteria:\n    - {check: import_check, points: 10}\n",
+        )
+        .unwrap();
+        contents
+            .as_mapping_mut()
             .unwrap()
-            .replace("ova: \"$.student.ova\", ", "");
-        fs::write(configuration, contents).unwrap();
+            .remove(serde_yaml::Value::String("delivery_agent".into()));
+        contents["delivery_folder"] = serde_yaml::Value::String("deliveries".into());
+        fs::write(configuration, serde_yaml::to_string(&contents).unwrap()).unwrap();
         fs::write(scratch.0.join("assignments.yaml"), "assignments: []").unwrap();
         fs::write(
             scratch.0.join("students.yaml"),
@@ -4911,7 +4933,7 @@ sandbox_platforms:
             assert_eq!(report["cleanup_status"], "not_required");
             assert_eq!(report["delivery_status"], "not_delivered");
             let tests = report["tests"].as_array().unwrap();
-            assert_eq!(tests.len(), 4);
+            assert_eq!(tests.len(), 1);
             for test in tests {
                 assert_eq!(test["result"]["status"], "skipped");
                 assert_eq!(test["result"]["assessment"], "not_delivered");

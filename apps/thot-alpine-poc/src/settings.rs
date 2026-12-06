@@ -326,9 +326,17 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
         let (cfg, _) = load(&project).unwrap();
         let platform = &cfg.sandbox_platforms[0];
-        assert_eq!(platform.tests.len(), 4);
+        assert_eq!(platform.tests.len(), 9);
         assert_eq!(platform.lifecycle.template_vm.disk_gib, 100);
-        assert_eq!(platform.tests[0].timeout_seconds, 3600);
+        assert_eq!(
+            platform
+                .tests
+                .iter()
+                .find(|test| test.id == "import")
+                .unwrap()
+                .timeout_seconds,
+            3600
+        );
         assert_eq!(platform.lifecycle.template_vm.vcpu, platform.limits.vcpu);
         assert_eq!(
             platform.lifecycle.template_vm.memory_mib,

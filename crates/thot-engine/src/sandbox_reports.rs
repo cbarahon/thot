@@ -38,6 +38,7 @@ pub fn project_reports(reports: &[Value], projection: ReportProjection) -> Vec<V
 fn redact_student_view(report: &mut Value) {
     if let Some(object) = report.as_object_mut() {
         object.remove("instructor_evidence");
+        object.remove("checks");
         object.remove("execution_context");
         object.remove("source");
         for field in ["deliverable", "deliverables"] {
@@ -140,4 +141,18 @@ fn redact_sensitive_values(value: &mut Value, key: Option<&str>) {
 fn looks_like_url(value: &str) -> bool {
     let value = value.to_ascii_lowercase();
     value.starts_with("http://") || value.starts_with("https://")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instructor_checks_are_hidden_from_student_projection() {
+        let report = serde_json::json!({"checks":{"boot":{"assessment":"pending","diagnostic":"review frame"}},"grade":null});
+        let instructor = project_report(&report, ReportProjection::Instructor);
+        let student = project_report(&report, ReportProjection::Student);
+        assert!(instructor.get("checks").is_some());
+        assert!(student.get("checks").is_none());
+    }
 }

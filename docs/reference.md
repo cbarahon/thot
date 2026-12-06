@@ -231,12 +231,17 @@ Remove the named VirtualBox VM and its owned files.
 
 ## Checks, rubrics and marks
 
-For sandbox projects, each named check in `evaluation` lists test IDs. The
-example uses `import_check` for the import and `lifecycle_check` for the three
-lifecycle operations. Its `weighted_sum` rubric sets `scale: 10` and assigns
-4 and 6 points respectively. Test dependencies are expressed with `requires`.
-The report contains test results, evidence, assessment and cleanup status.
-Infrastructure problems require review rather than silently assigning zero.
+For sandbox projects, each named check in `evaluation` lists test IDs.
+`decode: stdout` parses bounded completed stdout as JSON and exposes it under
+the observation used by `predicate`. Malformed output fails with a diagnostic;
+missing or unavailable observations remain pending. `review: instructor`
+requires a human verdict and can use `tests: []` for external evidence such as
+a PDF. Until review records are stored, instructor checks and the automatic
+mark remain pending; use the example's worksheet to record verdicts and artifact
+references. Reports include check assessment and diagnostics in the instructor
+projection, while student reports redact check evidence. Test dependencies are
+expressed with `requires`, and infrastructure problems remain pending rather
+than silently becoming zero marks.
 
 The daemon's VM activity engine has additional named checks, rubrics and
 assessment operations. Their parameters, supported aggregation functions and

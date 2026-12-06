@@ -7,20 +7,18 @@ You will also use the Terminal application; copy each command into it and press
 Enter. When `sudo` asks for your computer password, type it and press Enter;
 the password will not appear as you type.
 
-**This is a real-world trial.** Google Drive authorization and downloading have
-not yet been tested end to end with a professor's account. On 2026-12-05, a
-clean-install build from main completed all four OVA operations with the
-supplied 8.49 GB file using a local delivery folder; the run scored 10/10 with
-clean cleanup. The run did not test Drive, boot the installed OS, or meet the
-2 GiB available-memory target. Start with a test file and test student, keep the
-originals, and do not use the resulting grades for consequential decisions
-without reviewing the evidence. Record any difficulty using the checklist at the end.
+**This is a pilot workflow.** It now inventories OVA disks before import,
+probes selected Arch and Windows partitions, and captures three cold boot menu
+selections. Host qualification has not yet used the instructor's actual OVA or
+Google Drive delivery; the configured host also lacks Tesseract English OCR, so
+boot selection there remains partial and sends no keys. Use a test delivery,
+review the evidence, and do not use the provisional rubric for consequential
+marks. See the [Sprint 6 qualification record](../../docs/planning/20261207_multiboot_sprint6_qualification.md).
 
-The example checks whether Thot can import an OVA and start, stop and remove its
-virtual machine. It does **not** check installed operating systems, partitions,
-boot menus or shared data. The start action queries
-libvirt for the running state after launch. A running VM may still be at the
-firmware screen or have encountered a guest boot error.
+This example checks storage layout and selected OS boot evidence. Lifecycle
+operations are used for setup and cleanup; they do not earn points. Captured
+screenshots and observations cannot identify an OS automatically, so the
+instructor must map each frame to an OS landmark and record a verdict.
 
 ## 1. Prepare the computer
 
@@ -259,8 +257,9 @@ assignments:
 Use the file ID shown in the inventory in each `gdrive:` locator. If you change
 the file, update both its name and ID. The standalone `deliveries get`
 command selects by name and cannot disambiguate by ID. For an initial test,
-use distinct names. The four `builtin` actions resolve to a Rust executable installed with Thot.
-The runner transfers the pinned executable into the disposable Alpine VM.
+use distinct names. Native operations resolve to Rust executables installed
+with Thot. The runner transfers the pinned executable into the disposable
+Alpine VM.
 Thot also ships the separate preparation script that sets up guest-local
 libvirt and its permissions before any student tests. The KVM-Alpine platform
 also persists `no-kvmapf` in Alpine's extlinux source configuration, rebuilds
@@ -276,7 +275,7 @@ thot assignments guess > proposed-assignments.yaml
 ```
 
 Review the draft and add any deliveries the guess missed before running
-`thot assignments import proposed-assignments.yaml`. The import test selects
+`thot assignments import proposed-assignments.yaml`. The inventory and import tests select
 `$.student.ova`, so each student needs an `ova` resource in the imported
 assignment. The supplied legacy `deliverable` alone does not provide it. For
 the placeholder student, the filename may not resemble the student's name or
@@ -292,12 +291,10 @@ assignments:
       - deliverable: "student-one-report.pdf"
 ```
 
-The bundled tests select OVA filenames, regardless of case. Assign exactly
-one OVA per student for the import test. The OVA can appear anywhere in the
-list. Thot leaves the PDF unstaged until a test selects it. To add a PDF
-test later, set `deliverable_filter: '(?i).*\.pdf'` and include
-`'{deliverables}'` as a separate entry in `argv`. See the
-[delivery guide](../../docs/guides/delivery-agents.md#filter-deliveries-for-a-test).
+The inventory and import tests use the assigned OVA resource. Assign exactly
+one intended OVA per student. The PDF is reviewed from the instructor's private
+delivery record and worksheet; Thot does not stage it into the guest or create
+a PDF test.
 
 ## 8. Run and review
 
@@ -335,6 +332,30 @@ infrastructure result is not a student zero; a test failure can also expose
 an unsupported OVA or implementation defect. Keep results private because they
 can contain student names and assessment evidence.
 
+This example records layout, GRUB, OS boot and PDF checks for instructor
+review. Check reports show the evidence test IDs and a pending review state;
+the automatic grade stays pending because this pilot does not yet persist review
+verdicts. Copy the following worksheet into a private instructor record for
+each student. Link only artifacts from the instructor report and record the
+submitted OVA digest with each decision. Keep review notes and PDF evidence out
+of shared project changes.
+
+| Check | Verdict | Reason and evidence references |
+|---|---|---|
+| GPT present | Pass / fail / unresolved | |
+| Layout and fstab | Pass / fail / unresolved | |
+| GRUB menu | Pass / fail / unresolved | |
+| Arch boot | Pass / fail / unresolved | |
+| Windows boot | Pass / fail / unresolved | |
+| PDF review | Pass / fail / unresolved | |
+| Optional Alpine challenge | Pass / fail / unresolved / not attempted | |
+
+The displayed 10-point rubric is a pilot example, not an approved grading
+policy. Agree size bands, OS landmarks, PDF criteria, optional challenge credit,
+and partial-credit rules with the instructor before using it for marks. Inspect
+the effective configuration printed by `thot validate` to confirm platform
+limits and parameter sources on the installed profile.
+
 ## 9. Record the trial
 
 Record the installed Thot version, Debian version, host CPU/RAM and available
@@ -356,23 +377,24 @@ not implemented; an interrupted download may need a new attempt. See the
 [OVA screening guide](../../docs/guides/ova-screening.md) for technical
 details and known limitations.
 
-### Pre-import inventory pilot
+### Inventory, targeted probes and boot capture
 
-The native disk catalogue exposes `ova/inspect_disks`. In a pilot configuration,
-place it before `libvirt/import_ova` and bind `ova: "$.student.ova"` for both
-operations. The report includes the SHA-256, OVF attachment order, partition
-metadata, and libguestfs root candidates. The importer reports the same archive
-SHA-256 and converts the same validated members. Each operation extracts its
-own copy in guest scratch. Keep the existing import and lifecycle checks for
-the pilot.
+The configured workflow runs `ova/inspect_disks` before the targeted Linux and
+Windows probes and `libvirt/import_ova`. Inventory reports the SHA-256, OVF
+attachment order, partition metadata, and libguestfs root candidates. The
+importer reports the same archive SHA-256 and converts the same validated
+members. Each operation extracts its own copy in guest scratch.
 
 Run [disk inspection preparation](extern/preparation/prepare-disk-inspection.sh)
 after the libvirt setup in the Alpine baseline. Use repositories that supply
 the listed libguestfs tools, Tesseract with English data, and a compatible
 bootable appliance. The script exercises VDI inventory, the appliance, and OCR
-data as the `thot` test account. Boot capture reports a partial result without
-selecting anything when OCR is unavailable or cannot establish a visible GRUB
-menu.
+data as the `thot` test account. Each `libvirt/boot_capture` starts from a
+disposable disk overlay and EFI variable copy. Boot capture reports partial
+evidence without selecting anything when OCR is unavailable or cannot
+establish a visible GRUB menu. Position three is an optional challenge and is
+excluded from the base rubric; Arch and Windows checks use only the first two
+attempts.
 
 For host qualification, run the inventory on an instructor-owned multiroot
 fixture and an authorized real OVA. Compare partition boundaries, UUIDs, EFI

@@ -1,6 +1,108 @@
 use std::collections::HashMap;
 use thot_core::sandbox_project::SandboxEvaluationItem;
 
+/// Evaluate one authored grading check from its original test observations.
+/// Malformed decoded output and missing execution evidence remain distinct in
+/// `diagnostic`; callers should expose that diagnostic to instructors.
+pub fn evaluate_sandbox_check(
+    check: &thot_core::sandbox_project::SandboxCheck,
+    observations: &[crate::sandbox_requirements::ObservationRecord],
+    reviewed: Option<bool>,
+) -> (SandboxTestAssessment, Option<String>) {
+    if check.review.as_deref() == Some("instructor") {
+        return match reviewed {
+            Some(true) => (SandboxTestAssessment::Passed, None),
+            Some(false) => (SandboxTestAssessment::Failed, None),
+            None => (
+                SandboxTestAssessment::Pending,
+                Some("instructor review is pending".into()),
+            ),
+        };
+    }
+    if check.tests.is_empty() {
+        return (
+            SandboxTestAssessment::Pending,
+            Some("check has no evidence tests".into()),
+        );
+    }
+    let mut pending = false;
+    for test_id in &check.tests {
+        let Some(record) = observations.iter().find(|row| row.test_id == *test_id) else {
+            pending = true;
+            continue;
+        };
+        if matches!(
+            record.observation["assessment"].as_str(),
+            Some("failed" | "skipped" | "not_delivered")
+        ) {
+            return (
+                SandboxTestAssessment::Failed,
+                Some(format!("test `{test_id}` did not produce passing evidence")),
+            );
+        }
+        if record.observation["pending"] == true
+            || record.execution_status
+                != Some(thot_core::sandbox_protocol::ExecutionStatus::Completed)
+        {
+            pending = true;
+            continue;
+        }
+        let mut observation = record.observation.clone();
+        if check.decode.as_deref() == Some("stdout") {
+            let Some(stdout) = observation["stdout"].as_str() else {
+                return (
+                    SandboxTestAssessment::Failed,
+                    Some(format!("test `{test_id}` has no stdout to decode")),
+                );
+            };
+            match serde_json::from_str::<serde_json::Value>(stdout) {
+                Ok(decoded) => observation["observation"] = decoded,
+                Err(error) => {
+                    return (
+                        SandboxTestAssessment::Failed,
+                        Some(format!(
+                            "test `{test_id}` stdout is malformed JSON: {error}"
+                        )),
+                    );
+                }
+            }
+        }
+        if let Some(expression) = &check.predicate {
+            let Ok(path) = expression.parse::<serde_json_path::JsonPath>() else {
+                return (
+                    SandboxTestAssessment::Failed,
+                    Some("check JSONPath is invalid".into()),
+                );
+            };
+            if path
+                .query(&serde_json::Value::Array(vec![observation]))
+                .all()
+                .is_empty()
+            {
+                return (
+                    SandboxTestAssessment::Failed,
+                    Some(format!(
+                        "test `{test_id}` evidence did not match the predicate"
+                    )),
+                );
+            }
+        } else if record.observation["assessment"] != "passed" {
+            return (
+                SandboxTestAssessment::Failed,
+                Some(format!("test `{test_id}` did not pass")),
+            );
+        }
+    }
+    if pending {
+        (
+            SandboxTestAssessment::Pending,
+            Some("required observation is missing or unavailable".into()),
+        )
+    } else {
+        (SandboxTestAssessment::Passed, None)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxCriterionResult {
     pub check: String,
@@ -32,6 +134,16 @@ pub enum SandboxTestAssessment {
     NotDelivered,
     Skipped,
     Pending,
+}
+
+/// A pending check outside the rubric cannot hold the base mark pending.
+pub fn sandbox_rubric_has_pending_check(
+    criteria: &[thot_core::sandbox_project::SandboxCriterion],
+    assessments: &HashMap<String, SandboxTestAssessment>,
+) -> bool {
+    criteria
+        .iter()
+        .any(|criterion| assessments.get(&criterion.check) == Some(&SandboxTestAssessment::Pending))
 }
 
 /// Grades v3 items independently. Missing or infrastructure-pending evidence
@@ -146,6 +258,103 @@ pub fn evaluate_sandbox_rubric(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_stdout_check_decodes_json_and_distinguishes_malformed_output() {
+        let check = thot_core::sandbox_project::SandboxCheck {
+            tests: vec!["probe".into()],
+            predicate: Some("$[?(@.observation.boot == 'ok')]".into()),
+            decode: Some("stdout".into()),
+            review: None,
+        };
+        let record = |stdout: &str| crate::sandbox_requirements::ObservationRecord {
+            test_id: "probe".into(),
+            repetition: 1,
+            execution_status: Some(thot_core::sandbox_protocol::ExecutionStatus::Completed),
+            observation: serde_json::json!({"pending":false,"assessment":"passed","stdout":stdout}),
+        };
+        assert_eq!(
+            evaluate_sandbox_check(&check, &[record(r#"{"boot":"ok"}"#)], None).0,
+            SandboxTestAssessment::Passed
+        );
+        let (assessment, diagnostic) = evaluate_sandbox_check(&check, &[record("not json")], None);
+        assert_eq!(assessment, SandboxTestAssessment::Failed);
+        assert!(diagnostic.unwrap().contains("malformed JSON"));
+        let (assessment, diagnostic) = evaluate_sandbox_check(&check, &[], None);
+        assert_eq!(assessment, SandboxTestAssessment::Pending);
+        assert!(diagnostic.unwrap().contains("missing or unavailable"));
+    }
+
+    #[test]
+    fn instructor_review_is_pending_until_a_verdict_is_supplied() {
+        let check = thot_core::sandbox_project::SandboxCheck {
+            tests: vec![],
+            predicate: None,
+            decode: None,
+            review: Some("instructor".into()),
+        };
+        assert_eq!(
+            evaluate_sandbox_check(&check, &[], None).0,
+            SandboxTestAssessment::Pending
+        );
+        assert_eq!(
+            evaluate_sandbox_check(&check, &[], Some(true)).0,
+            SandboxTestAssessment::Passed
+        );
+        assert_eq!(
+            evaluate_sandbox_check(&check, &[], Some(false)).0,
+            SandboxTestAssessment::Failed
+        );
+    }
+
+    #[test]
+    fn optional_third_capture_does_not_change_base_boot_checks() {
+        use crate::sandbox_requirements::ObservationRecord;
+        use thot_core::sandbox_protocol::ExecutionStatus;
+        let record = |id: &str, assessment: &str| ObservationRecord {
+            test_id: id.into(),
+            repetition: 1,
+            execution_status: Some(ExecutionStatus::Completed),
+            observation: serde_json::json!({"pending":false,"assessment":assessment}),
+        };
+        let observations = vec![
+            record("capture-first", "passed"),
+            record("capture-second", "passed"),
+            record("capture-third", "failed"),
+        ];
+        let base_check = thot_core::sandbox_project::SandboxCheck {
+            tests: vec!["capture-first".into(), "capture-second".into()],
+            predicate: None,
+            decode: None,
+            review: None,
+        };
+        let challenge_check = thot_core::sandbox_project::SandboxCheck {
+            tests: vec!["capture-third".into()],
+            predicate: None,
+            decode: None,
+            review: None,
+        };
+        assert_eq!(
+            evaluate_sandbox_check(&base_check, &observations, None).0,
+            SandboxTestAssessment::Passed
+        );
+        assert_eq!(
+            evaluate_sandbox_check(&challenge_check, &observations, None).0,
+            SandboxTestAssessment::Failed
+        );
+        let base_criteria = vec![thot_core::sandbox_project::SandboxCriterion {
+            check: "arch_boot".into(),
+            points: 2,
+        }];
+        let check_states = HashMap::from([
+            ("arch_boot".into(), SandboxTestAssessment::Passed),
+            ("alpine_challenge".into(), SandboxTestAssessment::Pending),
+        ]);
+        assert!(!sandbox_rubric_has_pending_check(
+            &base_criteria,
+            &check_states
+        ));
+    }
 
     #[test]
     fn exact_test_check_requires_exit_and_stdout() {

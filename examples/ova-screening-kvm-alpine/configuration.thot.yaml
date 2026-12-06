@@ -35,37 +35,96 @@ sandbox_platforms:
         - path: builtin/alpine-libvirt.sh
           sha256: bf4f0518895e231bba301594a5e2739f2995f5976b42bb0d48c0bc732a902bbe
           timeout_seconds: 180
+        - path: extern/preparation/prepare-disk-inspection.sh
+          timeout_seconds: 600
     tests:
-      - id: libvirt-import-ova
+      - id: inventory
+        test: ova/inspect_disks
+        parameters: {ova: "$.student.ova"}
+        timeout_seconds: 900
+      - id: arch-root
+        test: libguestfs/linux_rootfs_info
+        parameters:
+          ova: "$.student.ova"
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'}
+        timeout_seconds: 900
+      - id: windows-system
+        test: libguestfs/windows_system_info
+        parameters:
+          ova: "$.student.ova"
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id'}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number'}
+        timeout_seconds: 900
+      - id: alpine-root
+        test: libguestfs/linux_rootfs_info
+        parameters:
+          ova: "$.student.ova"
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id', on_missing: skip}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
+        timeout_seconds: 900
+      - id: import
         test: libvirt/import_ova
-        parameters: {ova: "$.student.ova", name: archlinux-dualboot, max_vcpus: 2, max_memory_mib: 2048}
+        parameters: {ova: "$.student.ova", name: student-multiboot, max_vcpus: 2, max_memory_mib: 2048}
         timeout_seconds: 3600
-      - id: libvirt-start-vm
-        requires: [libvirt-import-ova]
-        test: libvirt/start_vm
-        parameters: {name: archlinux-dualboot}
-        timeout_seconds: 180
-      - id: libvirt-stop-vm
-        requires: [libvirt-start-vm]
-        test: libvirt/stop_vm
-        parameters: {name: archlinux-dualboot}
-        timeout_seconds: 180
-      - id: libvirt-destroy-vm
-        requires: [libvirt-import-ova]
+      - id: capture-first
+        test: libvirt/boot_capture
+        requires: [import]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 1, time_to_capture_ms: 90000}
+        timeout_seconds: 240
+      - id: capture-second
+        test: libvirt/boot_capture
+        requires: [import]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 2, time_to_capture_ms: 90000}
+        timeout_seconds: 240
+      - id: capture-third
+        test: libvirt/boot_capture
+        requires: [import]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 3, time_to_capture_ms: 90000}
+        timeout_seconds: 240
+      - id: destroy
         test: libvirt/destroy_vm
-        parameters: {name: archlinux-dualboot}
+        requires: [import]
+        parameters: {name: student-multiboot}
     evaluation:
-      import_check:
-        tests: [libvirt-import-ova]
-      lifecycle_check:
-        tests: [libvirt-start-vm, libvirt-stop-vm, libvirt-destroy-vm]
+      gpt_present:
+        tests: [inventory]
+        decode: stdout
+        predicate: '$[?(@.observation.disks[?(@.partition_table == "gpt")])]'
+      layout_and_fstab:
+        tests: [inventory, arch-root, windows-system, import]
+        review: instructor
+      grub_menu:
+        tests: [capture-first, capture-second]
+        review: instructor
+      arch_boot:
+        tests: [capture-first, capture-second]
+        review: instructor
+      windows_boot:
+        tests: [capture-first, capture-second]
+        review: instructor
+      alpine_challenge:
+        tests: [alpine-root, capture-first, capture-second, capture-third]
+        review: instructor
+      pdf_review:
+        tests: []
+        review: instructor
       rubric:
         calculation: weighted_sum
         scale: 10
         criteria:
-          - {check: import_check, points: 4}
-          - {check: lifecycle_check, points: 6}
+          - {check: gpt_present, points: 1}
+          - {check: layout_and_fstab, points: 2}
+          - {check: grub_menu, points: 1}
+          - {check: arch_boot, points: 2}
+          - {check: windows_boot, points: 2}
+          - {check: pdf_review, points: 2}
 
 runtime:
   virtiofs_enabled: true
-  

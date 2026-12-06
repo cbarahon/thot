@@ -430,9 +430,17 @@ pub struct SandboxEvaluationItem {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxCheck {
+    #[serde(default)]
     pub tests: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicate: Option<String>,
+    /// Parse a completed test's bounded stdout as structured JSON before applying
+    /// `predicate`. The original captured output remains in the observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode: Option<String>,
+    /// Require a human verdict before this check can contribute to the mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -644,6 +652,40 @@ impl SandboxProject {
                 );
             }
             for (name, check) in &platform.evaluation.checks {
+                if check.tests.is_empty() && check.review.as_deref() != Some("instructor") {
+                    return Err(format!(
+                        "check `{name}` must reference tests unless it requires instructor review"
+                    ));
+                }
+                if check
+                    .decode
+                    .as_deref()
+                    .is_some_and(|decode| decode != "stdout")
+                {
+                    return Err(format!("check `{name}` supports only decode: stdout"));
+                }
+                if check
+                    .review
+                    .as_deref()
+                    .is_some_and(|review| review != "instructor")
+                {
+                    return Err(format!("check `{name}` supports only review: instructor"));
+                }
+                if check.decode.is_some() && check.tests.is_empty() {
+                    return Err(format!(
+                        "check `{name}` cannot decode stdout without test evidence"
+                    ));
+                }
+                if check.decode.is_some() != check.predicate.is_some() {
+                    return Err(format!(
+                        "check `{name}` must pair decode: stdout with a predicate"
+                    ));
+                }
+                if check.review.is_some() && (check.decode.is_some() || check.predicate.is_some()) {
+                    return Err(format!(
+                        "check `{name}` cannot combine instructor review with automatic predicates"
+                    ));
+                }
                 if let Some(predicate) = &check.predicate {
                     predicate
                         .parse::<serde_json_path::JsonPath>()
@@ -697,6 +739,15 @@ impl SandboxProject {
                         "test `{}` must depend only on earlier tests",
                         test.id
                     ));
+                }
+            }
+            for (name, check) in &platform.evaluation.checks {
+                if check
+                    .tests
+                    .iter()
+                    .any(|test_id| !test_ids.contains(test_id.as_str()))
+                {
+                    return Err(format!("check `{name}` references an unknown test ID"));
                 }
             }
             for input in &platform.inputs {
@@ -815,7 +866,7 @@ impl SandboxProject {
                             criterion.check
                         ));
                     };
-                    if check.tests.is_empty()
+                    if (check.tests.is_empty() && check.review.as_deref() != Some("instructor"))
                         || check
                             .tests
                             .iter()
