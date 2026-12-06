@@ -368,7 +368,7 @@ impl AssignmentService {
     ) -> Result<AssignmentsResponse, AssignmentError> {
         let project = project_context::resolve(&self.pool, requested_project_path).await?;
         self.refresh_project_inventory(&project).await?;
-        let previous_assignments = self.read_resource_document(&project).await?;
+        let previous_assignments = read_guess_assignment_document(&project);
         let students = sqlx::query_as::<_, StudentMatchRow>(
             "SELECT s.id, ps.name, ps.surname, ps.email, ps.external_id FROM students s JOIN project_students ps ON ps.student_id=s.id WHERE ps.project_id=? ORDER BY s.id",
         )
@@ -464,8 +464,7 @@ impl AssignmentService {
                 stable_id: Some(delivery.delivery_id.clone()),
             });
         }
-        let base =
-            read_assignment_document_from_project(&project).map_err(AssignmentError::Invalid)?;
+        let base = read_guess_assignment_document(&project);
         let previous_resources = resource_assignment_rows(&previous_assignments);
         let reviewed = merge_resource_assignments(&base, &previous_resources)?;
         let proposed =
@@ -741,6 +740,13 @@ fn read_assignment_document_from_project(project: &ProjectContext) -> Result<Val
         assignments?
     };
     Ok(serde_json::json!({"schema_version":"thot.dev/v2","assignments":assignments}))
+}
+
+/// Guessing starts from the roster and delivery inventory, so an absent or
+/// malformed assignment file is equivalent to an empty review document.
+fn read_guess_assignment_document(project: &ProjectContext) -> Value {
+    read_assignment_document_from_project(project)
+        .unwrap_or_else(|_| serde_json::json!({"schema_version":"thot.dev/v2","assignments":[]}))
 }
 
 fn persist_assignment_document_to_project(
