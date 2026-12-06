@@ -206,11 +206,13 @@ pub fn handle_sandbox(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 );
             }
             let assignments_path = project.join(&config.assignments_file);
-            let reviewed = if assignments_path.is_file() {
-                serde_json::to_value(read_roster_file(&project, &config.assignments_file)?)?
-            } else {
-                json!({"schema_version":"thot.dev/v2","assignments":[]})
-            };
+            let reviewed = assignments_path
+                .is_file()
+                .then(|| read_roster_file(&project, &config.assignments_file))
+                .and_then(Result::ok)
+                .and_then(|document| serde_json::to_value(document).ok())
+                .filter(|document| document.get("assignments").is_some_and(Value::is_array))
+                .unwrap_or_else(|| json!({"schema_version":"thot.dev/v2","assignments":[]}));
             thot_engine::assignments::guess_properties(&property_matches, &reviewed)?
         }
     };
