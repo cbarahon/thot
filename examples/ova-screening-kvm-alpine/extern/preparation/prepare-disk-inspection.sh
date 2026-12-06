@@ -2,10 +2,12 @@
 set -eu
 
 # Run after libvirt preparation, in the Alpine baseline. The configured
-# repositories must provide the CLI tools and the baseline must provide
-# a bootable libguestfs appliance.
-apk add 'cmd:guestfish' 'cmd:virt-filesystems' 'cmd:virt-inspector'
+# repositories must provide the CLI tools, English OCR data, and a bootable
+# libguestfs appliance.
+apk add 'cmd:guestfish' 'cmd:virt-filesystems' 'cmd:virt-inspector' \
+  tesseract-ocr tesseract-ocr-data-eng
 command -v qemu-img >/dev/null
+command -v tesseract >/dev/null
 test "$(id -u thot)" = 1001
 test "$(id -g thot)" = 1001
 
@@ -23,4 +25,5 @@ su -s /bin/sh thot -c '
     grep -q ",filesystem,ext4," storage.csv
     timeout -k 5 120 guestfish --ro --format=vdi -a fixture.vdi -- run : part-list /dev/sda
     timeout -k 5 120 virt-inspector --format=vdi -a fixture.vdi >roots.xml
+    tesseract --list-langs | grep -qx eng
 ' thot "$scratch"

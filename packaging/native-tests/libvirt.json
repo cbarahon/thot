@@ -8,7 +8,8 @@
     "libvirt/import_ova": "ova",
     "libvirt/start_vm": null,
     "libvirt/stop_vm": null,
-    "libvirt/destroy_vm": null
+    "libvirt/destroy_vm": null,
+    "libvirt/boot_capture": null
   },
   "parameter_specs": {
     "libvirt/import_ova": {
@@ -56,6 +57,20 @@
         "cardinality": "one",
         "required": true
       }
+    },
+    "libvirt/boot_capture": {
+      "name": {"kind":"text","cardinality":"one","required":true},
+      "boot_capture": {"kind":"boolean","cardinality":"one","required":false,"default":true},
+      "boot_option": {"kind":"integer","cardinality":"one","required":false,"default":1},
+      "time_to_capture_ms": {"kind":"integer","cardinality":"one","required":false,"default":60000}
     }
+  },
+  "output_specs": {
+    "libvirt/boot_capture": [
+      {"role":"menu","path":"menu.png","required":false,"max_bytes":8388608},
+      {"role":"selected_highlight","path":"selected-highlight.png","required":false,"max_bytes":8388608},
+      {"role":"post_selection","path":"post-selection.png","required":false,"max_bytes":8388608},
+      {"role":"last_frame","path":"last-frame.png","required":false,"max_bytes":8388608}
+    ]
   }
 }

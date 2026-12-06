@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[path = "libvirt/boot.rs"]
+mod boot;
 mod ova;
 use ova::{
     OvaError as Failure, invalid, open_ova, path_str, read_metadata, require_space, safe_name, tool,
@@ -66,6 +68,9 @@ fn run(
             stdout: String::new(),
             stderr: "required OVA was not supplied".into(),
         });
+    }
+    if req.operation == "libvirt/boot_capture" {
+        return boot::run(parameters(req)?, req, ctx);
     }
     let result = match req.operation.as_str() {
         "libvirt/import_ova" => import(parameters(req)?, &req.operation, ctx),
@@ -261,7 +266,74 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
 }
 
 fn lifecycle(params: Vm, action: &str) -> Result<Value> {
-    let dir = directory(&params.name)?;
+    let (dir, owner, uuid, xml) = load_owned_vm(&params.name)?;
+    let doc = roxmltree::Document::parse(&xml).map_err(|e| invalid(e.to_string()))?;
+    let state = || virsh(&["domstate", &uuid], 30).map(|s| s.trim().to_owned());
+    let off = |s: &str| matches!(s, "shut off" | "shutoff" | "crashed");
+    let summary = match action {
+        "libvirt/start_vm" => {
+            let already_running = state()? == "running";
+            if !already_running {
+                virsh(&["start", &uuid], 120)?;
+            }
+            let observed = state()?;
+            if observed != "running" {
+                return Err(invalid(format!(
+                    "VM start did not reach running state: {observed}"
+                )));
+            }
+            json!({"status":observed,"start_method":if already_running {"already_running"} else {"started"},"acceleration":"kvm"})
+        }
+        "libvirt/stop_vm" => {
+            let mut method = "already_off";
+            if !off(&state()?) {
+                virsh(&["shutdown", "--mode", "acpi", &uuid], 30)?;
+                let deadline = Instant::now() + Duration::from_secs(45);
+                while Instant::now() < deadline && !off(&state()?) {
+                    thread::sleep(Duration::from_secs(1));
+                }
+                method = "acpi";
+                if !off(&state()?) {
+                    virsh(&["destroy", &uuid], 30)?;
+                    method = "forced_destroy";
+                }
+                if !off(&state()?) {
+                    return Err(invalid("VM remains active after stop"));
+                }
+            }
+            json!({"status":"stopped","shutdown_method":method})
+        }
+        "libvirt/destroy_vm" => {
+            boot::reap_attempts(&dir)?;
+            if !off(&state()?) {
+                virsh(&["destroy", &uuid], 30)?;
+            }
+            if owner.efi {
+                let nvram = doc
+                    .descendants()
+                    .find(|n| n.has_tag_name("nvram"))
+                    .and_then(|n| n.text());
+                if nvram.map(Path::new) != Some(dir.join("nvram.fd").as_path()) {
+                    return Err(invalid("domain has unexpected NVRAM path"));
+                }
+                virsh(&["undefine", &uuid, "--nvram"], 30)?;
+            } else {
+                virsh(&["undefine", &uuid], 30)?;
+            }
+            fs::remove_dir_all(&dir)?;
+            json!({"status":"destroyed","vm_files_removed":true,"domain_existed":true})
+        }
+        _ => return Err(invalid("unsupported lifecycle action")),
+    };
+    let mut value = summary;
+    value["operation"] = json!(action);
+    value["domain_name"] = json!(owner.domain);
+    value["domain_uuid"] = json!(uuid);
+    Ok(value)
+}
+
+fn load_owned_vm(name: &str) -> Result<(PathBuf, Ownership, String, String)> {
+    let dir = directory(name)?;
     if dir.canonicalize()? != dir {
         return Err(invalid("unsafe VM workspace"));
     }
@@ -271,20 +343,21 @@ fn lifecycle(params: Vm, action: &str) -> Result<Value> {
     }
     let owner: Ownership =
         serde_json::from_str(&read_metadata(&path)?).map_err(|e| invalid(e.to_string()))?;
-    if owner.domain != format!("thot-ova-{}", params.name) {
+    if owner.domain != format!("thot-ova-{name}") {
         return Err(invalid("VM name does not match ownership manifest"));
     }
     let uuid = owner
         .uuid
         .as_deref()
-        .ok_or_else(|| invalid("VM import did not produce an identity"))?;
+        .ok_or_else(|| invalid("VM import did not produce an identity"))?
+        .to_owned();
     let found = virsh(&["domuuid", &owner.domain], 30)?;
     if found.trim() != uuid {
         return Err(invalid(
             "libvirt domain UUID does not match ownership manifest",
         ));
     }
-    let xml = virsh(&["dumpxml", uuid], 30)?;
+    let xml = virsh(&["dumpxml", &uuid], 30)?;
     let doc = roxmltree::Document::parse(&xml).map_err(|e| invalid(e.to_string()))?;
     let actual = doc
         .descendants()
@@ -304,65 +377,25 @@ fn lifecycle(params: Vm, action: &str) -> Result<Value> {
     {
         return Err(invalid("domain disks differ from its owned workspace"));
     }
-    let state = || virsh(&["domstate", uuid], 30).map(|s| s.trim().to_owned());
-    let off = |s: &str| matches!(s, "shut off" | "shutoff" | "crashed");
-    let summary = match action {
-        "libvirt/start_vm" => {
-            let already_running = state()? == "running";
-            if !already_running {
-                virsh(&["start", uuid], 120)?;
-            }
-            let observed = state()?;
-            if observed != "running" {
-                return Err(invalid(format!(
-                    "VM start did not reach running state: {observed}"
-                )));
-            }
-            json!({"status":observed,"start_method":if already_running {"already_running"} else {"started"},"acceleration":"kvm"})
+    let nvram = doc
+        .descendants()
+        .find(|node| node.has_tag_name("nvram"))
+        .and_then(|node| node.text())
+        .map(PathBuf::from);
+    if owner.efi != nvram.is_some() {
+        return Err(invalid(
+            "domain firmware state differs from its ownership manifest",
+        ));
+    }
+    if owner.efi {
+        let expected_nvram = dir.join("nvram.fd");
+        if nvram.as_ref() != Some(&expected_nvram)
+            || expected_nvram.canonicalize().ok().as_ref() != Some(&expected_nvram)
+        {
+            return Err(invalid("domain NVRAM differs from its owned workspace"));
         }
-        "libvirt/stop_vm" => {
-            let mut method = "already_off";
-            if !off(&state()?) {
-                virsh(&["shutdown", "--mode", "acpi", uuid], 30)?;
-                let deadline = Instant::now() + Duration::from_secs(45);
-                while Instant::now() < deadline && !off(&state()?) {
-                    thread::sleep(Duration::from_secs(1));
-                }
-                method = "acpi";
-                if !off(&state()?) {
-                    virsh(&["destroy", uuid], 30)?;
-                    method = "forced_destroy";
-                }
-                if !off(&state()?) {
-                    return Err(invalid("VM remains active after stop"));
-                }
-            }
-            json!({"status":"stopped","shutdown_method":method})
-        }
-        "libvirt/destroy_vm" => {
-            if !off(&state()?) {
-                virsh(&["destroy", uuid], 30)?;
-            }
-            if owner.efi {
-                let nvram = doc
-                    .descendants()
-                    .find(|n| n.has_tag_name("nvram"))
-                    .and_then(|n| n.text());
-                if nvram.map(Path::new) != Some(dir.join("nvram.fd").as_path()) {
-                    return Err(invalid("domain has unexpected NVRAM path"));
-                }
-                virsh(&["undefine", uuid, "--nvram"], 30)?;
-            } else {
-                virsh(&["undefine", uuid], 30)?;
-            }
-            fs::remove_dir_all(&dir)?;
-            json!({"status":"destroyed","vm_files_removed":true,"domain_existed":true})
-        }
-        _ => return Err(invalid("unsupported lifecycle action")),
-    };
-    let mut value = summary;
-    value["operation"] = json!(action);
-    value["domain_name"] = json!(owner.domain);
-    value["domain_uuid"] = json!(uuid);
-    Ok(value)
+    } else if nvram.is_some() {
+        return Err(invalid("BIOS domain unexpectedly declares NVRAM"));
+    }
+    Ok((dir, owner, uuid, xml))
 }

@@ -368,8 +368,11 @@ the pilot.
 
 Run [disk inspection preparation](extern/preparation/prepare-disk-inspection.sh)
 after the libvirt setup in the Alpine baseline. Use repositories that supply
-the listed libguestfs tools and a compatible bootable appliance. The script
-exercises VDI inventory and the appliance as the `thot` test account.
+the listed libguestfs tools, Tesseract with English data, and a compatible
+bootable appliance. The script exercises VDI inventory, the appliance, and OCR
+data as the `thot` test account. Boot capture reports a partial result without
+selecting anything when OCR is unavailable or cannot establish a visible GRUB
+menu.
 
 For host qualification, run the inventory on an instructor-owned multiroot
 fixture and an authorized real OVA. Compare partition boundaries, UUIDs, EFI
