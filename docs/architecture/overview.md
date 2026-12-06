@@ -40,9 +40,9 @@ rules, roster and assignment mapping. A delivery agent obtains submissions from
 a local folder or Google Drive. The host retains Drive credentials. For the
 Alpine path, input acquisition creates a private snapshot. The default transport
 stages files over VSOCK; an opt-in virtiofs mode exports a read-only input share
-and a separate writable output share. VSOCK carries control and module traffic.
-The current virtiofs exchange setup requires root privileges for its host tmpfs
-mounts.
+and a separate writable output directory. VSOCK carries control and module
+traffic. The writable share uses the host filesystem directly and does not
+enforce a disk quota while a test is running.
 
 ## Local evaluation
 

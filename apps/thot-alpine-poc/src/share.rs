@@ -73,9 +73,7 @@ impl Drop for UnitExchange {
         if names.lines().any(|name| name.trim() == self.journal.domain) {
             return;
         }
-        if unmount_output(&self.journal.output_root, &self.journal.output_source).is_ok()
-            && remove_exchange_root(&self.journal.root).is_ok()
-        {
+        if remove_exchange_root(&self.journal.root).is_ok() {
             self.closed = true;
         }
     }
@@ -136,51 +134,20 @@ pub fn probe_exchange(output_bytes: u64, output_inodes: u32) -> Result<(), Strin
     {
         return Err("virtiofs output quota must be 1 byte..2 GiB and 1..100,000 inodes".into());
     }
-    if unsafe { libc::geteuid() } != 0 {
-        return Err(
-            "opt-in virtiofs requires root privileges to create and remove per-unit quota tmpfs mounts".into(),
-        );
-    }
     if !Path::new("/usr/libexec/virtiofsd").is_file()
         && !Path::new("/usr/lib/virtiofsd").is_file()
         && !command_exists("virtiofsd")
     {
         return Err("virtiofsd is unavailable".into());
     }
-    for tool in ["mount", "umount"] {
-        if !command_exists(tool) {
-            return Err(format!(
-                "required virtiofs quota tool `{tool}` is unavailable"
-            ));
-        }
-    }
     if !command_exists("virsh") || !command_exists("virt-install") {
         return Err("libvirt tools required for virtiofs attachment are unavailable".into());
-    }
-    let available_kib = fs::read_to_string("/proc/meminfo")
-        .map_err(|error| error.to_string())?
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("MemAvailable:")?
-                .split_whitespace()
-                .next()?
-                .parse::<u64>()
-                .ok()
-        })
-        .ok_or("cannot determine available host memory")?;
-    if available_kib < output_bytes.saturating_add(512 * 1024 * 1024) / 1024 {
-        return Err(
-            "insufficient available memory for the configured virtiofs output quota".into(),
-        );
     }
     Ok(())
 }
 
 struct ExchangeBuildGuard {
     root: PathBuf,
-    output_root: PathBuf,
-    output_source: String,
-    mounted: bool,
     active: bool,
 }
 
@@ -188,9 +155,6 @@ impl Drop for ExchangeBuildGuard {
     fn drop(&mut self) {
         if !self.active {
             return;
-        }
-        if self.mounted {
-            let _ = unmount_output(&self.output_root, &self.output_source);
         }
         let _ = remove_exchange_root(&self.root);
     }
@@ -215,9 +179,6 @@ pub fn prepare_exchange(
     set_mode(&root, 0o711)?;
     let mut guard = ExchangeBuildGuard {
         root: root.clone(),
-        output_root: root.join("output"),
-        output_source: format!("thot-output-{safe_id}"),
-        mounted: false,
         active: true,
     };
     let input_root = root.join("input");
@@ -245,6 +206,7 @@ pub fn prepare_exchange(
     write_journal(&journal_path, &journal)?;
     fs::create_dir(&input_root).map_err(|error| error.to_string())?;
     fs::create_dir(&output_root).map_err(|error| error.to_string())?;
+    set_mode(&output_root, 0o770)?;
     let mut entries = Vec::<ManifestEntry>::new();
     for input in inputs {
         let slot = safe_component(&input.slot)?;
@@ -312,25 +274,6 @@ pub fn prepare_exchange(
     .map_err(|error| error.to_string())?;
     set_tree_mode(&input_root, 0o555, 0o444)?;
 
-    let mount = Command::new("mount")
-        .args(["-t", "tmpfs", "-o"])
-        .arg(format!(
-            "size={},nr_inodes={},mode=0770,uid=1001,gid=1001,nodev,nosuid,noexec",
-            limits.output_bytes, limits.output_inodes
-        ))
-        .arg(&journal.output_source)
-        .arg(&output_root)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !mount.status.success() {
-        return Err(format!(
-            "cannot create bounded output tmpfs: {}",
-            String::from_utf8_lossy(&mount.stderr).trim()
-        ));
-    }
-    guard.mounted = true;
-    journal.mounted = true;
-    write_journal(&journal_path, &journal)?;
     guard.active = false;
     Ok(UnitExchange {
         journal,
@@ -385,10 +328,6 @@ pub fn close_exchange(mut exchange: UnitExchange, domains: &HashSet<String>) -> 
             exchange.journal.domain
         ));
     }
-    unmount_output(
-        &exchange.journal.output_root,
-        &exchange.journal.output_source,
-    )?;
     remove_exchange_root(&exchange.journal.root)?;
     exchange.closed = true;
     Ok(())
@@ -644,7 +583,6 @@ pub fn recover_exchanges(root: &Path, domains: &HashSet<String>) -> Result<usize
         if domains.contains(&journal.domain) {
             continue;
         }
-        unmount_output(&journal.output_root, &journal.output_source)?;
         remove_exchange_root(&journal.root)?;
         recovered += 1;
     }
@@ -764,42 +702,6 @@ fn remove_exchange_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn unmount_output(path: &Path, expected_source: &str) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(|error| error.to_string())?;
-    let expected = path.to_string_lossy().replace(' ', "\\040");
-    let Some(mounted) = mounts
-        .lines()
-        .find(|line| line.split_whitespace().nth(4) == Some(expected.as_str()))
-    else {
-        return Ok(());
-    };
-    let fields = mounted.split_whitespace().collect::<Vec<_>>();
-    let separator = fields.iter().position(|field| *field == "-");
-    if !separator.is_some_and(|index| {
-        fields.get(index + 1) == Some(&"tmpfs") && fields.get(index + 2) == Some(&expected_source)
-    }) {
-        return Err(format!(
-            "refusing to unmount unexpected filesystem at {}",
-            path.display()
-        ));
-    }
-    let output = Command::new("umount")
-        .arg(path)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "cannot unmount bounded output tmpfs {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(())
-}
-
 fn command_exists(command: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|path| path.join(command).is_file()))
@@ -844,13 +746,6 @@ mod tests {
             safe_component("a/b").unwrap(),
             safe_component("a-b").unwrap()
         );
-    }
-
-    #[test]
-    fn output_quota_arguments_include_bytes_and_inode_bounds() {
-        let options = format!("size={},nr_inodes={}", 64 * 1024 * 1024, 1024);
-        assert!(options.contains("size=67108864"));
-        assert!(options.contains("nr_inodes=1024"));
     }
 }
 

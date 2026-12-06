@@ -65,10 +65,16 @@ thot report
 are stored in the project's `results` directory. A missing submission or an
 infrastructure failure needs review; it is not automatically a student zero.
 
-The optional `runtime.virtiofs_enabled: true` transport currently requires the
-CLI worker to run as root for its exchange mounts; run `sudo thot run` in that
-case and use `sudo` to read results if required. The default transport does not
-need this option. Large OVA runs require substantial free disk and memory. The
+The optional `runtime.virtiofs_enabled: true` transport uses a normal writable
+host directory and does not require root. Thot checks declared and collected
+outputs against the configured byte and file-count limits, but these checks
+happen after guest writes; they do not stop a test from filling the host
+filesystem. If output size is a concern, place Thot's exchange and run storage
+on a filesystem with project or user quotas, or monitor free space and keep
+untrusted workloads on a dedicated volume. Configure and verify such quotas
+using your host operating system's filesystem tools before running students'
+work. The default transport does not need this option. Large OVA runs require
+substantial free disk and memory. The
 8.49 GB example OVA completed on the test host, but available memory fell below
 2 GiB and the guest OS boot was not verified.
 
