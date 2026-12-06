@@ -52,4 +52,4 @@ The native catalogue compiler copies each operation's declaration into its insta
 
 ## Current boundary
 
-This is the Sprint 3 parameter-compiler layer plus Sprint 4 host intake and Sprint 5's opt-in Alpine exchange. Assignment-selected local and Drive files are frozen into private, content-addressed `InputLease`s; protocol 4 can publish selected assignments through unit-scoped virtiofs shares. Current test invocation still uses VSOCK compatibility staging, and no arbitrary JSONPath file binding is materialized into an exchange slot. Sprint 6 closes that integration gap. Virtiofs remains disabled by default until the real nested OVA path is qualified.
+Assignment-selected local and Drive files are frozen into private, content-addressed `InputLease`s; protocol 4 can publish selected assignments through unit-scoped virtiofs shares. Current test invocation still uses VSOCK compatibility staging, and no arbitrary JSONPath file binding is materialized into an exchange slot. Virtiofs remains disabled by default until the real nested OVA path is qualified.

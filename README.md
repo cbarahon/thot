@@ -4,9 +4,8 @@ Thot is a project-based assessment tool for professors. It collects student
 deliverables from a configured source, runs instructor-defined checks in
 disposable Linux/KVM guests, captures evidence, and evaluates results with
 checks and a rubric. A read-only delivery-agent interface currently supports
-local folders and Google Drive. The included Alpine KVM workflow is a
-lightweight, usable CLI path; it is still a limited platform implementation,
-not the complete managed sandbox service described in the architecture docs.
+local folders and Google Drive. The Alpine KVM workflow runs locally through the CLI; the daemon also offers a
+separate VirtualBox workflow.
 
 Run an evaluation with `thot run` from its project directory. The project selects the KVM worker or HTTP engine. The command returns immediately with a run ID. Use `thot status`, `thot log` and `thot report` from the same folder.
 
@@ -103,7 +102,7 @@ To adapt the sample for a course, edit `configuration.thot.yaml`, the roster,
 assignments, instructor tests, and delivery folder. Assignments refer to exact
 names shown by `thot deliveries list`. Test commands and professor preparation
 scripts execute inside the guest; treat those instructor-authored files and
-configuration as trusted inputs. Review the [KVM POC limitations and status](docs/implementation/kvm-alpine.md)
+configuration as trusted inputs. Review the [KVM POC limitations and status](docs/architecture/overview.md)
 before using it for consequential grading.
 
 ## Other workflows
@@ -121,7 +120,7 @@ before using it for consequential grading.
 
 - `apps/`: CLI, daemon, Alpine guest agent, and VirtualBox agent.
 - `crates/`: reusable core types, delivery agents, API, engine, and runners.
-- `docs/`: architecture, requirements, contracts, deployment, and ADRs.
+- `docs/`: architecture, user and developer guides, and reference material.
 - `examples/`: sample projects, including the Alpine KVM fixture.
 - `deploy/`: release installer and service assets.
 

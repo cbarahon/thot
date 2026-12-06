@@ -1,0 +1,77 @@
+# Professor guide
+
+## Install
+
+On x86-64 Debian with systemd, hardware virtualization and administrative
+access, install the host tools and Thot:
+
+```sh
+sudo apt update
+sudo apt install curl git qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst libguestfs-tools cloud-image-utils
+sudo systemctl enable --now libvirtd
+sudo virsh net-start default || true
+sudo virsh net-autostart default
+sudo usermod -aG kvm,libvirt,libvirt-qemu "$USER"
+sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-alpine-poc
+curl -fLO https://github.com/cbarahon/thot/releases/latest/download/thot-install.sh
+sudo bash thot-install.sh
+```
+
+Log out and in to apply group membership. Check `/dev/kvm`, `virsh -c
+qemu:///system list --all`, network availability and free disk space. The
+installer prints the version, also stored in `/usr/local/share/thot/VERSION`.
+The installer verifies the release archive checksum. It does not install
+VirtualBox or the KVM host dependencies.
+
+## Create a project
+
+Copy a matching example from the installed release's tag. For release 0.1.58:
+
+```sh
+git clone https://github.com/cbarahon/thot.git "$HOME/thot-source"
+git -C "$HOME/thot-source" checkout v0.1.58
+cp -a "$HOME/thot-source/examples/ova-screening-kvm-alpine" "$HOME/ova-screening"
+cd "$HOME/ova-screening"
+thot validate
+```
+
+Edit `students.yaml` and `assignments.yaml`: each assignment's `student_id`
+must match the roster, and its `deliverable` must match a file in `deliveries`.
+The example accepts an OVA named `ArchLinux_Dualboot.ova`; place your test file
+there or change the assignment. In `configuration.thot.yaml`, configure the
+sandbox resources, ordered tests, checks and rubric. The example creates an
+Alpine sandbox, imports the OVA, starts and stops its VM, and removes it. See
+[the example](../../examples/ova-screening-kvm-alpine/README.md) for the full
+walkthrough, including Google Drive consent and assignment examples.
+
+Local deliveries are the default. To use Google Drive, configure
+`delivery_agent` with `kind: gdrive` and your folder URL, then use
+`thot deliveries list` to authorize and inspect files. A revoked or expired
+refresh token requires renewed consent. See [delivery setup](delivery-agents.md).
+
+## Run and inspect
+
+```sh
+thot validate
+thot deliveries list .
+thot run
+thot status --watch
+thot log
+thot report
+```
+
+`thot run` starts a background job and prints a run ID. `thot status` and
+`thot log` show progress; `thot report` is available after completion. Results
+are stored in the project's `results` directory. A missing submission or an
+infrastructure failure needs review; it is not automatically a student zero.
+
+The optional `runtime.virtiofs_enabled: true` transport currently requires the
+CLI worker to run as root for its exchange mounts; run `sudo thot run` in that
+case and use `sudo` to read results if required. The default transport does not
+need this option. Large OVA runs require substantial free disk and memory. The
+8.49 GB example OVA completed on the test host, but available memory fell below
+2 GiB and the guest OS boot was not verified.
+
+For a smaller example using instructor shell tests, see
+[the KVM Alpine sample](../../examples/kvm-alpine-poc/README.md). For operation
+parameters and scoring, see [the reference](../reference.md).
