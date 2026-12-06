@@ -138,7 +138,7 @@ fn collect_inventory(
                 commands.add(["-is-file", "/EFI/BOOT/BOOTX64.EFI"]);
                 commands.add(["-is-file", "/EFI/GRUB/grubx64.efi"]);
                 commands.add(["-is-file", "/EFI/GRUB/grub.cfg"]);
-                commands.add(["-umount-all"]);
+                commands.add(["umount-all"]);
             }
             partitions.push((
                 fat,
@@ -225,6 +225,7 @@ fn collect_inventory(
                 );
                 let _unmount = fields.next();
             }
+            row["role_hint"] = json!(partition_role_hint(&row));
             rows.push(row);
         }
     }
@@ -296,6 +297,23 @@ fn part_boundaries(text: &Option<String>) -> HashMap<u64, (u64, u64)> {
     result
 }
 
+fn partition_role_hint(row: &Value) -> Option<&'static str> {
+    if row["gpt_type_guid"]
+        .as_str()
+        .is_some_and(|guid| guid.eq_ignore_ascii_case(windows::RECOVERY_TYPE_GUID))
+    {
+        return Some("recovery");
+    }
+    if row["os_hint"] == "windows"
+        && row["root_candidates"].as_array().is_some_and(|roots| {
+            matches!(roots.as_slice(), [root] if root["windows_systemroot"].as_str().is_some_and(|path| !path.is_empty()))
+        })
+    {
+        return Some("installed_system");
+    }
+    None
+}
+
 fn parse_roots(xml: &[u8]) -> Result<Vec<Value>, ModuleError> {
     let malformed = || ModuleError::Infrastructure {
         message: "Invalid virt-inspector XML".into(),
@@ -305,14 +323,14 @@ fn parse_roots(xml: &[u8]) -> Result<Vec<Value>, ModuleError> {
     Ok(doc.root_element().children().filter(|node| node.has_tag_name("operatingsystem")).map(|node| {
         let get = |tag| node.children().find(|n| n.has_tag_name(tag)).and_then(|n| n.text());
         let root = get("root");
-        let device = root.map(|root| root.strip_prefix("btrfsvol:").unwrap_or(root).split("//").next().unwrap_or(root));
+        let device = root.map(|root| inspector_device(root).0);
         let hint = match (get("name"), get("distro")) {
             (Some("windows"), _) => Some("windows"),
             (Some("linux"), Some("archlinux" | "arch")) => Some("arch"),
-            (Some("linux"), Some("alpine")) => Some("alpine"),
+            (Some("linux"), Some("alpine" | "alpinelinux")) => Some("alpine"),
             _ => None,
         };
-        json!({"root": root, "device": device, "os_type": get("name"), "distro": get("distro"), "os_hint": hint})
+        json!({"root": root, "device": device, "os_type": get("name"), "distro": get("distro"), "os_hint": hint, "windows_systemroot": get("windows_systemroot")})
     }).collect())
 }
 
@@ -334,11 +352,21 @@ mod tests {
     }
 
     #[test]
+    fn windows_routing_hint_requires_root_evidence_and_excludes_recovery() {
+        let mut row = json!({"os_hint": "windows", "filesystem_type": "ntfs"});
+        assert_eq!(partition_role_hint(&row), None);
+        row["root_candidates"] = json!([{"windows_systemroot": "/Windows"}]);
+        assert_eq!(partition_role_hint(&row), Some("installed_system"));
+        row["gpt_type_guid"] = json!(windows::RECOVERY_TYPE_GUID.to_uppercase());
+        assert_eq!(partition_role_hint(&row), Some("recovery"));
+    }
+
+    #[test]
     fn preserves_every_inspector_root_and_btrfs_device_mapping() {
         let roots = parse_roots(br"<operatingsystems>
             <operatingsystem><root>btrfsvol:/dev/sda2//@</root><name>linux</name><distro>archlinux</distro></operatingsystem>
             <operatingsystem><root>/dev/sda3</root><name>windows</name></operatingsystem>
-            <operatingsystem><root>/dev/sdb1</root><name>linux</name><distro>alpine</distro></operatingsystem>
+            <operatingsystem><root>/dev/sdb1</root><name>linux</name><distro>alpinelinux</distro></operatingsystem>
             </operatingsystems>").unwrap();
         assert_eq!(roots.len(), 3);
         assert_eq!(roots[0]["device"], "/dev/sda2");

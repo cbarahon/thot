@@ -377,3 +377,20 @@ paths, and all root candidates with a manual read-only inspection. Verify that
 the OVA digest and disk order agree with the subsequent import. Record the
 run ID, elapsed times, and peak guest scratch use. The reported allocated bytes
 cover extracted archive files. Measure appliance scratch separately on the host.
+
+### Targeted pre-import probes
+
+The [multiboot plan](../../docs/planning/20261206_complete_multiboot_usecase.md)
+shows how to pass the inventory's disk ID and one-based partition number into
+`libguestfs/linux_rootfs_info` and `libguestfs/windows_system_info` with
+`from_result`. Both probes use the same staged OVA when supplied with `ova`,
+`disk_id`, and `partition_number`. A standalone request supplies `disk_path`
+instead. Windows always needs a partition number. A standalone Linux request
+without one keeps the first-root output.
+
+The targeted results report partition identity and any limitations. Linux
+reports root candidates, Btrfs subvolume identity, and selected-root fstab
+references. Windows reports system files, recovery markers and selected
+`CurrentVersion` registry fields when readable. Use an appliance with Btrfs,
+NTFS, and hivex support for the multiboot fixture. Each OVA-backed request
+reports its extraction and validation time.

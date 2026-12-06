@@ -2964,9 +2964,7 @@ fn resolve_test_modules(
                 entry.manifest.as_str(),
                 entry.package.as_str(),
                 true,
-                entry.delivery_parameter.clone().filter(|parameter| {
-                    schema == "thot.dev/v4" || !test.parameters.contains_key(parameter)
-                }),
+                catalogue_delivery_parameter(entry, test, schema),
                 entry.prior_results_parameter.clone(),
                 entry.parameter_specs.clone(),
                 entry.output_specs.clone(),
@@ -3073,6 +3071,34 @@ fn resolve_test_modules(
     }
     compile_module_bindings(&platform.tests, schema, &mut modules)?;
     Ok(modules)
+}
+
+// A catalogue can advertise one legacy automatic delivery parameter. A
+// separately declared file selector supplies the input when that parameter is absent.
+fn catalogue_delivery_parameter(
+    entry: &InstalledOperation,
+    test: &SandboxTest,
+    schema: &str,
+) -> Option<String> {
+    use thot_core::test_binding::InputKind;
+    let primary = entry.delivery_parameter.as_ref()?;
+    if test.parameters.contains_key(primary) {
+        return (schema == "thot.dev/v4").then(|| primary.clone());
+    }
+    if entry
+        .parameter_specs
+        .get(primary)
+        .is_none_or(|spec| spec.required)
+    {
+        return Some(primary.clone());
+    }
+    let alternate = test.parameters.keys().any(|name| {
+        entry
+            .parameter_specs
+            .get(name)
+            .is_some_and(|spec| matches!(spec.kind, InputKind::File | InputKind::Directory))
+    });
+    (!alternate).then(|| primary.clone())
 }
 
 fn compile_module_bindings(
@@ -4607,6 +4633,129 @@ mod tests {
             ),
             thot_engine::sandbox_requirements::LaunchDecision::Pending { .. }
         ));
+    }
+
+    #[test]
+    fn inventory_selectors_supply_targeted_parameters_and_stage_only_the_ova() {
+        use thot_engine::test_binding::{BindingResolution, compile_tests, resolve_result_inputs};
+
+        let catalogue: serde_json::Value =
+            serde_json::from_str(include_str!("../../../packaging/native-tests/disk.json"))
+                .unwrap();
+        let specs = serde_json::from_value(catalogue["parameter_specs"].clone()).unwrap();
+        let project_path = TemporaryDirectory::create().unwrap();
+        let plan = include_str!("../../../docs/planning/20261206_complete_multiboot_usecase.md");
+        let start = plan.find("      - id: inventory\n").unwrap();
+        let end = start + plan[start..].find("      - id: import\n").unwrap();
+        let project = format!(
+            r#"
+schema_version: thot.dev/v4
+project_id: targeted-binding-fixture
+name: Targeted binding fixture
+sandbox_platforms:
+  - id: alpine
+    tests:
+{}
+    evaluation:
+      inventory_check: {{tests: [inventory]}}
+      rubric:
+        calculation: weighted_sum
+        scale: 10
+        criteria: [{{check: inventory_check, points: 10}}]
+"#,
+            &plan[start..end]
+        );
+        fs::write(project_path.0.join("configuration.thot.yaml"), project).unwrap();
+        let (project, _) = settings::load(&project_path.0).unwrap();
+        let tests = &project.sandbox_platforms[0].tests;
+        let templates = compile_tests(tests, &project.schema_version, &specs).unwrap();
+        let students = serde_yaml::from_str("students: [{student_id: synthetic}]").unwrap();
+        let assignments = serde_yaml::from_str(
+            "assignments: [{student_id: synthetic, resources: {ova: {name: sample.ova}, pdf: {name: notes.pdf}}}]",
+        ).unwrap();
+        let inventory = ["sample.ova", "notes.pdf"].map(|name| {
+            serde_json::from_value(serde_json::json!({"name": name, "size_bytes": 100})).unwrap()
+        });
+        let roster = validate_assignments(&students, &assignments, "binding", &inventory).unwrap();
+        let roster = &roster[0];
+        let stdout = std::env::var_os("THOT_TEST_TARGETED_INVENTORY")
+            .map(|path| fs::read_to_string(path).unwrap())
+            .unwrap_or_else(|| {
+                r#"partitions:
+- {disk_id: disk1, partition_number: 1, os_hint: arch}
+- {disk_id: disk1, partition_number: 2, os_hint: windows, role_hint: installed_system}
+- {disk_id: disk1, partition_number: 3, filesystem_type: ntfs}
+- {disk_id: disk1, partition_number: 4, os_hint: windows, role_hint: recovery}
+- {disk_id: disk1, partition_number: 5, os_hint: alpine}
+"#
+                .into()
+            });
+        let prior = observation_records(&[(
+            "inventory".into(),
+            true,
+            serde_json::json!({
+                "status":"completed", "stdout":stdout, "exit_code":0
+            }),
+        )]);
+        for (index, number) in [(1, 1), (2, 2), (3, 5)] {
+            let test = &tests[index];
+            let operation = test.builtin.as_ref().unwrap();
+            let entry = InstalledOperation {
+                manifest: String::new(),
+                package: String::new(),
+                delivery_parameter: Some("disk_path".into()),
+                prior_results_parameter: None,
+                parameter_specs: specs[operation].clone(),
+                output_specs: Vec::new(),
+            };
+            let mut standalone = test.clone();
+            standalone.parameters.remove("ova");
+            assert_eq!(
+                catalogue_delivery_parameter(&entry, &standalone, "thot.dev/v4").as_deref(),
+                Some("disk_path")
+            );
+            let module = ResolvedTestModule {
+                reference: TestModuleReference {
+                    module_id: "test".into(),
+                    version: "1".into(),
+                    package_sha256: "0".repeat(64),
+                    manifest_version: 1,
+                    capabilities: vec![],
+                },
+                manifest_bytes: Vec::new(),
+                package_bytes: Vec::new(),
+                delivery_parameter: catalogue_delivery_parameter(&entry, test, "thot.dev/v4"),
+                prior_results_parameter: None,
+                binding_template: Some(templates[index].clone()),
+                parameter_specs: entry.parameter_specs,
+                output_specs: Vec::new(),
+                guest_path: String::new(),
+            };
+            assert!(module.delivery_parameter.is_none());
+            let plan = plan_student_test(
+                test,
+                Some(&module),
+                &roster.context,
+                &roster.selections,
+                None,
+                true,
+                "thot.dev/v4",
+            )
+            .unwrap();
+            assert_eq!(plan.positions.len(), 1);
+            assert_eq!(roster.selections[plan.positions[0]].info.name, "sample.ova");
+            let bound = plan.bound.unwrap();
+            assert_eq!(bound.parameters.len(), 1);
+            assert!(bound.parameters.contains_key("ova"));
+            let BindingResolution::Ready(bound) =
+                resolve_result_inputs(&templates[index], bound, &prior).unwrap()
+            else {
+                panic!("expected an inventory match for {}", test.id);
+            };
+            assert_eq!(bound.parameters["disk_id"].value, "disk1");
+            assert_eq!(bound.parameters["partition_number"].value, number);
+            assert!(!bound.parameters.contains_key("disk_path"));
+        }
     }
 
     #[test]
