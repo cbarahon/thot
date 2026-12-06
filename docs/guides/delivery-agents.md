@@ -77,11 +77,26 @@ may expire after seven days. Existing caches tied to a different client ID
 require reauthorization: move the old cache to a private backup before using the
 new client. Never put tokens in a project, container image, guest or results.
 
-For a headless host, authorize on a desktop with the same OAuth client, then
-securely transfer the private cache to the user running Thot on the host. A
-container needs a private persistent token volume. This is currently manual;
-Thot does not provide a guided transfer or headless device-code login. The
-browser callback must reach localhost on the machine performing authorization.
+For a headless host accessed over SSH, keep `thot deliveries list` running and
+note the callback port printed by Thot. On the computer with your browser, open
+a separate local terminal and run (replace `PORT` and `USER@REMOTE_HOST`):
+
+```sh
+ssh -N -L 127.0.0.1:PORT:127.0.0.1:PORT USER@REMOTE_HOST
+```
+
+Use the **same port** on both sides: Google's redirect goes to that port on
+the browser's computer, and SSH forwards it to Thot's loopback listener on the
+remote host. Keep the tunnel running, open the printed authorization link in
+the local browser, and finish consent within five minutes. Stop the tunnel
+with Ctrl+C after the command completes. If the local port is already in use,
+stop the command and retry authorization to obtain a new port. For VS Code
+Remote SSH, this command runs in a local terminal, not the remote terminal.
+
+Alternatively, authorize on a desktop using the same OAuth client and securely
+transfer the private token cache to the user running Thot on the host. A
+container needs a private persistent token volume. Thot does not provide a
+headless device-code login.
 
 ## CLI
 

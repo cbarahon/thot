@@ -1330,6 +1330,9 @@ fn oauth_authorize(
         "Authorize Thot with read-only Google Drive access: {}",
         authorization
     );
+    eprintln!(
+        "If Thot is running on a remote host, run this on the computer with your browser:\n  ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} USER@REMOTE_HOST\nReplace USER@REMOTE_HOST with your SSH destination, then open the authorization link in that computer's browser. Keep the tunnel open until authorization completes."
+    );
     let _ = Command::new("xdg-open")
         .arg(authorization.as_str())
         .stdin(Stdio::null())

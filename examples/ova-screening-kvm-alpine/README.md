@@ -171,14 +171,31 @@ thot deliveries list .
 ```
 
 Thot prints an authorization link and attempts to open your browser. If it
-does not open, copy the printed link into a browser **on this computer**, while
-the command is waiting. Sign in with the intended account, review the access
+does not open, copy the printed link into a browser while the command is waiting.
+When using a remote host, first set up the SSH tunnel described below. Sign in
+with the intended account, review the access
 request and consent. Google may show an unverified-app warning for the pilot;
 proceed only after verifying it is the application supplied by the developer.
-The callback must reach this computer's localhost within five minutes. Return
+The callback must reach Thot's localhost within five minutes. Return
 to Terminal: the command should display a table including the
 OVA's exact name, ID and size. The browser message alone does not establish
 that the token exchange or listing succeeded.
+
+For a headless remote host, leave the command running and note the callback
+port printed by Thot. Open a separate terminal **on the computer with your
+browser** (not the VS Code remote terminal), and replace both instances of
+`PORT` with that number:
+
+```sh
+ssh -N -L 127.0.0.1:PORT:127.0.0.1:PORT USER@REMOTE_HOST
+```
+
+Replace `USER@REMOTE_HOST` with your SSH destination. Keep the tunnel open while you open
+the printed link in your local browser and complete consent. Both ports must
+match because Google redirects the browser to the port selected by Thot. Stop
+the tunnel with Ctrl+C after authorization. If the local port is already in
+use, restart `thot deliveries list` and use its new port. The authorization
+expires after five minutes, so restart the command if necessary.
 
 Thot saves the client credentials and access/refresh tokens in a private user
 cache, normally `~/.config/thot/google-drive-token.json`. Subsequent runs as
@@ -187,10 +204,8 @@ guide. If Google refuses access, check the selected account and the error in
 Terminal; ask the developer to check the test-user entry, API and organization
 policy. Testing consent can expire after seven days and require a new
 authorization. If the cache belongs to a different OAuth client or account,
-move it to a safe private backup before
-authorizing again. A remote/headless server requires a separate desktop
-authorization and secure transfer of the private token cache; see the
-[delivery guide](../../docs/guides/delivery-agents.md).
+move it to a safe private backup before authorizing again. See the
+[delivery guide](../../docs/guides/delivery-agents.md) for other options.
 
 Now test a standalone download. This creates a local copy and can require the
 full file size in additional free disk space:
