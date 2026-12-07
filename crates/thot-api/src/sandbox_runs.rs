@@ -367,3 +367,24 @@ fn redact_sensitive_parameters(value: &mut serde_json::Value) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_failure_classification_keeps_infrastructure_errors_distinct() {
+        assert_eq!(
+            failure_kind(&Some(
+                "project preparation failed: apt-get unavailable".into()
+            ))
+            .as_deref(),
+            Some("infrastructure_failure")
+        );
+        assert_eq!(
+            failure_kind(&Some("parameter `disk_path` is missing".into())).as_deref(),
+            Some("binding_error")
+        );
+        assert_eq!(failure_kind(&None), None);
+    }
+}

@@ -51,6 +51,7 @@ fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, Module
     }
     let parameters: DiskParameters = parameters(request)?;
     let disk = resolve_disk(parameters)?;
+    require_inspection_tools(operation, false)?;
     let objects = match storage_inventory(&disk, Instant::now() + Duration::from_secs(120))? {
         Ok(objects) => objects,
         Err(observation) => return Ok(observation),
@@ -61,6 +62,69 @@ fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, Module
         _ => Err(ModuleError::InvalidRequest {
             message: format!("unsupported disk operation {operation:?}"),
         }),
+    }
+}
+
+fn require_inspection_tools(operation: &str, ova_input: bool) -> Result<(), ModuleError> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    require_inspection_tools_in_path(operation, ova_input, &path, inspection_platform_name())
+}
+
+fn require_inspection_tools_in_path(
+    operation: &str,
+    ova_input: bool,
+    path: &std::ffi::OsStr,
+    platform: &str,
+) -> Result<(), ModuleError> {
+    for tool in required_inspection_tools(operation, ova_input) {
+        if !command_available_in_path(tool, path) {
+            return Err(ModuleError::Infrastructure {
+                message: format!(
+                    "test operation `{operation}` requires `{tool}`, which is missing from the {platform} inspection guest; install the libguestfs tools during preparation"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn required_inspection_tools(operation: &str, ova_input: bool) -> Vec<&'static str> {
+    let mut required = match operation {
+        "ova/inspect_disks" => vec!["virt-filesystems", "virt-inspector", "guestfish"],
+        "libguestfs/disk_info" => vec!["virt-filesystems"],
+        "libguestfs/linux_rootfs_info" => vec!["virt-filesystems", "virt-inspector"],
+        "libguestfs/linux_tinycore_info" => vec!["virt-filesystems", "virt-ls", "guestfish"],
+        "libguestfs/windows_system_info" => vec!["guestfish"],
+        _ => Vec::new(),
+    };
+    if ova_input {
+        required.push("qemu-img");
+        if operation != "libguestfs/windows_system_info" && !required.contains(&"guestfish") {
+            required.push("guestfish");
+        }
+    }
+    required
+}
+
+fn command_available_in_path(command: &str, path: &std::ffi::OsStr) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path).any(|directory| {
+        let candidate = directory.join(command);
+        fs::metadata(candidate)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    })
+}
+
+fn inspection_platform_name() -> &'static str {
+    let Ok(os_release) = fs::read_to_string("/etc/os-release") else {
+        return "sandbox";
+    };
+    if os_release.lines().any(|line| line == "ID=debian") {
+        "Debian"
+    } else if os_release.lines().any(|line| line == "ID=alpine") {
+        "Alpine"
+    } else {
+        "sandbox"
     }
 }
 
@@ -253,9 +317,12 @@ fn inspect_system(request: &TestRequest) -> Result<Observation, ModuleError> {
     let args: SystemParameters = parameters(request)?;
     let (source, partition) = match args.input(windows)? {
         SystemInput::Standalone(disk, partition) => {
-            (ImageSource::Standalone(resolve_disk(disk)?), partition)
+            let disk = resolve_disk(disk)?;
+            require_inspection_tools(&request.operation, false)?;
+            (ImageSource::Standalone(disk), partition)
         }
         SystemInput::Ova(path, id, partition) => {
+            require_inspection_tools(&request.operation, true)?;
             let start = Instant::now();
             let archive = match ova::open_ova(&path, Path::new("/tmp")) {
                 Ok(archive) => archive,
@@ -1209,6 +1276,15 @@ fn run_tool_until(
         seconds as u32,
     )
     .map_err(|error| infrastructure(format!("cannot run {tool}: {error}")))?;
+    if matches!(output.status.code(), Some(126 | 127)) {
+        return Err(infrastructure(format!(
+            "required inspection command `{tool}` could not be executed: {}",
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(1000)
+                .collect::<String>()
+        )));
+    }
     if output.status.code().is_none_or(|code| code >= 124) {
         return Err(infrastructure(format!(
             "{tool} exited {}: {}",
@@ -1435,5 +1511,45 @@ mod targeted_tests {
             parse_os_release("ID='arch'\nPRETTY_NAME=\"Arch Linux\"\nOTHER=ignored")["ID"],
             "arch"
         );
+    }
+
+    #[test]
+    fn inspection_dependencies_follow_the_operation_and_input_format() {
+        assert_eq!(
+            required_inspection_tools("libguestfs/disk_info", false),
+            ["virt-filesystems"]
+        );
+        assert_eq!(
+            required_inspection_tools("ova/inspect_disks", true),
+            [
+                "virt-filesystems",
+                "virt-inspector",
+                "guestfish",
+                "qemu-img"
+            ]
+        );
+        assert_eq!(
+            required_inspection_tools("libguestfs/windows_system_info", true),
+            ["guestfish", "qemu-img"]
+        );
+        assert!(
+            required_inspection_tools("libguestfs/disk_info", false)
+                .iter()
+                .all(|tool| !["virt-df", "virt-cat"].contains(tool))
+        );
+    }
+
+    #[test]
+    fn missing_required_inspection_tool_is_platform_infrastructure() {
+        let error = require_inspection_tools_in_path(
+            "libguestfs/disk_info",
+            false,
+            std::ffi::OsStr::new(""),
+            "Alpine",
+        )
+        .unwrap_err();
+        assert!(matches!(error, ModuleError::Infrastructure { message }
+            if message.contains("requires `virt-filesystems`")
+                && message.contains("Alpine inspection guest")));
     }
 }

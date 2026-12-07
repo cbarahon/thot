@@ -424,7 +424,10 @@ pub(crate) fn tool(program: &str, args: &[&str], seconds: u32) -> Result<String>
                 .collect::<String>()
         );
         return Err(
-            if program == "virsh" || status.code().is_none_or(|code| code >= 124) {
+            if program == "virsh"
+                || status.code().is_none_or(|code| code >= 124)
+                || matches!(status.code(), Some(126 | 127))
+            {
                 OvaError::Platform(message)
             } else {
                 invalid(message)

@@ -299,21 +299,11 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
             .filter(|test| test["result"]["assessment"] == "pending")
             .count();
         let total = all_tests;
-        let state = if report.is_some_and(|report| report["delivery_status"] == "not_delivered") {
-            "X"
-        } else if report.is_some_and(|report| report["infrastructure_pending"] == true) && !active {
-            "error"
-        } else if report.is_some_and(|report| report["assessment_status"] == "complete") {
-            "ok"
-        } else if active && log_text.contains(&format!("{student}: checking ")) {
-            "running"
-        } else if report.is_some() {
-            "error"
-        } else if active {
-            "pending"
-        } else {
-            "error"
-        };
+        let state = student_state(
+            report,
+            active,
+            log_text.contains(&format!("{student}: checking ")),
+        );
         let student_lines = log_text
             .lines()
             .filter(|line| {
@@ -364,6 +354,24 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
         println!("Worker heartbeat {}s ago", age.as_secs());
     }
     Ok(())
+}
+
+fn student_state(report: Option<&serde_json::Value>, active: bool, checking: bool) -> &'static str {
+    if report.is_some_and(|report| report["delivery_status"] == "not_delivered") {
+        "X"
+    } else if report.is_some_and(|report| report["infrastructure_pending"] == true) && !active {
+        "error"
+    } else if report.is_some_and(|report| report["assessment_status"] == "complete") {
+        "ok"
+    } else if active && checking {
+        "running"
+    } else if report.is_some() {
+        "error"
+    } else if active {
+        "pending"
+    } else {
+        "error"
+    }
 }
 
 pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
@@ -465,4 +473,26 @@ pub async fn run(args: &[String], settings: &crate::Settings) -> Result<()> {
     crate::delivery_commands::handle(&submit, settings).await?;
     println!("Follow this evaluation with thot status or thot log.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infrastructure_pending_results_remain_visible_as_cli_errors() {
+        let report = serde_json::json!({
+            "assessment_status": "pending",
+            "infrastructure_pending": true,
+            "tests": [{"result": {"assessment": "pending"}}]
+        });
+        assert_eq!(student_state(Some(&report), false, false), "error");
+        assert_eq!(student_state(Some(&report), true, true), "running");
+    }
+
+    #[test]
+    fn unassigned_students_keep_the_not_delivered_status() {
+        let report = serde_json::json!({"delivery_status": "not_delivered"});
+        assert_eq!(student_state(Some(&report), false, false), "X");
+    }
 }

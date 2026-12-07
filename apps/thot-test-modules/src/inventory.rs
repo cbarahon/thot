@@ -9,6 +9,7 @@ struct OvaParameters {
 
 pub(super) fn inspect_ova(request: &TestRequest) -> Result<Observation, ModuleError> {
     let params: OvaParameters = parameters(request)?;
+    super::require_inspection_tools("ova/inspect_disks", true)?;
     let started = Instant::now();
     let ova = match ova::open_ova(&params.ova, Path::new("/tmp")) {
         Ok(ova) => ova,

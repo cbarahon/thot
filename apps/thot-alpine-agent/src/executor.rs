@@ -1003,23 +1003,83 @@ pub async fn install_package(task: InstallPackageRequest) -> InstallPackageResul
     {
         return package_error(task.task_id, "invalid package name", start);
     }
-    let output = Command::new("apk")
-        .args(["add", "--no-progress", &task.package_name])
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(manager) = package_manager_in_path(&path) else {
+        return package_error(
+            task.task_id,
+            "guest platform has neither apk nor apt-get; package installation is unavailable",
+            start,
+        );
+    };
+    let output = package_install_command(manager, &task.package_name)
         .output()
         .await;
     match output {
-        Ok(o) => InstallPackageResult {
-            task_id: task.task_id,
-            exit_code: o.status.code(),
-            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
-            diagnostics: String::new(),
-            elapsed_ms: start.elapsed().as_millis(),
-            timed_out: false,
-            truncated: false,
-        },
+        Ok(o) => {
+            let mut stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+            let mut stderr = String::from_utf8_lossy(&o.stderr).into_owned();
+            let truncated = cap_text(&mut stdout, 48 * 1024) | cap_text(&mut stderr, 48 * 1024);
+            InstallPackageResult {
+                task_id: task.task_id,
+                exit_code: o.status.code(),
+                stdout,
+                stderr,
+                diagnostics: String::new(),
+                elapsed_ms: start.elapsed().as_millis(),
+                timed_out: matches!(o.status.code(), Some(124 | 137)),
+                truncated,
+            }
+        }
         Err(e) => package_error(task.task_id, &e.to_string(), start),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestPackageManager {
+    Apk,
+    AptGet,
+}
+
+fn package_manager_in_path(path: &std::ffi::OsStr) -> Option<GuestPackageManager> {
+    if command_available_in_path("apk", path) {
+        Some(GuestPackageManager::Apk)
+    } else if command_available_in_path("apt-get", path) {
+        Some(GuestPackageManager::AptGet)
+    } else {
+        None
+    }
+}
+
+fn package_install_command(manager: GuestPackageManager, package: &str) -> Command {
+    let mut command = Command::new("timeout");
+    command.args(["-k", "5", "300"]);
+    match manager {
+        GuestPackageManager::Apk => {
+            command.args(["apk", "add", "--no-progress", package]);
+        }
+        GuestPackageManager::AptGet => {
+            command
+                .args([
+                    "apt-get",
+                    "install",
+                    "-y",
+                    "--no-install-recommends",
+                    package,
+                ])
+                .env("DEBIAN_FRONTEND", "noninteractive");
+        }
+    }
+    command
+}
+
+fn command_available_in_path(command: &str, path: &std::ffi::OsStr) -> bool {
+    std::env::split_paths(path).any(|directory| {
+        let candidate = directory.join(command);
+        fs::metadata(candidate).is_ok_and(|metadata| {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        })
+    })
 }
 
 fn package_error(task_id: String, message: &str, start: Instant) -> InstallPackageResult {
@@ -1085,6 +1145,29 @@ mod tests {
         assert_eq!(
             execution_status(true, true, Some(MODULE_INFRASTRUCTURE_EXIT_CODE)),
             ExecutionStatus::TimedOut
+        );
+    }
+
+    #[test]
+    fn package_manager_detection_supports_alpine_and_debian_guests() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().as_os_str();
+        assert_eq!(package_manager_in_path(path), None);
+        let apk = directory.path().join("apk");
+        fs::write(&apk, b"binary").unwrap();
+        fs::set_permissions(&apk, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            package_manager_in_path(path),
+            Some(GuestPackageManager::Apk)
+        );
+
+        fs::remove_file(apk).unwrap();
+        let apt = directory.path().join("apt-get");
+        fs::write(&apt, b"binary").unwrap();
+        fs::set_permissions(&apt, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            package_manager_in_path(path),
+            Some(GuestPackageManager::AptGet)
         );
     }
 
