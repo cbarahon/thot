@@ -1,13 +1,13 @@
 # OVA screening
 
-The [OVA screening example](../../examples/ova-screening-kvm-alpine/README.md)
+The [OVA screening example](../../examples/ova-screening-kvm-debian/README.md)
 imports a student's OVA into guest-local libvirt, starts and stops the virtual
 machine, and removes it. It reports the import and lifecycle checks as a mark
 out of ten. A running VM does not establish that the operating system booted.
 
 The host needs KVM, libvirt and enough storage for the input, extracted disk and
-converted image. Preparation installs libvirt, QEMU and firmware in the Alpine
-guest. The example uses native `libvirt/*` operations; the separate
+converted image. Preparation installs Debian guestfs, OCR, libvirt, QEMU and
+firmware packages in the Debian guest. The example uses native `libvirt/*` operations; the separate
 `VirtualBox/*` operations require a prepared VirtualBox installation.
 
 A clean 0.1.58 installation passed all four operations for two students using

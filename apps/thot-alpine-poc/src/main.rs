@@ -42,6 +42,14 @@ fn host_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     });
     cmd
 }
+
+fn student_supplementary_groups(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::KvmDebian => "libvirt, kvm",
+        _ => "thot-student",
+    }
+}
+
 fn progress(message: impl std::fmt::Display) {
     eprintln!(
         "{}  {}",
@@ -605,11 +613,7 @@ fn execute_project(
         let work = root.join(format!("seed-{id}"));
         fs::create_dir_all(&work).map_err(|e| e.to_string())?;
         let agent_bytes = fs::read(agent).map_err(|e| e.to_string())?;
-        let student_groups = if guest_platform.kind == ProviderKind::KvmDebian {
-            "libvirt"
-        } else {
-            "thot-student"
-        };
+        let student_groups = student_supplementary_groups(guest_platform.kind);
         let mut user = format!(
             "#cloud-config\nusers:\n  - default\n  - name: thot-student\n    uid: 1001\n    primary_group: thot-student\n    groups: [{student_groups}]\n    shell: {}\n    lock_passwd: true\n    sudo: []\nwrite_files:\n  - path: /usr/local/bin/thot-alpine-agent\n    permissions: '0755'\n    encoding: b64\n    content: ",
             guest_platform.guest_shell
@@ -4387,13 +4391,25 @@ mod tests {
     }
 
     #[test]
+    fn debian_guest_account_gets_only_the_groups_needed_for_libvirt_and_kvm() {
+        assert_eq!(
+            student_supplementary_groups(ProviderKind::KvmDebian),
+            "libvirt, kvm"
+        );
+        assert_eq!(
+            student_supplementary_groups(ProviderKind::KvmAlpine),
+            "thot-student"
+        );
+    }
+
+    #[test]
     fn native_ova_example_resolves_shipped_preparation() {
         let project =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-debian");
         let (config, _) = settings::load(&project).unwrap();
         let scripts = resolve_preparation_scripts(&project, &config.sandbox_platforms[0]).unwrap();
         assert_eq!(scripts.len(), 2);
-        assert_eq!(scripts[0].path, "builtin/alpine-libvirt.sh");
+        assert_eq!(scripts[0].path, "builtin/debian-libvirt.sh");
         assert!(scripts[0].bytes.starts_with(b"#!/bin/sh\n"));
         assert_eq!(
             scripts[1].path,
@@ -4483,7 +4499,7 @@ mod tests {
     #[test]
     fn ova_and_pdf_tests_receive_only_their_matching_paths() {
         let project =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-debian");
         let (project, _) = settings::load(&project).unwrap();
         let students = serde_yaml::from_str("students: [{student_id: student1}]").unwrap();
         let assignments = serde_yaml::from_str(
@@ -4534,7 +4550,7 @@ mod tests {
     #[test]
     fn explicit_ova_selector_selects_assigned_drive_file_and_allows_missing_value() {
         let project =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-debian");
         let (project, _) = settings::load(&project).unwrap();
         let test = project.sandbox_platforms[0]
             .tests
@@ -4916,7 +4932,7 @@ sandbox_platforms:
     #[test]
     fn all_unassigned_run_persists_zero_grades_without_a_guest_agent() {
         let template =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-debian");
         fn copy_tree(source: &Path, target: &Path) {
             fs::create_dir_all(target).unwrap();
             for entry in fs::read_dir(source).unwrap() {

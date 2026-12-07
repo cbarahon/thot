@@ -10,32 +10,44 @@ delivery_agent:
 
 sandbox_platforms:
   - id: ova-screening
-    kind: kvm-alpine
-    profile: alpine-ova
+    kind: kvm-debian
+    profile: debian-libvirt
     resources:
       cpus: 4
       memory_mib: 6144
       disk_gib: 100
     preparation:
-      timeout_seconds: 900
+      timeout_seconds: 1800
       packages:
+        - bash
+        - ca-certificates
+        - cloud-init
         - dbus
-        - dbus-openrc
-        - polkit
-        - polkit-openrc
-        - libvirt
-        - libvirt-client
-        - libvirt-daemon
-        - libvirt-daemon-openrc
-        - libvirt-qemu
-        - qemu-img
-        - qemu-system-x86_64
+        - fonts-dejavu-core
+        - guestfish
+        - guestfs-tools
+        - iproute2
+        - kmod
+        - libguestfs-tools
+        - libguestfs-xfs
+        - libhivex-bin
+        - libvirt-clients
+        - libvirt-daemon-system
         - ovmf
+        - polkitd
+        - python3
+        - python3-pil
+        - qemu-system-x86
+        - qemu-utils
+        - tesseract-ocr
+        - tesseract-ocr-eng
+        - virtinst
       scripts:
-        - path: builtin/alpine-libvirt.sh
-          sha256: bf4f0518895e231bba301594a5e2739f2995f5976b42bb0d48c0bc732a902bbe
+        - path: builtin/debian-libvirt.sh
+          sha256: 7d05984aad8a43ebb0d0257e26b41dd38a5e007469477e4af497c2183c986dc5
           timeout_seconds: 180
         - path: extern/preparation/prepare-disk-inspection.sh
+          sha256: f20c7cc38150d3995a5aa677844012045ed76295d79f72c20dab326da210eba3
           timeout_seconds: 600
     tests:
       - id: inventory
@@ -127,4 +139,4 @@ sandbox_platforms:
           - {check: pdf_review, points: 2}
 
 runtime:
-  virtiofs_enabled: true
+  virtiofs_enabled: false

@@ -6,7 +6,7 @@ Thot prepares a sandbox, executes tests for each student, records their results 
 
 ## A typical project
 
-Start with a working example such as [OVA screening](../../examples/ova-screening-kvm-alpine/README.md), adapt its resource sizes and preparation to your host and tests, then run `thot validate`. Use `thot config show --effective` to inspect expanded defaults and the parameter plan. Configure a delivery source, import a roster, and review `thot assignments guess` before importing its output. See [delivery agents](delivery-agents.md) for local and Google Drive setup and the [professor guide](professor.md) for the workflow.
+Start with a working example such as [OVA screening](../../examples/ova-screening-kvm-debian/README.md), adapt its resource sizes and preparation to your host and tests, then run `thot validate`. Use `thot config show --effective` to inspect expanded defaults and the parameter plan. Configure a delivery source, import a roster, and review `thot assignments guess` before importing its output. See [delivery agents](delivery-agents.md) for local and Google Drive setup and the [professor guide](professor.md) for the workflow.
 
 The following excerpt imports a resource named `ova` and starts the resulting VM. It requires the libvirt tools and services to be prepared in the sandbox; the complete example supplies that preparation.
 
@@ -17,8 +17,8 @@ name: Example OVA assessment
 delivery_folder: deliveries
 sandbox_platforms:
   - id: screening
-    kind: kvm-alpine
-    profile: alpine-ova
+    kind: kvm-debian
+    profile: debian-libvirt
     resources: {cpus: 4, memory_mib: 6144, disk_gib: 100}
     tests:
       - id: import
@@ -62,7 +62,7 @@ The installed sandbox defaults and profiles supply many values omitted below. Pr
 
 ### Sandbox platform
 
-`id` identifies the platform and `kind` selects the backend, normally `kvm-alpine`. `profile` selects an installed profile such as `alpine-ova`. `resources` is shorthand for `cpus`, `memory_mib`, and `disk_gib`; `preparation` is shorthand for the corresponding lifecycle preparation mapping. Do not define the same resource in both shorthand and `lifecycle.template_vm`. Profile and system defaults are expanded before validation.
+`id` identifies the platform and `kind` selects the backend, such as `kvm-debian` or `kvm-alpine`. `profile` selects a matching installed profile such as `debian-libvirt` or `alpine-ova`. `resources` is shorthand for `cpus`, `memory_mib`, and `disk_gib`; `preparation` is shorthand for the corresponding lifecycle preparation mapping. Do not define the same resource in both shorthand and `lifecycle.template_vm`. Profile and system defaults are expanded before validation.
 
 `preparation.timeout_seconds` bounds preparation. `packages` lists packages to install; `scripts` lists mappings with `path`, optional `sha256` and optional `timeout_seconds`. Project paths and `builtin/` scripts must be available to the runner. Preparation runs before student tests.
 
@@ -86,7 +86,7 @@ Advanced platform settings include:
 | `tests` | Ordered test list, described below. |
 | `evaluation` | Checks and grading, described below. |
 
-For supported values and platform constraints, consult [sandbox defaults](../../deploy/sandbox-defaults.yaml) and the [runtime policy](../implementation/kvm-alpine-runtime.md). Generated names and derived limits are visible in the effective configuration.
+For supported values and platform constraints, consult [sandbox defaults](../../deploy/sandbox-defaults.yaml) and provider-specific runtime notes such as the [KVM-Alpine policy](../implementation/kvm-alpine-runtime.md). Generated names and derived limits are visible in the effective configuration.
 
 ### Tests and parameters
 

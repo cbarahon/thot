@@ -1,6 +1,6 @@
 # Multiboot use case: libguestfs platform limitation analysis
 
-**Status:** KVM-Debian selected. Implementation and runtime qualification are pending.
+**Status:** KVM-Debian selected. Sprint 1–4 implementation is complete; full multiboot runtime qualification remains pending.
 
 ## Provider decisions
 
@@ -82,7 +82,7 @@ KVM-Debian preserves the single-provider execution model and uses stable distrib
 
 ### Operations and commands
 
-The current example, [`ova-screening-kvm-alpine`](../../examples/ova-screening-kvm-alpine/configuration.thot.yaml),
+The migrated example, [`ova-screening-kvm-debian`](../../examples/ova-screening-kvm-debian/configuration.thot.yaml),
 has one sandbox platform and orders these operations before/around VM boot:
 
 | Operation / setup | Current command use | Why it is present |

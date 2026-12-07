@@ -12,7 +12,7 @@ thot report
 
 The configuration selects the backend. The launch command returns a run ID and releases the terminal. For sandbox projects, status and log select the last launch in the current project. Specify a run ID to inspect an earlier launch. A worker that exits unexpectedly shows as interrupted. The technical log is under `results/.jobs/<id>/worker.log`; verified evidence is under `results/<id>/`. Read an older or imported run directly with `thot sandbox report RUN_DIR`. Daemon status selects the latest run for the current project and daemon logs include its expedients. Use `--host` and `--port` before the command to select a daemon endpoint.
 
-The worker updates its heartbeat every ten seconds. A separate five-second heartbeat comes from the Alpine guest during a test. The KVM defaults are in `/etc/thot/sandbox-defaults.yaml` or `${XDG_CONFIG_HOME:-~/.config}/thot/sandbox-defaults.yaml`. Override individual keys in the project. For working paths and timeouts the precedence from lowest to highest is installed defaults, project `runtime`, project `.env`, process environment. Supported keys are `THOT_KVM_ALPINE_ROOT`, `TMPDIR`, `THOT_HOST_COMMAND_TIMEOUT_SECONDS`, `THOT_AGENT_IDLE_SECONDS`, `THOT_GUEST_BOOT_TIMEOUT_SECONDS` and `THOT_TRANSFER_TIMEOUT_SECONDS`. The project can override CPU, RAM and disk once under `sandbox_platforms[].lifecycle.template_vm`. Limits govern execution times and output sizes. [OVA example](../../examples/ova-screening-kvm-alpine/configuration.thot.yaml)
+The worker updates its heartbeat every ten seconds. A separate five-second heartbeat comes from the guest during a test. The KVM defaults are in `/etc/thot/sandbox-defaults.yaml` or `${XDG_CONFIG_HOME:-~/.config}/thot/sandbox-defaults.yaml`. Override individual keys in the project. For working paths and timeouts the precedence from lowest to highest is installed defaults, project `runtime`, project `.env`, process environment. Supported keys are `THOT_KVM_ALPINE_ROOT`, `THOT_KVM_DEBIAN_ROOT`, `TMPDIR`, `THOT_HOST_COMMAND_TIMEOUT_SECONDS`, `THOT_AGENT_IDLE_SECONDS`, `THOT_GUEST_BOOT_TIMEOUT_SECONDS` and `THOT_TRANSFER_TIMEOUT_SECONDS`. The project can override CPU, RAM and disk once under `sandbox_platforms[].lifecycle.template_vm`. Limits govern execution times and output sizes. [OVA example](../../examples/ova-screening-kvm-debian/configuration.thot.yaml)
 
 ## Command reference
 
@@ -57,7 +57,7 @@ thot [-h HOST] [-p PORT] prune
 thot [-h HOST] [-p PORT] reset
 ```
 
-`thot sandbox run` is a compatibility alias for `thot run`. The local Linux KVM workflow uses `kind: kvm-alpine`. It
+`thot sandbox run` is a compatibility alias for `thot run`. The local Linux KVM workflow supports `kind: kvm-alpine` and `kind: kvm-debian`. It
 loads `configuration.thot.yaml`, the configured student and assignment files,
 the selected delivery agent, and instructor tests from the project directory. It does not need
 `thotd`; it launches disposable KVM guests and delegates test and rubric
@@ -81,9 +81,9 @@ or pass its path with `--agent`. The runner checks its configured version and
 protocol before creating guests. A starter project and configuration are in
 [`examples/kvm-alpine-poc`](../../examples/kvm-alpine-poc/).
 
-The current local provider supports one `kvm-alpine` platform per project.
-Student guests have no virtual network device. The preparation guest uses the
-libvirt `default` network to install configured Alpine packages; professor
+The current local provider supports one KVM platform per project. Student
+guests have no virtual network device. The preparation guest uses the
+libvirt `default` network to install configured platform packages; professor
 preparation scripts run with guest root access. Treat project configuration
 and those scripts as trusted instructor input. Ensure the network is active
 with `sudo virsh net-start default` and enabled at boot with

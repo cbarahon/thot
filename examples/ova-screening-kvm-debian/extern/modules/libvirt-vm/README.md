@@ -19,10 +19,10 @@ This portable Thot module implements four sequential actions for an OVA:
 The module runs as Thot's unprivileged UID/GID 1001. Preparation creates the
 named `thot` account, installs D-Bus and PolicyKit, and grants the guest-local
 `libvirt` group the `org.libvirt.unix.manage` action through a PolicyKit rule.
-For a pinned module invocation declaring `libvirt.system@1`, the Alpine agent
+For a pinned module invocation declaring `libvirt.system@1`, the guest agent
 starts the fixed guest-local service set and grants that process the
 supplementary `libvirt` group after checking the Unix socket's group and mode.
-Other module launches receive no supplementary groups. The Alpine VM never
+Other module launches receive no supplementary groups. The sandbox VM never
 mounts or forwards the professor host's libvirt socket. Student code is never
 run by this module.
 
@@ -32,10 +32,13 @@ clamp higher requests to professor-selected limits and record both requested
 and applied values. EFI
 uses fresh OVMF variables; the VirtualBox NVRAM file is retained only as
 provenance and is not imported. All network interfaces are intentionally
-omitted to keep the student VM offline. The domain requires KVM acceleration inside Alpine. The preparation phase loads the CPU-specific KVM module and configures access for QEMU; missing nested KVM is an infrastructure failure.
+omitted to keep the student VM offline. The domain requires KVM acceleration
+inside the sandbox guest. Provider preparation loads the CPU-specific KVM
+module and configures access for QEMU; missing nested KVM is an infrastructure
+failure.
 
 The module reserves exit code 75 for platform/infrastructure failures such as
-insufficient sandbox storage or unavailable libvirt. The Alpine agent maps
+insufficient sandbox storage or unavailable libvirt. The guest agent maps
 that code from a pinned module invocation to `platform_error`, so Thot records
 the attempt as pending rather than deducting student points. Other nonzero
 module exits remain completed test actions and are evaluated by their test's

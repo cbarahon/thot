@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# The module is trusted instructor code. It talks to the Alpine clone's
+# The module is trusted instructor code. It talks to the sandbox clone's
 # system-libvirt socket using only the libvirt.system capability; it never
 # sees the host libvirt socket. The imported OVA guest receives no NIC.
 exec python3 - "$@" <<'PY'
@@ -306,9 +306,9 @@ def define_domain(name, directory, summary):
     domain_name = vm_domain_name(name)
     emulator = shutil.which("qemu-system-x86_64")
     if not emulator:
-        fail("qemu-system-x86_64 is missing from the prepared Alpine baseline")
+        fail("qemu-system-x86_64 is missing from the prepared sandbox baseline")
     if not Path("/dev/kvm").exists():
-        fail("nested KVM is unavailable in the Alpine guest", infrastructure=True)
+        fail("nested KVM is unavailable in the sandbox guest", infrastructure=True)
     domain = ET.Element("domain", {"type": "kvm"})
     ET.SubElement(domain, "name").text = domain_name
     ET.SubElement(domain, "memory", {"unit": "MiB"}).text = str(summary["memory_mib"])

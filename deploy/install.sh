@@ -33,7 +33,8 @@ if [[ "${1:-}" == "--uninstall" ]]; then
         /etc/thot/sandbox-defaults.yaml
     rm -rf "${INSTALL_ROOT}/share/thot"
     if [[ "${CLEAN_UNINSTALL}" == true ]]; then
-        rm -rf -- "${DATA_ROOT}" /var/lib/libvirt/images/thot-alpine-poc /etc/thot/projects/vms
+        rm -rf -- "${DATA_ROOT}" /var/lib/libvirt/images/thot-alpine-poc \
+            /var/lib/libvirt/images/thot-kvm-debian /etc/thot/projects/vms
         if getent passwd thotd >/dev/null; then
             userdel thotd || fail "could not remove thotd account; inspect its remaining processes or files"
         fi
@@ -41,7 +42,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
             groupdel thotd || fail "could not remove thotd group; it may still be in use"
         fi
         rmdir /etc/thot/virtualbox-agent /etc/thot 2>/dev/null || true
-        echo "Thot binaries, service state, daemon account, and default KVM-Alpine VM storage removed."
+        echo "Thot binaries, service state, daemon account, and default KVM VM storage removed."
         echo "Project directories were preserved."
     else
         rmdir /etc/thot/virtualbox-agent /etc/thot/projects/vms /etc/thot/projects /etc/thot 2>/dev/null || true

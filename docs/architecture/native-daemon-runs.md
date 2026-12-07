@@ -7,7 +7,7 @@
 `POST /api/v1/sandbox/runs` accepts JSON:
 
 ```json
-{"project_path":"/srv/thot-projects/ova-screening-kvm-alpine"}
+{"project_path":"/srv/thot-projects/ova-screening-kvm-debian"}
 ```
 
 `delivery_path` is optional and overrides the project's local delivery directory:

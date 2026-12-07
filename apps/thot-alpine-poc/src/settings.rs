@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn project_with_debian_provider_and_disk_tests_passes_static_validation() {
         let example =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-debian");
         let contents = fs::read_to_string(example.join("configuration.thot.yaml")).unwrap();
         let mut document: Value = serde_yaml::from_str(&contents).unwrap();
         document["sandbox_platforms"][0]["kind"] = "kvm-debian".into();
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn compact_ova_project_preserves_grading_and_resolves_technical_defaults() {
         let project =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-debian");
         let (cfg, _) = load(&project).unwrap();
         let platform = &cfg.sandbox_platforms[0];
         assert_eq!(platform.tests.len(), 9);
@@ -520,5 +520,21 @@ mod tests {
         );
         assert_eq!(platform.evaluation.rubric.as_ref().unwrap().scale, 10);
         assert_eq!(platform.lifecycle.agent.version, env!("CARGO_PKG_VERSION"));
+        for package in [
+            "guestfish",
+            "guestfs-tools",
+            "libguestfs-tools",
+            "tesseract-ocr",
+            "tesseract-ocr-eng",
+        ] {
+            assert!(
+                platform
+                    .lifecycle
+                    .preparation
+                    .packages
+                    .contains(&package.to_string()),
+                "Debian preparation must install {package}"
+            );
+        }
     }
 }

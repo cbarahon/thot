@@ -34,7 +34,7 @@ Builds can bundle a Desktop client using `THOT_GDRIVE_CLIENT_FILE` pointing to G
 5. Ask the professor to authorize as the added test user, list a folder and
    download one test file. Then test a full run and repeat after token expiry.
    Record success or failure without sharing client secrets, authorization URLs,
-   tokens or student data. See the [OVA trial](../../examples/ova-screening-kvm-alpine/README.md).
+   tokens or student data. See the [OVA trial](../../examples/ova-screening-kvm-debian/README.md).
 
 This does not require production verification before an added test user can
 try the flow, but Google may show an unverified-app warning or block access;

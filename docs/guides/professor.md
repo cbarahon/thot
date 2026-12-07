@@ -12,7 +12,7 @@ sudo systemctl enable --now libvirtd
 sudo virsh net-start default || true
 sudo virsh net-autostart default
 sudo usermod -aG kvm,libvirt,libvirt-qemu "$USER"
-sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-alpine-poc
+sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-kvm-debian
 curl -fLO https://github.com/cbarahon/thot/releases/latest/download/thot-install.sh
 sudo bash thot-install.sh
 ```
@@ -25,12 +25,12 @@ VirtualBox or the KVM host dependencies.
 
 ## Create a project
 
-Copy a matching example from the installed release's tag. For release 0.1.58:
+Copy the example from the same tag as the installed release:
 
 ```sh
 git clone https://github.com/cbarahon/thot.git "$HOME/thot-source"
-git -C "$HOME/thot-source" checkout v0.1.58
-cp -a "$HOME/thot-source/examples/ova-screening-kvm-alpine" "$HOME/ova-screening"
+git -C "$HOME/thot-source" checkout "$(cat /usr/local/share/thot/VERSION)"
+cp -a "$HOME/thot-source/examples/ova-screening-kvm-debian" "$HOME/ova-screening"
 cd "$HOME/ova-screening"
 thot validate
 ```
@@ -39,9 +39,10 @@ Edit `students.yaml` and `assignments.yaml`: each assignment's `student_id`
 must match the roster, and its `deliverable` must match a file in `deliveries`.
 The example accepts an OVA named `ArchLinux_Dualboot.ova`; place your test file
 there or change the assignment. In `configuration.thot.yaml`, configure the
-sandbox resources, ordered tests, checks and rubric. The example creates an
-Alpine sandbox, imports the OVA, starts and stops its VM, and removes it. See
-[the example](../../examples/ova-screening-kvm-alpine/README.md) for the full
+sandbox resources, ordered tests, checks and rubric. The example creates a
+Debian sandbox, inspects the OVA, imports it, captures boot evidence, and
+removes its VM. See
+[the example](../../examples/ova-screening-kvm-debian/README.md) for the full
 walkthrough, including Google Drive consent and assignment examples.
 
 Local deliveries are the default. To use Google Drive, configure

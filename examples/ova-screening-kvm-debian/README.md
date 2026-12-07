@@ -9,11 +9,11 @@ the password will not appear as you type.
 
 **This is a pilot workflow.** It now inventories OVA disks before import,
 probes selected Arch and Windows partitions, and captures three cold boot menu
-selections. Host qualification has not yet used the instructor's actual OVA or
-Google Drive delivery; the configured host also lacks Tesseract English OCR, so
-boot selection there remains partial and sends no keys. Use a test delivery,
-review the evidence, and do not use the provisional rubric for consequential
-marks. See the [Sprint 6 qualification record](../../docs/planning/20261207_multiboot_sprint6_qualification.md).
+selections. Debian guest qualification has used synthetic VDI/ext4 data only;
+the instructor's actual OVA and Google Drive delivery have not been qualified.
+Use a test delivery, review the evidence, and do not use the provisional rubric
+for consequential marks. See the
+[Sprint 6 qualification record](../../docs/planning/20261207_multiboot_sprint6_qualification.md).
 
 This example checks storage layout and selected OS boot evidence. Lifecycle
 operations are used for setup and cleanup; they do not earn points. Captured
@@ -46,7 +46,7 @@ sudo systemctl enable --now libvirtd
 sudo virsh net-start default
 sudo virsh net-autostart default
 sudo usermod -aG kvm,libvirt,libvirt-qemu "$USER"
-sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-alpine-poc
+sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-kvm-debian
 ```
 
 If `net-start` says the network is already active, continue. Log **out of your
@@ -57,19 +57,19 @@ Terminal and check:
 test -c /dev/kvm && echo 'KVM device available' || echo 'KVM device missing'
 virsh -c qemu:///system list --all
 sudo virsh net-info default
-df -h /var/lib/libvirt/images/thot-alpine-poc /tmp "$HOME"
+df -h /var/lib/libvirt/images/thot-kvm-debian /tmp "$HOME"
 ```
 
 The network should say `Active: yes`. If `/dev/kvm` is missing, enable CPU
 virtualization in the computer's firmware or ask your administrator; if
 libvirt access fails, check group membership with `groups` and log in again.
-The default network is used to prepare Alpine and install packages. Student
+The default network is used to prepare Debian and install packages. Student
 test VMs have no network device.
 
 ## 2. Install Thot and obtain this example
 
-Install a published x86-64 release that includes the KVM-Alpine provider,
-Google Drive delivery agent, `alpine-ova` profile, and installed native libvirt test catalogue. The installer also
+Install a published x86-64 release that includes the KVM-Debian provider,
+Google Drive delivery agent, `debian-libvirt` profile, and installed native libvirt test catalogue. The installer also
 installs service components; this example uses the local CLI. It verifies the
 release archive checksum.
 
@@ -91,7 +91,7 @@ from the maintainer before continuing.
 ```sh
 git clone https://github.com/cbarahon/thot.git "$HOME/thot-source"
 git -C "$HOME/thot-source" checkout vX.Y.Z
-cp -a "$HOME/thot-source/examples/ova-screening-kvm-alpine" "$HOME/ova-screening"
+cp -a "$HOME/thot-source/examples/ova-screening-kvm-debian" "$HOME/ova-screening"
 cd "$HOME/ova-screening"
 mkdir -p results
 thot validate
@@ -139,9 +139,8 @@ In Terminal, open the project configuration:
 nano configuration.thot.yaml
 ```
 
-Immediately below the existing `delivery_folder: deliveries` line, add the
-following three lines, replacing the example URL with your copied folder address
-and preserving the indentation:
+Find the existing `delivery_agent` block and replace its `folder_url` with the
+address you copied from your Drive folder:
 
 ```yaml
 delivery_agent:
@@ -149,8 +148,7 @@ delivery_agent:
   folder_url: https://drive.google.com/drive/folders/FOLDER_ID
 ```
 
-`kind` and `folder_url` must each have two leading
-spaces. Leave the existing `delivery_folder` and other settings in place.
+Keep `kind` and `folder_url` at the top level, and preserve the other settings.
 Save with Ctrl+O, Enter, then exit with Ctrl+X. Check the configuration:
 
 ```sh
@@ -159,6 +157,11 @@ thot validate
 
 Validation checks project configuration; it does not prove that Google access
 or the OVA evaluation works.
+
+This example keeps `runtime.virtiofs_enabled` disabled and uses the existing
+staged read-only input transport. Enable virtiofs only after installing
+`virtiofsd` on the KVM host and qualifying the nested exchange and cleanup on
+that host.
 
 ## 6. Sign in and test downloading one file
 
@@ -259,14 +262,11 @@ the file, update both its name and ID. The standalone `deliveries get`
 command selects by name and cannot disambiguate by ID. For an initial test,
 use distinct names. Native operations resolve to Rust executables installed
 with Thot. The runner transfers the pinned executable into the disposable
-Alpine VM.
-Thot also ships the separate preparation script that sets up guest-local
-libvirt and its permissions before any student tests. The KVM-Alpine platform
-also persists `no-kvmapf` in Alpine's extlinux source configuration, rebuilds
-the boot menu, and records the effective kernel command line in preparation
-evidence. This disables paravirtualized asynchronous page faults in the Alpine
-guest that hosts nested KVM; it does not change the host kernel or student's
-imported OS. See the [runtime policy](../../docs/implementation/kvm-alpine-runtime.md).
+Debian VM. The Debian profile configures guest-local libvirt, and the project
+preparation script verifies libguestfs and OCR as an unprivileged user with
+the KVM/libvirt groups used by test execution. Debian's nested KVM setup is
+independent of the Alpine `no-kvmapf` policy in the
+[Alpine runtime policy](../../docs/implementation/kvm-alpine-runtime.md).
 
 You can also ask Thot to suggest assignments from the configured Drive folder:
 
@@ -299,7 +299,7 @@ a PDF test.
 ## 8. Run and review
 
 Confirm there is sufficient free space, the computer will remain powered on,
-and internet is available for Drive and initial Alpine preparation. Then run:
+and internet is available for Drive and initial Debian preparation. Then run:
 
 ```sh
 thot validate
@@ -308,7 +308,7 @@ thot status --watch
 ```
 
 `thot run` starts a background job and prints a run ID; save it. The first run
-downloads and prepares an Alpine image and may take a long time. Press Ctrl+C
+downloads and prepares a Debian image and may take a long time. Press Ctrl+C
 to stop watching status; this does not stop the background run. In another
 terminal, from the project folder, inspect the log with `thot log --follow`
 (Ctrl+C stops following). Monitor disk space with the `df -h` command from
@@ -386,11 +386,12 @@ importer reports the same archive SHA-256 and converts the same validated
 members. Each operation extracts its own copy in guest scratch.
 
 Run [disk inspection preparation](extern/preparation/prepare-disk-inspection.sh)
-after the libvirt setup in the Alpine baseline. Use repositories that supply
-the listed libguestfs tools, Tesseract with English data, and a compatible
-bootable appliance. The script exercises VDI inventory, the appliance, and OCR
-data as the `thot` test account. Each `libvirt/boot_capture` starts from a
-disposable disk overlay and EFI variable copy. Boot capture reports partial
+after the Debian libvirt setup in the baseline. The project declares the
+guestfs, filesystem-driver, Tesseract English, and OCR fixture-generation
+packages. The script exercises VDI and QCOW2 inventory, the appliance, and OCR
+recognition as an unprivileged account with the test account's KVM/libvirt
+groups. Each `libvirt/boot_capture` starts from a disposable disk overlay and
+EFI variable copy. Boot capture reports partial
 evidence without selecting anything when OCR is unavailable or cannot
 establish a visible GRUB menu. Position three is an optional challenge and is
 excluded from the base rubric; Arch and Windows checks use only the first two

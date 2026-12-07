@@ -1,0 +1,24 @@
+schema_version: thot.dev/v4
+project_id: ova-screening-archlinux-dualboot-libvirt
+name: Arch Linux dualboot OVA libvirt screening
+sandbox_platforms:
+  - id: ova-screening
+    kind: kvm-debian
+    profile: debian-libvirt
+    tests:
+      - id: import
+        test: libvirt/import_ova
+        parameters: {name: archlinux-dualboot, ova: $.student.ova}
+        timeout_seconds: 3600
+      - id: start
+        test: libvirt/start_vm
+        parameters: {name: archlinux-dualboot}
+        requires: [import]
+      - id: stop
+        test: libvirt/stop_vm
+        parameters: {name: archlinux-dualboot}
+        requires: [start]
+      - id: destroy
+        test: libvirt/destroy_vm
+        parameters: {name: archlinux-dualboot}
+        requires: [import]
