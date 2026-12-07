@@ -94,3 +94,61 @@ profiles:
         runtime: posix-shell-script-v1
         manifest: extern/modules/libvirt-vm/manifest.json
         package: extern/modules/libvirt-vm/entrypoint.sh
+  debian-libvirt:
+    kind: kvm-debian
+    platform:
+      lifecycle:
+        template_vm:
+          memory_mib: 1024
+          disk_gib: 16
+        preparation:
+          timeout_seconds: 1800
+          packages:
+          - bash
+          - ca-certificates
+          - cloud-init
+          - iproute2
+          - kmod
+          - libvirt-clients
+          - libvirt-daemon-system
+          - ovmf
+          - polkitd
+          - qemu-system-x86
+          - qemu-utils
+          - virtinst
+          scripts:
+          - path: builtin/debian-libvirt.sh
+            sha256: 7d05984aad8a43ebb0d0257e26b41dd38a5e007469477e4af497c2183c986dc5
+            timeout_seconds: 180
+      inputs:
+      - role: student-deliverable
+        copy_to: /work/submission.ova
+    test:
+      action: module
+      module:
+        runtime: posix-shell-script-v1
+        manifest: extern/modules/libvirt-vm/manifest.json
+        package: extern/modules/libvirt-vm/entrypoint.sh
+
+providers:
+  kvm-debian:
+    runtime:
+      storage_root: /var/lib/libvirt/images/thot-kvm-debian
+    platform:
+      lifecycle:
+        template_image:
+          distribution: Debian GNU/Linux
+          release: 13-trixie-20261130-2678
+          architecture: x86_64
+          image_url: https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.qcow2
+          sha512: f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407
+        template_vm:
+          vcpu: 2
+          memory_mib: 2048
+          disk_gib: 16
+          firmware: bios
+        preparation:
+          timeout_seconds: 900
+      network:
+        template_install: allow-configured-debian-mirror-only
+        preparation: allow-configured-debian-mirror-only

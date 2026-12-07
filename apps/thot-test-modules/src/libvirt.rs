@@ -54,6 +54,64 @@ struct Ownership {
     efi: bool,
 }
 
+#[derive(Debug)]
+struct UefiFirmware {
+    code: PathBuf,
+    variables: PathBuf,
+}
+
+const UEFI_FIRMWARE_PAIRS: &[(&str, &str)] = &[
+    (
+        "/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "/usr/share/OVMF/OVMF_VARS_4M.fd",
+    ),
+    (
+        "/usr/share/OVMF/OVMF_CODE.fd",
+        "/usr/share/OVMF/OVMF_VARS.fd",
+    ),
+    (
+        "/usr/share/edk2-ovmf/x64/OVMF_CODE.fd",
+        "/usr/share/edk2-ovmf/x64/OVMF_VARS.fd",
+    ),
+    (
+        "/usr/share/qemu/OVMF_CODE.fd",
+        "/usr/share/qemu/OVMF_VARS.fd",
+    ),
+];
+
+fn resolve_uefi_firmware() -> Result<UefiFirmware> {
+    let candidates = UEFI_FIRMWARE_PAIRS
+        .iter()
+        .map(|(code, variables)| (PathBuf::from(code), PathBuf::from(variables)))
+        .collect::<Vec<_>>();
+    resolve_uefi_firmware_from(&candidates)
+}
+
+fn resolve_uefi_firmware_from(candidates: &[(PathBuf, PathBuf)]) -> Result<UefiFirmware> {
+    for (code, variables) in candidates {
+        let valid_file = |path: &Path| {
+            path.is_file()
+                && fs::metadata(path)
+                    .map(|metadata| metadata.len() > 0)
+                    .unwrap_or(false)
+        };
+        if valid_file(code) && valid_file(variables) {
+            return Ok(UefiFirmware {
+                code: code.clone(),
+                variables: variables.clone(),
+            });
+        }
+    }
+    let expected = candidates
+        .iter()
+        .map(|(code, variables)| format!("{} + {}", code.display(), variables.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(Failure::Platform(format!(
+        "no compatible UEFI firmware code/variables pair is installed; expected one of: {expected}"
+    )))
+}
+
 fn main() -> ExitCode {
     serve(run)
 }
@@ -210,13 +268,14 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     let memory = ovf.memory.min(params.max_memory_mib);
     let mut firmware = String::new();
     if ovf.efi {
-        let code = "/usr/share/OVMF/OVMF_CODE.fd";
-        let template = "/usr/share/OVMF/OVMF_VARS.fd";
+        let uefi = resolve_uefi_firmware()?;
         let nvram = root.join("nvram.fd");
-        fs::copy(template, &nvram)?;
+        fs::copy(&uefi.variables, &nvram)?;
         fs::set_permissions(&nvram, fs::Permissions::from_mode(0o666))?;
         firmware = format!(
-            "<loader readonly='yes' type='pflash'>{code}</loader><nvram template='{template}'>{}</nvram>",
+            "<loader readonly='yes' type='pflash'>{}</loader><nvram template='{}'>{}</nvram>",
+            quote(path_str(&uefi.code)?),
+            quote(path_str(&uefi.variables)?),
             quote(path_str(&nvram)?)
         );
     }
@@ -398,4 +457,27 @@ fn load_owned_vm(name: &str) -> Result<(PathBuf, Ownership, String, String)> {
         return Err(invalid("BIOS domain unexpectedly declares NVRAM"));
     }
     Ok((dir, owner, uuid, xml))
+}
+
+#[cfg(test)]
+mod firmware_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_only_a_complete_nonempty_firmware_pair() {
+        let directory = tempfile::tempdir().unwrap();
+        let code = directory.path().join("OVMF_CODE_4M.fd");
+        let variables = directory.path().join("OVMF_VARS_4M.fd");
+        fs::write(&code, b"code").unwrap();
+        fs::write(&variables, b"vars").unwrap();
+        let firmware = resolve_uefi_firmware_from(&[(code.clone(), variables.clone())]).unwrap();
+        assert_eq!(firmware.code, code);
+        assert_eq!(firmware.variables, variables);
+        fs::remove_file(&variables).unwrap();
+        assert!(matches!(
+            resolve_uefi_firmware_from(&[(code, variables)]).unwrap_err(),
+            Failure::Platform(message)
+                if message.contains("compatible UEFI firmware code/variables pair")
+        ));
+    }
 }

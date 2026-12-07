@@ -124,7 +124,23 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
     }
-    let mut runtime = defaults["runtime"].clone();
+    let raw_provider = raw
+        .get("sandbox_platforms")
+        .and_then(Value::as_sequence)
+        .and_then(|platforms| platforms.first())
+        .and_then(|platform| platform.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or("kvm-alpine")
+        .to_owned();
+    let mut runtime_defaults = defaults["runtime"].clone();
+    if let Some(provider_runtime) = defaults
+        .get("providers")
+        .and_then(|providers| providers.get(&raw_provider))
+        .and_then(|provider| provider.get("runtime"))
+    {
+        merge(&mut runtime_defaults, provider_runtime.clone());
+    }
+    let mut runtime = runtime_defaults;
     let mapping = raw
         .as_mapping_mut()
         .ok_or("expected a YAML project mapping")?;
@@ -145,7 +161,12 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
         Err(e) => return Err(format!(".env: {e}")),
     }
     let setting = |name: &str| std::env::var(name).ok().or_else(|| vars.get(name).cloned());
-    if let Some(v) = setting("THOT_KVM_ALPINE_ROOT") {
+    let storage_override = match raw_provider.as_str() {
+        "kvm-alpine" => "THOT_KVM_ALPINE_ROOT",
+        "kvm-debian" => "THOT_KVM_DEBIAN_ROOT",
+        _ => "THOT_KVM_ALPINE_ROOT",
+    };
+    if let Some(v) = setting(storage_override) {
         runtime.storage_root = v.into();
     }
     if let Some(v) = setting("TMPDIR") {
@@ -212,8 +233,9 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
         let kind_value = pm
             .get("kind")
             .and_then(Value::as_str)
-            .unwrap_or("kvm-alpine");
-        let kind = match kind_value {
+            .unwrap_or("kvm-alpine")
+            .to_owned();
+        let kind = match kind_value.as_str() {
             "kvm-alpine" => thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
             "kvm-debian" => thot_core::sandbox_contracts::ProviderKind::KvmDebian,
             _ => {
@@ -238,13 +260,18 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
         if expanded["id"].is_null() {
             expanded["id"] = "kvm-alpine".into();
         }
-        let identity = format!(
-            "{:x}",
-            Sha256::digest(format!(
+        let identity_input = if kind == thot_core::sandbox_contracts::ProviderKind::KvmAlpine {
+            format!(
                 "{project_id}-{:?}-{:?}",
                 expanded["id"], expanded["lifecycle"]
-            ))
-        );
+            )
+        } else {
+            format!(
+                "{project_id}-{}-{:?}-{:?}",
+                kind_value, expanded["id"], expanded["lifecycle"]
+            )
+        };
+        let identity = format!("{:x}", Sha256::digest(identity_input));
         if !expanded["lifecycle"].is_mapping()
             || ["agent", "template_vm", "project_clone", "student_clone"]
                 .iter()
@@ -259,7 +286,12 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
         }
         if life["template_name"].is_null() {
             life["template_name"] = format!(
-                "thot-alpine-{}g",
+                "thot-{}-{}g",
+                if kind == thot_core::sandbox_contracts::ProviderKind::KvmAlpine {
+                    "alpine"
+                } else {
+                    "debian"
+                },
                 life["template_vm"]["disk_gib"].as_u64().unwrap_or(0)
             )
             .into();
@@ -419,10 +451,11 @@ mod tests {
         let contents = fs::read_to_string(example.join("configuration.thot.yaml")).unwrap();
         let mut document: Value = serde_yaml::from_str(&contents).unwrap();
         document["sandbox_platforms"][0]["kind"] = "kvm-debian".into();
+        document["sandbox_platforms"][0]["profile"] = "debian-libvirt".into();
         document["sandbox_platforms"][0]
             .as_mapping_mut()
             .unwrap()
-            .remove(Value::from("profile"));
+            .remove(Value::from("preparation"));
         let contents = serde_yaml::to_string(&document).unwrap();
         let directory =
             std::env::temp_dir().join(format!("thot-debian-config-{}", uuid::Uuid::new_v4()));
@@ -436,6 +469,24 @@ mod tests {
                 .iter()
                 .any(|test| test.builtin.as_deref() == Some("ova/inspect_disks"))
         );
+        assert_eq!(
+            config.sandbox_platforms[0]
+                .lifecycle
+                .template_image
+                .distribution,
+            "Debian GNU/Linux"
+        );
+        assert!(
+            config.sandbox_platforms[0]
+                .lifecycle
+                .preparation
+                .packages
+                .contains(&"libvirt-daemon-system".into())
+        );
+        let scripts =
+            super::super::resolve_preparation_scripts(&directory, &config.sandbox_platforms[0])
+                .unwrap();
+        assert_eq!(scripts[0].path, "builtin/debian-libvirt.sh");
         fs::remove_dir_all(directory).unwrap();
     }
 

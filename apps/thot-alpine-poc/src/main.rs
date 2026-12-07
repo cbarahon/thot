@@ -1,4 +1,6 @@
+pub mod platform;
 pub mod settings;
+use platform::{GuestPlatform, ResolvedPreparationScript};
 use sha2::{Digest, Sha256, Sha512};
 use std::{
     fs,
@@ -14,31 +16,13 @@ use thot_delivery::{DeliveryInfo, build_agent, default_student_input_root};
 // KVM's asynchronous page-fault path can leave nested guest vCPUs stuck in
 // kvm_async_pf_task_wait_schedule on some hosts. This is a platform-owned
 // boot policy for the Alpine guest that runs nested KVM, not the OVA guest.
-const KVM_ALPINE_PREPARATION_REVISION: u32 = 2;
+#[cfg(test)]
+const KVM_ALPINE_PREPARATION_REVISION: u32 = 3;
+#[cfg(test)]
 const KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS: &[&str] = &["no-kvmapf"];
-const KVM_ALPINE_KERNEL_ARGUMENT_SETUP: &str = r#"
-# Keep Thot's nested-KVM workaround in Alpine's source configuration so
-# update-extlinux preserves it when kernel packages are upgraded.
-if [ ! -f /etc/update-extlinux.conf ] || ! grep -q '^default_kernel_opts="' /etc/update-extlinux.conf; then
-  echo 'Alpine extlinux kernel options are unavailable' >&2
-  exit 1
-fi
-if ! grep -Eq '^default_kernel_opts="([^"]* )?no-kvmapf([[:space:]]|")' /etc/update-extlinux.conf; then
-  if ! sed -i '/^default_kernel_opts="/ s/"$/ no-kvmapf"/' /etc/update-extlinux.conf; then
-    echo 'cannot persist no-kvmapf in update-extlinux.conf' >&2
-    exit 1
-  fi
-fi
-if ! update-extlinux; then
-  echo 'cannot regenerate Alpine extlinux configuration' >&2
-  exit 1
-fi
-if ! grep -Eq '^[[:space:]]*APPEND[[:space:]].*[[:space:]]no-kvmapf([[:space:]]|$)' /boot/extlinux.conf; then
-  echo 'no-kvmapf is missing from generated Alpine kernel command line' >&2
-  exit 1
-fi
-grep -E '^[[:space:]]*APPEND[[:space:]]' /boot/extlinux.conf > /var/lib/thot-preparation/kernel-command-line.txt || exit 1
-"#;
+#[cfg(test)]
+const KVM_ALPINE_KERNEL_ARGUMENT_SETUP: &str =
+    include_str!("../../../deploy/native/alpine-kernel-policy.sh");
 thread_local! {
     static TEMP_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static HOST_TIMEOUT: std::cell::Cell<u32> = const { std::cell::Cell::new(300) };
@@ -101,9 +85,7 @@ fn execute_project(
     let provider = config.sandbox_platforms[0]
         .provider_kind()
         .map_err(|error| error.to_string())?;
-    if provider == thot_core::sandbox_contracts::ProviderKind::KvmDebian {
-        return Err("infrastructure: provider `kvm-debian` is configured but its runtime is not available yet".into());
-    }
+    let guest_platform = GuestPlatform::for_kind(provider)?;
     if let Some(path) = delivery {
         config.delivery_agent = Some(DeliveryAgentConfig::Local {
             path: Some(path.to_owned()),
@@ -293,7 +275,7 @@ fn execute_project(
         fs::create_dir_all(&temp_dir)
             .map_err(|e| format!("cannot create {}: {e}", temp_dir.display()))?;
         TEMP_DIR.with(|v| *v.borrow_mut() = Some(temp_dir.clone()));
-        let lock = RunLock::acquire(root.join(".thot-alpine.lock"))?;
+        let lock = RunLock::acquire(root.join(format!(".thot-{}.lock", guest_platform.slug)))?;
         if runtime.virtiofs_enabled || unsafe { libc::geteuid() } == 0 {
             let domains = run(&["virsh", "list", "--all", "--name"])?
                 .lines()
@@ -324,6 +306,7 @@ fn execute_project(
             &root,
             &baseline_disk,
             p,
+            &guest_platform,
             &config.project_id,
             &preparation_scripts,
             run_repository,
@@ -622,8 +605,14 @@ fn execute_project(
         let work = root.join(format!("seed-{id}"));
         fs::create_dir_all(&work).map_err(|e| e.to_string())?;
         let agent_bytes = fs::read(agent).map_err(|e| e.to_string())?;
-        let mut user = String::from(
-            "#cloud-config\nusers:\n  - default\n  - name: thot-student\n    uid: 1001\n    primary_group: thot-student\n    groups: [thot-student]\n    shell: /bin/ash\n    lock_passwd: true\n    sudo: []\nwrite_files:\n  - path: /usr/local/bin/thot-alpine-agent\n    permissions: '0755'\n    encoding: b64\n    content: ",
+        let student_groups = if guest_platform.kind == ProviderKind::KvmDebian {
+            "libvirt"
+        } else {
+            "thot-student"
+        };
+        let mut user = format!(
+            "#cloud-config\nusers:\n  - default\n  - name: thot-student\n    uid: 1001\n    primary_group: thot-student\n    groups: [{student_groups}]\n    shell: {}\n    lock_passwd: true\n    sudo: []\nwrite_files:\n  - path: /usr/local/bin/thot-alpine-agent\n    permissions: '0755'\n    encoding: b64\n    content: ",
+            guest_platform.guest_shell
         );
         user.push_str(&base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
@@ -1948,29 +1937,42 @@ fn prepare_baseline(
     root: &Path,
     baseline_disk: &Path,
     p: &SandboxPlatform,
+    guest_platform: &GuestPlatform,
     project_id: &str,
     preparation_scripts: &[ResolvedPreparationScript],
     run_repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
     virtiofs_enabled: bool,
 ) -> Result<(), String> {
-    let image = root.join(format!(
-        "alpine-{}.qcow2",
-        p.lifecycle.template_image.release
+    let image = guest_platform.image_cache_path(root, &p.lifecycle.template_image.release);
+    progress(format!(
+        "Verifying {} image and preparing the project VM",
+        guest_platform.distribution
     ));
-    progress("Verifying Alpine image and preparing the project VM");
     ensure_image(
         &image,
         &p.lifecycle.template_image.image_url,
         &p.lifecycle.template_image.sha512,
     )?;
     let template_disk = root.join(format!("{}.qcow2", p.lifecycle.template_name));
-    let base_manifest = format!(
-        "thot-template:v1:{}:{}:{}:{}",
-        p.lifecycle.template_image.release,
-        p.lifecycle.template_image.architecture,
-        p.lifecycle.template_image.sha512,
-        p.lifecycle.template_vm.disk_gib
-    );
+    let base_manifest = if guest_platform.kind == ProviderKind::KvmAlpine {
+        format!(
+            "thot-template:v1:{}:{}:{}:{}",
+            p.lifecycle.template_image.release,
+            p.lifecycle.template_image.architecture,
+            p.lifecycle.template_image.sha512,
+            p.lifecycle.template_vm.disk_gib
+        )
+    } else {
+        format!(
+            "thot-template:v2:{}:{}:{}:{}:{}:{}",
+            guest_platform.slug,
+            p.lifecycle.template_image.distribution,
+            p.lifecycle.template_image.release,
+            p.lifecycle.template_image.architecture,
+            p.lifecycle.template_image.sha512,
+            p.lifecycle.template_vm.disk_gib
+        )
+    };
     let manifest_path = root.join(format!("{}.manifest", p.lifecycle.template_name));
     if template_disk.exists() {
         let current = fs::read_to_string(&manifest_path).map_err(|_| {
@@ -2017,10 +2019,13 @@ fn prepare_baseline(
     }
     let baseline_manifest = root.join(format!("{}.manifest", p.lifecycle.project_clone.name));
     let preparation_identity = serde_json::to_vec(&serde_json::json!({
+        "provider": guest_platform.kind,
+        "distribution": p.lifecycle.template_image.distribution,
+        "image_digest": p.lifecycle.template_image.sha512,
         "project_id": project_id,
         "platform_id": p.id,
-        "platform_preparation_revision": KVM_ALPINE_PREPARATION_REVISION,
-        "required_kernel_arguments": KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS,
+        "platform_preparation_revision": guest_platform.preparation_revision,
+        "required_kernel_arguments": guest_platform.kernel_arguments,
         "virtiofs_policy_revision": if virtiofs_enabled { 1 } else { 0 },
         "guest_agent_protocol": ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION,
         "template": base_manifest,
@@ -2032,7 +2037,17 @@ fn prepare_baseline(
     }))
     .map_err(|error| error.to_string())?;
     let prep_key = format!("{:x}", Sha256::digest(preparation_identity));
-    let desired_manifest = format!("thot-alpine-baseline:v1:{prep_key}");
+    let manifest_prefix = if guest_platform.kind == ProviderKind::KvmAlpine {
+        "thot-alpine-baseline:v1"
+    } else {
+        "thot-debian-baseline:v1"
+    };
+    let preparing_prefix = if guest_platform.kind == ProviderKind::KvmAlpine {
+        "thot-alpine-preparing:v1"
+    } else {
+        "thot-debian-preparing:v1"
+    };
+    let desired_manifest = format!("{manifest_prefix}:{prep_key}");
     let mut baseline_ready = false;
     if baseline_disk.exists() {
         let current = fs::read_to_string(&baseline_manifest).map_err(|_| {
@@ -2041,8 +2056,7 @@ fn prepare_baseline(
                 baseline_disk.display()
             )
         })?;
-        if current == desired_manifest || current == format!("thot-alpine-preparing:v1:{prep_key}")
-        {
+        if current == desired_manifest || current == format!("{preparing_prefix}:{prep_key}") {
             baseline_ready = run(&[
                 "guestfish",
                 "--ro",
@@ -2058,11 +2072,11 @@ fn prepare_baseline(
             }
         }
         if !baseline_ready {
-            if !current.starts_with("thot-alpine-baseline:v1:")
-                && !current.starts_with("thot-alpine-preparing:v1:")
+            if !current.starts_with(&format!("{manifest_prefix}:"))
+                && !current.starts_with(&format!("{preparing_prefix}:"))
             {
                 return Err(format!(
-                    "refusing to overwrite baseline with unrecognized manifest `{}`",
+                    "baseline `{}` belongs to another provider or has an unrecognized manifest; choose a different project_clone.name",
                     baseline_manifest.display()
                 ));
             }
@@ -2079,7 +2093,7 @@ fn prepare_baseline(
     if !baseline_ready {
         atomic_write(
             &baseline_manifest,
-            format!("thot-alpine-preparing:v1:{prep_key}").as_bytes(),
+            format!("{preparing_prefix}:{prep_key}").as_bytes(),
         )?;
         let _baseline_domain = OwnedDomainCleanup {
             name: p.lifecycle.project_clone.name.clone(),
@@ -2098,36 +2112,16 @@ fn prepare_baseline(
         ])?;
         let cloud = root.join("baseline-cloud-init");
         fs::create_dir_all(&cloud).map_err(|e| e.to_string())?;
-        let mut preparation_script = String::from(
-            "#!/bin/sh\nset -u\nmkdir -p /var/lib/thot-preparation\n: > /var/lib/thot-preparation/apk.stdout\n: > /var/lib/thot-preparation/apk.stderr\n",
-        );
-        if !p.lifecycle.preparation.packages.is_empty() {
-            preparation_script.push_str("if ! apk add --no-progress");
-            for package in &p.lifecycle.preparation.packages {
-                preparation_script.push(' ');
-                preparation_script.push_str(package);
-            }
-            preparation_script.push_str(" > /var/lib/thot-preparation/apk.stdout 2> /var/lib/thot-preparation/apk.stderr; then\n  head -c 1048576 /var/lib/thot-preparation/apk.stdout > /var/lib/thot-preparation/apk.stdout.cap && mv /var/lib/thot-preparation/apk.stdout.cap /var/lib/thot-preparation/apk.stdout\n  head -c 1048576 /var/lib/thot-preparation/apk.stderr > /var/lib/thot-preparation/apk.stderr.cap && mv /var/lib/thot-preparation/apk.stderr.cap /var/lib/thot-preparation/apk.stderr\n  echo package-install-failed > /var/lib/thot-preparation-failed\n  sync\n  poweroff\n  exit 1\nfi\n");
-        }
         let mut script_files = String::new();
         for (index, script) in preparation_scripts.iter().enumerate() {
             let guest_script = format!("/var/lib/thot-preparation/script-{index:03}.sh");
-            let stdout_path = format!("/var/lib/thot-preparation/script-{index:03}.stdout");
-            let stderr_path = format!("/var/lib/thot-preparation/script-{index:03}.stderr");
-            let status_path = format!("/var/lib/thot-preparation/script-{index:03}.exit");
             script_files.push_str(&format!(
                 "\n  - path: {guest_script}\n    permissions: '0700'\n    encoding: b64\n    content: {}",
                 base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &script.bytes)
             ));
-            preparation_script.push_str(&format!(
-                "if /bin/busybox timeout -s KILL {} /bin/sh {guest_script} > {stdout_path} 2> {stderr_path}; then\n  rc=0\nelse\n  rc=$?\nfi\nhead -c 1048576 {stdout_path} > {stdout_path}.cap && mv {stdout_path}.cap {stdout_path}\nhead -c 1048576 {stderr_path} > {stderr_path}.cap && mv {stderr_path}.cap {stderr_path}\nprintf '%s\\n' \"$rc\" > {status_path}\nif [ \"$rc\" -ne 0 ]; then\n  touch /var/lib/thot-preparation-failed\n  sync\n  poweroff\n  exit \"$rc\"\nfi\n",
-                script.timeout_seconds
-            ));
         }
-        // Enforce platform boot policy after professor preparation scripts so
-        // those scripts cannot accidentally remove the nested-KVM workaround.
-        preparation_script.push_str(KVM_ALPINE_KERNEL_ARGUMENT_SETUP);
-        preparation_script.push_str("head -c 1048576 /var/lib/thot-preparation/apk.stdout > /var/lib/thot-preparation/apk.stdout.cap && mv /var/lib/thot-preparation/apk.stdout.cap /var/lib/thot-preparation/apk.stdout\nhead -c 1048576 /var/lib/thot-preparation/apk.stderr > /var/lib/thot-preparation/apk.stderr.cap && mv /var/lib/thot-preparation/apk.stderr.cap /var/lib/thot-preparation/apk.stderr\napk info -v > /var/lib/thot-preparation/packages.txt\ntouch /var/lib/thot-preparation-complete\nsync\npoweroff\n");
+        let preparation_script = guest_platform
+            .render_preparation(&p.lifecycle.preparation.packages, preparation_scripts)?;
         let encoded_script = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             preparation_script,
@@ -2138,17 +2132,42 @@ fn prepare_baseline(
         fs::write(cloud.join("user-data"), userdata).map_err(|e| e.to_string())?;
         fs::write(
             cloud.join("meta-data"),
-            "instance-id: thot-alpine-poc-baseline\nlocal-hostname: thot-alpine-poc-baseline\n",
+            &format!(
+                "instance-id: thot-{}-baseline\nlocal-hostname: thot-{}-baseline\n",
+                guest_platform.slug, guest_platform.slug
+            ),
         )
         .map_err(|e| e.to_string())?;
         let seed = root.join("baseline-seed.iso");
-        run(&[
-            "cloud-localds",
-            seed.to_str().unwrap(),
-            cloud.join("user-data").to_str().unwrap(),
-            cloud.join("meta-data").to_str().unwrap(),
-        ])?;
+        if guest_platform.kind == ProviderKind::KvmDebian {
+            let network_config = cloud.join("network-config");
+            fs::write(
+                &network_config,
+                "version: 2\nethernets:\n  thot-uplink:\n    match:\n      name: 'en*'\n    dhcp4: true\n    dhcp6: false\n    optional: true\n",
+            )
+            .map_err(|error| error.to_string())?;
+            run(&[
+                "cloud-localds",
+                "-N",
+                network_config.to_str().unwrap(),
+                seed.to_str().unwrap(),
+                cloud.join("user-data").to_str().unwrap(),
+                cloud.join("meta-data").to_str().unwrap(),
+            ])?;
+        } else {
+            run(&[
+                "cloud-localds",
+                seed.to_str().unwrap(),
+                cloud.join("user-data").to_str().unwrap(),
+                cloud.join("meta-data").to_str().unwrap(),
+            ])?;
+        }
         let seed_disk = format!("{},device=cdrom", seed.display());
+        let network_device = if guest_platform.kind == ProviderKind::KvmDebian {
+            "network=default,model=virtio"
+        } else {
+            "network=default"
+        };
         run(&[
             "virt-install",
             "--name",
@@ -2167,7 +2186,7 @@ fn prepare_baseline(
             "--disk",
             &seed_disk,
             "--network",
-            "network=default",
+            network_device,
             "--graphics",
             "none",
             "--noautoconsole",
@@ -2197,6 +2216,7 @@ fn prepare_baseline(
     persist_preparation_record(
         run_repository,
         baseline_disk,
+        guest_platform,
         &p.lifecycle.preparation.packages,
         preparation_scripts,
     )?;
@@ -2544,13 +2564,6 @@ fn project_input(project: &std::path::Path, source: &str) -> Result<PathBuf, Str
     Ok(canonical)
 }
 
-struct ResolvedPreparationScript {
-    path: String,
-    bytes: Vec<u8>,
-    sha256: String,
-    timeout_seconds: u32,
-}
-
 fn resolve_preparation_scripts(
     project: &std::path::Path,
     platform: &SandboxPlatform,
@@ -2559,8 +2572,21 @@ fn resolve_preparation_scripts(
     let mut resolved = Vec::new();
     for script in &platform.lifecycle.preparation.scripts {
         let bytes = match script.path.as_str() {
-            "builtin/alpine-libvirt.sh" => {
+            "builtin/alpine-libvirt.sh"
+                if platform.provider_kind().ok() == Some(ProviderKind::KvmAlpine) =>
+            {
                 include_bytes!("../../../deploy/native/alpine-libvirt.sh").to_vec()
+            }
+            "builtin/debian-libvirt.sh"
+                if platform.provider_kind().ok() == Some(ProviderKind::KvmDebian) =>
+            {
+                include_bytes!("../../../deploy/native/debian-libvirt.sh").to_vec()
+            }
+            path if path.starts_with("builtin/") => {
+                return Err(format!(
+                    "preparation script `{path}` does not match provider `{}`",
+                    platform.kind
+                ));
             }
             path => read_project_file_bounded(project, path, 1024 * 1024)?,
         };
@@ -2612,6 +2638,7 @@ struct ResolvedTestModule {
 fn persist_preparation_record(
     repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
     baseline_disk: &std::path::Path,
+    guest_platform: &GuestPlatform,
     requested_packages: &[String],
     scripts: &[ResolvedPreparationScript],
 ) -> Result<(), String> {
@@ -2619,13 +2646,13 @@ fn persist_preparation_record(
         read_prepared_guest_file(baseline_disk, "/var/lib/thot-preparation/packages.txt")?;
     let inventory_artifact =
         repository.put_artifact(&package_inventory, "text/plain; charset=utf-8", true)?;
-    let apk_stdout = repository.put_artifact(
-        &read_prepared_guest_file(baseline_disk, "/var/lib/thot-preparation/apk.stdout")?,
+    let package_stdout = repository.put_artifact(
+        &read_prepared_guest_file(baseline_disk, guest_platform.package_stdout)?,
         "text/plain; charset=utf-8",
         true,
     )?;
-    let apk_stderr = repository.put_artifact(
-        &read_prepared_guest_file(baseline_disk, "/var/lib/thot-preparation/apk.stderr")?,
+    let package_stderr = repository.put_artifact(
+        &read_prepared_guest_file(baseline_disk, guest_platform.package_stderr)?,
         "text/plain; charset=utf-8",
         true,
     )?;
@@ -2681,12 +2708,12 @@ fn persist_preparation_record(
     repository.append_event(
         "platform.preparation_completed",
         serde_json::json!({
-            "package_manager": "apk",
+            "package_manager": guest_platform.package_manager,
             "requested_packages": requested_packages,
             "installed_package_inventory": inventory_artifact,
-            "package_stdout": apk_stdout,
-            "package_stderr": apk_stderr,
-            "required_kernel_arguments": KVM_ALPINE_REQUIRED_KERNEL_ARGUMENTS,
+            "package_stdout": package_stdout,
+            "package_stderr": package_stderr,
+            "required_kernel_arguments": guest_platform.kernel_arguments,
             "kernel_command_line": kernel_command_line,
             "scripts": script_results
         }),

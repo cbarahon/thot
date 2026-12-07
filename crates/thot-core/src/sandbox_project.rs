@@ -568,11 +568,25 @@ impl SandboxProject {
                     return Err(format!("invalid libvirt resource name `{name}`"));
                 }
             }
+            let image_source_valid = match platform.provider_kind() {
+                Ok(crate::sandbox_contracts::ProviderKind::KvmAlpine) => {
+                    lifecycle.template_image.distribution == "Alpine Linux"
+                        && lifecycle
+                            .template_image
+                            .image_url
+                            .starts_with("https://dl-cdn.alpinelinux.org/alpine/v")
+                }
+                Ok(crate::sandbox_contracts::ProviderKind::KvmDebian) => {
+                    lifecycle.template_image.distribution == "Debian GNU/Linux"
+                        && lifecycle
+                            .template_image
+                            .image_url
+                            .starts_with("https://cloud.debian.org/images/cloud/trixie/")
+                }
+                _ => false,
+            };
             if lifecycle.template_image.image_url.get(..8) != Some("https://")
-                || !lifecycle
-                    .template_image
-                    .image_url
-                    .starts_with("https://dl-cdn.alpinelinux.org/alpine/v")
+                || !image_source_valid
                 || lifecycle.template_image.sha512.len() != 128
                 || !lifecycle
                     .template_image
@@ -584,8 +598,7 @@ impl SandboxProject {
                     "template image requires an HTTPS URL and a 128-digit SHA-512 digest".into(),
                 );
             }
-            if lifecycle.template_image.distribution != "Alpine Linux"
-                || lifecycle.template_image.architecture != "x86_64"
+            if lifecycle.template_image.architecture != "x86_64"
                 || lifecycle.agent.install_from != "pinned-static-binary"
                 || lifecycle.agent.listen != "guest-initiated-only"
                 || !lifecycle.template_packages.is_empty()
