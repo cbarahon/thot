@@ -58,6 +58,7 @@ test:
   action: exec
 profiles:
   alpine-ova:
+    kind: kvm-alpine
     platform:
       lifecycle:
         template_vm:

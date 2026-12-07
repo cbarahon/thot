@@ -47,6 +47,44 @@ fn merge(base: &mut Value, overlay: Value) {
     }
 }
 
+/// Build the platform defaults for a provider and optional named profile.
+/// Provider-specific overlays can be added under `providers` without changing
+/// legacy top-level Alpine defaults.
+pub fn resolve_profile(
+    defaults: &Value,
+    kind: thot_core::sandbox_contracts::ProviderKind,
+    profile: &str,
+) -> Result<Value, String> {
+    let kind_name = match kind {
+        thot_core::sandbox_contracts::ProviderKind::KvmAlpine => "kvm-alpine",
+        thot_core::sandbox_contracts::ProviderKind::KvmDebian => "kvm-debian",
+        other => return Err(format!("unsupported provider kind `{other:?}`")),
+    };
+    let mut platform = defaults["platform"].clone();
+    if let Some(provider) = defaults.get("providers").and_then(|v| v.get(kind_name)) {
+        merge(&mut platform, provider["platform"].clone());
+    }
+    if !profile.is_empty() {
+        let selected = defaults["profiles"]
+            .get(profile)
+            .ok_or_else(|| format!("unknown sandbox profile `{profile}`"))?;
+        let profile_kind = selected
+            .get("kind")
+            .and_then(Value::as_str)
+            .or_else(|| selected["platform"]["kind"].as_str())
+            .or_else(|| defaults["platform"]["kind"].as_str())
+            .unwrap_or("kvm-alpine");
+        if profile_kind != kind_name {
+            return Err(format!(
+                "sandbox profile `{profile}` is for `{profile_kind}`, not `{kind_name}`"
+            ));
+        }
+        merge(&mut platform, selected["platform"].clone());
+    }
+    platform["kind"] = kind_name.into();
+    Ok(platform)
+}
+
 pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
     let config = fs::read(project.join("configuration.thot.yaml")).map_err(|e| e.to_string())?;
     if config.len() > 1024 * 1024 {
@@ -171,13 +209,27 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
         let profile = pm.remove("profile");
         let resources = pm.remove("resources");
         let preparation = pm.remove("preparation");
-        let mut expanded = defaults["platform"].clone();
+        let kind_value = pm
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("kvm-alpine");
+        let kind = match kind_value {
+            "kvm-alpine" => thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+            "kvm-debian" => thot_core::sandbox_contracts::ProviderKind::KvmDebian,
+            _ => {
+                return Err(format!(
+                    "sandbox_platforms[].kind: unsupported provider `{kind_value}`"
+                ));
+            }
+        };
+        let profile_name = match profile.as_ref() {
+            None => "",
+            Some(value) => value.as_str().ok_or("sandbox profile must be a string")?,
+        };
+        let mut expanded = resolve_profile(&defaults, kind, profile_name)?;
         let mut test_defaults = defaults["test"].clone();
-        if let Some(key) = profile {
-            let profile = defaults["profiles"]
-                .get(&key)
-                .ok_or_else(|| format!("unknown sandbox profile {key:?}"))?;
-            merge(&mut expanded, profile["platform"].clone());
+        if !profile_name.is_empty() {
+            let profile = &defaults["profiles"][profile_name];
             if !profile["test"].is_null() {
                 merge(&mut test_defaults, profile["test"].clone());
             }
@@ -320,6 +372,73 @@ pub fn load(project: &Path) -> Result<(SandboxProject, Runtime), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_profile_resolution_preserves_alpine_and_checks_profile_kind() {
+        let defaults: Value =
+            serde_yaml::from_str(include_str!("../../../deploy/sandbox-defaults.yaml")).unwrap();
+        let alpine = resolve_profile(
+            &defaults,
+            thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+            "alpine-ova",
+        )
+        .unwrap();
+        assert_eq!(alpine["kind"], "kvm-alpine");
+        assert_eq!(alpine["lifecycle"]["template_vm"]["disk_gib"], 100);
+        let debian = resolve_profile(
+            &defaults,
+            thot_core::sandbox_contracts::ProviderKind::KvmDebian,
+            "",
+        )
+        .unwrap();
+        assert_eq!(debian["kind"], "kvm-debian");
+        assert!(
+            resolve_profile(
+                &defaults,
+                thot_core::sandbox_contracts::ProviderKind::KvmDebian,
+                "alpine-ova",
+            )
+            .unwrap_err()
+            .contains("not `kvm-debian`")
+        );
+        assert!(
+            resolve_profile(
+                &defaults,
+                thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+                "missing",
+            )
+            .unwrap_err()
+            .contains("unknown sandbox profile")
+        );
+    }
+
+    #[test]
+    fn project_with_debian_provider_and_disk_tests_passes_static_validation() {
+        let example =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ova-screening-kvm-alpine");
+        let contents = fs::read_to_string(example.join("configuration.thot.yaml")).unwrap();
+        let mut document: Value = serde_yaml::from_str(&contents).unwrap();
+        document["sandbox_platforms"][0]["kind"] = "kvm-debian".into();
+        document["sandbox_platforms"][0]
+            .as_mapping_mut()
+            .unwrap()
+            .remove(Value::from("profile"));
+        let contents = serde_yaml::to_string(&document).unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("thot-debian-config-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("configuration.thot.yaml"), contents).unwrap();
+        let (config, _) = load(&directory).unwrap();
+        assert_eq!(config.sandbox_platforms[0].kind, "kvm-debian");
+        assert!(
+            config.sandbox_platforms[0]
+                .tests
+                .iter()
+                .any(|test| test.builtin.as_deref() == Some("ova/inspect_disks"))
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn compact_ova_project_preserves_grading_and_resolves_technical_defaults() {
         let project =

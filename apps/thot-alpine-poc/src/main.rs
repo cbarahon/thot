@@ -98,6 +98,12 @@ fn execute_project(
     let project = project_path.canonicalize().map_err(|e| e.to_string())?;
     progress("Loading project and checking submission inventory");
     let (mut config, runtime) = settings::load(&project)?;
+    let provider = config.sandbox_platforms[0]
+        .provider_kind()
+        .map_err(|error| error.to_string())?;
+    if provider == thot_core::sandbox_contracts::ProviderKind::KvmDebian {
+        return Err("infrastructure: provider `kvm-debian` is configured but its runtime is not available yet".into());
+    }
     if let Some(path) = delivery {
         config.delivery_agent = Some(DeliveryAgentConfig::Local {
             path: Some(path.to_owned()),
@@ -248,6 +254,10 @@ fn execute_project(
             &snapshot_files,
         )?,
     );
+    run_repository.append_event(
+        "platform.provider_selected",
+        serde_json::json!({"platform_id": p.id, "provider": provider}),
+    )?;
     let result_dir = run_repository.run_dir().to_path_buf();
     run_repository.start()?;
     for module in test_modules.values() {
@@ -1909,7 +1919,7 @@ fn persist_student_result(
         .into_iter()
         .map(|(test_id, _, result)| serde_json::json!({"test_id":test_id,"result":result}))
         .collect();
-    let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":"kvm-alpine","deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"checks":check_reports,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
+    let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":p.kind,"provider":p.kind,"deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"checks":check_reports,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
     thot_engine::test_result_store::persist_report(&result_path, &report)
         .map_err(|error| error.to_string())?;
     run_repository.append_event(

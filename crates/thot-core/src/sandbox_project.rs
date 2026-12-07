@@ -225,6 +225,21 @@ pub struct SandboxPlatform {
     pub evaluation: SandboxEvaluation,
 }
 
+impl SandboxPlatform {
+    /// Resolve the configured provider kind without coupling project validation
+    /// to the capabilities installed by that provider.
+    pub fn provider_kind(&self) -> Result<crate::sandbox_contracts::ProviderKind, ConfigError> {
+        use crate::sandbox_contracts::ProviderKind;
+        match self.kind.as_str() {
+            "kvm-alpine" => Ok(ProviderKind::KvmAlpine),
+            "kvm-debian" => Ok(ProviderKind::KvmDebian),
+            kind => Err(ConfigError {
+                message: format!("sandbox_platforms[].kind: unsupported provider `{kind}`"),
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternOperation {
@@ -516,12 +531,15 @@ impl SandboxProject {
             return Err("the local CLI currently requires exactly one sandbox_platform".into());
         }
         for platform in &self.sandbox_platforms {
-            if !valid_id(&platform.id) || platform.kind != "kvm-alpine" {
+            if !valid_id(&platform.id) {
                 return Err(format!(
                     "unsupported or invalid sandbox platform `{}`",
                     platform.id
                 ));
             }
+            platform
+                .provider_kind()
+                .map_err(|error| error.to_string())?;
             if platform.isolation_scope != "kvm-guest" {
                 return Err(format!(
                     "platform `{}` must use kvm-guest isolation",
