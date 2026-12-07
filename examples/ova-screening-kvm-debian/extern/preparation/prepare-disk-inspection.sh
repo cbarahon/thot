@@ -15,6 +15,11 @@ getent group kvm >/dev/null 2>&1 || fail 'the Debian libvirt preparation did not
 test -r /dev/kvm || fail 'nested KVM is unavailable in the Debian guest'
 test -r /usr/share/OVMF/OVMF_CODE_4M.fd || fail 'Debian OVMF code firmware is missing'
 test -r /usr/share/OVMF/OVMF_VARS_4M.fd || fail 'Debian OVMF variables firmware is missing'
+languages=$(tesseract --list-langs 2>/dev/null)
+for language in eng spa cat; do
+  printf '%s\n' "$languages" | grep -qx "$language" \
+    || fail "Tesseract language data '$language' is missing; install tesseract-ocr-$language"
+done
 
 scratch=$(mktemp -d)
 test_user=thot-check-$$

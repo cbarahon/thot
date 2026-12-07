@@ -40,7 +40,9 @@ sandbox_platforms:
         - qemu-system-x86
         - qemu-utils
         - tesseract-ocr
+        - tesseract-ocr-cat
         - tesseract-ocr-eng
+        - tesseract-ocr-spa
         - virtinst
       scripts:
         - path: builtin/debian-libvirt.sh

@@ -391,11 +391,16 @@ guestfs, filesystem-driver, Tesseract English, and OCR fixture-generation
 packages. The script exercises VDI and QCOW2 inventory, the appliance, and OCR
 recognition as an unprivileged account with the test account's KVM/libvirt
 groups. Each `libvirt/boot_capture` starts from a disposable disk overlay and
-EFI variable copy. Boot capture reports partial
-evidence without selecting anything when OCR is unavailable or cannot
-establish a visible GRUB menu. Position three is an optional challenge and is
-excluded from the base rubric; Arch and Windows checks use only the first two
-attempts.
+EFI variable copy. It samples the framebuffer every 400 ms and recognizes
+common GRUB, ISOLINUX/SYSLINUX, Windows Boot Manager, systemd-boot, rEFInd, and
+UEFI boot-manager screens using installed Tesseract English, Spanish, and
+Catalan language data. Results are YAML on stdout with the recognized screen
+text and candidate menu lines. Set `detection_timeout_ms` to bound menu
+detection. Omit `boot_option` to report a detected menu without sending keys;
+set a one-based `boot_option` to select an entry and capture its subsequent
+boot. Detection timeout is reported on stderr. Position three is an optional
+challenge and is excluded from the base rubric; Arch and Windows checks use
+only the first two attempts.
 
 For host qualification, run the inventory on an instructor-owned multiroot
 fixture and an authorized real OVA. Compare partition boundaries, UUIDs, EFI

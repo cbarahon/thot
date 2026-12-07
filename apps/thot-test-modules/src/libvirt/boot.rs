@@ -23,8 +23,10 @@ pub(super) struct BootCaptureParams {
     name: String,
     #[serde(default = "yes")]
     boot_capture: bool,
-    #[serde(default = "one")]
-    boot_option: u32,
+    #[serde(default)]
+    boot_option: Option<u32>,
+    #[serde(default = "default_detection_timeout")]
+    detection_timeout_ms: u64,
     #[serde(default = "default_delay")]
     time_to_capture_ms: u64,
 }
@@ -32,10 +34,10 @@ pub(super) struct BootCaptureParams {
 fn yes() -> bool {
     true
 }
-fn one() -> u32 {
-    1
-}
 fn default_delay() -> u64 {
+    60_000
+}
+fn default_detection_timeout() -> u64 {
     60_000
 }
 
@@ -179,8 +181,18 @@ pub(super) fn run(
     match capture(params, request, ctx) {
         Ok(value) => Ok(Observation {
             exit_code: value.get("exit_code").and_then(Value::as_i64).unwrap_or(0) as i32,
-            stdout: format!("{value}\n"),
-            stderr: String::new(),
+            stdout: {
+                let mut output = value.clone();
+                if let Some(object) = output.as_object_mut() {
+                    object.remove("stderr");
+                }
+                serde_yaml::to_string(&output).unwrap_or_else(|_| format!("{output}\n"))
+            },
+            stderr: value
+                .get("stderr")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
         }),
         Err(Failure::Invalid(message)) => Ok(Observation {
             exit_code: 1,
@@ -196,15 +208,22 @@ fn capture(
     request: &TestRequest,
     ctx: &mut TestContext<'_>,
 ) -> Result<Value> {
-    if !safe_name(&params.name) || params.boot_option == 0 || params.boot_option > 32 {
+    if !safe_name(&params.name)
+        || params
+            .boot_option
+            .is_some_and(|position| position == 0 || position > 32)
+    {
         return Err(invalid(
-            "boot capture requires a valid VM name and boot option 1..32",
+            "boot capture requires a valid VM name and an optional boot option 1..32",
         ));
     }
     // The test runner's enclosing timeout is the hard outer bound. Keep a
     // bounded startup window and reserve at least 20 seconds for teardown.
     if !valid_capture_delay(params.time_to_capture_ms) {
         return Err(invalid("time_to_capture_ms must not exceed 150000"));
+    }
+    if params.detection_timeout_ms == 0 || params.detection_timeout_ms > 150_000 {
+        return Err(invalid("detection_timeout_ms must be between 1 and 150000"));
     }
     let (parent_dir, parent, parent_uuid, parent_xml) = load_owned_vm(&params.name)?;
     let parent_state = virsh(&["domstate", &parent_uuid], 30)?;
@@ -458,18 +477,17 @@ fn run_attempt(
         }
     }
     virsh(&["resume", &attempt.owner.uuid], 20)?;
-    let startup_deadline = Instant::now() + Duration::from_secs(60);
+    let startup_deadline = Instant::now() + Duration::from_millis(params.detection_timeout_ms);
     let mut menu_frame = false;
     let mut detection = "framebuffer_text";
     let mut recognized_text = String::new();
-    let ocr_available = Command::new("timeout")
+    let ocr_languages = Command::new("timeout")
         .args(["2", "tesseract", "--list-langs"])
         .output()
-        .is_ok_and(|output| {
-            output.status.success()
-                && has_english_language(&String::from_utf8_lossy(&output.stdout))
-        });
-    if !ocr_available {
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| available_ocr_languages(&String::from_utf8_lossy(&output.stdout)));
+    let Some(ocr_languages) = ocr_languages.filter(|languages| !languages.is_empty()) else {
         let frame = out.as_ref().map(|root| root.join("last-frame.png"));
         if let Some(path) = &frame {
             match screenshot(&attempt.owner.uuid, path) {
@@ -492,20 +510,22 @@ fn run_attempt(
             params,
             began,
             PartialObservation {
-                status: "menu_detection_unavailable_english_ocr_missing",
+                status: "menu_detection_unavailable_ocr_missing",
                 menu: false,
                 last: last_frame,
                 selected: false,
                 method: "framebuffer_text_unavailable",
                 text: "",
                 visible_options: 0,
-                diagnostic: Some("Tesseract English language data is unavailable"),
+                diagnostic: Some("Tesseract language data (eng, spa, or cat) is unavailable"),
                 serial_menu_seen,
                 serial_excerpt: &serial_excerpt,
             },
         ));
-    }
+    };
+    let mut detected_system = None;
     while Instant::now() < startup_deadline {
+        let sample_started = Instant::now();
         if let Some(console) = &mut serial {
             serial_menu_seen |= console.sample();
             serial_excerpt = console.excerpt();
@@ -516,9 +536,10 @@ fn run_attempt(
                 Ok(()) => {
                     last_frame = true;
                     sample_frame = true;
-                    let text = ocr(&path);
-                    if is_menu(&text) {
+                    let text = ocr(&path, &ocr_languages);
+                    if let Some(system) = detect_boot_system(&text) {
                         recognized_text = text.chars().take(500).collect();
+                        detected_system = Some(system);
                         menu_frame = true;
                         if serial_menu_seen {
                             detection = "serial_timing+framebuffer_ocr";
@@ -552,7 +573,7 @@ fn run_attempt(
                 },
             ));
         }
-        thread::sleep(Duration::from_millis(1000));
+        thread::sleep(Duration::from_millis(400).saturating_sub(sample_started.elapsed()));
     }
     if !menu_frame {
         if !sample_frame {
@@ -580,14 +601,27 @@ fn run_attempt(
                 } else {
                     &recognized_text
                 }),
-                diagnostic: capture_diagnostic.as_deref(),
+                diagnostic: capture_diagnostic.as_deref().or(Some(
+                    "No supported boot menu was detected before detection_timeout_ms expired",
+                )),
                 serial_menu_seen,
                 serial_excerpt: &serial_excerpt,
             },
         ));
     }
-    let visible_options = visible_option_count(&recognized_text);
-    if !ordinal_is_visible(visible_options, params.boot_option) {
+    let visible_options =
+        visible_menu_entries(&recognized_text, detected_system.unwrap_or("unknown"));
+    if params.boot_option.is_none() {
+        return Ok(json!({
+            "schema_version":1,"status":"boot_system_detected","attempt_id":attempt.owner.uuid,
+            "parent_domain":params.name,"boot_system":detected_system,"recognized_text":recognized_text,
+            "menu_entries":visible_options,"selection":{"sent":false,"reason":"no boot_option configured"},
+            "timing":{"detection_timeout_ms":params.detection_timeout_ms,"elapsed_ms":began.elapsed().as_millis()},
+            "frames":{"menu":params.boot_capture && menu_frame,"last_frame":last_frame},"stop_method":"forced_destroy_by_cleanup"
+        }));
+    }
+    let boot_option = params.boot_option.expect("checked above");
+    if !ordinal_is_visible(visible_options.len(), boot_option) {
         return Ok(partial_observation(
             params,
             began,
@@ -598,7 +632,7 @@ fn run_attempt(
                 selected: false,
                 method: detection,
                 text: &recognized_text,
-                visible_options,
+                visible_options: visible_options.len(),
                 diagnostic: None,
                 serial_menu_seen,
                 serial_excerpt: &serial_excerpt,
@@ -610,7 +644,7 @@ fn run_attempt(
     let recheck_text = match screenshot(&attempt.owner.uuid, &current) {
         Ok(()) => {
             last_frame = true;
-            Some(ocr(&current))
+            Some(ocr(&current, &ocr_languages))
         }
         Err(error) => {
             capture_diagnostic = Some(format!("menu recheck capture failed: {error:?}"));
@@ -633,7 +667,7 @@ fn run_attempt(
                 selected: false,
                 method: "framebuffer_text",
                 text: &recognized_text,
-                visible_options,
+                visible_options: visible_options.len(),
                 diagnostic: capture_diagnostic.as_deref(),
                 serial_menu_seen,
                 serial_excerpt: &serial_excerpt,
@@ -642,7 +676,7 @@ fn run_attempt(
     }
     let mut highlight_diagnostic = None;
     let (events, selected_frame) = select_menu_position(
-        params.boot_option,
+        boot_option,
         began,
         |key| virsh(&["send-key", &attempt.owner.uuid, key], 10).map(|_| ()),
         || {
@@ -671,19 +705,22 @@ fn run_attempt(
     }
     // Stop before returning, with the cleanup path also enforcing this on errors.
     let selected_text = if post_frame {
-        ocr(&post).chars().take(500).collect::<String>()
+        ocr(&post, &ocr_languages)
+            .chars()
+            .take(500)
+            .collect::<String>()
     } else {
         String::new()
     };
     Ok(json!({
         "schema_version":1,"status":if post_frame {"captured"} else {"partial"},"attempt_id":attempt.owner.uuid,
-        "parent_domain":params.name,"requested_position":params.boot_option,
+        "parent_domain":params.name,"requested_position":boot_option,"boot_system":detected_system,
         "menu_detection":{"method":detection,"candidate_detected":true,"recognized_text":recognized_text},
         "serial_timing_signal_seen":serial_menu_seen,"serial_excerpt":serial_excerpt,
-        "visible_menu_options":visible_options,
+        "visible_menu_options":visible_options.len(),"menu_entries":visible_options,
         "key_events":events,"selection":{"sent":true,"ordinal_confidence":"visible_entries_counted_from_top;initial_highlight_assumed_first","ordinal_uncertainty":"saved_default_or_submenu_layout_may_shift_position","highlight_captured":selected_frame},
         "diagnostics":{"selected_highlight":highlight_diagnostic,"post_selection":post_diagnostic},
-        "timing":{"time_to_capture_ms":params.time_to_capture_ms,"elapsed_ms":began.elapsed().as_millis()},
+        "timing":{"time_to_capture_ms":params.time_to_capture_ms,"detection_timeout_ms":params.detection_timeout_ms,"elapsed_ms":began.elapsed().as_millis()},
         "frames":{"menu":params.boot_capture && menu_frame,"selected_highlight":selected_frame,"post_selection":post_frame,"last_frame":last_frame || post_frame},
         "post_selection_text":selected_text,"stop_method":"forced_destroy_by_cleanup"
     }))
@@ -709,6 +746,8 @@ fn partial_observation(
 ) -> Value {
     json!({"schema_version":1,"status":"partial","reason":partial.status,"attempt_id":Value::Null,"parent_domain":params.name,
         "requested_position":params.boot_option,"menu_detection":{"method":partial.method,"candidate_detected":partial.menu,"recognized_text":partial.text},
+        "exit_code":if partial.status == "menu_not_detected_no_keys_sent" {1} else {0},
+        "stderr":if partial.status == "menu_not_detected_no_keys_sent" {partial.diagnostic} else {None},
         "diagnostic":partial.diagnostic,
         "serial_timing_signal_seen":partial.serial_menu_seen,"serial_excerpt":partial.serial_excerpt,
         "visible_menu_options":partial.visible_options,
@@ -736,12 +775,14 @@ fn virtual_disk_size(path: &Path) -> Result<u64> {
         .ok_or_else(|| invalid("qemu-img info omitted the virtual disk size"))
 }
 
-fn ocr(path: &Path) -> String {
+fn ocr(path: &Path, languages: &[&str]) -> String {
+    let languages = languages.join("+");
     match Command::new("timeout")
         .arg("2")
         .arg("tesseract")
         .arg(path)
         .arg("stdout")
+        .args(["-l", &languages])
         .output()
     {
         Ok(output) if output.status.success() => {
@@ -751,18 +792,79 @@ fn ocr(path: &Path) -> String {
     }
 }
 
-fn is_menu(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("gnu grub")
-        || (lower.contains("grub")
-            && (lower.contains("advanced options")
-                || lower.contains("arch")
-                || lower.contains("windows")
-                || lower.contains("alpine")))
+fn detect_boot_system(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    let signals: [(&str, &[&str]); 7] = [
+        ("grub", &["gnu grub", "grub version", "grub>"]),
+        ("isolinux", &["isolinux", "vesamenu.c32"]),
+        ("syslinux", &["syslinux", "boot:"]),
+        (
+            "windows_boot_manager",
+            &[
+                "windows boot manager",
+                "administrador de arranque de windows",
+                "gestor d'arrencada del windows",
+                "choose an operating system",
+                "elige un sistema operativo",
+                "trieu un sistema operatiu",
+            ],
+        ),
+        ("systemd_boot", &["systemd-boot", "boot loader entries"]),
+        ("refind", &["refind boot manager", "refind boot menu"]),
+        (
+            "uefi_boot_manager",
+            &[
+                "boot manager",
+                "boot option",
+                "gestor de arranque",
+                "gestor d'arrencada",
+            ],
+        ),
+    ];
+    signals.iter().find_map(|(name, hints)| {
+        hints
+            .iter()
+            .any(|hint| lower.contains(hint))
+            .then_some(*name)
+    })
 }
 
-fn has_english_language(output: &str) -> bool {
-    output.lines().any(|line| line.trim() == "eng")
+fn is_menu(text: &str) -> bool {
+    detect_boot_system(text).is_some()
+}
+
+fn available_ocr_languages(output: &str) -> Vec<&'static str> {
+    ["eng", "spa", "cat"]
+        .into_iter()
+        .filter(|language| output.lines().any(|line| line.trim() == *language))
+        .collect()
+}
+
+fn visible_menu_entries(text: &str, _system: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            ![
+                "gnu grub",
+                "grub version",
+                "use the",
+                "arrow keys",
+                "press enter",
+                "command line",
+                "booting",
+                "version ",
+                "boot loader",
+                "systemd-boot",
+                "refind",
+            ]
+            .iter()
+            .any(|hint| lower.contains(hint))
+        })
+        .take(32)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn menu_candidate_stable(initial_candidate: bool, recheck_text: Option<&str>) -> bool {
@@ -945,8 +1047,8 @@ pub(super) fn reap_attempts(parent: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        has_english_language, menu_candidate_stable, ordinal_is_visible, requested_keys,
-        select_menu_position, valid_capture_delay, visible_option_count,
+        available_ocr_languages, detect_boot_system, menu_candidate_stable, ordinal_is_visible,
+        requested_keys, select_menu_position, valid_capture_delay, visible_menu_entries,
     };
     use std::{cell::RefCell, time::Instant};
 
@@ -967,7 +1069,7 @@ mod tests {
     #[test]
     fn menu_option_count_ignores_the_grub_header_and_help_footer() {
         let text = "GNU GRUB version 2.12\nArch Linux\nWindows Boot Manager\nUse the arrow keys to select an entry";
-        assert_eq!(visible_option_count(text), 2);
+        assert_eq!(visible_menu_entries(text, "grub").len(), 2);
     }
 
     #[test]
@@ -1012,12 +1114,39 @@ mod tests {
     }
 
     #[test]
-    fn english_language_data_must_be_listed_for_ocr_detection() {
-        assert!(has_english_language(
-            "List of available languages (2):\neng\nosd\n"
-        ));
-        assert!(!has_english_language(
-            "List of available languages (1):\nosd\n"
-        ));
+    fn supported_ocr_languages_are_selected_from_installed_data() {
+        assert_eq!(available_ocr_languages("eng\nspa\nosd\n"), ["eng", "spa"]);
+        assert!(available_ocr_languages("osd\n").is_empty());
+    }
+
+    #[test]
+    fn detects_common_bootloaders_in_english_spanish_and_catalan() {
+        assert_eq!(detect_boot_system("GNU GRUB version 2.12"), Some("grub"));
+        assert_eq!(detect_boot_system("ISOLINUX 6.04 boot:"), Some("isolinux"));
+        assert_eq!(
+            detect_boot_system("Choose an operating system"),
+            Some("windows_boot_manager")
+        );
+        assert_eq!(
+            detect_boot_system("Elige un sistema operativo"),
+            Some("windows_boot_manager")
+        );
+        assert_eq!(
+            detect_boot_system("Trieu un sistema operatiu"),
+            Some("windows_boot_manager")
+        );
+        assert_eq!(
+            detect_boot_system("Gestor d'arrencada del Windows"),
+            Some("windows_boot_manager")
+        );
+    }
+
+    #[test]
+    fn extracts_visible_menu_lines_for_yaml_result() {
+        let entries = visible_menu_entries(
+            "GNU GRUB version 2.12\nDebian GNU/Linux\nWindows Boot Manager\nUse the arrow keys to select",
+            "grub",
+        );
+        assert_eq!(entries, ["Debian GNU/Linux", "Windows Boot Manager"]);
     }
 }

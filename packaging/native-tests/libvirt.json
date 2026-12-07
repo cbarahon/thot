@@ -61,7 +61,8 @@
     "libvirt/boot_capture": {
       "name": {"kind":"text","cardinality":"one","required":true},
       "boot_capture": {"kind":"boolean","cardinality":"one","required":false,"default":true},
-      "boot_option": {"kind":"integer","cardinality":"one","required":false,"default":1},
+      "boot_option": {"kind":"integer","cardinality":"one","required":false},
+      "detection_timeout_ms": {"kind":"integer","cardinality":"one","required":false,"default":60000},
       "time_to_capture_ms": {"kind":"integer","cardinality":"one","required":false,"default":60000}
     }
   },

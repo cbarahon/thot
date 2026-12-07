@@ -55,13 +55,20 @@ pub fn evaluate_sandbox_check(
                     Some(format!("test `{test_id}` has no stdout to decode")),
                 );
             };
-            match serde_json::from_str::<serde_json::Value>(stdout) {
+            let decoded = serde_json::from_str::<serde_json::Value>(stdout).or_else(|json_error| {
+                serde_yaml::from_str::<serde_yaml::Value>(stdout)
+                    .map_err(|yaml_error| format!("JSON: {json_error}; YAML: {yaml_error}"))
+                    .and_then(|value| {
+                        serde_json::to_value(value).map_err(|error| error.to_string())
+                    })
+            });
+            match decoded {
                 Ok(decoded) => observation["observation"] = decoded,
                 Err(error) => {
                     return (
                         SandboxTestAssessment::Failed,
                         Some(format!(
-                            "test `{test_id}` stdout is malformed JSON: {error}"
+                            "test `{test_id}` stdout is malformed JSON or YAML: {error}"
                         )),
                     );
                 }
@@ -260,7 +267,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn structured_stdout_check_decodes_json_and_distinguishes_malformed_output() {
+    fn structured_stdout_check_decodes_json_and_yaml_and_distinguishes_malformed_output() {
         let check = thot_core::sandbox_project::SandboxCheck {
             tests: vec!["probe".into()],
             predicate: Some("$[?(@.observation.boot == 'ok')]".into()),
@@ -277,9 +284,13 @@ mod tests {
             evaluate_sandbox_check(&check, &[record(r#"{"boot":"ok"}"#)], None).0,
             SandboxTestAssessment::Passed
         );
-        let (assessment, diagnostic) = evaluate_sandbox_check(&check, &[record("not json")], None);
+        assert_eq!(
+            evaluate_sandbox_check(&check, &[record("boot: ok\n")], None).0,
+            SandboxTestAssessment::Passed
+        );
+        let (assessment, diagnostic) = evaluate_sandbox_check(&check, &[record("[unclosed")], None);
         assert_eq!(assessment, SandboxTestAssessment::Failed);
-        assert!(diagnostic.unwrap().contains("malformed JSON"));
+        assert!(diagnostic.unwrap().contains("malformed JSON or YAML"));
         let (assessment, diagnostic) = evaluate_sandbox_check(&check, &[], None);
         assert_eq!(assessment, SandboxTestAssessment::Pending);
         assert!(diagnostic.unwrap().contains("missing or unavailable"));
