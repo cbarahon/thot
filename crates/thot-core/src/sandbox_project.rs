@@ -622,7 +622,7 @@ impl SandboxProject {
                 || limits.memory_mib < 256
                 || limits.memory_mib > 16384
                 || limits.disk_gib == 0
-                || limits.disk_gib > 100
+                || limits.disk_gib > 160
                 || limits.student_timeout_seconds == 0
                 || limits.student_timeout_seconds > 3600
                 || limits.preparation_timeout_seconds == 0

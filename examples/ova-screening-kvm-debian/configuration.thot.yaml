@@ -15,7 +15,7 @@ sandbox_platforms:
     resources:
       cpus: 4
       memory_mib: 6144
-      disk_gib: 100
+      disk_gib: 160
     preparation:
       timeout_seconds: 1800
       packages:
@@ -63,6 +63,7 @@ sandbox_platforms:
         timeout_seconds: 900
       - id: arch-root
         test: libguestfs/linux_rootfs_info
+        requires: [inventory]
         parameters:
           imported_vm: student-multiboot
           disk_id:
@@ -72,6 +73,7 @@ sandbox_platforms:
         timeout_seconds: 900
       - id: windows-system
         test: libguestfs/windows_system_info
+        requires: [inventory]
         parameters:
           imported_vm: student-multiboot
           disk_id:
@@ -81,6 +83,7 @@ sandbox_platforms:
         timeout_seconds: 900
       - id: alpine-root
         test: libguestfs/linux_rootfs_info
+        requires: [inventory]
         parameters:
           imported_vm: student-multiboot
           disk_id:

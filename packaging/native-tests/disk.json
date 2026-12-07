@@ -4,10 +4,10 @@
   "capabilities": [],
   "operations": {
     "libguestfs/disk_info": "disk_path",
-    "libguestfs/linux_rootfs_info": "disk_path",
+    "libguestfs/linux_rootfs_info": null,
     "libguestfs/linux_tinycore_info": "disk_path",
-    "ova/inspect_disks": "ova",
-    "libguestfs/windows_system_info": "disk_path"
+    "ova/inspect_disks": null,
+    "libguestfs/windows_system_info": null
   },
   "parameter_specs": {
     "libguestfs/disk_info": {

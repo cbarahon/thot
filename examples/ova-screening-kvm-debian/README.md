@@ -25,7 +25,7 @@ instructor must map each frame to an OS landmark and record a verdict.
 Use a dedicated x86-64 Debian 13 computer with a graphical desktop, internet,
 hardware virtualization enabled in its firmware, and administrator (`sudo`)
 access. This workflow uses KVM/libvirt, not VirtualBox. The outer VM is
-configured for 4 virtual CPUs, 6 GiB RAM and a 100 GiB virtual disk; allow
+configured for 4 virtual CPUs, 6 GiB RAM and a 160 GiB virtual disk; allow
 additional RAM for Debian itself. The imported VM is capped at 2 CPUs and
 2 GiB RAM. Nested VMs may run slowly under software emulation.
 
