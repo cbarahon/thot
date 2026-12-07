@@ -2,24 +2,26 @@
 
 ## 1. Overview
 
-Thot is an automated assessment system that allows professors to define assessment activities, collect student submissions, execute tests against those submissions, evaluate the results and generate student reports and grades.
+Thot is an automated assessment system that allows professors to define assessment activities, manage student submissions, execute tests against those submissions, evaluate the results and generate student reports and grades.
 
-An assessment activity is represented by a **project**: a self-contained directory containing the reusable assessment definition, the configuration for a particular group of students, their deliverables and the results of assessment executions.
+An assessment activity is represented by a **project**: a self-contained directory containing the reusable assessment definition, one or more configurations for particular groups of students, their deliverables and the results of assessment executions.
 
 The system is built around a central **Thot engine**, which coordinates the different components involved in an assessment process:
 
 - User interaction interfaces, such as the command-line interface (CLI) and the future web interface.
-- Delivery agents, responsible for obtaining student submissions from different sources.
-- Test executables, which collect information about student work.
+- Test executables, which collect information about student work and can manage the availability of deliverables.
 - Sandbox platforms, which provide isolated environments for executing tests.
+- Platform agents, which control test execution within sandbox environments.
 - Assessment components, which interpret test results and calculate marks and grades.
-- Project storage, which maintains the information generated throughout an assessment.
+- Project storage, which maintains configurations, deliverables and information generated throughout an assessment.
 
 Thot separates the process of gathering information from the process of evaluating it. Tests do not determine whether student work is correct or incorrect. They execute predefined operations and return observations. Subsequent assessment components interpret those observations according to the professor's evaluation criteria.
 
-This separation allows the same tests to be reused with different evaluation criteria, and enables assessment rules to evolve without necessarily modifying the test executables.
+Tests can also manage the lifecycle of deliverables. For example, a test can download a student submission from Google Drive when it is first needed, making it available in the project's delivery directory. Another test can remove a large file once all tests that need it have finished.
 
-The architecture also distinguishes between student-related failures and infrastructure failures. A test failure or an unsuccessful assessment condition may contribute to a student's evaluation, whereas infrastructure failures require attention and must not silently become student marks.
+This approach supports lazy acquisition and release of deliverables. It avoids downloading every submission before an assessment starts and avoids retaining large files longer than necessary.
+
+The architecture also distinguishes between student-related failures and infrastructure failures. A missing student submission is different from a failed download operation, and neither should automatically be confused with an unsuccessful test result or an assessment mark.
 
 ## 2. Architectural principles
 
@@ -36,21 +38,20 @@ This approach provides:
 - **Portability:** projects can be moved between computers and servers.
 - **Backup and recovery:** a project, or selected parts of it, can be backed up using standard filesystem tools.
 - **Transparency:** professors can inspect configurations, results and evidence without requiring a specialized database interface.
-- **Reusability:** general assessment definitions can be reused with different student groups and academic years.
+- **Reusability:** assessment definitions can be reused with different student groups and academic years.
 - **Flexibility:** professors can modify project files and evaluation rules when necessary.
 - **Long-term preservation:** completed assessments can be archived and consulted independently of the current project configuration.
 
 The engine may use temporary databases, indexes or caches internally, but these must not become an alternative authoritative source of project information.
 
-### 2.2. Separation between definition, configuration and execution
+### 2.2. Separation between definition, instance and execution
 
-A project distinguishes between three levels of information:
+A project distinguishes between four main elements:
 
-- **General configuration:** defines what is being assessed and how the assessment is performed.
-- **Actual configuration:** defines which students participate and which deliveries belong to each student.
-- **Assessment runs:** record individual executions using a snapshot of the actual configuration.
-
-Deliveries are maintained separately from these configurations and runs.
+- **Assessment definition:** defines what is being assessed and how the assessment is performed.
+- **Assessment instances:** configure the definition for particular groups of students, including their assignments and delivery references.
+- **Deliveries:** contain the physical files needed by tests. These files can be acquired on demand and released when no longer needed.
+- **Assessment runs:** record individual executions using snapshots of the relevant definition and instance.
 
 This separation allows professors to reuse an assessment definition across different groups, years or delivery collections without duplicating tests and evaluation rules.
 
@@ -60,12 +61,14 @@ Each component has a well-defined responsibility:
 
 - The engine orchestrates the assessment process.
 - User interfaces allow professors to interact with the system.
-- Delivery agents obtain student submissions.
-- Tests execute operations and collect observations.
+- Tests execute operations, collect observations and can manage deliverable availability.
 - Sandbox platforms provide isolated execution environments.
+- Platform providers manage the lifecycle of those environments.
 - Platform agents control test execution within their environments.
 - Assessment components interpret observations and calculate marks.
 - Project storage preserves all relevant information.
+
+There is no separate delivery-agent subsystem. Acquiring, preparing and releasing deliverables are operations performed by tests as part of the assessment workflow.
 
 Components communicate through defined interfaces and data contracts rather than depending on each other's internal implementation.
 
@@ -77,13 +80,15 @@ Consequently, tests should normally execute inside disposable, isolated environm
 
 After an assessment finishes, the professor's host environment should remain in its original state, without residual modifications caused by student code or test execution.
 
+Operations that require access to trusted host resources, such as downloading files using professor credentials, must be performed in an appropriately restricted trusted context rather than exposing those credentials to student execution environments.
+
 ### 2.5. Extensibility
 
 The architecture must support new:
 
 - User interfaces.
-- Delivery sources.
 - Test executables and native test modules.
+- Deliverable acquisition and management operations implemented as tests.
 - Sandbox platforms.
 - Assessment rules and aggregation methods.
 - Evidence formats and reporting mechanisms.
@@ -96,16 +101,19 @@ Every assessment execution should preserve sufficient information to understand 
 
 This includes:
 
-- The general project configuration used.
-- The actual configuration used.
-- Student submission versions.
+- The assessment definition used.
+- The assessment instance used.
+- Student submission identities and references.
+- The versions or fingerprints of deliverables actually used.
 - Test versions.
 - Execution parameters.
-- Observations and generated evidence.
+- Test observations and generated evidence.
 - Assessment results.
-- Infrastructure errors.
+- Infrastructure and acquisition errors.
 
 A completed run should remain independently inspectable even if the project's current configuration or student roster changes later.
+
+The run records the identity of the deliverables used, but does not necessarily preserve copies of their contents. The professor is responsible for managing deliverable retention and versioning.
 
 ## 3. Main components
 
@@ -122,14 +130,17 @@ flowchart TB
 
     ENGINE["Thot Engine"]
 
-    subgraph INPUT["Input management"]
-        PROJECT[Project manager]
-        DELIVERY[Delivery agents]
+    subgraph PROJECT["Project management and storage"]
+        DEFINITION[Assessment definition]
+        INSTANCES[Assessment instances]
+        DELIVERIES[Delivery directory]
+        RUNS[Assessment runs]
     end
 
     subgraph EXECUTION["Test execution"]
         TESTS[Test executables]
         PLATFORMS[Sandbox platforms]
+        PROVIDERS[Platform providers]
         AGENTS[Platform agents]
     end
 
@@ -140,16 +151,18 @@ flowchart TB
         GRADES[Grades]
     end
 
-    STORE[(Project storage)]
-
     Professor --> CLI
     Professor --> WEB
     CLI <--> ENGINE
     WEB <--> ENGINE
 
     ENGINE <--> PROJECT
-    ENGINE <--> DELIVERY
+
+    ENGINE --> TESTS
+    TESTS <--> DELIVERIES
+
     ENGINE <--> PLATFORMS
+    PLATFORMS <--> PROVIDERS
     PLATFORMS <--> AGENTS
     AGENTS --> TESTS
 
@@ -158,11 +171,8 @@ flowchart TB
     MARKS --> RUBRICS
     RUBRICS --> GRADES
 
-    PROJECT <--> STORE
-    DELIVERY <--> STORE
-    ENGINE <--> STORE
-    TESTS --> STORE
-    ASSESSMENT --> STORE
+    TESTS --> RUNS
+    ASSESSMENT --> RUNS
 ```
 
 ### 3.1. Thot engine
@@ -174,11 +184,12 @@ It coordinates the other components, supervises their execution and manages the 
 Its responsibilities include:
 
 - Loading and validating project configurations.
-- Managing project information, students and assignments.
-- Coordinating delivery acquisition.
+- Managing project information, assessment instances, students and assignments.
 - Planning assessment tasks and their dependencies.
+- Evaluating test execution requirements and prerequisites.
 - Selecting appropriate sandbox platforms for test execution.
 - Dispatching tests and monitoring their progress.
+- Coordinating deliverable acquisition and release operations performed by tests.
 - Collecting test observations and generated artifacts.
 - Applying checks, marks, rubrics and grades.
 - Managing execution state, errors and recovery.
@@ -210,7 +221,7 @@ It allows professors to:
 
 - Create and validate projects.
 - Import student information.
-- Configure assignments and delivery sources.
+- Configure assessment instances, assignments and delivery references.
 - Inspect project contents.
 - Start and monitor assessments.
 - Consult test execution logs and results.
@@ -228,37 +239,75 @@ The web interface should remain independent of the engine implementation. Its pr
 
 A lightweight web server can serve the static interface and forward API requests to the engine.
 
-### 3.3. Delivery agents
+### 3.3. Deliverables and delivery lifecycle
 
-Delivery agents are responsible for obtaining student submissions from external sources and making them available to the project.
+Deliverables are the physical files submitted by students and required by tests.
 
-Different agents can support different delivery mechanisms, such as:
+All files needed by tests are made available through the project's `deliveries/` directory. This directory is the common storage location for deliverables, regardless of whether they originate from local submissions or an external source.
 
-- Local directories.
-- Google Drive.
-- Other cloud storage or learning management systems in the future.
+There is no separate delivery agent responsible for acquiring submissions. Instead, tests can provide the operations needed to obtain, prepare and release deliverables.
 
-A delivery agent translates source-specific information into a common representation understood by the engine.
+For example, a test can:
 
-Its responsibilities include:
+1. Identify a student's assigned submission using the assessment instance.
+2. Check whether the corresponding file is already available in the delivery directory.
+3. Download it from Google Drive if necessary.
+4. Verify that the acquired file is valid.
+5. Make it available to subsequent tests.
 
-- Listing available submissions.
-- Identifying the student associated with each submission.
-- Resolving assignment-to-delivery mappings.
-- Downloading or copying the required files.
-- Validating the acquired input.
-- Preserving information about the original source.
-- Making acquired submissions available in the project's delivery storage.
+Another test, or a cleanup operation associated with the workflow, can remove the file when it is no longer required.
 
-Delivery acquisition must be separated from test execution.
+This model supports:
 
-Once a submission has been acquired, the assessment process should operate on a stable snapshot rather than depending on a potentially changing external source.
+- **Lazy acquisition:** a file is downloaded only when a test needs it.
+- **Selective acquisition:** professors can configure which tests trigger the download of each deliverable.
+- **Resource management:** large files, such as OVA virtual machine images, can be removed after their final use.
+- **Local and external sources:** the same test interface can work with files already present locally or files acquired from Google Drive and other supported sources.
+- **Explicit prerequisites:** tests can declare which deliverables must be available before they execute.
 
-The host retains the credentials required to access external delivery sources. These credentials must not be transferred into student execution environments.
+The delivery directory must contain the files currently required by the active tests. It does not need to contain every submission permanently.
+
+#### Acquisition tests
+
+An acquisition test is a test whose purpose is to make a deliverable available.
+
+For example, a Google Drive acquisition test can download an OVA file into the appropriate location in `deliveries/`.
+
+Acquisition tests follow the same general test execution contract as other tests. They return observations describing the operation, including whether the file was acquired successfully, whether it was already available, or whether the operation failed.
+
+Acquisition operations must distinguish between:
+
+- A submission that does not exist because the student did not deliver it.
+- A submission that exists externally but has not yet been downloaded.
+- A submission that is already available locally.
+- An acquisition failure caused by an external service, network or permission problem.
+- An invalid or corrupted deliverable.
+
+These situations have different meanings and must not be silently treated as equivalent.
+
+#### Release and cleanup tests
+
+A release or cleanup test removes a deliverable from the delivery directory when it is no longer required.
+
+This is particularly important for large deliverables, such as virtual machine images, which can consume significant storage.
+
+The engine must ensure that a file is not released while another active test or run still needs it. Concurrent executions may require shared-file tracking, locks or leases to coordinate access and prevent premature deletion.
+
+Cleanup should also be attempted when execution is interrupted or fails, wherever possible. The engine should record cleanup failures and any files that remain in storage.
+
+#### External source credentials
+
+Tests that acquire files from external sources may need access to professor credentials or API tokens.
+
+Credentials must remain in a trusted host-side context and must not be copied into student execution environments.
+
+An acquisition test can execute in a trusted context with access to a restricted credential service and controlled write access to the delivery directory. The acquired file can subsequently be exposed to sandbox tests through the platform's normal input mechanism.
+
+This keeps external-source authentication separate from untrusted student code execution.
 
 ### 3.4. Tests
 
-Tests are executable programs that gather information about student work.
+Tests are executable programs that gather information about student work or perform operations required by an assessment.
 
 A test can be implemented as:
 
@@ -275,6 +324,7 @@ Their responsibility is to execute a predefined process and return observations,
 A test may:
 
 - Inspect student deliverables.
+- Acquire or release deliverables.
 - Execute student programs.
 - Start or interact with services.
 - Collect system information.
@@ -284,6 +334,31 @@ A test may:
 - Generate documents, diagrams or other artifacts.
 
 Tests can consume either the original student submission or information generated by previous tests.
+
+A test can also provide files that subsequent tests require. This makes deliverable availability part of the test dependency model rather than a separate preliminary phase.
+
+#### Test requirements and prerequisites
+
+Tests can declare requirements that must be satisfied before execution.
+
+Requirements can refer to:
+
+- The existence of a student submission.
+- The availability of a particular deliverable in the delivery directory.
+- The successful completion of an acquisition or preparation test.
+- The successful completion of another test.
+- The availability of a particular artifact or observation.
+- Other configured execution conditions.
+
+If a requirement is not satisfied, the engine skips the affected test and records the reason.
+
+For example, a test that imports a student's OVA file can require that the corresponding OVA is available in the delivery directory. If the student did not submit an OVA, the test must not attempt the import.
+
+A test that requires a downloaded file can depend on an acquisition test. The acquisition test is executed first, and the consuming test runs only if the file becomes available.
+
+The engine must distinguish between a requirement that is unsatisfied because a student submission is missing and one that is unsatisfied because an infrastructure operation failed.
+
+A skipped test is not necessarily a failed test. Its status and reason must be available to subsequent assessment rules.
 
 #### Test execution contract
 
@@ -315,7 +390,7 @@ Native test modules are installed with the Thot release and identified through a
 
 This allows the engine to manage test availability, compatibility and reproducibility.
 
-Instructor-provided programs can be stored within the general project configuration and executed using the same general test execution contract.
+Instructor-provided programs can be stored within the assessment definition and executed using the same general test execution contract.
 
 ### 3.5. Sandbox platforms
 
@@ -350,7 +425,7 @@ Its responsibilities include:
 - Registering or identifying its execution environment.
 - Receiving execution requests.
 - Receiving test modules and supporting files.
-- Providing controlled access to student deliverables.
+- Providing controlled, preferably read-only, access to student deliverables.
 - Executing tests.
 - Capturing exit codes, stdout and stderr.
 - Collecting generated artifacts.
@@ -364,6 +439,8 @@ The agent must distinguish between its own privileged operations and the executi
 Tests should run with the minimum privileges necessary. Student code must not automatically inherit the privileges of the platform agent.
 
 The communication channel between the engine and the agent must be authenticated and restricted to the operations required for test execution.
+
+The agent does not need general access to external delivery credentials. Acquisition operations that require such credentials are handled in a trusted context outside the student sandbox.
 
 #### Platform providers
 
@@ -406,7 +483,7 @@ The general execution model is:
 4. Start the guest.
 5. Start or activate the Thot platform agent inside the guest.
 6. Establish communication between the agent and the engine.
-7. Transfer test modules and configure access to student inputs.
+7. Transfer test modules and configure access to required student inputs.
 8. Execute the requested tests.
 9. Collect observations and generated artifacts.
 10. Stop and remove the disposable environment.
@@ -473,6 +550,10 @@ Different check types provide different evaluation mechanisms, for example:
 
 A check does not execute a test. It only interprets information already collected.
 
+Checks can also be configured with applicability conditions. For example, a check that evaluates the contents of a required document should not be evaluated when the student has not submitted that document.
+
+This distinction is important: an inapplicable criterion is not necessarily a failed criterion. The professor defines how such cases affect the corresponding mark or grade.
+
 #### Marks
 
 A mark evaluates a condition or applies a formula to test results and returns a numerical value between `0` and `1`.
@@ -487,6 +568,8 @@ Examples include:
 - Applying a formula to several observations.
 
 Marks provide the numerical results used by rubrics.
+
+A mark may also have an applicability condition. If the required submission is missing, the mark can be marked as not applicable rather than automatically assigning zero. The professor's configuration determines how this affects aggregation.
 
 #### Rubrics
 
@@ -568,24 +651,31 @@ Not every test needs to be associated with an evaluation criterion. Some tests c
 
 Likewise, a test can be used by multiple checks or marks, allowing the same observation to support different evaluation criteria.
 
+Execution requirements and assessment checks have different purposes:
+
+- **Execution requirements** determine whether a test can run.
+- **Assessment checks** interpret observations and determine whether an evaluation condition is satisfied.
+
+They must not be conflated.
+
 ## 4. Project data model
 
 Thot is project-centred and file-based.
 
-A project represents one assessment activity and contains the reusable assessment definition, its actual configuration, the corresponding student deliveries and the assessment runs.
+A project represents one assessment activity and contains the reusable assessment definition, its assessment instances, the corresponding student deliveries and the assessment runs.
 
 The data model distinguishes four main elements:
 
-1. General configuration.
-2. Actual configuration.
+1. Assessment definition.
+2. Assessment instances.
 3. Deliveries.
 4. Assessment runs.
 
 This distinction is fundamental to project reuse, backup, portability and historical preservation.
 
-### 4.1. General configuration
+### 4.1. Assessment definition
 
-The general configuration defines the assessment activity independently of the students participating in it.
+The assessment definition describes the assessment activity independently of the students participating in it.
 
 It describes what must be evaluated and how the evaluation is performed.
 
@@ -594,7 +684,8 @@ It includes:
 - Project identification and metadata.
 - Sandbox platform requirements and configuration.
 - Test definitions and execution parameters.
-- Test dependencies and execution order.
+- Test dependencies and execution requirements.
+- Deliverable acquisition and release test definitions.
 - Instructor-provided external test programs.
 - Native test module references.
 - Checks.
@@ -603,7 +694,7 @@ It includes:
 - Grades.
 - Resource limits and other general execution settings.
 
-The general configuration is intended to be reusable.
+Assessment definition is intended to be reusable.
 
 For example, a professor can define an activity once and reuse it:
 
@@ -614,15 +705,15 @@ For example, a professor can define an activity once and reuse it:
 
 Reusing an assessment should not require duplicating its tests, scripts or evaluation rules.
 
-The professor only needs to customize the actual configuration for each group.
+The professor only needs to create or customize an assessment instance for each group.
 
-The general configuration can evolve independently of existing assessment runs. Completed runs preserve the configuration snapshot used during their execution.
+Assessment definition can evolve independently of existing assessment runs. Completed runs preserve the configuration snapshot used during their execution.
 
-### 4.2. Actual configuration
+### 4.2. Assessment instances
 
-The actual configuration customizes a general assessment definition for a particular group of students.
+An assessment instance customizes an assessment definition for a particular group of students.
 
-It identifies the participants and establishes the relationship between students and their deliveries.
+It identifies the participants and establishes the relationship between students, assignments and deliveries.
 
 It includes:
 
@@ -630,78 +721,117 @@ It includes:
 - Student identification information.
 - Assignment definitions.
 - Associations between students and assignments.
-- Associations between students, assignments and deliveries.
-- Delivery source references or other relevant mapping information.
+- References identifying the expected deliverables for each student and assignment.
+- External delivery source references or other relevant mapping information.
 
-For example, the same general configuration can be used with two different groups:
+The instance describes which deliverables are expected and where they can be obtained. It does not require that all those files are already downloaded into the delivery directory.
+
+For example, the assessment definition can be reused with two different groups:
 
 ```mermaid
 flowchart TB
-    GENERAL["General configuration<br/>Tests, checks, marks, rubrics and grades"]
+    DEFINITION["Assessment definition<br/>Tests, checks, marks, rubrics and grades"]
 
-    subgraph GROUP1["Actual configuration - Group A"]
+    subgraph GROUP1["Assessment instance - Group A"]
         A1[Student A1]
         A2[Student A2]
         A3[Student A3]
     end
 
-    subgraph GROUP2["Actual configuration - Group B"]
+    subgraph GROUP2["Assessment instance - Group B"]
         B1[Student B1]
         B2[Student B2]
         B3[Student B3]
     end
 
-    GENERAL --> GROUP1
-    GENERAL --> GROUP2
+    DEFINITION --> GROUP1
+    DEFINITION --> GROUP2
 ```
 
-Each group has its own student roster and delivery associations, but both reuse the same assessment definition.
+Each group has its own student roster and delivery references, but both reuse the same assessment definition.
 
-Changing the student list or delivery mappings does not require modifying the general configuration.
+Changing the student list or delivery mappings does not require modifying the assessment definition.
 
-The actual configuration is the source used when creating a new assessment run.
+The assessment instance is the source used when creating a new assessment run.
+
+A project can contain multiple instances, allowing the same assessment definition to be applied to different groups or academic years.
 
 ### 4.3. Deliveries
 
-Deliveries contain the physical files submitted by students.
+Deliveries contain the physical files required by tests.
 
-They are stored separately from the assessment configuration and assessment runs.
+They are stored separately from the assessment definition, instances and assessment runs.
 
-For activities involving physical deliverables, such as ZIP files, scripts, documents, virtual machine images or other files, a dedicated delivery directory contains the submissions.
+For activities involving physical deliverables, such as ZIP files, scripts, documents, virtual machine images or other files, a dedicated delivery directory contains the files currently available to the assessment workflow.
 
-The actual configuration associates students and assignments with the corresponding delivery locations.
+A delivery can originate from:
 
-Deliveries can originate from:
-
-- Local directories.
+- A local directory.
 - Google Drive.
-- Other supported delivery sources.
+- Another supported external source.
+- A file already present in the project.
 
-Delivery agents acquire the submissions and place them in the project's delivery storage, or make them available through an equivalent managed storage mechanism.
+The assessment instance associates students and assignments with logical delivery references. Tests use those references to determine which files are required and where to obtain them.
 
-Keeping deliveries independent from runs provides several advantages:
+A delivery does not necessarily need to be downloaded before an assessment starts. It can be acquired by a test when it is first needed.
+
+Similarly, a delivery does not need to remain in the directory after its last dependent test has finished.
+
+This provides several advantages:
 
 - The same submission can be evaluated multiple times.
-- Different assessment configurations can reference the same deliverable.
-- Professors can replace or update submissions without modifying the general configuration.
+- Different assessment instances can reference the same deliverable.
+- Professors can replace or update submissions without modifying the assessment definition.
+- Large files can be downloaded only when required.
+- Large files can be removed when no longer needed.
 - Deliveries can be backed up independently.
 - Large deliverable files do not need to be duplicated in every assessment run.
 
-When a run is created, the engine must identify the exact delivery version used and preserve a stable input snapshot or an equivalent immutable reference.
+#### Delivery identity and versioning
 
-This ensures that subsequent modifications to the delivery directory do not silently change the historical meaning of a completed run.
+The engine must be able to identify which deliverable was used by a particular test.
+
+A delivery reference should provide enough information to identify the file, including, where available:
+
+- Student and assignment identity.
+- Logical delivery identifier.
+- Original source and source identifier.
+- File name and location.
+- File size.
+- Content digest or another fingerprint.
+- Relevant source version or modification information.
+
+The exact metadata depends on the delivery source and the professor's versioning practices.
+
+The professor remains responsible for preserving the original deliverables and managing their versions. The engine records which version it used but does not necessarily retain a permanent copy of the file.
+
+#### Delivery availability
+
+The delivery directory represents the current availability of files, not necessarily the complete set of submissions.
+
+A file can be:
+
+- Expected but not yet downloaded.
+- Available in the delivery directory.
+- Missing because the student did not submit it.
+- Unavailable because acquisition failed.
+- Removed after its last use.
+
+The engine and tests must preserve these distinctions in execution records.
+
+The engine must also coordinate access when multiple tests or runs use the same file. A file must not be removed while it is still required by another active operation.
 
 ### 4.4. Assessment runs
 
-An assessment run represents one execution of the project.
+An assessment run represents one execution of an assessment instance.
 
 Every time the professor executes `thot run`, the engine creates a new run structure.
 
 A run contains:
 
-- A snapshot of the general configuration used.
-- A copy of the actual configuration used.
-- The identification of the deliveries used.
+- A snapshot of the assessment definition used.
+- A copy of the assessment instance used.
+- References and identity information for the deliveries used.
 - Student expedients.
 - Test execution results.
 - Test logs and observations.
@@ -712,13 +842,17 @@ A run contains:
 - Reports.
 - Execution logs and diagnostic information.
 
-The actual configuration is copied into the run so that changes to the current roster, assignments or delivery mappings do not affect historical results.
+The assessment instance is copied into the run so that changes to the current roster, assignments or delivery mappings do not affect historical results.
 
-The general configuration should also be versioned or snapshotted sufficiently to reconstruct the exact assessment definition used.
+The assessment definition should also be versioned or snapshotted sufficiently to reconstruct the exact assessment definition used.
 
-Similarly, the run must preserve the identity or snapshot of the actual student submissions used during execution.
+A run does not copy the deliverables themselves. Deliverables can be very large and are managed separately in the project delivery directory.
 
-A completed run should be independently inspectable, even if the current project configuration has changed significantly.
+Instead, the run records references and identifying metadata for the exact deliverables used by its tests.
+
+The professor is responsible for preserving the corresponding source files and managing their versioning. If a deliverable is later removed, the run remains inspectable, but reproducing the test may no longer be possible unless the original file is available again.
+
+A completed run should remain independently inspectable, even if the current project configuration has changed significantly.
 
 #### Student expedients
 
@@ -728,13 +862,16 @@ It contains all information relevant to that student's evaluation:
 
 - Student identification.
 - Assignment information.
-- Acquired submission references.
+- Expected deliverables and their availability status.
+- References and identity information for acquired submissions.
 - Test execution history.
 - Observations.
 - Evidence.
 - Checks and marks.
 - Rubric results.
 - Grades.
+- Skipped tests and their reasons.
+- Acquisition and cleanup operations.
 - Errors and diagnostic information.
 
 The student expedient should remain independently inspectable and useful for reviewing or justifying an assessment decision.
@@ -748,78 +885,80 @@ project/
 │
 ├── project.yaml
 │
-├── config/
-│   ├── tests.yaml
-│   ├── modules.yaml
-│   ├── checks.yaml
-│   ├── marks.yaml
-│   ├── rubrics.yaml
-│   ├── grades.yaml
-│   ├── sandbox.yaml
+├── definition/
+│   ├── definition.thot.yaml
 │   └── extern/
 │       ├── test_vm.py
 │       ├── test_web.py
+│       ├── acquire_drive.py
+│       ├── release_delivery.py
 │       └── ...
 │
-├── actual/
-│   ├── students.csv
-│   ├── assignments.yaml
-│   └── ...
+├── instances/
+│   ├── group-a/
+│   │   ├── instance.yaml
+│   │   ├── students.csv
+│   │   └── assignments.yaml
+│   │
+│   └── group-b/
+│       ├── instance.yaml
+│       ├── students.csv
+│       └── assignments.yaml
 │
 ├── deliveries/
 │   ├── assignment-01/
 │   │   ├── student-001.zip
-│   │   ├── student-002.zip
 │   │   └── ...
+│   │
 │   └── assignment-02/
 │       ├── student-001.ova
-│       ├── student-002.ova
 │       └── ...
 │
-├── runs/
-│   ├── run-001/
-│   │   ├── run.yaml
-│   │   │
-│   │   ├── config/
-│   │   │   └── ...
-│   │   │
-│   │   ├── actual/
-│   │   │   ├── students.csv
-│   │   │   ├── assignments.yaml
-│   │   │   └── ...
-│   │   │
-│   │   ├── students/
-│   │   │   ├── student-001/
-│   │   │   │   ├── input/
-│   │   │   │   ├── tests/
-│   │   │   │   ├── assessment/
-│   │   │   │   ├── evidence/
-│   │   │   │   └── report/
-│   │   │   │
-│   │   │   ├── student-002/
-│   │   │   │   └── ...
-│   │   │
-│   │   ├── logs/
-│   │   ├── reports/
-│   │   └── grades/
-│   │
-│   └── run-002/
-│       └── ...
-│
-└── reports/
-    └── ...
+└── runs/
+    ├── run-001/
+    │   ├── run.yaml
+    │   │
+    │   ├── definition/
+    │   │   └── ...
+    │   │
+    │   ├── instance/
+    │   │   ├── instance.yaml
+    │   │   ├── students.csv
+    │   │   └── assignments.yaml
+    │   │
+    │   ├── students/
+    │   │   ├── student-001.yaml
+    │   │   ├── student-002.yaml
+    │   │   │
+    │   │   ├── student-001/
+    │   │   │   ├── tests/
+    │   │   │   ├── assessment/
+    │   │   │   ├── evidence/
+    │   │   │   └── report/
+    │   │   │
+    │   │   └── student-002/
+    │   │       └── ...
+    │   │
+    │   ├── logs/
+    │   ├── reports/
+    │   └── grades/
+    │
+    └── run-002/
+        └── ...
 ```
 
 This structure is conceptual. The actual implementation can evolve its directory layout while preserving the separation of responsibilities.
 
 In particular:
 
-- `config/` contains the reusable general assessment definition.
-- `actual/` contains the current group-specific configuration.
-- `deliveries/` contains the physical student submissions.
-- `runs/` contains independent historical executions.
+- `definition/` contains the reusable assessment definition, including tests and assessment rules.
+- `instances/` contains group-specific configurations.
+- `deliveries/` contains the physical files currently available to tests.
+- `runs/` contains independent historical executions, including snapshots and results.
 
-The exact division of configuration files between `project.yaml` and the `config/` directory can evolve without changing the conceptual model.
+The delivery directory can be populated progressively during execution and cleaned up when files are no longer needed.
+
+The exact division of configuration files between `project.yaml`, `definition/` and each instance directory can evolve without changing the conceptual model.
 
 ### 4.6. Reuse, backup and portability
 
@@ -829,18 +968,19 @@ For example:
 
 | Required operation | Relevant project information |
 |---|---|
-| Reuse an assessment in another academic year | General configuration |
-| Apply the same assessment to another class | General configuration plus new actual configuration |
-| Change the participating students | Actual configuration |
-| Replace student submissions | Deliveries and actual delivery mappings |
+| Reuse an assessment in another academic year | Assessment definition |
+| Apply the same assessment to another class | Assessment definition plus a new instance |
+| Change the participating students | Assessment instance |
+| Change expected submissions or their sources | Assessment instance |
+| Acquire submissions when needed | Tests and delivery references |
 | Review a previous assessment | Corresponding run |
-| Archive a completed assessment | Run, including its snapshots and required delivery inputs |
+| Archive a completed assessment | Run, snapshots, evidence and preserved delivery inputs where required |
 | Backup the complete activity | Entire project directory |
-| Reuse tests and evaluation criteria | General configuration |
+| Reuse tests and evaluation criteria | Assessment definition |
 
-A project can therefore be maintained as a reusable assessment template, with group-specific configurations and independent assessment runs.
+A project can therefore be maintained as a reusable assessment definition, with multiple group-specific instances and independent assessment runs.
 
-Care must be taken when archiving only part of a project: a run must retain or reference all required inputs, configuration snapshots and evidence to remain independently meaningful.
+Care must be taken when archiving only part of a project: a run must retain or reference all required configuration snapshots, delivery identities and evidence to remain independently meaningful. Since the run does not copy deliverables, preserving the original files is necessary if the professor expects to reproduce the execution later.
 
 ## 5. Assessment execution workflow
 
@@ -848,14 +988,18 @@ The engine coordinates the complete assessment lifecycle.
 
 An assessment consists of several phases:
 
-1. Project validation.
+1. Project and instance validation.
 2. Assessment initialization.
-3. Actual configuration snapshot.
-4. Delivery acquisition or resolution.
-5. Test planning and execution.
-6. Result collection.
-7. Assessment calculation.
-8. Evidence and report generation.
+3. Configuration snapshot.
+4. Test planning and requirement evaluation.
+5. Deliverable acquisition when required.
+6. Test execution.
+7. Deliverable release when no longer required.
+8. Result collection.
+9. Assessment calculation.
+10. Evidence and report generation.
+
+These phases are logically distinct but need not be executed as completely separate stages. Deliverable acquisition and release are integrated into the test dependency workflow.
 
 ### 5.1. Project validation
 
@@ -864,15 +1008,17 @@ Before starting an assessment, the engine validates the project configuration.
 Validation includes:
 
 - Project structure and required files.
-- General configuration.
-- Student roster and assignment mapping.
-- Delivery source configuration.
-- Test definitions and dependencies.
+- Assessment definition.
+- Assessment instance, student roster and assignment mapping.
+- Delivery references and source configuration.
+- Test definitions, dependencies and requirements.
 - Availability and compatibility of test modules.
 - Assessment rules and aggregation formulas.
 - Sandbox platform availability and capabilities.
 
-Configuration errors should be detected before execution whenever possible.
+Validation should detect configuration errors before execution whenever possible.
+
+It should not require that every external deliverable has already been downloaded. The availability of a file can be determined at execution time by the appropriate acquisition test.
 
 ### 5.2. Assessment initialization
 
@@ -880,25 +1026,60 @@ The engine creates a new assessment run.
 
 The run receives a unique identifier and records the relevant configuration versions.
 
-The engine creates a snapshot of the actual configuration, including the student roster and assignment-to-delivery associations.
+The engine creates:
 
-The general configuration is also versioned or snapshotted to preserve the assessment definition.
+- A snapshot of the assessment definition.
+- A copy of the selected assessment instance, including its student roster and delivery references.
+- The initial student expedients.
+- The initial execution state.
 
-### 5.3. Delivery acquisition
+The run records the identity of the project, definition and instance from which it was created.
 
-For each student, the engine resolves the corresponding submission through the configured delivery agent or the local delivery directory.
-
-The acquired files are made available as a stable input snapshot associated with the run.
-
-This ensures that subsequent tests operate on a consistent version of the submission.
-
-The run must retain enough information to identify or recover the exact submission used, even if the original delivery is subsequently modified.
-
-### 5.4. Test planning and execution
+### 5.3. Test planning and requirement evaluation
 
 The engine determines which tests must be executed and in which order.
 
-Test definitions may specify dependencies on other tests. A test can consume observations or artifacts generated by a previous test.
+Test definitions may specify dependencies on other tests and requirements concerning deliverable availability.
+
+For example, a workflow involving a student-submitted virtual machine could be:
+
+1. Check whether the student has an assigned OVA submission.
+2. Acquire the OVA from Google Drive if it is not already available locally.
+3. Verify that the file is available and valid.
+4. Import the OVA into a disposable virtual machine environment.
+5. Start the virtual machine.
+6. Inspect its services.
+7. Stop and remove the virtual machine.
+8. Release the OVA file when no other test needs it.
+
+If the student did not submit an OVA, the acquisition and subsequent tests that require it should be skipped with an appropriate reason.
+
+The engine must not attempt to import a missing file or interpret its absence as an infrastructure failure.
+
+If the submission exists but the download fails because of a network or authentication problem, the engine records an acquisition or infrastructure error instead.
+
+### 5.4. Deliverable acquisition
+
+When a test requires a deliverable that is not available in the delivery directory, the corresponding acquisition test is executed.
+
+The acquisition test obtains the file from its configured source and makes it available in the project's delivery directory.
+
+The operation can include:
+
+- Resolving the student's delivery reference.
+- Checking whether the file is already available.
+- Downloading or copying the file.
+- Validating its integrity.
+- Recording its identity and metadata.
+- Making it available to dependent tests.
+
+Acquisition tests can be configured to run only when a file is needed, allowing professors to control when large submissions are downloaded.
+
+Credentials and external source access must remain in a trusted execution context. The acquired file is subsequently provided to sandbox tests through the platform's controlled input mechanism.
+
+### 5.5. Test execution
+
+Once its requirements are satisfied, a test can execute.
 
 Tests are executed sequentially for each student when their dependencies require it.
 
@@ -912,7 +1093,26 @@ The engine sends execution requests and the required test modules and inputs to 
 
 The agent executes the tests and returns their observations and artifacts.
 
-### 5.5. Assessment calculation
+The engine records the identity of the deliverables used by each test.
+
+### 5.6. Deliverable release and cleanup
+
+When a deliverable is no longer needed, a release or cleanup test can remove it from the delivery directory.
+
+The engine must know whether other active tests or runs still depend on the same file before allowing it to be removed.
+
+This is particularly important when:
+
+- Multiple tests for one student use the same file.
+- Multiple students or runs share a deliverable.
+- Different assessment instances reference the same physical file.
+- Tests execute concurrently.
+
+The engine should coordinate file access and release using a suitable locking, reference-counting or lease mechanism.
+
+Cleanup should also be attempted when a run is interrupted or fails. Any files that cannot be removed must be recorded so that the professor can inspect or clean them later.
+
+### 5.7. Assessment calculation
 
 Once the required test observations are available, the engine evaluates the configured assessment rules.
 
@@ -922,11 +1122,16 @@ The assessment process must distinguish between:
 
 - Successful test execution with observations indicating an unsuccessful student result.
 - Test execution errors.
-- Infrastructure failures that prevent reliable execution.
+- Tests skipped because their requirements were not satisfied.
+- Missing student submissions.
+- Infrastructure or acquisition failures that prevent reliable execution.
+- Assessment criteria that are not applicable because a required submission is missing.
+
+The professor can configure how missing submissions affect the assessment. For example, a rubric can be made inapplicable when a required document has not been submitted, rather than evaluating its contents or automatically assigning a zero.
 
 Infrastructure failures must not be interpreted as student failures or converted into marks.
 
-### 5.6. Evidence and report generation
+### 5.8. Evidence and report generation
 
 The engine stores the observations, evidence and assessment results.
 
@@ -934,14 +1139,17 @@ It can then generate reports containing:
 
 - Student identification.
 - Assessment status.
+- Expected deliverables and their availability.
 - Test execution results.
+- Skipped tests and their reasons.
 - Checks and marks.
 - Rubric results.
 - Final grades.
 - Supporting evidence.
+- Acquisition and cleanup information.
 - Execution errors and relevant diagnostic information.
 
-### 5.7. Execution sequence
+### 5.9. Execution sequence
 
 The following diagram illustrates the general workflow.
 
@@ -951,7 +1159,8 @@ sequenceDiagram
     participant UI as CLI / Web GUI
     participant Engine as Thot Engine
     participant Project as Project Storage
-    participant Delivery as Delivery Agent
+    participant Test as Test Executor
+    participant Source as External Source
     participant Provider as Platform Provider
     participant Agent as Sandbox Platform Agent
     participant Guest as Sandbox Environment
@@ -959,7 +1168,7 @@ sequenceDiagram
 
     Professor->>UI: Start assessment
     UI->>Engine: thot run
-    Engine->>Project: Read general and actual configuration
+    Engine->>Project: Read definition and selected instance
     Engine->>Project: Create run and snapshot configuration
     Project-->>Engine: Run ID
     Engine-->>UI: Run ID
@@ -967,29 +1176,47 @@ sequenceDiagram
     Engine->>Engine: Validate and plan execution
 
     loop Each student
-        Engine->>Delivery: Acquire or resolve assigned submission
-        Delivery-->>Engine: Delivery reference / input snapshot
-        Engine->>Project: Record input identity
+        Engine->>Engine: Evaluate test requirements
 
-        Engine->>Provider: Prepare disposable environment
-        Provider->>Guest: Create and start environment
-        Guest->>Agent: Start platform agent
-        Agent-->>Engine: Establish remote connection
-
-        loop Each required test
-            Engine->>Agent: Execute test request
-            Agent->>Guest: Prepare inputs and execute test
-            Guest-->>Agent: Exit code, stdout, stderr and artifacts
-            Agent-->>Engine: Observations and progress
-            Engine->>Project: Persist test results and evidence
+        alt Required submission exists but is not local
+            Engine->>Test: Execute acquisition test
+            Test->>Source: Download submission
+            Source-->>Test: Deliverable
+            Test->>Project: Store file in deliveries/
+            Test-->>Engine: Acquisition result and file identity
+            Engine->>Project: Record acquisition metadata
+        else Required submission is missing
+            Engine->>Engine: Skip dependent tests
         end
 
-        Engine->>Assessment: Evaluate observations
+        opt Requirements satisfied
+            Engine->>Provider: Prepare disposable environment
+            Provider->>Guest: Create and start environment
+            Guest->>Agent: Start platform agent
+            Agent-->>Engine: Establish remote connection
+
+            loop Each required test
+                Engine->>Agent: Execute test request
+                Agent->>Guest: Prepare inputs and execute test
+                Guest-->>Agent: Exit code, stdout, stderr and artifacts
+                Agent-->>Engine: Observations and progress
+                Engine->>Project: Persist test results and evidence
+            end
+
+            Engine->>Provider: Destroy disposable environment
+            Provider->>Guest: Stop and remove environment
+        end
+
+        opt Deliverable no longer needed
+            Engine->>Test: Execute release test
+            Test->>Project: Remove deliverable from deliveries/
+            Test-->>Engine: Cleanup result
+            Engine->>Project: Record cleanup result
+        end
+
+        Engine->>Assessment: Evaluate available observations and applicability
         Assessment-->>Engine: Checks, marks, rubrics and grades
         Engine->>Project: Persist student expedient
-
-        Engine->>Provider: Destroy disposable environment
-        Provider->>Guest: Stop and remove environment
     end
 
     Engine->>Project: Generate reports and finalize run
@@ -999,7 +1226,7 @@ sequenceDiagram
 
 ## 6. Execution management and reliability
 
-### 6.1. Test dependencies
+### 6.1. Test dependencies and requirements
 
 Tests can depend on previous tests.
 
@@ -1007,27 +1234,63 @@ For example:
 
 ```mermaid
 flowchart TD
-    A[Import student VM]
-    B[Start VM]
-    C[Inspect web service]
-    D[Capture screenshot]
-    E[Stop VM]
-    F[Evaluate observations]
+    A[Check expected submission]
+    B[Acquire student OVA]
+    C[Import OVA]
+    D[Start VM]
+    E[Inspect web service]
+    F[Capture screenshot]
+    G[Stop and remove VM]
+    H[Release OVA]
+    I[Evaluate observations]
 
     A --> B
     B --> C
-    B --> D
-    C --> E
+    C --> D
     D --> E
-    C --> F
     D --> F
+    E --> G
+    F --> G
+    G --> H
+    E --> I
+    F --> I
 ```
 
 The engine must respect these dependencies when planning execution.
 
 A test whose prerequisites have not been successfully completed should not execute unless its configuration explicitly allows it.
 
-### 6.2. Parallelism
+Requirements can include the availability of a particular deliverable. This prevents tests from being executed when the student has not submitted the required file.
+
+The engine must distinguish between:
+
+- A requirement that is not satisfied because the student did not submit a file.
+- A requirement that is not satisfied because an acquisition test has not yet run.
+- A requirement that remains unsatisfied because acquisition failed.
+- A requirement that is satisfied because the deliverable is available.
+
+A skipped test must record the reason for its status.
+
+### 6.2. Deliverable lifecycle and concurrency
+
+Deliverables can be shared by multiple tests and potentially by multiple concurrent runs.
+
+The engine must coordinate their lifecycle to avoid race conditions.
+
+For example, if two tests require the same OVA, one test must not remove it while the other is still using it.
+
+Possible mechanisms include:
+
+- File locks.
+- Reference counts for active consumers.
+- Explicit acquisition and release dependencies.
+- Leases associated with active test executions.
+
+The exact mechanism can evolve, but the engine must enforce the underlying rule: a deliverable can only be released when no active operation requires it.
+
+The engine should also handle stale files left behind by interrupted runs. It should be possible to identify files that are no longer referenced by active executions and clean them safely.
+
+### 6.3. Parallelism
 
 The engine supports concurrent assessment of different students, subject to configurable limits.
 
@@ -1037,7 +1300,9 @@ This allows Thot to balance execution time against the available CPU, memory, st
 
 Parallelism should be managed centrally by the engine rather than independently by each platform agent.
 
-### 6.3. Execution states
+The same coordination applies to shared deliverables: concurrent tests and runs must not interfere with each other's file acquisition or cleanup.
+
+### 6.4. Execution states
 
 The engine maintains explicit execution states for runs, students and tests.
 
@@ -1051,25 +1316,45 @@ Typical states include:
 - Interrupted.
 - Infrastructure error.
 
+Additional states or result classifications may be useful for delivery management, including:
+
+- Expected but not acquired.
+- Available.
+- Missing submission.
+- Acquisition failed.
+- Released.
+- Cleanup failed.
+
 The distinction between test outcomes and infrastructure errors is particularly important.
 
 For example, a student test returning a non-zero exit code is a completed test execution. A sandbox that cannot start is an infrastructure error.
 
-The latter must be reported separately and must not automatically affect the student's mark.
+Likewise, a missing student submission is not equivalent to a failed download operation.
 
-### 6.4. Recovery and persistence
+These situations must be reported separately and must not automatically affect the student's mark.
+
+### 6.5. Recovery and persistence
 
 The engine must preserve enough execution information to recover from interruptions.
 
-The run storage should record progress incrementally, including completed tests, observations and generated artifacts.
+The run storage should record progress incrementally, including:
+
+- Completed tests.
+- Observations and generated artifacts.
+- Acquired deliverable identities.
+- Deliverable availability and release operations.
+- Active or incomplete execution tasks.
+- Assessment results.
 
 Where possible, recovery should resume from the last consistent execution state rather than restarting the entire assessment.
+
+The engine must also reconcile the recorded deliverable state with the actual contents of the delivery directory after an interruption. A file recorded as available may have been removed or become inaccessible while the engine was stopped.
 
 Updates to important structured files should be performed atomically to avoid partially written results.
 
 Execution logs should provide sufficient information to diagnose failures and understand the sequence of operations.
 
-### 6.5. Run immutability and historical integrity
+### 6.6. Run immutability and historical integrity
 
 A run represents a historical assessment execution.
 
@@ -1079,7 +1364,11 @@ If a professor wants to perform a new assessment after modifying tests, students
 
 Corrections to an existing run, where permitted, should be explicitly recorded rather than silently replacing historical information.
 
-This ensures that assessment decisions can be traced back to the configuration and inputs that produced them.
+The run must preserve the identity of every deliverable used, including relevant source information and content fingerprints where available.
+
+The physical deliverables themselves remain outside the run. Their long-term preservation is the professor's responsibility.
+
+This ensures that assessment decisions can be traced back to the configuration and inputs that produced them, even though reproducing an execution may require the original deliverables to be preserved separately.
 
 ## 7. Security and isolation
 
@@ -1090,6 +1379,7 @@ The architecture distinguishes between:
 - The trusted professor host.
 - The Thot engine.
 - Host-side infrastructure providers.
+- Trusted test operations that require access to host resources.
 - The sandbox environment.
 - The privileged platform agent inside the sandbox.
 - Potentially untrusted test executables and student code.
@@ -1099,8 +1389,9 @@ flowchart TB
     subgraph HOST["Professor host - trusted environment"]
         ENGINE[Thot Engine]
         STORE[Project storage]
-        CREDS[Delivery credentials]
+        CREDS[External source credentials]
         PROVIDER[Host-side platform provider]
+        ACQUIRE["Trusted acquisition tests"]
     end
 
     subgraph SANDBOX["Disposable sandbox - isolated environment"]
@@ -1115,11 +1406,15 @@ flowchart TB
     end
 
     ENGINE <--> STORE
-    ENGINE <--> CREDS
     ENGINE <--> PROVIDER
+    ENGINE <--> ACQUIRE
+
+    ACQUIRE --> CREDS
+    ACQUIRE --> STORE
 
     PROVIDER --> SANDBOX
     AGENT <-->|Authenticated remote channel| ENGINE
+    STORE -->|Controlled input transfer| AGENT
     OUTPUT --> AGENT
     AGENT -->|Results and artifacts| ENGINE
 ```
@@ -1132,6 +1427,7 @@ The following security principles apply:
 - Agent privileges should be limited to the sandbox environment.
 - Test executables should run with the minimum privileges necessary.
 - The agent should expose only the operations required by the engine.
+- External delivery credentials must remain in a trusted host-side context.
 - Student environments must not have access to delivery credentials.
 - Host filesystem access must be explicitly restricted.
 - Input files should preferably be exposed read-only.
@@ -1140,6 +1436,8 @@ The following security principles apply:
 - Infrastructure operations should be separated from arbitrary test execution.
 - The agent must not interpret student-controlled output as privileged commands.
 - Agent communication must be authenticated and restricted.
+
+Acquisition tests that access external services must not expose credentials to untrusted test code. They should run in a trusted context with restricted permissions and controlled access to the delivery directory.
 
 The platform agent is a privileged component and therefore represents an important security boundary. Its communication protocol and exposed operations should be carefully restricted.
 
@@ -1202,93 +1500,160 @@ A successful VM start does not establish that its operating system booted succes
 
 In the long term, infrastructure providers should expose explicit, well-defined capabilities so that the engine can distinguish infrastructure management from test execution.
 
-## 9. Deployment architecture
+# 9. Deployment architecture
 
-Thot is designed to support different deployment configurations while preserving the same project and assessment model.
+## 9.1. Service-based architecture
 
-### 9.1. Native deployment
+Thot always operates as a background service. The engine runs inside the `thotd` process and exposes an HTTP API through which all other components interact with it.
 
-In a native deployment, the engine runs directly on the professor's computer or assessment server.
+The engine is responsible for coordinating assessment workflows, managing project state, scheduling test execution, communicating with execution environments, evaluating results and persisting assessment data.
 
-The CLI can interact with the engine directly, while platform providers manage the corresponding execution environments.
+The command-line interface (`thot`) and the Web GUI are clients of this service. They do not execute assessment logic themselves: they submit requests to the engine and retrieve results through the API. This separation allows different interfaces to coexist without duplicating core functionality.
 
-Platform agents run inside their respective sandboxes and communicate with the engine.
-
-This deployment is particularly suitable for local assessment projects that require access to host virtualization or container infrastructure.
-
-### 9.2. Service deployment
-
-The engine can also run as a background service (`thotd`).
-
-It exposes an HTTP API used by the CLI and the future web interface.
-
-The API centralizes project operations and assessment orchestration, allowing multiple user interfaces to share the same engine.
-
-A lightweight web server can serve the web GUI independently of the engine and forward API requests to it.
-
-Sandbox platform agents communicate with the engine through their own remote execution channel, independently of the professor's user interface.
-
-### 9.3. Deployment overview
+The service can run on a professor's workstation, a dedicated assessment server or another suitable Linux host. The deployment location does not change the logical architecture.
 
 ```mermaid
 flowchart TB
-    Professor[Professor]
+    PROFESSOR[Professor]
 
-    subgraph INTERFACES["User interfaces"]
-        CLI[thot CLI]
-        WEB[Web GUI]
+    subgraph CLIENTS["Client applications"]
+        CLI["thot CLI"]
+        WEB["Web GUI"]
+        OTHER["Other API clients"]
     end
 
-    subgraph SERVICE["Thot engine deployment"]
-        HTTP[Lightweight web server]
-        API[thotd HTTP API]
-        ENGINE[Thot engine]
+    subgraph HOST["Thot host"]
+        subgraph SERVICE["thotd service"]
+            API["HTTP API"]
+            ENGINE["Thot engine"]
+            STORAGE["Project storage"]
+            PROVIDERS["Platform providers"]
+            TRUSTED["Trusted test executors"]
+        end
+
+        VBOX["VirtualBox infrastructure agent"]
     end
 
-    subgraph PROJECT["Project storage"]
-        GENERAL[General configuration]
-        ACTUAL[Actual configuration]
-        DELIVERIES[Deliveries]
-        RUNS[Assessment runs]
+    subgraph SANDBOXES["Disposable execution environments"]
+        AGENT["Thot platform agent"]
+        TESTS["Test executables"]
     end
 
-    subgraph INFRA["Host infrastructure"]
-        KVM_PROVIDER[Libvirt / KVM provider]
-        DOCKER_PROVIDER[Docker provider - future]
-    end
-
-    subgraph GUEST["Disposable sandbox"]
-        AGENT[Thot platform agent]
-        TESTS[Test executables]
-    end
-
-    Professor --> CLI
-    Professor --> WEB
+    PROFESSOR --> CLI
+    PROFESSOR --> WEB
+    PROFESSOR --> OTHER
 
     CLI <--> API
-    WEB <--> HTTP
-    HTTP <--> API
+    WEB <--> API
+    OTHER <--> API
 
     API <--> ENGINE
+    ENGINE <--> STORAGE
+    ENGINE <--> PROVIDERS
+    ENGINE <--> TRUSTED
 
-    ENGINE <--> GENERAL
-    ENGINE <--> ACTUAL
-    ENGINE <--> DELIVERIES
-    ENGINE <--> RUNS
-
-    ENGINE <--> KVM_PROVIDER
-    ENGINE <--> DOCKER_PROVIDER
-
-    KVM_PROVIDER --> GUEST
-    DOCKER_PROVIDER --> GUEST
-
-    AGENT <--> ENGINE
+    PROVIDERS <--> VBOX
+    PROVIDERS --> SANDBOXES
+    ENGINE <-->|Remote communication| AGENT
     AGENT --> TESTS
 ```
 
-The deployment model must not impose unnecessary coupling between the engine and the user interface.
+The diagram represents logical responsibilities, not necessarily separate operating-system processes. The HTTP API, engine, project storage interface, platform providers and trusted test executors can initially be implemented as modules within `thotd`. Their interfaces should nevertheless remain clearly defined so that individual components can be separated into independent processes in the future if required.
 
-The same assessment engine and project format should work regardless of whether the professor uses the CLI, web interface or another future client.
+## 9.2. Client applications
+
+Client applications interact with `thotd` exclusively through its HTTP API.
+
+The main clients are:
+
+- **Thot CLI (`thot`):** Provides command-line access to project management, student and delivery management, assessment configuration, execution and reporting operations.
+- **Web GUI:** Provides a graphical interface for professors to manage projects, configure assessments, monitor execution and inspect results.
+- **Other clients:** The API allows future integrations with external applications, learning management systems or automated workflows.
+
+Clients are responsible for presenting information and collecting user input. Assessment orchestration, execution and evaluation remain responsibilities of the engine.
+
+## 9.3. Thot host environment
+
+The Thot host is the machine where the `thotd` service runs. It provides the trusted environment required to manage projects and coordinate assessment execution.
+
+Its responsibilities include:
+
+- Running the Thot engine and exposing its HTTP API.
+- Accessing project configuration, student information, deliveries and assessment results.
+- Managing execution schedules and resource limits.
+- Communicating with platform providers and execution agents.
+- Running trusted operations that require access to host resources or external credentials.
+- Persisting execution state, logs, evidence and reports.
+
+The host must be considered a trusted environment. In particular, credentials for external services, such as Google Drive, must remain outside disposable execution environments and must never be exposed to student code.
+
+### Platform providers
+
+Platform providers implement the host-side operations required to manage execution environments.
+
+Examples include:
+
+- `kvm-alpine`: Creates and manages disposable Alpine Linux virtual machines using KVM/libvirt.
+- `kvm-debian`: Creates and manages disposable Debian virtual machines using KVM/libvirt.
+- `docker-container` (planned): Creates and manages disposable Docker containers.
+- `local` (planned): Executes tests directly on the host when the operation is considered safe or when Thot itself runs inside an appropriately isolated environment.
+
+A provider is responsible for infrastructure lifecycle operations such as creating, starting, stopping and destroying execution environments. It does not evaluate student work or determine assessment results.
+
+### Trusted test executors
+
+Some operations require access to resources that must not be exposed to student code or sandbox environments. Examples include downloading deliveries from Google Drive, accessing external services using instructor credentials, or performing controlled operations on the host.
+
+These operations are executed in a trusted host-side context, under the control of the engine. Access to credentials and host resources must be restricted to the operations that require them.
+
+Trusted test executors are a logical component of the architecture. They may initially be implemented within `thotd` rather than as independent processes.
+
+## 9.4. Disposable execution environments
+
+Tests that require isolation are executed in disposable environments managed by platform providers.
+
+Each environment contains a Thot platform agent responsible for receiving execution requests from the engine and managing test execution inside the environment.
+
+The platform agent is responsible for:
+
+- Establishing communication with the Thot engine.
+- Receiving test execution requests and the required inputs.
+- Preparing the execution environment.
+- Executing test programs.
+- Capturing exit codes, standard output and standard error.
+- Collecting generated artifacts and evidence.
+- Reporting execution status and results to the engine.
+
+The agent communicates remotely with the engine. Depending on the platform, the communication and transfer of test modules and artifacts can use mechanisms such as VSOCK or shared directories provided by the virtualization platform.
+
+The agent and the test executables have different trust levels. The agent needs sufficient privileges to manage execution inside its own environment, but student code and test programs should run with the minimum privileges necessary. The agent must not expose host credentials or unrestricted host resources to executed tests.
+
+Execution environments are disposable: once the required tests have completed and their results and artifacts have been collected, the provider can destroy the environment.
+
+## 9.5. Infrastructure agents
+
+Some infrastructure operations may require a dedicated host-side agent rather than direct execution by the Thot engine.
+
+The current VirtualBox integration uses a separate VirtualBox infrastructure agent to perform VirtualBox-specific operations on the host. This agent is distinct from the Thot platform agents running inside disposable execution environments.
+
+The distinction is important:
+
+- **Infrastructure agents** perform host-side infrastructure operations, such as managing VirtualBox virtual machines.
+- **Platform agents** operate inside execution environments and coordinate the execution of tests.
+
+This separation allows Thot to support different infrastructure technologies without coupling assessment logic to a specific virtualization platform.
+
+## 9.6. Deployment model
+
+The service-based architecture supports several deployment arrangements without changing the responsibilities of the components.
+
+Typical deployments include:
+
+- **Professor workstation:** `thotd`, project storage and the CLI run on the professor's machine. This is suitable for individual or small-scale assessments.
+- **Dedicated assessment server:** `thotd` runs on a server that manages projects and execution environments for multiple assessment sessions. Professors access it through the CLI or Web GUI.
+- **Virtualized host:** `thotd` runs inside a virtual machine or dedicated environment while platform providers manage execution environments on the underlying infrastructure, provided the required virtualization capabilities are available.
+
+In all cases, the engine remains a service, and clients communicate with it through the HTTP API. The deployment arrangement only determines where the service, project storage and execution infrastructure are located.
 
 ## 10. Current implementation and architectural evolution
 
@@ -1303,13 +1668,15 @@ The following table summarizes the current implementation.
 | HTTP API / `thotd` | Implemented |
 | Web GUI | Planned |
 | Project storage | File-based project model |
-| General configuration | Implemented project configuration |
-| Actual configuration | Student roster and assignment mapping |
+| Assessment definition | Implemented project configuration |
+| Assessment instances | Student roster and assignment mapping |
 | Deliveries | Local folders and Google Drive integration |
+| On-demand acquisition and release tests | Architectural direction |
 | Assessment runs | Run directories with persisted execution results |
 | Student expedients | Project-based result and evidence storage |
 | Test execution | External programs and native test modules |
 | Test dependencies | Implemented |
+| Test requirements for deliverable availability | Architectural direction |
 | Assessment rules | Checks, marks, rubrics and grades |
 | `kvm-alpine` | Implemented |
 | `kvm-debian` | Implemented |
@@ -1326,13 +1693,17 @@ The main architectural evolution goals are:
 2. Standardize remote communication between the engine and platform agents.
 3. Keep platform agents inside their respective sandbox environments.
 4. Separate host-side infrastructure lifecycle management from in-sandbox test execution.
-5. Expand sandbox platform support without modifying assessment logic.
-6. Formalize the separation between general configuration, actual configuration, deliveries and runs.
-7. Ensure that runs preserve sufficient snapshots to remain independently inspectable.
-8. Complete recovery and qualification mechanisms for long-running assessments.
-9. Introduce the web GUI as an independent client of the engine API.
-10. Improve execution resource management and security boundaries.
-11. Preserve the project directory as the authoritative source of assessment information.
+5. Integrate deliverable acquisition and release into the test execution and dependency model.
+6. Support explicit test requirements for deliverable availability and other prerequisites.
+7. Coordinate deliverable access and cleanup safely across concurrent tests and runs.
+8. Keep external source credentials in a trusted host-side context.
+9. Expand sandbox platform support without modifying assessment logic.
+10. Formalize the separation between assessment definition, instances, deliveries and runs.
+11. Ensure that runs preserve sufficient configuration and delivery identity information to remain independently inspectable.
+12. Complete recovery and qualification mechanisms for long-running assessments.
+13. Introduce the web GUI as an independent client of the engine API.
+14. Improve execution resource management and security boundaries.
+15. Preserve the project directory as the authoritative source of assessment information.
 
 ## 11. Summary
 
@@ -1340,16 +1711,18 @@ Thot is a modular, project-centred assessment system built around a central orch
 
 Its architecture separates three fundamental processes:
 
-1. **Information gathering:** tests execute operations against student deliverables and collect observations and evidence.
+1. **Information gathering:** tests execute operations against student deliverables and collect observations and evidence. They can also acquire and release deliverables as required by the assessment workflow.
 2. **Assessment:** checks, marks, rubrics and grades interpret those observations and calculate evaluation results.
-3. **Orchestration:** the engine coordinates user interaction, delivery acquisition, sandbox execution, assessment and persistence.
+3. **Orchestration:** the engine coordinates user interaction, test planning, deliverable availability, sandbox execution, assessment and persistence.
+
+The delivery directory is the common storage location for files required by tests. Deliverables can be acquired lazily from external sources and removed when no longer needed. Test requirements prevent execution when required files are unavailable, while assessment rules can distinguish missing submissions from unsuccessful evaluations.
 
 Sandbox platforms isolate test execution from the professor's host environment. Platform providers manage the lifecycle of execution environments, while platform agents run inside those environments and communicate remotely with the engine to control test execution and return results.
 
-The project data model distinguishes between reusable general configuration, group-specific actual configuration, physical student deliveries and independent assessment runs.
+The project data model distinguishes between reusable assessment definitions, group-specific assessment instances, physical student deliveries and independent assessment runs.
 
-This allows professors to reuse assessment definitions across groups and academic years, manage student submissions independently, and preserve complete historical records of every assessment execution.
+This allows professors to reuse assessment definitions across groups and academic years, manage student submissions independently, and preserve historical records of every assessment execution without duplicating large deliverables in every run.
 
-The project directory preserves the complete assessment lifecycle, including configuration, student submissions, execution history, evidence and grades.
+The project directory preserves the assessment lifecycle, including configuration, delivery references, execution history, evidence and grades.
 
-This design allows Thot to evolve by adding new interfaces, delivery sources, test modules, execution platforms and assessment methods without compromising the independence of its core components.
+This design allows Thot to evolve by adding new interfaces, test modules, execution platforms and assessment methods without compromising the independence of its core components.
