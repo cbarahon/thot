@@ -202,6 +202,35 @@ fn image_args(disk: &Disk) -> [String; 3] {
     ]
 }
 
+fn qemu_virtual_size(path: &Path) -> Result<u64, ModuleError> {
+    let output = std::process::Command::new("qemu-img")
+        .args([
+            "info",
+            "--output=json",
+            path.to_str().ok_or_else(|| ModuleError::InvalidRequest {
+                message: "invalid imported disk path encoding".into(),
+            })?,
+        ])
+        .output()
+        .map_err(|e| ModuleError::Infrastructure {
+            message: format!("cannot inspect imported QCOW2: {e}"),
+        })?;
+    if !output.status.success() {
+        return Err(ModuleError::Infrastructure {
+            message: format!(
+                "qemu-img info failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        });
+    }
+    serde_json::from_slice::<Value>(&output.stdout)
+        .ok()
+        .and_then(|v| v["virtual-size"].as_u64())
+        .ok_or_else(|| ModuleError::Infrastructure {
+            message: "qemu-img returned no virtual disk size".into(),
+        })
+}
+
 fn storage_inventory(
     disk: &Disk,
     deadline: Instant,
@@ -237,6 +266,7 @@ struct SystemParameters {
     disk_path: Option<PathBuf>,
     disk_name: Option<String>,
     ova: Option<PathBuf>,
+    imported_vm: Option<String>,
     disk_id: Option<String>,
     partition_number: Option<NonZeroU32>,
 }
@@ -281,6 +311,7 @@ impl ImageSource {
 enum SystemInput {
     Standalone(DiskParameters, Option<NonZeroU32>),
     Ova(PathBuf, String, NonZeroU32),
+    Imported(String, String, NonZeroU32),
 }
 
 impl SystemParameters {
@@ -288,10 +319,11 @@ impl SystemParameters {
         match (
             self.disk_path,
             self.ova,
+            self.imported_vm,
             self.disk_id,
             self.partition_number,
         ) {
-            (Some(disk_path), None, None, partition) if !windows || partition.is_some() => {
+            (Some(disk_path), None, None, None, partition) if !windows || partition.is_some() => {
                 Ok(SystemInput::Standalone(
                     DiskParameters {
                         disk_path,
@@ -300,13 +332,18 @@ impl SystemParameters {
                     partition,
                 ))
             }
-            (None, Some(ova), Some(id), Some(partition))
+            (None, Some(ova), None, Some(id), Some(partition))
                 if self.disk_name.is_none() && ova::safe_name(&id) =>
             {
                 Ok(SystemInput::Ova(ova, id, partition))
             }
+            (None, None, Some(vm), Some(id), Some(partition))
+                if self.disk_name.is_none() && ova::safe_name(&vm) && ova::safe_name(&id) =>
+            {
+                Ok(SystemInput::Imported(vm, id, partition))
+            }
             _ => invalid(
-                "supply disk_path, or ova with disk_id and partition_number; Windows also requires partition_number",
+                "supply disk_path, ova with disk_id, or imported_vm with disk_id; Windows also requires partition_number",
             ),
         }
     }
@@ -352,6 +389,20 @@ fn inspect_system(request: &TestRequest) -> Result<Observation, ModuleError> {
                     disk_index,
                     extraction_ms: start.elapsed().as_millis(),
                 },
+                Some(partition),
+            )
+        }
+        SystemInput::Imported(vm, id, partition) => {
+            require_inspection_tools(&request.operation, false)?;
+            let (paths, ids) = inventory::imported_disks(&vm)?;
+            let Some(index) = ids.iter().position(|candidate| candidate == &id) else {
+                return invalid("disk_id is absent from imported VM manifest");
+            };
+            (
+                ImageSource::Standalone(Disk {
+                    path: paths[index].clone(),
+                    format: "qcow2",
+                }),
                 Some(partition),
             )
         }

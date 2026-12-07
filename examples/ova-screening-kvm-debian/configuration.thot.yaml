@@ -2,7 +2,7 @@ schema_version: thot.dev/v4
 project_id: ova-screening-archlinux-dualboot-libvirt
 name: Arch Linux dualboot OVA libvirt screening
 # delivery_folder: deliveries
-delivery_limits: {max_bytes: 21474836480} # Accept submissions up to 20 GiB.
+delivery_limits: {max_bytes: 26843545600} # Accept submissions up to 25 GiB.
 
 delivery_agent:
   kind: gdrive
@@ -52,14 +52,19 @@ sandbox_platforms:
           sha256: cb44d56b4b8384a1063cc49d3b3df039548782970e02916bf3f0ac25a4aa99d2
           timeout_seconds: 600
     tests:
+      - id: import
+        test: libvirt/import_ova
+        parameters: {ova: "$.student.ova", name: student-multiboot, max_vcpus: 2, max_memory_mib: 2048}
+        timeout_seconds: 3600
       - id: inventory
         test: ova/inspect_disks
-        parameters: {ova: "$.student.ova"}
+        requires: [import]
+        parameters: {imported_vm: student-multiboot}
         timeout_seconds: 900
       - id: arch-root
         test: libguestfs/linux_rootfs_info
         parameters:
-          ova: "$.student.ova"
+          imported_vm: student-multiboot
           disk_id:
             from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
           partition_number:
@@ -68,7 +73,7 @@ sandbox_platforms:
       - id: windows-system
         test: libguestfs/windows_system_info
         parameters:
-          ova: "$.student.ova"
+          imported_vm: student-multiboot
           disk_id:
             from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id'}
           partition_number:
@@ -77,16 +82,12 @@ sandbox_platforms:
       - id: alpine-root
         test: libguestfs/linux_rootfs_info
         parameters:
-          ova: "$.student.ova"
+          imported_vm: student-multiboot
           disk_id:
             from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id', on_missing: skip}
           partition_number:
             from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
         timeout_seconds: 900
-      - id: import
-        test: libvirt/import_ova
-        parameters: {ova: "$.student.ova", name: student-multiboot, max_vcpus: 2, max_memory_mib: 2048}
-        timeout_seconds: 3600
       - id: capture-first
         test: libvirt/boot_capture
         requires: [import]
@@ -141,4 +142,4 @@ sandbox_platforms:
           - {check: pdf_review, points: 2}
 
 runtime:
-  virtiofs_enabled: false
+  virtiofs_enabled: true

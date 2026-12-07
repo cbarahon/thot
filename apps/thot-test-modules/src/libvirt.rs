@@ -51,6 +51,8 @@ struct Ownership {
     domain: String,
     uuid: Option<String>,
     disk_paths: Vec<PathBuf>,
+    #[serde(default)]
+    disk_ids: Vec<String>,
     efi: bool,
 }
 
@@ -220,6 +222,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
         domain: format!("thot-ova-{}", params.name),
         uuid: None,
         disk_paths: vec![],
+        disk_ids: vec![],
         efi: false,
     };
     save(&root, &owner)?;
@@ -252,6 +255,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
             "qcow2_size_bytes": fs::metadata(&target)?.len(),
         }));
         owner.disk_paths.push(target);
+        owner.disk_ids.push(disk.disk_id.clone());
     }
 
     let removed = match fs::remove_file(ova) {

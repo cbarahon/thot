@@ -7,8 +7,8 @@ You will also use the Terminal application; copy each command into it and press
 Enter. When `sudo` asks for your computer password, type it and press Enter;
 the password will not appear as you type.
 
-**This is a pilot workflow.** It now inventories OVA disks before import,
-probes selected Arch and Windows partitions, and captures three cold boot menu
+**This is a pilot workflow.** It imports and converts the OVA once, inventories
+the resulting QCOW2 disks, probes selected Arch and Windows partitions, and captures three cold boot menu
 selections. Debian guest qualification has used synthetic VDI/ext4 data only;
 the instructor's actual OVA and Google Drive delivery have not been qualified.
 Use a test delivery, review the evidence, and do not use the provisional rubric
@@ -29,12 +29,15 @@ configured for 4 virtual CPUs, 6 GiB RAM and a 100 GiB virtual disk; allow
 additional RAM for Debian itself. The imported VM is capped at 2 CPUs and
 2 GiB RAM. Nested VMs may run slowly under software emulation.
 
-The disk is sparse and can grow considerably. For the example 8.49 GB OVA,
-whose virtual disk is 60 GiB, allow at least 100 GiB for the outer guest **plus**
-space for the downloaded OVA, extraction, overlays and system overhead. Check
-free space on both the VM storage and temporary-file filesystems, and monitor it
-during the run. More space may be needed for your OVA. The previously tested
-59 GiB host filled up before import completed.
+The outer guest disk is sparse and can grow considerably. During import, the
+OVA archive, extracted VMDK/VDI members and converted QCOW2 disks coexist
+temporarily; the Debian guest and other system files also use storage. Later
+read-only inventory and OS probes reuse the imported QCOW2 disks and do not
+make another full disk copy. Size the host for the import peak based on the
+archive, extracted allocated size and converted disk allocation, and check free
+space on both VM storage and temporary-file filesystems. An 80 GB free-space
+budget may fit a particular OVA but cannot be assumed to fit every 25 GB
+archive, especially when its disks expand substantially.
 
 Open Terminal and install the prerequisites (the first command also installs
 `curl` before it is used to download Thot):
@@ -379,11 +382,14 @@ details and known limitations.
 
 ### Inventory, targeted probes and boot capture
 
-The configured workflow runs `ova/inspect_disks` before the targeted Linux and
-Windows probes and `libvirt/import_ova`. Inventory reports the SHA-256, OVF
-attachment order, partition metadata, and libguestfs root candidates. The
-importer reports the same archive SHA-256 and converts the same validated
-members. Each operation extracts its own copy in guest scratch.
+The configured workflow runs `libvirt/import_ova` first. The importer validates
+and extracts the OVA, then creates the QCOW2 disks used by the VM. Inventory
+and the targeted Linux and Windows probes open those QCOW2 disks read-only from
+the import workspace; they do not extract or copy the OVA again. Inventory
+reports the QCOW2 disk attachment order, partition metadata, and libguestfs
+root candidates. This keeps the OVA, its extracted members, and the converted
+disks present together only during import. Leave enough free space for that
+temporary peak and the guest system.
 
 Run [disk inspection preparation](extern/preparation/prepare-disk-inspection.sh)
 after the Debian libvirt setup in the baseline. The project declares the

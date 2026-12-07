@@ -595,6 +595,16 @@ fn copy_lease(source: &Path, destination: &Path) -> Result<(), String> {
         return Err("input lease unexpectedly contains a symlink".into());
     }
     if metadata.is_file() {
+        match fs::hard_link(source, destination) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(error.to_string());
+            }
+            Err(_) => {}
+        }
+        // The pool and virtiofs exchange normally share a filesystem, so an
+        // immutable input can be exported by hard link without duplicating its
+        // blocks. Copy only when the backing filesystem cannot link the file.
         let mut input = File::open(source).map_err(|error| error.to_string())?;
         let mut output = OpenOptions::new()
             .create_new(true)
@@ -730,6 +740,29 @@ fn safe_component(value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immutable_file_export_uses_same_filesystem_blocks() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root =
+            std::env::temp_dir().join(format!("thot-hardlink-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source");
+        let exported = root.join("exported");
+        fs::write(&source, b"large inputs should not be duplicated").unwrap();
+
+        copy_lease(&source, &exported).unwrap();
+
+        let source_metadata = fs::metadata(&source).unwrap();
+        let exported_metadata = fs::metadata(&exported).unwrap();
+        assert_eq!(source_metadata.ino(), exported_metadata.ino());
+        assert_eq!(
+            fs::read(&exported).unwrap(),
+            b"large inputs should not be duplicated"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn exchange_names_are_bounded_and_do_not_escape_storage() {

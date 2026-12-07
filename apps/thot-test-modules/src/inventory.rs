@@ -1,17 +1,48 @@
 use super::*;
 use ova::{OvaError, SourceDisk};
+use std::fs;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OvaParameters {
-    ova: PathBuf,
+    #[serde(default)]
+    ova: Option<PathBuf>,
+    #[serde(default)]
+    imported_vm: Option<String>,
 }
 
 pub(super) fn inspect_ova(request: &TestRequest) -> Result<Observation, ModuleError> {
     let params: OvaParameters = parameters(request)?;
     super::require_inspection_tools("ova/inspect_disks", true)?;
+    if let Some(name) = params.imported_vm {
+        let (paths, ids) = imported_disks(&name)?;
+        let disks = paths
+            .into_iter()
+            .zip(ids)
+            .map(|(path, disk_id)| {
+                let virtual_bytes = super::qemu_virtual_size(&path)?;
+                Ok(SourceDisk {
+                    disk_id,
+                    member: path.file_name().unwrap_or_default().into(),
+                    path,
+                    format: "qcow2",
+                    virtual_bytes,
+                })
+            })
+            .collect::<Result<Vec<_>, ModuleError>>()?;
+        let started = Instant::now();
+        let inventory = collect_inventory(&disks, started + Duration::from_secs(300))?;
+        return Ok(success(
+            json!({"schema_version":1,"source":"imported_qcow2","disks":inventory.disks,
+            "partitions":inventory.partitions,"root_candidates":inventory.roots,"limitations":inventory.limitations,
+            "inspection_ms":started.elapsed().as_millis()}),
+        ));
+    }
+    let ova_path = params.ova.ok_or_else(|| ModuleError::InvalidRequest {
+        message: "supply ova or imported_vm".into(),
+    })?;
     let started = Instant::now();
-    let ova = match ova::open_ova(&params.ova, Path::new(ova::SCRATCH_PARENT)) {
+    let ova = match ova::open_ova(&ova_path, Path::new(ova::SCRATCH_PARENT)) {
         Ok(ova) => ova,
         Err(OvaError::Invalid(message)) => {
             return Ok(Observation {
@@ -46,6 +77,61 @@ pub(super) fn inspect_ova(request: &TestRequest) -> Result<Observation, ModuleEr
         "extraction_and_validation_ms": extraction_ms,
         "inspection_ms": started.elapsed().as_millis(),
     })))
+}
+
+#[derive(Deserialize)]
+struct ImportedOwnership {
+    disk_paths: Vec<PathBuf>,
+    #[serde(default)]
+    disk_ids: Vec<String>,
+}
+
+pub(super) fn imported_disks(name: &str) -> Result<(Vec<PathBuf>, Vec<String>), ModuleError> {
+    if !ova::safe_name(name) {
+        return Err(ModuleError::InvalidRequest {
+            message: "invalid imported_vm name".into(),
+        });
+    }
+    let root = Path::new("/tmp/thot-libvirt").join(name);
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| ModuleError::Infrastructure {
+            message: format!("import workspace unavailable: {e}"),
+        })?;
+    if canonical_root != root {
+        return Err(ModuleError::InvalidRequest {
+            message: "unsafe imported VM workspace".into(),
+        });
+    }
+    let owner: ImportedOwnership =
+        serde_json::from_slice(&fs::read(root.join("ownership.json")).map_err(|e| {
+            ModuleError::Infrastructure {
+                message: format!("cannot read imported disk manifest: {e}"),
+            }
+        })?)
+        .map_err(|e| ModuleError::Infrastructure {
+            message: format!("invalid imported disk manifest: {e}"),
+        })?;
+    if owner.disk_paths.is_empty() || owner.disk_paths.len() != owner.disk_ids.len() {
+        return Err(ModuleError::InvalidRequest {
+            message: "imported disk manifest has no complete disk index".into(),
+        });
+    }
+    for (path, id) in owner.disk_paths.iter().zip(&owner.disk_ids) {
+        let metadata = fs::symlink_metadata(path).map_err(|e| ModuleError::Infrastructure {
+            message: format!("imported disk unavailable: {e}"),
+        })?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || path.canonicalize().ok().as_deref().and_then(Path::parent) != Some(root.as_path())
+            || !ova::safe_name(id)
+        {
+            return Err(ModuleError::InvalidRequest {
+                message: "unsafe imported disk manifest entry".into(),
+            });
+        }
+    }
+    Ok((owner.disk_paths, owner.disk_ids))
 }
 
 struct DiskInventory {

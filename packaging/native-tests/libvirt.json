@@ -17,7 +17,7 @@
         "kind": "file",
         "cardinality": "one",
         "required": true,
-        "max_bytes": 21474836480
+        "max_bytes": 26843545600
       },
       "name": {
         "kind": "text",

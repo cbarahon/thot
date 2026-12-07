@@ -15,7 +15,7 @@ use std::{
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const MAX_ARCHIVE: u64 = 20 * GIB;
+const MAX_ARCHIVE: u64 = 25 * GIB;
 const MAX_DISKS: u64 = 128 * GIB;
 pub(crate) const SCRATCH_PARENT: &str = "/var/tmp";
 const OVF: &str = "http://schemas.dmtf.org/ovf/envelope/1";
