@@ -210,7 +210,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
         return Err(invalid("invalid CPU or memory cap"));
     }
     ctx.progress("extract-and-verify")?;
-    let extracted = open_ova(ova, Path::new("/tmp"))?;
+    let extracted = open_ova(ova, Path::new(ova::SCRATCH_PARENT))?;
     if !Path::new("/dev/kvm").exists() {
         return Err(Failure::Platform("nested KVM is unavailable".into()));
     }

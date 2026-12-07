@@ -11,7 +11,7 @@ pub(super) fn inspect_ova(request: &TestRequest) -> Result<Observation, ModuleEr
     let params: OvaParameters = parameters(request)?;
     super::require_inspection_tools("ova/inspect_disks", true)?;
     let started = Instant::now();
-    let ova = match ova::open_ova(&params.ova, Path::new("/tmp")) {
+    let ova = match ova::open_ova(&params.ova, Path::new(ova::SCRATCH_PARENT)) {
         Ok(ova) => ova,
         Err(OvaError::Invalid(message)) => {
             return Ok(Observation {
