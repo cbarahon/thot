@@ -161,10 +161,9 @@ thot validate
 Validation checks project configuration; it does not prove that Google access
 or the OVA evaluation works.
 
-This example keeps `runtime.virtiofs_enabled` disabled and uses the existing
-staged read-only input transport. Enable virtiofs only after installing
-`virtiofsd` on the KVM host and qualifying the nested exchange and cleanup on
-that host.
+This example enables `runtime.virtiofs_enabled`. The KVM host must have
+`virtiofsd` installed; the Debian preparation script checks the guest-side
+virtiofs mount and the host-side exchange setup before tests run.
 
 ## 6. Sign in and test downloading one file
 
@@ -318,8 +317,10 @@ terminal, from the project folder, inspect the log with `thot log --follow`
 step 1. Do not start another run while one is active.
 
 The runner processes students sequentially, downloading the current Drive
-file into temporary staging, transferring it to a disposable guest, and
-removing the staged copy after its tests. It does not delete the Drive file.
+file into temporary staging and exposing it read-only to the disposable guest
+through virtiofs. When staging and exchange storage share a filesystem, this
+export uses a hard link instead of another full-size copy. The staged input is
+released after its tests; the Drive file is not deleted.
 After the job finishes, inspect the results:
 
 ```sh
