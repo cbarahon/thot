@@ -5,12 +5,18 @@ import argparse
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 
 PRODUCTS = [
     {"id": 1, "name": "Classic Watch", "price": 250},
     {"id": 2, "name": "Sport Watch", "price": 180},
 ]
+CARTS = {}
+
+
+def session_key(handler):
+    return handler.headers.get("Cookie", "")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -40,6 +46,8 @@ class Handler(BaseHTTPRequestHandler):
             product_id = self.path.removeprefix("/products/")
             product = next((item for item in PRODUCTS if str(item["id"]) == product_id), None)
             self.send_body(200 if product else 404, json.dumps(product if product else {"error": "not_found"}))
+        elif self.path == "/cart":
+            self.send_body(200, json.dumps({"items": CARTS.get(session_key(self), [])}))
         elif self.path == "/fixture/timeout":
             time.sleep(2)
             self.send_body(200, json.dumps({"ok": True}))
@@ -47,6 +55,33 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body(200, "x" * (1024 * 1024), "text/plain")
         elif self.path == "/fixture/malformed-json":
             self.send_body(200, "{invalid json")
+        else:
+            self.send_body(404, json.dumps({"error": "not_found"}))
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 65536:
+            self.send_body(413, json.dumps({"error": "too_large"}))
+            return
+        raw_body = self.rfile.read(length)
+        if self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
+            body = {key: values[-1] for key, values in parse_qs(raw_body.decode("utf-8", "replace")).items()}
+        else:
+            try:
+                body = json.loads(raw_body)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self.send_body(400, json.dumps({"error": "invalid_json"}))
+                return
+        key = session_key(self)
+        if self.path == "/contact":
+            self.send_body(202, json.dumps({"accepted": isinstance(body, dict) and bool(body.get("message"))}))
+        elif self.path == "/cart/items" and isinstance(body, dict) and body.get("product_id") in (1, 2) and body.get("quantity") == 1:
+            CARTS.setdefault(key, []).append({"product_id": body["product_id"], "quantity": body["quantity"]})
+            self.send_body(201, json.dumps({"added": True}))
+        elif self.path == "/orders" and CARTS.get(key):
+            items = CARTS.pop(key)
+            total = sum(next(product["price"] for product in PRODUCTS if product["id"] == item["product_id"]) * item["quantity"] for item in items)
+            self.send_body(201, json.dumps({"order_id": "synthetic-order", "total": total}))
         else:
             self.send_body(404, json.dumps({"error": "not_found"}))
 

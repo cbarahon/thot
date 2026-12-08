@@ -40,11 +40,13 @@ Sprint 2 safety checks reject it as an outbound target.
 
 Sprint 3 adds the read-only `rest/request` operation for GET/HEAD, query
 parameters, selected response headers, expected status, bounded JSON parsing,
-and JSONPath type/value assertions. `assert_json` values are JSON-encoded
+and JSONPath type/value assertions. Sprint 5 adds POST with bounded JSON or
+form bodies for synthetic/resettable targets only. `assert_json` values are JSON-encoded
 assertion strings, for example `'{"path":"$.id","type":"number"}'`.
 Non-2xx statuses and invalid JSON are returned as student observations; DNS,
-connection and response-read failures are infrastructure errors. POST and
-other mutations remain unsupported.
+connection and response-read failures are infrastructure errors. Live student
+contact/order mutations remain disabled until payload and reset behavior are
+approved. See [the review worksheet](review_worksheet.md) for AWS evidence.
 
 Tests can pass the same `session` name to HTTP and REST operations. Cookie state
 is isolated by run, student and session, persisted in a mode-`0600` guest temp

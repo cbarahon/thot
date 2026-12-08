@@ -14,7 +14,9 @@
       "assert_json": {"kind": "text", "cardinality": "many", "required": false},
       "headers": {"kind": "text", "cardinality": "many", "required": false},
       "expected_status": {"kind": "integer", "cardinality": "one", "required": false},
-      "session": {"kind": "text", "cardinality": "one", "required": false}
+      "session": {"kind": "text", "cardinality": "one", "required": false},
+      "body_format": {"kind": "text", "cardinality": "one", "required": false},
+      "body": {"kind": "any", "cardinality": "one", "required": false}
     }
   }
 }

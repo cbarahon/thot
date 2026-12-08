@@ -107,8 +107,55 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
     {
         "GET" => reqwest::Method::GET,
         "HEAD" => reqwest::Method::HEAD,
-        _ => return invalid("REST operation supports GET and HEAD only"),
+        "POST" => reqwest::Method::POST,
+        _ => return invalid("REST operation supports GET, HEAD and POST only"),
     };
+    let body = request.parameters.get("body");
+    let body_format = request
+        .parameters
+        .get("body_format")
+        .and_then(Value::as_str);
+    if method == reqwest::Method::POST && body_format.is_none() {
+        return invalid("POST requires body_format json or form");
+    }
+    if method == reqwest::Method::POST && body.is_none() {
+        return invalid("POST requires body");
+    }
+    if method != reqwest::Method::POST && (body.is_some() || body_format.is_some()) {
+        return invalid("body parameters are only supported with POST");
+    }
+    let form = if body_format == Some("form") {
+        let fields =
+            body.and_then(Value::as_object)
+                .ok_or_else(|| ModuleError::InvalidRequest {
+                    message: "form body must be an object".into(),
+                })?;
+        Some(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    let value = match value {
+                        Value::String(value) => value.clone(),
+                        Value::Number(_) | Value::Bool(_) => value.to_string(),
+                        _ => {
+                            return Err(ModuleError::InvalidRequest {
+                                message: "form values must be strings, numbers or booleans".into(),
+                            });
+                        }
+                    };
+                    Ok((key.clone(), value))
+                })
+                .collect::<Result<Vec<_>, ModuleError>>()?,
+        )
+    } else {
+        None
+    };
+    if body_format.is_some_and(|format| format != "json" && format != "form") {
+        return invalid("body_format must be json or form");
+    }
+    if body.is_some_and(|value| value.to_string().len() > 65_536) {
+        return invalid("request body exceeds 65536 bytes");
+    }
     let session_requested = request.parameters.get("session").is_some();
     let mut session = match request.parameters.get("session") {
         None => None,
@@ -141,8 +188,15 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         .as_ref()
         .map(|session| session.sent_cookie_names(&parsed))
         .unwrap_or_default();
-    let mut response = client
-        .request(method.clone(), parsed.clone())
+    let mut builder = client.request(method.clone(), parsed.clone());
+    if let Some(body) = body {
+        builder = match body_format {
+            Some("json") => builder.json(body),
+            Some("form") => builder.form(form.as_ref().unwrap()),
+            _ => unreachable!(),
+        };
+    }
+    let mut response = builder
         .send()
         .map_err(|error| ModuleError::Infrastructure {
             message: format!("REST request failed: {}", error.without_url()),

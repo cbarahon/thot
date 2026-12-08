@@ -413,6 +413,13 @@ students cannot see each other's cookies and reports reveal no cookie values.
 
 ### Sprint 5 — Mutations, order flow and evidence review
 
+**Status:** REST now supports bounded POST requests with JSON or form bodies;
+the synthetic fixture supports contact, session cart and order routes and resets
+its state on process restart. Instructor evidence collection is documented in
+[`review_worksheet.md`](../../examples/handtime/review_worksheet.md). Live
+student-target mutations remain disabled pending the activity owner's approval
+of test payloads, idempotency, data reset and cleanup.
+
 **Goal:** add only the side-effecting checks needed for agreed milestones.
 
 - Agree reset/cleanup strategy, idempotency, test identities and permitted
