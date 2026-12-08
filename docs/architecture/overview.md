@@ -6,14 +6,22 @@ Thot is an automated assessment system that allows professors to define assessme
 
 An assessment activity is represented by a **project**: a self-contained directory containing the reusable assessment definition, one or more configurations for particular groups of students, their deliverables and the results of assessment executions.
 
+Thot is designed primarily to run on a professor's computer. It is an occasionally used tool: the professor starts it when an assessment activity needs to be performed, and its execution components terminate when the operation is complete. It does not require a permanently running assessment service.
+
 The system is built around a central **Thot engine**, which coordinates the different components involved in an assessment process:
 
-- User interaction interfaces, such as the command-line interface (CLI) and the future web interface.
+- User interaction interfaces, such as the command-line interface (CLI) and the future Web GUI.
+- Independent tools for project validation, inspection, reporting and analysis.
 - Test executables, which collect information about student work and can manage the availability of deliverables.
 - Sandbox platforms, which provide isolated environments for executing tests.
 - Platform agents, which control test execution within sandbox environments.
+- Host-side infrastructure providers and helpers, which manage virtual machines and containers.
 - Assessment components, which interpret test results and calculate marks and grades.
 - Project storage, which maintains configurations, deliverables and information generated throughout an assessment.
+
+The engine is launched on demand by the CLI or GUI. It executes as an ordinary user process whenever possible, coordinates the assessment and persists its state and results in the project directory. When the operation finishes, the engine terminates.
+
+Other Thot tools do not require the engine to be running. They can inspect project data directly to generate reports, calculate statistics, analyse results or manage project information.
 
 Thot separates the process of gathering information from the process of evaluating it. Tests do not determine whether student work is correct or incorrect. They execute predefined operations and return observations. Subsequent assessment components interpret those observations according to the professor's evaluation criteria.
 
@@ -42,9 +50,136 @@ This approach provides:
 - **Flexibility:** professors can modify project files and evaluation rules when necessary.
 - **Long-term preservation:** completed assessments can be archived and consulted independently of the current project configuration.
 
-The engine may use temporary databases, indexes or caches internally, but these must not become an alternative authoritative source of project information.
+The engine and other tools may use temporary databases, indexes or caches internally, but these must not become an alternative authoritative source of project information.
 
-### 2.2. Separation between definition, instance and execution
+### 2.2. On-demand execution
+
+Thot is not designed as a permanently running service.
+
+Its main execution model is based on short-lived processes launched when the professor requests an operation.
+
+The assessment engine is started for a specific operation, normally an assessment run. It remains active while the operation is in progress, persists its execution state and terminates when the operation finishes.
+
+Other operations, such as project validation, report generation, statistics or project inspection, are performed by independent tools without starting the assessment engine.
+
+This model provides several benefits:
+
+- No permanent engine process consuming memory and other resources.
+- No need to install or maintain a continuously running assessment daemon.
+- Simpler installation and removal.
+- Clearer ownership of execution processes.
+- Easier resource accounting and cleanup.
+- Independent use of project analysis and reporting tools.
+
+The engine must nevertheless support long-running assessments. The launcher must be able to supervise an engine process, report progress, handle cancellation and, when necessary, allow execution to continue independently of the original terminal or GUI session.
+
+### 2.3. Resource efficiency
+
+Thot is designed to operate on a professor's workstation, where resources are shared with other applications and activities.
+
+All components must minimise their consumption of:
+
+- CPU time.
+- RAM.
+- Disk space.
+- Network bandwidth.
+- Background processes.
+- Persistent system resources.
+
+Resources should be allocated only when needed and released as soon as possible.
+
+Examples include:
+
+- Starting the engine only when an operation requires it.
+- Creating virtual machines and containers only when tests need them.
+- Removing disposable environments after their results have been collected.
+- Downloading large student submissions only when required.
+- Releasing large deliverables after their last consumer has finished.
+- Avoiding unnecessary duplication of virtual disks, base images and other large files.
+- Limiting the number of concurrent student executions according to available resources.
+- Avoiding permanent background services when an on-demand process is sufficient.
+
+Resource limits should be configurable. The system should support limits for parallel executions, CPU, memory, disk space, execution time and other resources where the underlying platform allows them.
+
+The default configuration should be conservative and suitable for a typical professor's computer.
+
+### 2.4. Userspace-first operation
+
+Thot components should operate with the privileges of the professor's user account whenever possible.
+
+Creating and managing virtual machines, containers, files and other execution resources should use userspace mechanisms rather than requiring root privileges.
+
+Examples include:
+
+- User-scoped libvirt connections where appropriate.
+- Rootless Podman or Docker configurations.
+- User-owned virtual machine storage.
+- User-owned project directories.
+- User-scoped processes and temporary directories.
+- Restricted access to host resources through explicitly authorized interfaces.
+
+Operations that genuinely require elevated privileges must be delegated to a narrowly scoped helper or infrastructure manager.
+
+The entire engine must never need to run as root merely because one of its providers requires a privileged host operation.
+
+Running as an ordinary user does not automatically guarantee isolation. Access to interfaces such as a rootful Docker socket or unrestricted system libvirt can provide extensive host privileges. Providers must therefore consider the effective permissions of the interfaces they use, not merely the UID of the process.
+
+### 2.5. Project-local artifact management
+
+All project-specific artifacts created by Thot should be stored in dedicated locations within the project directory.
+
+This includes:
+
+- Virtual machine definitions and configuration.
+- Virtual disks and snapshots.
+- Disposable virtual machines.
+- Containers and their project-specific writable storage.
+- Temporary execution environments.
+- Test input and output files.
+- Evidence and generated artifacts.
+- Logs and diagnostic information.
+- Intermediate files and temporary results.
+- Downloaded student submissions.
+
+This principle makes the project the natural boundary for resource ownership and cleanup.
+
+A professor should be able to identify which resources belong to a project and remove them by archiving or deleting the project, without having to search the host for scattered Thot resources.
+
+The system should avoid creating project-specific resources in global or system-wide locations, such as default virtualization storage directories, unless there is a specific technical reason and the resource is explicitly registered and managed.
+
+#### Shared resources and caches
+
+Project-local storage should not lead to unnecessary duplication of large, reusable resources.
+
+Some resources can be shared between projects, for example:
+
+- Immutable Alpine or Debian base images.
+- Downloaded installation packages.
+- Reusable container images.
+- Native test module caches.
+- Other immutable platform assets.
+
+These resources may be stored in a user-owned shared cache outside individual project directories.
+
+Shared resources must be:
+
+- Explicitly identified as shared caches or reusable assets.
+- Stored in user-owned locations rather than system-wide locations whenever possible.
+- Immutable while in use, or protected against concurrent modification.
+- Versioned or fingerprinted to avoid accidental incompatibility.
+- Removable through an explicit cache cleanup operation.
+
+A shared resource must never be confused with a project-specific disposable artifact.
+
+#### Runtime state
+
+Some operating-system runtime resources, such as Unix sockets, locks and temporary process metadata, may need to be stored in standard runtime locations such as `$XDG_RUNTIME_DIR`.
+
+These are not persistent project artifacts. They must be temporary, uniquely associated with the relevant operation and removed when no longer needed.
+
+The project directory remains the location for persistent execution artifacts and information required to inspect or reproduce an assessment.
+
+### 2.6. Separation between definition, instance and execution
 
 A project distinguishes between four main elements:
 
@@ -55,16 +190,18 @@ A project distinguishes between four main elements:
 
 This separation allows professors to reuse an assessment definition across different groups, years or delivery collections without duplicating tests and evaluation rules.
 
-### 2.3. Separation of responsibilities
+### 2.7. Separation of responsibilities
 
 Each component has a well-defined responsibility:
 
-- The engine orchestrates the assessment process.
-- User interfaces allow professors to interact with the system.
+- The frontend launches operations and presents information to the professor.
+- Independent tools perform project management, inspection, reporting and analysis.
+- The engine orchestrates assessment execution.
 - Tests execute operations, collect observations and can manage deliverable availability.
 - Sandbox platforms provide isolated execution environments.
 - Platform providers manage the lifecycle of those environments.
 - Platform agents control test execution within their environments.
+- Host infrastructure helpers perform restricted host operations when required.
 - Assessment components interpret observations and calculate marks.
 - Project storage preserves all relevant information.
 
@@ -72,7 +209,7 @@ There is no separate delivery-agent subsystem. Acquiring, preparing and releasin
 
 Components communicate through defined interfaces and data contracts rather than depending on each other's internal implementation.
 
-### 2.4. Execution isolation
+### 2.8. Execution isolation
 
 Student deliverables and test programs cannot always be trusted. They may execute arbitrary code, modify files, consume excessive resources or require specific system configurations.
 
@@ -82,20 +219,22 @@ After an assessment finishes, the professor's host environment should remain in 
 
 Operations that require access to trusted host resources, such as downloading files using professor credentials, must be performed in an appropriately restricted trusted context rather than exposing those credentials to student execution environments.
 
-### 2.5. Extensibility
+### 2.9. Extensibility
 
 The architecture must support new:
 
 - User interfaces.
+- Independent project-management and analysis tools.
 - Test executables and native test modules.
 - Deliverable acquisition and management operations implemented as tests.
 - Sandbox platforms.
+- Infrastructure providers.
 - Assessment rules and aggregation methods.
 - Evidence formats and reporting mechanisms.
 
 Adding a new platform or test type should not require modifying the core assessment model.
 
-### 2.6. Reproducibility and traceability
+### 2.10. Reproducibility and traceability
 
 Every assessment execution should preserve sufficient information to understand what happened and, where possible, reproduce the execution.
 
@@ -110,6 +249,7 @@ This includes:
 - Test observations and generated evidence.
 - Assessment results.
 - Infrastructure and acquisition errors.
+- The identity and location of project-specific execution resources.
 
 A completed run should remain independently inspectable even if the project's current configuration or student roster changes later.
 
@@ -117,31 +257,35 @@ The run records the identity of the deliverables used, but does not necessarily 
 
 ## 3. Main components
 
-The architecture is organized around the following components.
+Thot is organized as a collection of tools and reusable components. The CLI and GUI act as frontends, while the assessment engine and other tools are launched on demand.
 
 ```mermaid
 flowchart TB
     Professor[Professor]
 
-    subgraph UI["User interaction"]
+    subgraph FRONTEND["User interaction"]
         CLI[thot CLI]
-        WEB[Web GUI]
+        GUI[Web GUI]
+        LAUNCHER[Operation launcher]
     end
 
-    ENGINE["Thot Engine"]
-
-    subgraph PROJECT["Project management and storage"]
-        DEFINITION[Assessment definition]
-        INSTANCES[Assessment instances]
-        DELIVERIES[Delivery directory]
-        RUNS[Assessment runs]
+    subgraph TOOLS["Independent tools"]
+        VALIDATE[Project validator]
+        REPORTS[Report generator]
+        STATS[Statistics and analysis]
+        INSPECT[Project inspector]
     end
 
-    subgraph EXECUTION["Test execution"]
+    subgraph EXECUTION["On-demand assessment execution"]
+        ENGINE[Thot engine]
         TESTS[Test executables]
-        PLATFORMS[Sandbox platforms]
         PROVIDERS[Platform providers]
         AGENTS[Platform agents]
+    end
+
+    subgraph INFRA["Host infrastructure management"]
+        HELPER[Privileged helpers]
+        VIRTUALIZATION[KVM / libvirt / Docker / VirtualBox]
     end
 
     subgraph ASSESSMENT["Assessment"]
@@ -151,19 +295,31 @@ flowchart TB
         GRADES[Grades]
     end
 
+    PROJECT[("Project directory")]
+
     Professor --> CLI
-    Professor --> WEB
-    CLI <--> ENGINE
-    WEB <--> ENGINE
+    Professor --> GUI
+    CLI --> LAUNCHER
+    GUI --> LAUNCHER
 
+    CLI --> VALIDATE
+    CLI --> REPORTS
+    CLI --> STATS
+    CLI --> INSPECT
+
+    VALIDATE <--> PROJECT
+    REPORTS <--> PROJECT
+    STATS <--> PROJECT
+    INSPECT <--> PROJECT
+
+    LAUNCHER --> ENGINE
     ENGINE <--> PROJECT
-
     ENGINE --> TESTS
-    TESTS <--> DELIVERIES
+    ENGINE <--> PROVIDERS
+    PROVIDERS --> HELPER
+    HELPER --> VIRTUALIZATION
 
-    ENGINE <--> PLATFORMS
-    PLATFORMS <--> PROVIDERS
-    PLATFORMS <--> AGENTS
+    PROVIDERS --> AGENTS
     AGENTS --> TESTS
 
     ENGINE --> CHECKS
@@ -171,15 +327,15 @@ flowchart TB
     MARKS --> RUBRICS
     RUBRICS --> GRADES
 
-    TESTS --> RUNS
-    ASSESSMENT --> RUNS
+    TESTS --> PROJECT
+    ASSESSMENT --> PROJECT
 ```
 
 ### 3.1. Thot engine
 
-The Thot engine is the central component of the system.
+The Thot engine is the central component responsible for coordinating assessment execution.
 
-It coordinates the other components, supervises their execution and manages the assessment lifecycle.
+It is a process launched on demand by the CLI or GUI. It is not a permanently running system service.
 
 Its responsibilities include:
 
@@ -194,20 +350,49 @@ Its responsibilities include:
 - Applying checks, marks, rubrics and grades.
 - Managing execution state, errors and recovery.
 - Persisting results, evidence and reports.
-- Exposing the system functionality through a defined API.
+- Coordinating host infrastructure operations through platform providers and restricted helpers.
+- Exposing an execution interface to the launcher and other clients.
 
 The engine should not implement platform-specific operations or embed the internal logic of individual tests. Instead, it delegates these responsibilities to specialized components through well-defined interfaces.
 
 The engine is implemented primarily in Rust.
 
-It can be used in different deployment modes:
+#### Process lifecycle
 
-- As a native application, operating directly on a project directory.
-- As a background service (`thotd`), exposing an HTTP API to external clients.
+The normal lifecycle is:
 
-The engine's orchestration logic should remain independent of the interface used to access it.
+1. The frontend receives an operation request.
+2. The launcher validates the request and prepares the execution context.
+3. The launcher starts the engine process.
+4. The engine performs the requested operation.
+5. The engine persists execution state and results.
+6. The engine releases resources and performs cleanup.
+7. The engine exits and returns an operation status to the launcher.
 
-### 3.2. User interaction
+For an assessment, the engine normally remains active until the run is completed or interrupted.
+
+The launcher can supervise the engine as a child process. It should be possible to display progress, request cancellation and report the final status.
+
+For long-running assessments, the launcher may optionally detach the engine from the original terminal or GUI session. In that case, the engine must continue to persist its state independently and provide a way to inspect or resume the operation later.
+
+The engine should be independently executable and must not depend on the lifetime of a particular CLI or GUI implementation.
+
+#### Execution interface
+
+The engine can expose an execution interface to the launcher and other clients.
+
+For local operation, this interface may use:
+
+- Standard input and output.
+- A local Unix socket.
+- A loopback HTTP API.
+- Another suitable local IPC mechanism.
+
+The choice of transport is an implementation detail. The architecture must not require a permanently running HTTP service.
+
+An HTTP API can still be useful for the Web GUI, progress reporting and future integrations. It should be started only for the lifetime of the relevant operation or local application session.
+
+### 3.2. User interaction and operation launcher
 
 Thot provides user interfaces for professors to manage projects and interact with the assessment process.
 
@@ -226,20 +411,92 @@ It allows professors to:
 - Start and monitor assessments.
 - Consult test execution logs and results.
 - Generate and inspect reports.
+- Calculate statistics and analyse results.
+- Archive or clean project resources.
 
-The CLI communicates with the engine through its application interface, either directly or through the HTTP API exposed by `thotd`, depending on the deployment mode.
+The CLI is also the primary operation launcher.
+
+When the professor invokes an operation, the CLI determines which tool is required and launches it with the appropriate arguments and execution context.
+
+For example:
+
+```text
+thot validate project/
+thot run project/
+thot reports generate project/
+thot stats project/
+thot inspect project/
+```
+
+Only operations that require assessment orchestration launch the engine.
+
+Other commands operate directly on project data using shared Thot libraries.
 
 #### Web GUI
 
 A web-based graphical interface is planned for future development.
 
-It will provide functionality equivalent to the CLI, using the engine API as its backend.
+It will provide functionality equivalent to the CLI, using the same project model and operation interfaces.
 
-The web interface should remain independent of the engine implementation. Its presentation layer should also be customizable, allowing institutions or professors to adapt its appearance and potentially extend its interface.
+The Web GUI should remain independent of the engine implementation. Its presentation layer should also be customizable, allowing institutions or professors to adapt its appearance and potentially extend its interface.
 
-A lightweight web server can serve the static interface and forward API requests to the engine.
+For local use, the GUI can run with a lightweight local backend or launcher. When the professor starts an assessment, that backend launches the engine process and supervises it.
 
-### 3.3. Deliverables and delivery lifecycle
+The GUI backend does not need to remain active permanently. It can be started when the GUI is opened and stopped when the application is closed.
+
+A remote Web GUI would require a backend running on the computer that owns the project and execution infrastructure. A browser on another computer cannot launch processes on the professor's workstation directly.
+
+Remote multi-user operation is a possible future deployment model, but it is not the primary target of the initial architecture.
+
+#### Operation launcher
+
+The launcher is responsible for starting and supervising the appropriate tool.
+
+Its responsibilities include:
+
+- Resolving the project directory and operation parameters.
+- Checking whether the requested operation is valid.
+- Preparing environment variables and process configuration.
+- Starting the appropriate executable.
+- Forwarding progress and diagnostic information to the frontend.
+- Handling cancellation requests.
+- Collecting the final exit status.
+- Ensuring that child processes are not left running unintentionally.
+
+The launcher normally runs with the professor's user identity.
+
+It must not be responsible for implementing assessment logic or directly managing virtualization infrastructure.
+
+### 3.3. Independent project tools
+
+Not every operation requires the assessment engine.
+
+Thot should provide independent tools that read or modify project information using shared Rust libraries.
+
+Examples include:
+
+| Tool | Responsibility | Requires engine? |
+|---|---|---|
+| `thot validate` | Validate project configuration | No |
+| `thot students` | Manage student information | No |
+| `thot deliveries` | Inspect and manage delivery references and files | No |
+| `thot inspect` | Inspect runs, tests and student expedients | No |
+| `thot reports` | Generate student and group reports | No |
+| `thot stats` | Calculate statistics and analyse results | No |
+| `thot archive` | Archive or export project data | No |
+| `thot run` | Execute an assessment | Yes |
+
+These tools should be independent of the engine process.
+
+They can use shared libraries for reading configuration, interpreting results and accessing project data. They should not duplicate the engine's assessment logic.
+
+The project directory is the interface between these tools.
+
+Only the engine should write active assessment execution state during a run. Other tools should normally operate on completed runs or use read-only access while an assessment is active.
+
+This prevents concurrent modifications and makes the project structure useful to external analysis tools.
+
+### 3.4. Deliverables and delivery lifecycle
 
 Deliverables are the physical files submitted by students and required by tests.
 
@@ -305,7 +562,7 @@ An acquisition test can execute in a trusted context with access to a restricted
 
 This keeps external-source authentication separate from untrusted student code execution.
 
-### 3.4. Tests
+### 3.5. Tests
 
 Tests are executable programs that gather information about student work or perform operations required by an assessment.
 
@@ -392,84 +649,54 @@ This allows the engine to manage test availability, compatibility and reproducib
 
 Instructor-provided programs can be stored within the assessment definition and executed using the same general test execution contract.
 
-### 3.5. Sandbox platforms
+### 3.6. Sandbox platforms and platform providers
 
-Sandbox platforms provide isolated environments where tests are executed.
+Sandbox platforms provide isolated environments where tests can execute.
 
-They are responsible for providing an appropriate execution environment and managing its lifecycle.
+A platform provider is responsible for managing the lifecycle of these environments. It is a host-side component used by the engine, not a separate assessment engine.
 
-A platform can be based on:
+Examples include:
 
-- A virtual machine.
-- A container.
-- A local execution environment.
+- `kvm-alpine`: Disposable Alpine Linux virtual machines using KVM/libvirt.
+- `kvm-debian`: Disposable Debian virtual machines using KVM/libvirt.
+- `docker-container` (planned): Disposable Docker or compatible containers.
+- `local` (planned): Direct execution on the host for operations considered safe or when Thot itself runs inside an appropriately isolated environment.
 
-Each sandbox environment contains a **Thot platform agent**, which runs inside that environment and communicates remotely with the Thot engine.
+A provider is responsible for:
 
-The platform agent is a privileged process within its execution environment. It receives execution requests from the engine, controls test execution, collects results and reports progress.
+- Checking platform availability and capabilities.
+- Preparing or locating suitable baseline images.
+- Creating disposable execution environments.
+- Configuring input and output access.
+- Starting and stopping environments.
+- Establishing communication with platform agents.
+- Collecting execution results and artifacts.
+- Destroying disposable environments.
+- Recording infrastructure errors and cleanup failures.
 
-The agent is not responsible for managing the external lifecycle of the virtualization or container infrastructure. That responsibility belongs to the corresponding host-side platform provider or runtime.
+The provider should use userspace mechanisms wherever possible.
 
-This distinction separates two operations:
+For example, KVM providers should prefer user-scoped libvirt connections when these satisfy the required capabilities. Container providers should prefer rootless container runtimes.
 
-1. **Environment management:** creating, starting, stopping and destroying execution environments.
-2. **Test execution management:** receiving test requests, executing programs inside an environment and returning results.
+The provider must also ensure that project-specific resources are stored in the project's designated runtime directories rather than scattered throughout the host.
 
-#### Platform agent
+#### Platform agents
 
-The platform agent is the execution endpoint inside a sandbox.
+Each disposable execution environment contains a Thot platform agent responsible for receiving execution requests from the engine and managing test execution inside the environment.
 
-Its responsibilities include:
+The platform agent is responsible for:
 
 - Establishing communication with the Thot engine.
-- Registering or identifying its execution environment.
-- Receiving execution requests.
-- Receiving test modules and supporting files.
-- Providing controlled, preferably read-only, access to student deliverables.
-- Executing tests.
-- Capturing exit codes, stdout and stderr.
-- Collecting generated artifacts.
-- Reporting execution progress.
-- Returning results to the engine.
-- Managing temporary files and execution processes.
-- Reporting execution errors.
+- Receiving test execution requests and required inputs.
+- Preparing the execution environment.
+- Executing test programs.
+- Capturing exit codes, standard output and standard error.
+- Collecting generated artifacts and evidence.
+- Reporting execution status and results to the engine.
 
-The agent must distinguish between its own privileged operations and the execution of potentially untrusted test programs.
+The agent communicates remotely with the engine. Depending on the platform, communication and transfer of test modules and artifacts can use mechanisms such as VSOCK or shared directories provided by the virtualization platform.
 
-Tests should run with the minimum privileges necessary. Student code must not automatically inherit the privileges of the platform agent.
-
-The communication channel between the engine and the agent must be authenticated and restricted to the operations required for test execution.
-
-The agent does not need general access to external delivery credentials. Acquisition operations that require such credentials are handled in a trusted context outside the student sandbox.
-
-#### Platform providers
-
-A platform provider manages the infrastructure required to create and control sandbox environments.
-
-For example, a KVM provider interacts with libvirt and QEMU/KVM to create and destroy virtual machines.
-
-A Docker provider interacts with the Docker runtime to create and remove containers.
-
-The provider is conceptually separate from the platform agent, even if both are implemented within the same software package.
-
-The engine can use providers to prepare an environment and then communicate with the agent running inside it.
-
-#### Current and planned platforms
-
-| Platform | Description | Status |
-|---|---|---|
-| `kvm-alpine` | Disposable KVM virtual machines based on an Alpine Linux baseline, with a Thot agent inside the guest. | Implemented |
-| `kvm-debian` | Disposable KVM virtual machines based on a Debian Linux baseline, with a Thot agent inside the guest. | Implemented |
-| `local` | Executes tests directly on the host environment. | Planned |
-| `docker-container` | Executes tests inside disposable Docker containers, with an agent inside the container. | Planned |
-
-The local platform is useful for tests that do not execute potentially harmful student code, such as PDF inspection or other document analysis.
-
-It can also be useful when Thot itself is already running inside an appropriately isolated virtual machine.
-
-Docker provides a lighter alternative to full virtual machines for tests that do not require a separate kernel or a complete operating system.
-
-The choice of platform depends on the requirements and security characteristics of each test.
+The agent and the test executables have different trust levels. The agent needs sufficient privileges to manage execution inside its own environment, but student code and test programs should run with the minimum privileges necessary. The agent must not expose host credentials or unrestricted host resources to executed tests.
 
 #### KVM platforms
 
@@ -479,14 +706,15 @@ The general execution model is:
 
 1. Prepare or validate the platform baseline.
 2. Create a disposable clone for a student.
-3. Configure the guest and its communication channel.
-4. Start the guest.
-5. Start or activate the Thot platform agent inside the guest.
-6. Establish communication between the agent and the engine.
-7. Transfer test modules and configure access to required student inputs.
-8. Execute the requested tests.
-9. Collect observations and generated artifacts.
-10. Stop and remove the disposable environment.
+3. Store the VM definition and writable virtual disks in the project's runtime directory.
+4. Configure the guest and its communication channel.
+5. Start the guest.
+6. Start or activate the Thot platform agent inside the guest.
+7. Establish communication between the agent and the engine.
+8. Transfer test modules and configure access to required student inputs.
+9. Execute the requested tests.
+10. Collect observations and generated artifacts.
+11. Stop and remove the disposable environment.
 
 The `kvm-alpine` implementation uses an Alpine Linux guest and a dedicated agent.
 
@@ -515,7 +743,7 @@ It should only need to know:
 
 This separation makes it possible to introduce additional execution platforms without changing the assessment model.
 
-### 3.6. Assessment components
+### 3.7. Assessment components
 
 Assessment components interpret test observations and calculate evaluation results.
 
@@ -601,8 +829,6 @@ For example, in the Spanish vocational education system, different grades may co
 Each grade is calculated by aggregating the relevant rubrics according to its configured formula and weighting.
 
 #### Assessment hierarchy
-
-The complete evaluation process can be represented as follows:
 
 ```mermaid
 flowchart TD
@@ -841,6 +1067,7 @@ A run contains:
 - Student grades.
 - Reports.
 - Execution logs and diagnostic information.
+- Project-specific execution artifacts and resource metadata.
 
 The assessment instance is copied into the run so that changes to the current roster, assignments or delivery mappings do not affect historical results.
 
@@ -876,7 +1103,88 @@ It contains all information relevant to that student's evaluation:
 
 The student expedient should remain independently inspectable and useful for reviewing or justifying an assessment decision.
 
-### 4.5. Conceptual directory structure
+### 4.5. Project-specific runtime artifacts
+
+Virtual machines, containers and other execution resources are artifacts of an assessment run.
+
+They must be stored in dedicated project directories rather than default system-wide storage locations.
+
+A possible arrangement is:
+
+```text
+runs/
+└── run-001/
+    ├── run.yaml
+    ├── definition/
+    ├── instance/
+    ├── students/
+    ├── logs/
+    ├── reports/
+    ├── grades/
+    │
+    └── runtime/
+        ├── platforms/
+        │   ├── kvm-alpine/
+        │   │   ├── student-001/
+        │   │   │   ├── vm.xml
+        │   │   │   ├── disk.qcow2
+        │   │   │   └── agent/
+        │   │   └── student-002/
+        │   │       └── ...
+        │   │
+        │   └── docker-container/
+        │       └── ...
+        │
+        ├── temporary/
+        └── manifests/
+```
+
+The exact directory structure can evolve, but the following rules should apply:
+
+- Every resource must have an identifiable owning project and run.
+- VM definitions and writable virtual disks must be stored in project-specific locations.
+- Container writable storage and volumes must be associated with their project and run.
+- Temporary execution files must be stored in designated temporary directories.
+- Resource metadata must identify the underlying infrastructure resource, such as a libvirt domain UUID or container ID.
+- Resources must be removed when their lifecycle ends, unless the professor explicitly requests preservation for debugging or inspection.
+- Interrupted executions must leave enough metadata for subsequent cleanup.
+
+A provider must not assume that deleting a project directory automatically removes external infrastructure resources. It must first destroy or unregister those resources safely.
+
+### 4.6. Shared platform assets and caches
+
+Some assets can be reused across multiple projects.
+
+Examples include:
+
+- Base virtual machine images.
+- Immutable operating system images.
+- Container images.
+- Downloaded package caches.
+- Native test module caches.
+
+Duplicating these assets inside every project can consume unnecessary disk space.
+
+Thot may therefore maintain a shared user-owned cache outside project directories.
+
+A possible arrangement is:
+
+```text
+~/.cache/thot/
+├── images/
+│   ├── alpine/
+│   └── debian/
+├── containers/
+└── modules/
+```
+
+Shared assets must be clearly distinguished from project-specific runtime resources.
+
+The cache must support safe reuse, versioning and cleanup. A resource must not be deleted while a project or active execution still depends on it.
+
+The professor should be able to inspect cache usage and remove unused resources through an explicit cleanup operation.
+
+### 4.7. Conceptual directory structure
 
 A possible project structure is:
 
@@ -917,31 +1225,16 @@ project/
 └── runs/
     ├── run-001/
     │   ├── run.yaml
-    │   │
     │   ├── definition/
-    │   │   └── ...
-    │   │
     │   ├── instance/
-    │   │   ├── instance.yaml
-    │   │   ├── students.csv
-    │   │   └── assignments.yaml
-    │   │
     │   ├── students/
-    │   │   ├── student-001.yaml
-    │   │   ├── student-002.yaml
-    │   │   │
-    │   │   ├── student-001/
-    │   │   │   ├── tests/
-    │   │   │   ├── assessment/
-    │   │   │   ├── evidence/
-    │   │   │   └── report/
-    │   │   │
-    │   │   └── student-002/
-    │   │       └── ...
-    │   │
     │   ├── logs/
     │   ├── reports/
-    │   └── grades/
+    │   ├── grades/
+    │   └── runtime/
+    │       ├── platforms/
+    │       ├── temporary/
+    │       └── manifests/
     │
     └── run-002/
         └── ...
@@ -954,17 +1247,15 @@ In particular:
 - `definition/` contains the reusable assessment definition, including tests and assessment rules.
 - `instances/` contains group-specific configurations.
 - `deliveries/` contains the physical files currently available to tests.
-- `runs/` contains independent historical executions, including snapshots and results.
+- `runs/` contains independent historical executions, including snapshots, results and project-specific execution artifacts.
 
 The delivery directory can be populated progressively during execution and cleaned up when files are no longer needed.
 
 The exact division of configuration files between `project.yaml`, `definition/` and each instance directory can evolve without changing the conceptual model.
 
-### 4.6. Reuse, backup and portability
+### 4.8. Reuse, backup and portability
 
 The separation of project data allows professors to operate on different parts of an assessment independently.
-
-For example:
 
 | Required operation | Relevant project information |
 |---|---|
@@ -975,12 +1266,15 @@ For example:
 | Acquire submissions when needed | Tests and delivery references |
 | Review a previous assessment | Corresponding run |
 | Archive a completed assessment | Run, snapshots, evidence and preserved delivery inputs where required |
+| Remove all project-specific execution resources | Project runtime directories and resource manifests |
 | Backup the complete activity | Entire project directory |
 | Reuse tests and evaluation criteria | Assessment definition |
 
 A project can therefore be maintained as a reusable assessment definition, with multiple group-specific instances and independent assessment runs.
 
 Care must be taken when archiving only part of a project: a run must retain or reference all required configuration snapshots, delivery identities and evidence to remain independently meaningful. Since the run does not copy deliverables, preserving the original files is necessary if the professor expects to reproduce the execution later.
+
+Shared caches are not normally part of a project backup. They can be regenerated or downloaded again when necessary.
 
 ## 5. Assessment execution workflow
 
@@ -998,10 +1292,23 @@ An assessment consists of several phases:
 8. Result collection.
 9. Assessment calculation.
 10. Evidence and report generation.
+11. Resource cleanup and engine termination.
 
 These phases are logically distinct but need not be executed as completely separate stages. Deliverable acquisition and release are integrated into the test dependency workflow.
 
-### 5.1. Project validation
+### 5.1. Operation launch
+
+The professor starts an assessment through the CLI or GUI.
+
+The frontend validates the basic request and launches the engine with the required project, instance and execution parameters.
+
+The engine receives the project location and operation configuration, initializes its execution context and validates the project before creating a run.
+
+The engine runs as the professor's user whenever possible.
+
+The launcher supervises the process and receives progress information and its final status.
+
+### 5.2. Project validation
 
 Before starting an assessment, the engine validates the project configuration.
 
@@ -1015,12 +1322,14 @@ Validation includes:
 - Availability and compatibility of test modules.
 - Assessment rules and aggregation formulas.
 - Sandbox platform availability and capabilities.
+- Availability of required host tools and permissions.
+- Availability of sufficient resources for the configured execution.
 
 Validation should detect configuration errors before execution whenever possible.
 
 It should not require that every external deliverable has already been downloaded. The availability of a file can be determined at execution time by the appropriate acquisition test.
 
-### 5.2. Assessment initialization
+### 5.3. Assessment initialization
 
 The engine creates a new assessment run.
 
@@ -1032,10 +1341,12 @@ The engine creates:
 - A copy of the selected assessment instance, including its student roster and delivery references.
 - The initial student expedients.
 - The initial execution state.
+- The designated runtime directories.
+- The initial resource manifest.
 
 The run records the identity of the project, definition and instance from which it was created.
 
-### 5.3. Test planning and requirement evaluation
+### 5.4. Test planning and requirement evaluation
 
 The engine determines which tests must be executed and in which order.
 
@@ -1058,7 +1369,7 @@ The engine must not attempt to import a missing file or interpret its absence as
 
 If the submission exists but the download fails because of a network or authentication problem, the engine records an acquisition or infrastructure error instead.
 
-### 5.4. Deliverable acquisition
+### 5.5. Deliverable acquisition
 
 When a test requires a deliverable that is not available in the delivery directory, the corresponding acquisition test is executed.
 
@@ -1077,7 +1388,7 @@ Acquisition tests can be configured to run only when a file is needed, allowing 
 
 Credentials and external source access must remain in a trusted execution context. The acquired file is subsequently provided to sandbox tests through the platform's controlled input mechanism.
 
-### 5.5. Test execution
+### 5.6. Test execution
 
 Once its requirements are satisfied, a test can execute.
 
@@ -1087,15 +1398,17 @@ Different students can be processed concurrently, subject to configurable resour
 
 The engine selects an appropriate sandbox platform and requests an execution environment from its provider.
 
+The provider creates the required resources in the project's runtime directory, using userspace mechanisms wherever possible.
+
 Once the environment is available, the platform agent inside the sandbox establishes communication with the engine.
 
 The engine sends execution requests and the required test modules and inputs to the agent.
 
 The agent executes the tests and returns their observations and artifacts.
 
-The engine records the identity of the deliverables used by each test.
+The engine records the identity of the deliverables used by each test and persists progress incrementally.
 
-### 5.6. Deliverable release and cleanup
+### 5.7. Deliverable release and cleanup
 
 When a deliverable is no longer needed, a release or cleanup test can remove it from the delivery directory.
 
@@ -1112,7 +1425,7 @@ The engine should coordinate file access and release using a suitable locking, r
 
 Cleanup should also be attempted when a run is interrupted or fails. Any files that cannot be removed must be recorded so that the professor can inspect or clean them later.
 
-### 5.7. Assessment calculation
+### 5.8. Assessment calculation
 
 Once the required test observations are available, the engine evaluates the configured assessment rules.
 
@@ -1131,11 +1444,11 @@ The professor can configure how missing submissions affect the assessment. For e
 
 Infrastructure failures must not be interpreted as student failures or converted into marks.
 
-### 5.8. Evidence and report generation
+### 5.9. Evidence and report generation
 
 The engine stores the observations, evidence and assessment results.
 
-It can then generate reports containing:
+It can generate basic execution reports containing:
 
 - Student identification.
 - Assessment status.
@@ -1149,29 +1462,53 @@ It can then generate reports containing:
 - Acquisition and cleanup information.
 - Execution errors and relevant diagnostic information.
 
-### 5.9. Execution sequence
+More advanced reports and statistics can be generated later by independent Thot tools, without requiring the engine to remain active.
 
-The following diagram illustrates the general workflow.
+### 5.10. Resource cleanup and engine termination
+
+Before terminating, the engine must release resources associated with the completed operation.
+
+This includes:
+
+- Stopping and removing disposable virtual machines.
+- Stopping and removing disposable containers.
+- Removing project-specific temporary files.
+- Closing communication channels.
+- Releasing locks and leases.
+- Removing temporary runtime sockets and metadata.
+- Recording resources that could not be removed.
+
+Resources intentionally preserved for debugging or inspection must be explicitly configured and recorded.
+
+The engine persists the final run state and terminates.
+
+The launcher receives the final status and presents the result to the professor.
+
+### 5.11. Execution sequence
 
 ```mermaid
 sequenceDiagram
     actor Professor
     participant UI as CLI / Web GUI
+    participant Launcher
     participant Engine as Thot Engine
-    participant Project as Project Storage
+    participant Project as Project Directory
     participant Test as Test Executor
     participant Source as External Source
     participant Provider as Platform Provider
-    participant Agent as Sandbox Platform Agent
+    participant Helper as Host Helper
+    participant Agent as Sandbox Agent
     participant Guest as Sandbox Environment
-    participant Assessment as Assessment Engine
+    participant Assessment as Assessment Components
 
     Professor->>UI: Start assessment
-    UI->>Engine: thot run
+    UI->>Launcher: Request operation
+    Launcher->>Engine: Launch engine process
     Engine->>Project: Read definition and selected instance
     Engine->>Project: Create run and snapshot configuration
     Project-->>Engine: Run ID
-    Engine-->>UI: Run ID
+    Engine-->>Launcher: Run started
+    Launcher-->>UI: Display progress
 
     Engine->>Engine: Validate and plan execution
 
@@ -1191,6 +1528,8 @@ sequenceDiagram
 
         opt Requirements satisfied
             Engine->>Provider: Prepare disposable environment
+            Provider->>Helper: Request privileged operation if required
+            Helper-->>Provider: Operation result
             Provider->>Guest: Create and start environment
             Guest->>Agent: Start platform agent
             Agent-->>Engine: Establish remote connection
@@ -1214,14 +1553,17 @@ sequenceDiagram
             Engine->>Project: Record cleanup result
         end
 
-        Engine->>Assessment: Evaluate available observations and applicability
+        Engine->>Assessment: Evaluate observations and applicability
         Assessment-->>Engine: Checks, marks, rubrics and grades
         Engine->>Project: Persist student expedient
     end
 
     Engine->>Project: Generate reports and finalize run
-    Engine-->>UI: Assessment completed
-    UI-->>Professor: Display results
+    Engine->>Project: Clean project-specific runtime resources
+    Engine-->>Launcher: Assessment completed
+    Launcher-->>UI: Display final status
+    UI-->>Professor: Show results
+    Engine->>Engine: Exit
 ```
 
 ## 6. Execution management and reliability
@@ -1290,7 +1632,7 @@ The exact mechanism can evolve, but the engine must enforce the underlying rule:
 
 The engine should also handle stale files left behind by interrupted runs. It should be possible to identify files that are no longer referenced by active executions and clean them safely.
 
-### 6.3. Parallelism
+### 6.3. Parallelism and resource management
 
 The engine supports concurrent assessment of different students, subject to configurable limits.
 
@@ -1300,7 +1642,19 @@ This allows Thot to balance execution time against the available CPU, memory, st
 
 Parallelism should be managed centrally by the engine rather than independently by each platform agent.
 
-The same coordination applies to shared deliverables: concurrent tests and runs must not interfere with each other's file acquisition or cleanup.
+The engine should consider resource requirements when scheduling work. For example, starting several virtual machines simultaneously may exceed available memory even when CPU usage is acceptable.
+
+Resource limits should be configurable at different levels:
+
+- Overall assessment run.
+- Number of concurrent students.
+- Individual test execution.
+- Individual virtual machine or container.
+- Disk usage and temporary storage.
+
+The default settings should be conservative and suitable for a professor's workstation.
+
+The engine should avoid creating unnecessary virtual machines or containers and should destroy them as soon as their results have been collected.
 
 ### 6.4. Execution states
 
@@ -1344,11 +1698,22 @@ The run storage should record progress incrementally, including:
 - Acquired deliverable identities.
 - Deliverable availability and release operations.
 - Active or incomplete execution tasks.
+- Infrastructure resource identities.
 - Assessment results.
+- Cleanup operations and failures.
 
 Where possible, recovery should resume from the last consistent execution state rather than restarting the entire assessment.
 
-The engine must also reconcile the recorded deliverable state with the actual contents of the delivery directory after an interruption. A file recorded as available may have been removed or become inaccessible while the engine was stopped.
+The engine must also reconcile the recorded deliverable and infrastructure state with the actual filesystem and host resources after an interruption.
+
+For example:
+
+- A file recorded as available may have been removed or become inaccessible.
+- A virtual machine may still exist even though the engine that created it has terminated unexpectedly.
+- A container may remain after an interrupted run.
+- A temporary lock may no longer have an active owner.
+
+The engine or a dedicated cleanup tool must be able to identify and reconcile these situations.
 
 Updates to important structured files should be performed atomically to avoid partially written results.
 
@@ -1370,6 +1735,57 @@ The physical deliverables themselves remain outside the run. Their long-term pre
 
 This ensures that assessment decisions can be traced back to the configuration and inputs that produced them, even though reproducing an execution may require the original deliverables to be preserved separately.
 
+### 6.7. Process supervision and cancellation
+
+The launcher supervises the engine process.
+
+It should support:
+
+- Receiving progress information.
+- Requesting graceful cancellation.
+- Detecting unexpected engine termination.
+- Reporting the final exit status.
+- Avoiding orphaned child processes.
+- Allowing a long-running operation to continue when explicitly detached.
+
+Cancellation should be cooperative whenever possible.
+
+The engine should stop scheduling new tests, allow active operations to terminate safely, persist the current state and perform cleanup.
+
+If graceful termination is not possible, the next execution or cleanup operation must be able to identify resources left behind.
+
+The engine must not assume that the frontend remains alive for the entire duration of an assessment.
+
+### 6.8. Cleanup and resource reconciliation
+
+Cleanup is an explicit architectural responsibility.
+
+Thot must be able to identify resources it owns and determine whether they are still required.
+
+Every project-specific infrastructure resource should have an associated manifest or equivalent metadata containing:
+
+- Project and run identifiers.
+- Resource type.
+- Platform provider.
+- Resource identifier in the underlying infrastructure.
+- Resource storage location.
+- Creation time.
+- Current lifecycle state.
+- Cleanup status.
+
+This information allows the engine and independent cleanup tools to locate resources even if the original process has terminated.
+
+A cleanup operation should be able to:
+
+1. Inspect project resource manifests.
+2. Check whether the associated resources still exist.
+3. Determine whether they are owned by an active execution.
+4. Stop and remove stale resources.
+5. Record resources that cannot be removed.
+6. Report remaining disk usage and other residual resources.
+
+Cleanup must be conservative. It must never remove shared base images, resources belonging to another project or resources whose ownership cannot be established.
+
 ## 7. Security and isolation
 
 Thot executes programs that may contain student-controlled code. Security is therefore a fundamental architectural concern.
@@ -1377,8 +1793,10 @@ Thot executes programs that may contain student-controlled code. Security is the
 The architecture distinguishes between:
 
 - The trusted professor host.
-- The Thot engine.
-- Host-side infrastructure providers.
+- The professor's user session.
+- The Thot frontend and launcher.
+- The unprivileged Thot engine.
+- Host-side infrastructure providers and helpers.
 - Trusted test operations that require access to host resources.
 - The sandbox environment.
 - The privileged platform agent inside the sandbox.
@@ -1386,15 +1804,24 @@ The architecture distinguishes between:
 
 ```mermaid
 flowchart TB
-    subgraph HOST["Professor host - trusted environment"]
-        ENGINE[Thot Engine]
-        STORE[Project storage]
+    subgraph HOST["Professor host"]
+        subgraph USER["Professor's user context"]
+            FRONTEND[CLI / GUI]
+            ENGINE["Thot engine<br/>Unprivileged process"]
+            PROJECT[Project storage]
+            PROVIDER[Platform providers]
+            TRUSTED["Trusted acquisition operations"]
+        end
+
+        subgraph PRIVILEGED["Restricted host operations"]
+            HELPER["Privileged helper, if required"]
+            INFRA["Host infrastructure"]
+        end
+
         CREDS[External source credentials]
-        PROVIDER[Host-side platform provider]
-        ACQUIRE["Trusted acquisition tests"]
     end
 
-    subgraph SANDBOX["Disposable sandbox - isolated environment"]
+    subgraph SANDBOX["Disposable sandbox - isolated"]
         AGENT["Thot platform agent<br/>Privileged inside sandbox"]
         INPUT[Student submission]
         TEST["Test executables<br/>Untrusted / restricted"]
@@ -1405,16 +1832,20 @@ flowchart TB
         TEST --> OUTPUT
     end
 
-    ENGINE <--> STORE
+    FRONTEND --> ENGINE
+    ENGINE <--> PROJECT
     ENGINE <--> PROVIDER
-    ENGINE <--> ACQUIRE
+    ENGINE <--> TRUSTED
 
-    ACQUIRE --> CREDS
-    ACQUIRE --> STORE
+    TRUSTED --> CREDS
+    TRUSTED --> PROJECT
 
-    PROVIDER --> SANDBOX
+    PROVIDER --> HELPER
+    HELPER --> INFRA
+    INFRA --> SANDBOX
+
     AGENT <-->|Authenticated remote channel| ENGINE
-    STORE -->|Controlled input transfer| AGENT
+    PROJECT -->|Controlled input transfer| AGENT
     OUTPUT --> AGENT
     AGENT -->|Results and artifacts| ENGINE
 ```
@@ -1423,6 +1854,9 @@ The following security principles apply:
 
 - Student programs should not execute directly on the professor's host by default.
 - Sandbox environments should be disposable.
+- The engine should run as an ordinary user, not root.
+- Host infrastructure operations should use userspace mechanisms whenever possible.
+- Privileged operations should be delegated to restricted helpers.
 - The platform agent should run inside the sandbox and communicate remotely with the engine.
 - Agent privileges should be limited to the sandbox environment.
 - Test executables should run with the minimum privileges necessary.
@@ -1436,12 +1870,50 @@ The following security principles apply:
 - Infrastructure operations should be separated from arbitrary test execution.
 - The agent must not interpret student-controlled output as privileged commands.
 - Agent communication must be authenticated and restricted.
+- Project-specific resources must be stored in project-controlled locations.
+- Cleanup operations must verify resource ownership before deleting anything.
 
-Acquisition tests that access external services must not expose credentials to untrusted test code. They should run in a trusted context with restricted permissions and controlled access to the delivery directory.
+### 7.1. Privileged host operations
 
-The platform agent is a privileged component and therefore represents an important security boundary. Its communication protocol and exposed operations should be carefully restricted.
+The engine must not run as root merely to manage virtual machines or containers.
 
-The `local` platform is an explicit exception to the normal isolation model. Its use should be limited to tests considered safe for host execution or to environments where the host is already appropriately isolated.
+The preferred order of implementation is:
+
+1. Use normal userspace mechanisms where possible.
+2. Use restricted permissions or user-scoped infrastructure interfaces when appropriate.
+3. Delegate specific operations to a narrowly scoped privileged helper when necessary.
+
+A privileged helper must not expose arbitrary command execution or unrestricted filesystem access.
+
+It should provide a small set of explicit operations, such as creating, starting, stopping and destroying a particular type of virtual machine or container.
+
+It must validate all arguments and restrict resource locations, networking, device access and other sensitive parameters.
+
+The helper must not accept arbitrary scripts, executable paths or commands supplied by the engine or student-controlled configuration.
+
+### 7.2. Trusted acquisition operations
+
+Acquisition tests that access external services must not expose credentials to untrusted test code.
+
+They should run in a trusted context with restricted permissions and controlled access to the delivery directory.
+
+The acquisition process must not give student code unrestricted access to the professor's files, credentials or external accounts.
+
+### 7.3. Sandbox agent and test isolation
+
+The platform agent is a privileged component inside the sandbox and therefore represents an important security boundary.
+
+The agent should have sufficient privileges to prepare its own execution environment and control test execution, but student code and test programs should run with the minimum privileges necessary.
+
+The agent must not expose host credentials, unrestricted host filesystem access or infrastructure management capabilities to executed tests.
+
+### 7.4. Local execution platform
+
+The `local` platform is an explicit exception to the normal isolation model.
+
+Its use should be limited to tests considered safe for host execution or to environments where the host is already appropriately isolated.
+
+It must not become a general mechanism for executing untrusted student code directly on the professor's computer.
 
 ## 8. Infrastructure and virtualization integration
 
@@ -1451,21 +1923,51 @@ A relevant example is the evaluation of student-submitted virtual machines.
 
 In this scenario, Thot needs to import, start, inspect and remove virtual machines using a virtualization provider.
 
-The engine delegates these operations to the corresponding infrastructure integration.
+The engine delegates these operations to the corresponding platform provider.
 
-For VirtualBox, the current daemon architecture uses a separate VirtualBox agent that interacts with the VirtualBox host.
+The provider manages infrastructure resources and ensures that project-specific artifacts are stored in the project's designated runtime directories.
+
+### 8.1. Host infrastructure helpers
+
+Some infrastructure operations may require privileges beyond those of the professor's user account.
+
+These operations are delegated to a restricted helper or infrastructure manager.
+
+A helper can be implemented as:
+
+- A small executable invoked through a controlled privilege mechanism.
+- A user-scoped infrastructure process.
+- A systemd socket-activated service.
+- A dedicated host-side agent, if more complex lifecycle management becomes necessary.
+
+A permanently running privileged service is not required by the normal local execution model.
+
+The helper should expose a limited set of operations rather than arbitrary system commands.
+
+The engine and platform providers remain responsible for assessment orchestration and infrastructure lifecycle decisions. The helper performs only the requested low-level host operation.
+
+### 8.2. VirtualBox integration
+
+The current VirtualBox integration uses a separate VirtualBox infrastructure agent to perform VirtualBox-specific operations on the host.
 
 This infrastructure integration is distinct from the sandbox platform agents used for test execution.
+
+The distinction is important:
+
+- **Host infrastructure helpers or agents** perform host-side infrastructure operations, such as managing VirtualBox virtual machines.
+- **Platform agents** operate inside execution environments and coordinate the execution of tests.
+
+The VirtualBox infrastructure agent can be adapted to the on-demand process model. It does not need to be permanently running if its operations can be invoked when required by the engine.
 
 The following diagram illustrates the distinction:
 
 ```mermaid
 flowchart TB
-    CLI[thot CLI]
-    API[thotd HTTP API]
-    ENGINE[Thot Engine]
+    FRONTEND[thot CLI / GUI]
+    ENGINE[On-demand Thot engine]
 
-    VBOX[VirtualBox infrastructure agent]
+    PROVIDER[VirtualBox platform provider]
+    VBOX[VirtualBox infrastructure helper]
     HOST[VirtualBox host]
 
     KVM[Libvirt / KVM provider]
@@ -1473,24 +1975,24 @@ flowchart TB
     AGENT[Thot platform agent]
     TESTS[Test executables]
 
-    STORE[Project run store]
+    PROJECT[Project runtime storage]
 
-    CLI --> API
-    API --> ENGINE
-
-    ENGINE --> VBOX
+    FRONTEND --> ENGINE
+    ENGINE --> PROVIDER
+    PROVIDER --> VBOX
     VBOX --> HOST
 
     ENGINE --> KVM
     KVM --> GUEST
     GUEST --> AGENT
-    AGENT <--> ENGINE
+    AGENT <-->|Authenticated communication| ENGINE
     AGENT --> TESTS
 
-    ENGINE --> STORE
+    ENGINE --> PROJECT
+    PROVIDER --> PROJECT
 ```
 
-The VirtualBox agent manages external VM infrastructure, whereas the KVM platform agent runs inside the guest and controls test execution.
+The VirtualBox helper manages external VM infrastructure, whereas the KVM platform agent runs inside the guest and controls test execution.
 
 These responsibilities should remain conceptually separate.
 
@@ -1498,174 +2000,249 @@ For example, the current OVA screening workflow checks whether a submitted virtu
 
 A successful VM start does not establish that its operating system booted successfully. Further tests must independently verify the services and behavior required by the assessment.
 
-In the long term, infrastructure providers should expose explicit, well-defined capabilities so that the engine can distinguish infrastructure management from test execution.
+### 8.3. Userspace virtualization and containers
 
-# 9. Deployment architecture
+Providers should prefer userspace virtualization and container mechanisms.
 
-## 9.1. Service-based architecture
+Examples include:
 
-Thot always operates as a background service. The engine runs inside the `thotd` process and exposes an HTTP API through which all other components interact with it.
+- User-scoped libvirt connections where their capabilities are sufficient.
+- Rootless Podman or Docker configurations.
+- User-owned VM definitions and virtual disk storage.
+- Project-specific container volumes and writable layers.
 
-The engine is responsible for coordinating assessment workflows, managing project state, scheduling test execution, communicating with execution environments, evaluating results and persisting assessment data.
+Access to system-level virtualization services or rootful container daemons must be treated as privileged access.
 
-The command-line interface (`thot`) and the Web GUI are clients of this service. They do not execute assessment logic themselves: they submit requests to the engine and retrieve results through the API. This separation allows different interfaces to coexist without duplicating core functionality.
+A process running as an ordinary user but belonging to a group that can control a rootful Docker daemon is not meaningfully restricted from host-level operations.
 
-The service can run on a professor's workstation, a dedicated assessment server or another suitable Linux host. The deployment location does not change the logical architecture.
+### 8.4. Project-local infrastructure storage
+
+All disposable virtual machines, containers, virtual disks, snapshots and other project-specific resources must be created in designated project directories.
+
+Providers should not rely on default global storage locations when a project-specific location can be configured.
+
+For example, a KVM provider should configure its virtual machine storage and definitions to use the current run's runtime directory.
+
+A container provider should use project-specific writable storage and volumes. Where the container runtime maintains additional internal metadata outside the project, Thot must record the resource identifiers and ensure that the resources are removed when the run finishes.
+
+Shared immutable base images can be stored in a user-owned cache and reused across projects.
+
+### 8.5. Infrastructure resource lifecycle
+
+Infrastructure providers must manage the complete lifecycle of resources they create.
+
+This includes:
+
+- Creation.
+- Configuration.
+- Startup.
+- Monitoring.
+- Shutdown.
+- Destruction.
+- Verification of cleanup.
+
+The provider must record resource identifiers and storage locations in the run's resource manifest.
+
+If the engine terminates unexpectedly, a later cleanup operation must be able to identify and remove stale resources.
+
+A provider must never remove a resource merely because it has a familiar name or is located in a common storage directory. It must establish ownership using recorded identifiers and metadata.
+
+## 9. Deployment architecture
+
+### 9.1. On-demand execution model
+
+Thot is designed to run on a professor's computer and is not intended to require a permanently running engine service.
+
+The CLI and GUI act as frontends and launch the tools required by each operation.
+
+The assessment engine is a normal process started when an assessment begins. It performs the assessment in the background, persists its execution state and terminates when the operation finishes.
+
+Other tools operate independently on the project directory and do not require the engine to be running.
+
+The deployment model is therefore based on on-demand processes rather than a permanently running `thotd` service.
 
 ```mermaid
 flowchart TB
     PROFESSOR[Professor]
 
-    subgraph CLIENTS["Client applications"]
-        CLI["thot CLI"]
-        WEB["Web GUI"]
-        OTHER["Other API clients"]
+    subgraph FRONTEND["Frontend - professor's user"]
+        CLI[thot CLI]
+        GUI[Web GUI]
+        LAUNCHER[Operation launcher]
     end
 
-    subgraph HOST["Thot host"]
-        subgraph SERVICE["thotd service"]
-            API["HTTP API"]
-            ENGINE["Thot engine"]
-            STORAGE["Project storage"]
-            PROVIDERS["Platform providers"]
-            TRUSTED["Trusted test executors"]
-        end
-
-        VBOX["VirtualBox infrastructure agent"]
+    subgraph TOOLS["Independent tools"]
+        VALIDATE[Validator]
+        REPORTS[Report generator]
+        STATS[Statistics and analysis]
+        INSPECT[Project inspector]
     end
 
-    subgraph SANDBOXES["Disposable execution environments"]
-        AGENT["Thot platform agent"]
-        TESTS["Test executables"]
+    subgraph EXECUTION["On-demand assessment execution"]
+        ENGINE["Thot engine process<br/>Unprivileged"]
+        PROVIDERS[Platform providers]
+        PROJECT[Project directory]
+    end
+
+    subgraph HOST["Host infrastructure"]
+        HELPER["Restricted host helper<br/>Only when required"]
+        INFRA["KVM / libvirt / Docker / VirtualBox"]
+    end
+
+    subgraph SANDBOX["Disposable execution environments"]
+        AGENT[Thot platform agent]
+        TESTS[Test executables]
     end
 
     PROFESSOR --> CLI
-    PROFESSOR --> WEB
-    PROFESSOR --> OTHER
+    PROFESSOR --> GUI
 
-    CLI <--> API
-    WEB <--> API
-    OTHER <--> API
+    CLI --> LAUNCHER
+    GUI --> LAUNCHER
 
-    API <--> ENGINE
-    ENGINE <--> STORAGE
+    CLI --> VALIDATE
+    CLI --> REPORTS
+    CLI --> STATS
+    CLI --> INSPECT
+
+    VALIDATE <--> PROJECT
+    REPORTS <--> PROJECT
+    STATS <--> PROJECT
+    INSPECT <--> PROJECT
+
+    LAUNCHER --> ENGINE
+    ENGINE <--> PROJECT
     ENGINE <--> PROVIDERS
-    ENGINE <--> TRUSTED
 
-    PROVIDERS <--> VBOX
-    PROVIDERS --> SANDBOXES
+    PROVIDERS --> HELPER
+    HELPER --> INFRA
+    INFRA --> SANDBOX
+
     ENGINE <-->|Remote communication| AGENT
     AGENT --> TESTS
 ```
 
-The diagram represents logical responsibilities, not necessarily separate operating-system processes. The HTTP API, engine, project storage interface, platform providers and trusted test executors can initially be implemented as modules within `thotd`. Their interfaces should nevertheless remain clearly defined so that individual components can be separated into independent processes in the future if required.
+The diagram represents logical responsibilities, not necessarily separate operating-system processes.
 
-## 9.2. Client applications
+The CLI, launcher, engine and platform providers can share Rust libraries. The engine is a separate process during assessment execution, but it does not need to expose a permanent service.
 
-Client applications interact with `thotd` exclusively through its HTTP API.
+The host helper is only started or contacted when an operation requires it.
 
-The main clients are:
+### 9.2. CLI deployment
 
-- **Thot CLI (`thot`):** Provides command-line access to project management, student and delivery management, assessment configuration, execution and reporting operations.
-- **Web GUI:** Provides a graphical interface for professors to manage projects, configure assessments, monitor execution and inspect results.
-- **Other clients:** The API allows future integrations with external applications, learning management systems or automated workflows.
+The CLI is the primary frontend and launcher.
 
-Clients are responsible for presenting information and collecting user input. Assessment orchestration, execution and evaluation remain responsibilities of the engine.
+For a normal assessment operation, the process hierarchy can be:
 
-## 9.3. Thot host environment
+```text
+Professor's shell
+└── thot run
+    └── Thot engine
+        ├── Platform provider
+        ├── Test execution
+        └── Sandbox communication
+```
 
-The Thot host is the machine where the `thotd` service runs. It provides the trusted environment required to manage projects and coordinate assessment execution.
+The CLI starts the engine as a child process, forwards progress information and collects its exit status.
 
-Its responsibilities include:
+The engine runs with the professor's user identity unless a specific operation requires a restricted helper.
 
-- Running the Thot engine and exposing its HTTP API.
-- Accessing project configuration, student information, deliveries and assessment results.
-- Managing execution schedules and resource limits.
-- Communicating with platform providers and execution agents.
-- Running trusted operations that require access to host resources or external credentials.
-- Persisting execution state, logs, evidence and reports.
+The CLI should not implement assessment logic or directly execute infrastructure operations.
 
-The host must be considered a trusted environment. In particular, credentials for external services, such as Google Drive, must remain outside disposable execution environments and must never be exposed to student code.
+Independent CLI commands can invoke their corresponding tools or shared Rust libraries without launching the engine.
 
-### Platform providers
+### 9.3. GUI deployment
 
-Platform providers implement the host-side operations required to manage execution environments.
+The Web GUI is intended to provide an alternative frontend for the same operations.
 
-Examples include:
+For local use, the GUI can be served by a lightweight local backend.
 
-- `kvm-alpine`: Creates and manages disposable Alpine Linux virtual machines using KVM/libvirt.
-- `kvm-debian`: Creates and manages disposable Debian virtual machines using KVM/libvirt.
-- `docker-container` (planned): Creates and manages disposable Docker containers.
-- `local` (planned): Executes tests directly on the host when the operation is considered safe or when Thot itself runs inside an appropriately isolated environment.
+When the professor starts an assessment, the backend launches the engine process and supervises it.
 
-A provider is responsible for infrastructure lifecycle operations such as creating, starting, stopping and destroying execution environments. It does not evaluate student work or determine assessment results.
+The backend can communicate with the engine through a local HTTP API, Unix socket or another suitable local mechanism.
 
-### Trusted test executors
+Neither the engine nor the GUI backend needs to run permanently.
 
-Some operations require access to resources that must not be exposed to student code or sandbox environments. Examples include downloading deliveries from Google Drive, accessing external services using instructor credentials, or performing controlled operations on the host.
+The GUI should not have direct responsibility for managing virtual machines, containers or privileged host operations. Those responsibilities remain with the engine, providers and restricted helpers.
 
-These operations are executed in a trusted host-side context, under the control of the engine. Access to credentials and host resources must be restricted to the operations that require them.
+### 9.4. Engine execution and process lifecycle
 
-Trusted test executors are a logical component of the architecture. They may initially be implemented within `thotd` rather than as independent processes.
+The engine is launched for a particular operation and should terminate when that operation is complete.
 
-## 9.4. Disposable execution environments
+It must not require a permanently running daemon or a system-wide service installation.
 
-Tests that require isolation are executed in disposable environments managed by platform providers.
+The launcher is responsible for process supervision, while the engine is responsible for execution state and recovery.
 
-Each environment contains a Thot platform agent responsible for receiving execution requests from the engine and managing test execution inside the environment.
+For long-running operations, the engine can optionally be detached from the frontend. In that case, it must persist its state incrementally and provide a way for a later frontend invocation to inspect the operation.
 
-The platform agent is responsible for:
+The engine must not depend on the frontend remaining active throughout the assessment.
 
-- Establishing communication with the Thot engine.
-- Receiving test execution requests and the required inputs.
-- Preparing the execution environment.
-- Executing test programs.
-- Capturing exit codes, standard output and standard error.
-- Collecting generated artifacts and evidence.
-- Reporting execution status and results to the engine.
+### 9.5. Privilege model
 
-The agent communicates remotely with the engine. Depending on the platform, the communication and transfer of test modules and artifacts can use mechanisms such as VSOCK or shared directories provided by the virtualization platform.
+All normal Thot processes should run as the professor's user.
 
-The agent and the test executables have different trust levels. The agent needs sufficient privileges to manage execution inside its own environment, but student code and test programs should run with the minimum privileges necessary. The agent must not expose host credentials or unrestricted host resources to executed tests.
+This includes:
 
-Execution environments are disposable: once the required tests have completed and their results and artifacts have been collected, the provider can destroy the environment.
+- CLI.
+- GUI backend.
+- Operation launcher.
+- Assessment engine.
+- Independent project tools.
+- Platform providers, where possible.
 
-## 9.5. Infrastructure agents
+The preferred approach for infrastructure management is userspace execution.
 
-Some infrastructure operations may require a dedicated host-side agent rather than direct execution by the Thot engine.
+If a provider requires elevated privileges, it delegates only the necessary operation to a restricted helper.
 
-The current VirtualBox integration uses a separate VirtualBox infrastructure agent to perform VirtualBox-specific operations on the host. This agent is distinct from the Thot platform agents running inside disposable execution environments.
+The engine must not run as root merely because one platform requires a privileged host operation.
 
-The distinction is important:
+The use of a different unprivileged engine account is not required for the initial local deployment model. It can be considered later if a stronger separation between the professor's user session and assessment execution becomes necessary.
 
-- **Infrastructure agents** perform host-side infrastructure operations, such as managing VirtualBox virtual machines.
-- **Platform agents** operate inside execution environments and coordinate the execution of tests.
+### 9.6. Project and resource ownership
 
-This separation allows Thot to support different infrastructure technologies without coupling assessment logic to a specific virtualization platform.
+All persistent assessment information and project-specific artifacts belong to the project directory.
 
-## 9.6. Deployment model
+This includes configuration, delivery references, run results, evidence, reports, virtual machine definitions, virtual disks, container storage and other execution artifacts.
 
-The service-based architecture supports several deployment arrangements without changing the responsibilities of the components.
+The project directory is the primary boundary for backup, portability and cleanup.
 
-Typical deployments include:
+Shared immutable resources can be stored in user-owned caches outside the project, provided their ownership, reuse and cleanup are explicitly managed.
 
-- **Professor workstation:** `thotd`, project storage and the CLI run on the professor's machine. This is suitable for individual or small-scale assessments.
-- **Dedicated assessment server:** `thotd` runs on a server that manages projects and execution environments for multiple assessment sessions. Professors access it through the CLI or Web GUI.
-- **Virtualized host:** `thotd` runs inside a virtual machine or dedicated environment while platform providers manage execution environments on the underlying infrastructure, provided the required virtualization capabilities are available.
+Temporary operating-system runtime resources can use standard runtime directories, but must be removed when the operation ends.
 
-In all cases, the engine remains a service, and clients communicate with it through the HTTP API. The deployment arrangement only determines where the service, project storage and execution infrastructure are located.
+Thot should provide inspection and cleanup commands that allow professors to identify:
+
+- Project-specific runtime resources.
+- Resources belonging to completed or interrupted runs.
+- Shared cache usage.
+- Resources that could not be removed.
+- Disk space consumed by project artifacts and shared caches.
+
+### 9.7. Deployment scope
+
+The primary deployment target is a professor's workstation.
+
+The architecture can also support other deployment arrangements without changing the project model or assessment logic.
+
+Possible future deployments include:
+
+- **Dedicated assessment workstation:** Thot runs on a dedicated computer with more CPU, memory and storage resources.
+- **Remote assessment server:** A backend runs the engine on a server that owns the project and execution infrastructure. The professor interacts through a remote GUI or CLI.
+- **Virtualized host:** Thot runs inside a virtual machine or dedicated environment while platform providers manage execution environments on the underlying infrastructure, provided the required virtualization capabilities are available.
+
+These are extensions of the local on-demand model. They do not require the normal professor-workstation deployment to operate as a permanently running service.
 
 ## 10. Current implementation and architectural evolution
 
 The architecture described above represents the intended general design of Thot. Not every component or capability is currently implemented.
 
-The following table summarizes the current implementation.
+The following table summarizes the current implementation and the intended evolution towards the on-demand architecture.
 
-| Component | Current implementation |
+| Component | Current implementation / status |
 |---|---|
 | Engine | Rust-based Thot engine |
 | CLI | Implemented |
-| HTTP API / `thotd` | Implemented |
+| HTTP API / `thotd` | Implemented; intended to evolve into an on-demand execution interface rather than a permanently running service |
 | Web GUI | Planned |
 | Project storage | File-based project model |
 | Assessment definition | Implemented project configuration |
@@ -1682,47 +2259,68 @@ The following table summarizes the current implementation.
 | `kvm-debian` | Implemented |
 | Local execution platform | Planned |
 | Docker execution platform | Planned |
-| VirtualBox infrastructure agent | Implemented for daemon-based infrastructure operations |
+| VirtualBox infrastructure agent | Implemented for daemon-based infrastructure operations; adaptation to on-demand execution is required |
+| Project-local VM and container artifacts | Architectural requirement; provider integration and cleanup mechanisms must enforce it |
+| Shared user-owned platform caches | Architectural direction |
+| Privileged host helpers | Architectural direction |
 | Evidence and reports | Project-based persistence and generation |
+| Independent reporting and analysis tools | Architectural direction |
 
-The implementation is evolving towards a more complete separation between the engine, execution platforms and assessment logic.
+The implementation is evolving towards a more complete separation between the engine, execution platforms, infrastructure management and assessment logic.
 
 The main architectural evolution goals are:
 
-1. Maintain a stable, platform-independent test execution contract.
-2. Standardize remote communication between the engine and platform agents.
-3. Keep platform agents inside their respective sandbox environments.
-4. Separate host-side infrastructure lifecycle management from in-sandbox test execution.
-5. Integrate deliverable acquisition and release into the test execution and dependency model.
-6. Support explicit test requirements for deliverable availability and other prerequisites.
-7. Coordinate deliverable access and cleanup safely across concurrent tests and runs.
-8. Keep external source credentials in a trusted host-side context.
-9. Expand sandbox platform support without modifying assessment logic.
-10. Formalize the separation between assessment definition, instances, deliveries and runs.
-11. Ensure that runs preserve sufficient configuration and delivery identity information to remain independently inspectable.
-12. Complete recovery and qualification mechanisms for long-running assessments.
-13. Introduce the web GUI as an independent client of the engine API.
-14. Improve execution resource management and security boundaries.
-15. Preserve the project directory as the authoritative source of assessment information.
+1. Make the assessment engine an independently executable, on-demand process.
+2. Separate the engine's execution lifecycle from the frontend lifecycle.
+3. Retain a local execution interface without requiring a permanently running HTTP service.
+4. Keep project validation, reporting, statistics and inspection independent of the assessment engine.
+5. Maintain a stable, platform-independent test execution contract.
+6. Standardize remote communication between the engine and platform agents.
+7. Keep platform agents inside their respective sandbox environments.
+8. Separate host-side infrastructure lifecycle management from in-sandbox test execution.
+9. Prefer userspace virtualization and container mechanisms.
+10. Introduce restricted host helpers for operations that genuinely require elevated privileges.
+11. Integrate deliverable acquisition and release into the test execution and dependency model.
+12. Support explicit test requirements for deliverable availability and other prerequisites.
+13. Coordinate deliverable access and cleanup safely across concurrent tests and runs.
+14. Keep external source credentials in a trusted host-side context.
+15. Expand sandbox platform support without modifying assessment logic.
+16. Formalize the separation between assessment definition, instances, deliveries and runs.
+17. Ensure that runs preserve sufficient configuration and delivery identity information to remain independently inspectable.
+18. Store all project-specific execution artifacts in dedicated project directories.
+19. Introduce explicit resource manifests and cleanup mechanisms for virtual machines, containers and other infrastructure resources.
+20. Allow shared immutable platform assets to be cached in user-owned locations without duplicating them in every project.
+21. Complete recovery and reconciliation mechanisms for interrupted assessments.
+22. Improve resource management and configurable limits for CPU, memory, disk and parallel execution.
+23. Introduce the Web GUI as a local frontend and launcher.
+24. Preserve the project directory as the authoritative source of assessment information.
 
 ## 11. Summary
 
-Thot is a modular, project-centred assessment system built around a central orchestration engine.
+Thot is a modular, project-centred assessment system designed primarily to run on a professor's computer.
 
-Its architecture separates three fundamental processes:
+It is based on an **on-demand execution model**: the CLI or GUI launches the required tool, and the assessment engine runs as a normal process for the duration of an assessment. It persists execution state and results in the project directory and terminates when the operation finishes.
+
+The engine does not need to run permanently as a background service. Other tools can inspect project data directly to generate reports, calculate statistics, analyse results or manage project information without starting the engine.
+
+The architecture separates three fundamental processes:
 
 1. **Information gathering:** tests execute operations against student deliverables and collect observations and evidence. They can also acquire and release deliverables as required by the assessment workflow.
 2. **Assessment:** checks, marks, rubrics and grades interpret those observations and calculate evaluation results.
-3. **Orchestration:** the engine coordinates user interaction, test planning, deliverable availability, sandbox execution, assessment and persistence.
+3. **Orchestration:** the engine coordinates test planning, deliverable availability, sandbox execution, assessment and persistence.
 
 The delivery directory is the common storage location for files required by tests. Deliverables can be acquired lazily from external sources and removed when no longer needed. Test requirements prevent execution when required files are unavailable, while assessment rules can distinguish missing submissions from unsuccessful evaluations.
 
-Sandbox platforms isolate test execution from the professor's host environment. Platform providers manage the lifecycle of execution environments, while platform agents run inside those environments and communicate remotely with the engine to control test execution and return results.
+Sandbox platforms isolate test execution from the professor's host environment. Platform providers manage the lifecycle of execution environments, while platform agents run inside those environments and communicate with the engine to control test execution and return results.
+
+Host infrastructure operations should use userspace mechanisms whenever possible. Operations requiring elevated privileges are delegated to restricted helpers rather than requiring the entire engine to run as root.
 
 The project data model distinguishes between reusable assessment definitions, group-specific assessment instances, physical student deliveries and independent assessment runs.
 
 This allows professors to reuse assessment definitions across groups and academic years, manage student submissions independently, and preserve historical records of every assessment execution without duplicating large deliverables in every run.
 
-The project directory preserves the assessment lifecycle, including configuration, delivery references, execution history, evidence and grades.
+The project directory is also the primary boundary for resource ownership and cleanup. Project-specific virtual machines, containers, virtual disks, snapshots, temporary execution files and evidence are stored in dedicated project directories. Shared immutable platform assets can be maintained in user-owned caches to avoid unnecessary duplication.
 
-This design allows Thot to evolve by adding new interfaces, test modules, execution platforms and assessment methods without compromising the independence of its core components.
+Resource efficiency, userspace operation, isolation, traceability and cleanup are fundamental architectural requirements. Thot should consume only the resources needed for the current operation and leave the professor's computer in a clean, understandable state when execution finishes.
+
+This design allows Thot to evolve by adding new interfaces, independent tools, test modules, execution platforms and assessment methods without compromising the independence of its core components.
