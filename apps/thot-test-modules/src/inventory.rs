@@ -42,7 +42,7 @@ pub(super) fn inspect_ova(request: &TestRequest) -> Result<Observation, ModuleEr
         message: "supply ova or imported_vm".into(),
     })?;
     let started = Instant::now();
-    let ova = match ova::open_ova(&ova_path, Path::new(ova::SCRATCH_PARENT)) {
+    let ova = match ova::open_ova(&ova_path, &ova::scratch_parent()) {
         Ok(ova) => ova,
         Err(OvaError::Invalid(message)) => {
             return Ok(Observation {
@@ -92,7 +92,7 @@ pub(super) fn imported_disks(name: &str) -> Result<(Vec<PathBuf>, Vec<String>), 
             message: "invalid imported_vm name".into(),
         });
     }
-    let root = Path::new("/tmp/thot-libvirt").join(name);
+    let root = super::ova::libvirt_storage_root().join(name);
     let canonical_root = root
         .canonicalize()
         .map_err(|e| ModuleError::Infrastructure {

@@ -25,6 +25,38 @@ const VBOX: &str = "http://www.virtualbox.org/ovf/machine";
 
 type Result<T> = std::result::Result<T, OvaError>;
 
+/// Prefer the project-prepared disk-backed scratch area. `/var/tmp` may be a
+/// small private tmpfs in the cloud-init namespace used to launch the guest
+/// agent, even when the guest root disk has ample free space.
+pub(crate) fn scratch_parent() -> PathBuf {
+    let candidates = [
+        Path::new("/var/lib/thot-ova-scratch"),
+        Path::new("/opt/thot-ova-scratch"),
+        Path::new(SCRATCH_PARENT),
+    ];
+    candidates
+        .iter()
+        .copied()
+        .filter(|path| path.is_dir())
+        .max_by_key(|path| available_bytes(path).unwrap_or(0))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(SCRATCH_PARENT))
+}
+
+pub(crate) fn libvirt_storage_root() -> PathBuf {
+    scratch_parent().join("thot-libvirt")
+}
+
+fn available_bytes(path: &Path) -> Option<u128> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let stat = unsafe { stat.assume_init() };
+    Some(u128::from(stat.f_bavail) * u128::from(stat.f_frsize))
+}
+
 #[derive(Debug)]
 pub(crate) enum OvaError {
     Invalid(String),
@@ -80,6 +112,7 @@ fn relative(value: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn require_space(path: &Path, required: u64) -> Result<()> {
+    let display = path.display();
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| invalid("invalid storage path"))?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -90,7 +123,7 @@ pub(crate) fn require_space(path: &Path, required: u64) -> Result<()> {
     let available = (stat.f_bavail as u128) * (stat.f_frsize as u128);
     if available < u128::from(required) {
         return Err(OvaError::Platform(format!(
-            "insufficient disk space: need {required} bytes, have {available}"
+            "insufficient disk space at {display}: need {required} bytes, have {available}"
         )));
     }
     Ok(())

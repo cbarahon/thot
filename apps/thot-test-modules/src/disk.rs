@@ -361,7 +361,7 @@ fn inspect_system(request: &TestRequest) -> Result<Observation, ModuleError> {
         SystemInput::Ova(path, id, partition) => {
             require_inspection_tools(&request.operation, true)?;
             let start = Instant::now();
-            let archive = match ova::open_ova(&path, Path::new(ova::SCRATCH_PARENT)) {
+            let archive = match ova::open_ova(&path, &ova::scratch_parent()) {
                 Ok(archive) => archive,
                 Err(ova::OvaError::Invalid(stderr)) => {
                     return Ok(Observation {

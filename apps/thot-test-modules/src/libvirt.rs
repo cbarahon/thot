@@ -162,8 +162,8 @@ fn directory(name: &str) -> Result<PathBuf> {
     if !safe_name(name) {
         return Err(invalid("invalid VM name"));
     }
-    let root = Path::new("/tmp/thot-libvirt");
-    if let Err(error) = fs::create_dir(root)
+    let root = ova::libvirt_storage_root();
+    if let Err(error) = fs::create_dir(&root)
         && error.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(error.into());
@@ -212,7 +212,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
         return Err(invalid("invalid CPU or memory cap"));
     }
     ctx.progress("extract-and-verify")?;
-    let extracted = open_ova(ova, Path::new(ova::SCRATCH_PARENT))?;
+    let extracted = open_ova(ova, &ova::scratch_parent())?;
     if !Path::new("/dev/kvm").exists() {
         return Err(Failure::Platform("nested KVM is unavailable".into()));
     }
