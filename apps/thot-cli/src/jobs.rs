@@ -111,6 +111,37 @@ pub fn launch(project: &Path, agent: Option<PathBuf>, delivery: Option<&str>) ->
     );
     Ok(())
 }
+
+pub fn has_local_run(project: &Path, id: &str) -> bool {
+    Uuid::parse_str(id)
+        .ok()
+        .is_some_and(|id| root(project).join(id.to_string()).is_dir())
+}
+
+pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
+    let id = selected(project, id)?;
+    let dir = root(project).join(id.to_string());
+    if !running(&dir)? {
+        return Err(format!("local run {id} is not running").into());
+    }
+    let marker = dir.join("cancel.request");
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+    {
+        Ok(mut file) => {
+            writeln!(file, "cancel requested")?;
+            file.sync_all()?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    println!("Cancellation requested for local run {id}.");
+    println!("The worker will stop after the current blocking operation and clean up its guest.");
+    Ok(())
+}
+
 pub fn worker(project: &Path, id: Uuid, agent: &Path, delivery: Option<&str>) -> Result<()> {
     let dir = root(project).join(id.to_string());
     let heartbeat = File::create_new(dir.join("worker.heartbeat"))?;
@@ -135,6 +166,7 @@ pub fn worker(project: &Path, id: Uuid, agent: &Path, delivery: Option<&str>) ->
     });
     let state = match &result {
         Ok(()) => "finished".to_owned(),
+        Err(error) if error == "evaluation cancelled by request" => "cancelled".to_owned(),
         Err(error) => format!("failed: {error}"),
     };
     fs::write(dir.join("outcome.tmp"), &state)?;
@@ -214,7 +246,13 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
     let outcome = match fs::read_to_string(dir.join("outcome")) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if active { "running" } else { "interrupted" }.into()
+            if active && dir.join("cancel.request").exists() {
+                "cancelling".into()
+            } else if active {
+                "running".into()
+            } else {
+                "interrupted".into()
+            }
         }
         Err(e) => return Err(e.into()),
     };
@@ -389,6 +427,18 @@ pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
 }
 
 pub async fn run(args: &[String], settings: &crate::Settings) -> Result<()> {
+    if args.first().is_some_and(|arg| arg == "cancel")
+        && is_sandbox(Path::new("."))?
+        && (args.len() == 1
+            || args
+                .get(1)
+                .is_some_and(|id| has_local_run(Path::new("."), id)))
+    {
+        if args.len() > 2 {
+            return Err("usage: thot run cancel [RUN_ID]".into());
+        }
+        return request_cancel(Path::new("."), args.get(1).map(String::as_str));
+    }
     if matches!(
         args.first().map(String::as_str),
         Some("list" | "status" | "checks" | "delete" | "expedient" | "cancel" | "cleanup")
@@ -494,5 +544,22 @@ mod tests {
     fn unassigned_students_keep_the_not_delivered_status() {
         let report = serde_json::json!({"delivery_status": "not_delivered"});
         assert_eq!(student_state(Some(&report), false, false), "X");
+    }
+
+    #[test]
+    fn local_cancel_request_is_idempotent_and_requires_a_running_worker() {
+        let project = std::env::temp_dir().join(format!("thot-cancel-{}", Uuid::new_v4()));
+        let id = Uuid::new_v4();
+        let dir = root(&project).join(id.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let worker_lock = File::create(dir.join("worker.lock")).unwrap();
+        worker_lock.lock().unwrap();
+
+        request_cancel(&project, Some(&id.to_string())).unwrap();
+        request_cancel(&project, Some(&id.to_string())).unwrap();
+        assert!(dir.join("cancel.request").is_file());
+
+        drop(worker_lock);
+        fs::remove_dir_all(project).unwrap();
     }
 }

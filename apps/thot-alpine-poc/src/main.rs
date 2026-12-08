@@ -13,6 +13,21 @@ use thot_core::{sandbox_contracts::*, sandbox_project::*, sandbox_protocol::*};
 pub mod share;
 use thot_delivery::{DeliveryInfo, build_agent, default_student_input_root};
 
+fn check_cancel_requested(project: &Path, run_id: &str) -> Result<(), String> {
+    let path = project
+        .join("results/.jobs")
+        .join(run_id)
+        .join("cancel.request");
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            Err("evaluation cancelled by request".into())
+        }
+        Ok(_) => Err("cancellation marker is not a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("cannot check run cancellation request: {error}")),
+    }
+}
+
 // KVM's asynchronous page-fault path can leave nested guest vCPUs stuck in
 // kvm_async_pf_task_wait_schedule on some hosts. This is a platform-owned
 // boot policy for the Alpine guest that runs nested KVM, not the OVA guest.
@@ -365,6 +380,7 @@ fn execute_project(
         .count();
     let mut students_with_failed_tests = 0;
     for (index, entry) in roster.into_iter().enumerate() {
+        check_cancel_requested(&project, &evaluation_id)?;
         let id = entry.context.student_id.clone();
         let selections = entry.selections;
         let test_deliveries = p
@@ -799,6 +815,7 @@ fn execute_project(
         let mut delivery_paths = vec![String::new(); selections.len()];
         let mut legacy_delivery_paths = vec![String::new(); selections.len()];
         for (position, selected) in selections.iter().enumerate() {
+            check_cancel_requested(&project, &evaluation_id)?;
             if !needed.contains(&position) {
                 continue;
             }
@@ -838,6 +855,7 @@ fn execute_project(
                 run_input_leases.insert(selected.selector.clone(), lease.clone());
                 lease
             };
+            check_cancel_requested(&project, &evaluation_id)?;
             let result = (|| {
                 if acquired.info() != &selected.info {
                     return Err(format!(
@@ -982,6 +1000,7 @@ fn execute_project(
         let mut test_results: Vec<TestResult> = Vec::new();
         let mut infrastructure_pending = false;
         for (test, planned_delivery) in p.tests.iter().zip(test_deliveries) {
+            check_cancel_requested(&project, &evaluation_id)?;
             progress(format!("{id}: checking {}", test.id));
             let StudentTestPlan {
                 positions: matching_positions,
@@ -1276,6 +1295,7 @@ fn execute_project(
                         task_id,
                         elapsed_seconds,
                     } if task_id == request.task_id => {
+                        check_cancel_requested(&project, &evaluation_id)?;
                         check_disk_capacity(&root)?;
                         progress(format!(
                             "{id}: {} running in Alpine ({elapsed_seconds}s)",
