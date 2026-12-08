@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -31,7 +32,8 @@ class Handler(BaseHTTPRequestHandler):
             product = next((item for item in PRODUCTS if str(item["id"]) == product_id), None)
             self.send_body(200 if product else 404, json.dumps(product if product else {"error": "not_found"}))
         elif self.path == "/fixture/timeout":
-            self.close_connection = True
+            time.sleep(2)
+            self.send_body(200, json.dumps({"ok": True}))
         elif self.path == "/fixture/oversized":
             self.send_body(200, "x" * (1024 * 1024), "text/plain")
         elif self.path == "/fixture/malformed-json":

@@ -20,7 +20,7 @@ Stop it with Ctrl-C.
 | `GET /products` | `200`, JSON array with two synthetic products. |
 | `GET /products/1` | `200`, the Classic Watch JSON object. |
 | `GET /products/999` | `404`, `{"error":"not_found"}`. |
-| `GET /fixture/timeout` | Connection closes without an HTTP response, exercising transport failure handling. |
+| `GET /fixture/timeout` | Waits two seconds before responding, exercising client timeout handling. |
 | `GET /fixture/oversized` | `200`, a one MiB text body, exercising client response limits. |
 | `GET /fixture/malformed-json` | `200`, invalid JSON, exercising parse diagnostics. |
 | Any other path | `404`, JSON not-found response. |
