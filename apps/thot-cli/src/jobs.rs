@@ -362,10 +362,17 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
             .first()
             .and_then(|line| line.split_whitespace().next())
             .unwrap_or("-");
-        let finished = if matches!(state, "ok" | "X" | "error") {
+        let finished = if matches!(state, "ok" | "review" | "X" | "error") {
             student_lines
-                .last()
-                .and_then(|line| line.split_whitespace().next())
+                .iter()
+                .rev()
+                .find_map(|line| {
+                    let timestamp = line.split_whitespace().next()?;
+                    (timestamp.len() >= 19
+                        && timestamp.as_bytes().get(4) == Some(&b'-')
+                        && timestamp.as_bytes().get(7) == Some(&b'-'))
+                    .then_some(timestamp)
+                })
                 .unwrap_or("-")
         } else {
             "-"
