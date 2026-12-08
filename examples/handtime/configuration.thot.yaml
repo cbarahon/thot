@@ -2,7 +2,7 @@ schema_version: thot.dev/v4
 project_id: handtime-http-smoke
 name: HandTime HTTP smoke assessment
 language: en
-students_file: students.yaml
+students_file: students.csv
 assignments_file: assignments.yaml
 
 sandbox_platforms:
@@ -14,6 +14,8 @@ sandbox_platforms:
       student_timeout_seconds: 30
       stdout_bytes: 4096
       stderr_bytes: 2048
+    network:
+      student_tests: allow
     tests:
       - id: site-home
         test: http/request
@@ -24,6 +26,17 @@ sandbox_platforms:
           max_body_bytes: 32768
           contains: HandTime catalogue
           header_contains: {content-type: text/html}
+      - id: products-list
+        test: rest/request
+        parameters:
+          url: "$.student.api_url"
+          allowed_hosts: "$.student.api_host"
+          method: GET
+          expected_status: 200
+          assert_json:
+            - '{"path":"$","type":"array"}'
+            - '{"path":"$[0].name","type":"string"}'
+            - '{"path":"$[0].price","type":"number"}'
     evaluation:
       site_available:
         tests: [site-home]

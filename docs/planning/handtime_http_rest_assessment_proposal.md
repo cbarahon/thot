@@ -365,6 +365,12 @@ egress controls, data redaction and pending/failure semantics are demonstrated.
 
 ### Sprint 3 — REST read operations
 
+**Status:** implementation slice delivered. `thot.test.rest` provides a
+read-only GET/HEAD operation with bounded JSON decoding, JSONPath type/value
+assertions and status/header evidence. It shares the HTTP module's public-host
+allowlist and DNS pinning policy; cookie state remains out of scope until
+Sprint 4.
+
 **Goal:** verify the catalog API without side effects.
 
 - Add `rest/request` for GET/HEAD and bounded JSON parsing, query parameters,

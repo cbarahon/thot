@@ -1,0 +1,282 @@
+use serde::Serialize;
+use serde_json::Value;
+use serde_json_path::JsonPath;
+use std::{
+    io::Read,
+    net::{IpAddr, ToSocketAddrs},
+    process::ExitCode,
+    time::Instant,
+};
+use thot_core::native_test::{ModuleError, Observation, TestRequest};
+use thot_test_sdk::{TestContext, serve};
+
+const MAX_TIMEOUT_MS: u64 = 30_000;
+const MAX_BODY_BYTES: u64 = 1_048_576;
+
+#[derive(Serialize)]
+struct RestResult {
+    status: u16,
+    effective_url: String,
+    elapsed_ms: u128,
+    body_truncated: bool,
+    json_valid: bool,
+    json: Option<Value>,
+    assertions: Vec<bool>,
+    headers: serde_json::Map<String, Value>,
+    expected_status_match: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct Assertion {
+    path: String,
+    #[serde(rename = "type")]
+    value_type: Option<String>,
+    equals: Option<Value>,
+}
+
+fn main() -> ExitCode {
+    serve(run)
+}
+
+fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, ModuleError> {
+    if request.operation != "rest/request" {
+        return invalid("unsupported REST operation");
+    }
+    let url = parameter_string(request, "url")?;
+    let mut parsed = reqwest::Url::parse(url).map_err(|_| ModuleError::InvalidRequest {
+        message: "url must be an absolute HTTP(S) URL".into(),
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return invalid("url must use HTTP(S) and contain no credentials");
+    }
+    if let Some(query) = request.parameters.get("query") {
+        let query = query
+            .as_object()
+            .ok_or_else(|| ModuleError::InvalidRequest {
+                message: "query must be a JSON object".into(),
+            })?;
+        for (key, value) in query {
+            parsed
+                .query_pairs_mut()
+                .append_pair(key, value.as_str().unwrap_or(&value.to_string()));
+        }
+    }
+    let host = parsed.host_str().unwrap().to_ascii_lowercase();
+    let allowed = request
+        .parameters
+        .get("allowed_hosts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ModuleError::InvalidRequest {
+            message: "allowed_hosts is required".into(),
+        })?;
+    if !allowed.iter().any(|entry| {
+        entry
+            .as_str()
+            .is_some_and(|entry| entry.eq_ignore_ascii_case(&host))
+    }) {
+        return invalid("request host is not approved");
+    }
+    let port = parsed.port_or_known_default().unwrap();
+    if (parsed.scheme() == "http" && port != 80) || (parsed.scheme() == "https" && port != 443) {
+        return invalid("request port is not approved");
+    }
+    let ips = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|_| ModuleError::Infrastructure {
+            message: "hostname resolution failed".into(),
+        })?
+        .map(|address| address.ip())
+        .collect::<Vec<_>>();
+    if ips.is_empty() || ips.iter().any(is_non_public) {
+        return invalid("request resolves to a non-public address");
+    }
+    let timeout = integer(request, "timeout_ms", 10_000, MAX_TIMEOUT_MS)?;
+    let max_bytes = integer(request, "max_body_bytes", 65_536, MAX_BODY_BYTES)?;
+    let method = match request
+        .parameters
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+    {
+        "GET" => reqwest::Method::GET,
+        "HEAD" => reqwest::Method::HEAD,
+        _ => return invalid("REST operation supports GET and HEAD only"),
+    };
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_millis(timeout))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(
+            &host,
+            &ips.iter()
+                .map(|ip| std::net::SocketAddr::new(*ip, port))
+                .collect::<Vec<_>>(),
+        )
+        .build()
+        .map_err(|error| ModuleError::Infrastructure {
+            message: format!("HTTP client setup failed: {error}"),
+        })?;
+    let started = Instant::now();
+    let mut response = client
+        .request(method.clone(), parsed.clone())
+        .send()
+        .map_err(|error| ModuleError::Infrastructure {
+            message: format!("REST request failed: {}", error.without_url()),
+        })?;
+    let status = response.status().as_u16();
+    let expected_status = request
+        .parameters
+        .get("expected_status")
+        .and_then(Value::as_u64)
+        .map(|expected| expected == u64::from(status));
+    let headers_to_capture = request
+        .parameters
+        .get("headers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut headers = serde_json::Map::new();
+    for name in headers_to_capture.iter().filter_map(Value::as_str) {
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "set-cookie" | "cookie" | "authorization" | "www-authenticate" | "proxy-authenticate"
+        ) {
+            continue;
+        }
+        if let Some(value) = response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+        {
+            headers.insert(name.to_owned(), Value::String(value.to_owned()));
+        }
+    }
+    let mut bytes = Vec::new();
+    response
+        .by_ref()
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ModuleError::Infrastructure {
+            message: format!("REST response read failed: {error}"),
+        })?;
+    let truncated = bytes.len() as u64 > max_bytes;
+    if truncated {
+        bytes.truncate(max_bytes as usize);
+    }
+    let decoded = serde_json::from_slice::<Value>(&bytes).ok();
+    let assertions = request
+        .parameters
+        .get("assert_json")
+        .and_then(Value::as_array)
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|item| {
+            let Ok(assertion) = serde_json::from_str::<Assertion>(item.as_str().unwrap_or(""))
+            else {
+                return false;
+            };
+            let Ok(path) = JsonPath::parse(&assertion.path) else {
+                return false;
+            };
+            let Some(document) = decoded.as_ref() else {
+                return false;
+            };
+            let selected = path.query(document).all();
+            !selected.is_empty()
+                && selected.iter().all(|value| {
+                    assertion
+                        .value_type
+                        .as_ref()
+                        .is_none_or(|kind| json_type(value) == kind)
+                        && assertion
+                            .equals
+                            .as_ref()
+                            .is_none_or(|expected| *value == expected)
+                })
+        })
+        .collect::<Vec<_>>();
+    let mut safe_url = parsed;
+    safe_url.set_query(None);
+    safe_url.set_fragment(None);
+    let passed = expected_status.unwrap_or((200..300).contains(&status))
+        && !truncated
+        && (method == reqwest::Method::HEAD || decoded.is_some())
+        && assertions.iter().all(|result| *result);
+    let result = RestResult {
+        status,
+        effective_url: safe_url.to_string(),
+        elapsed_ms: started.elapsed().as_millis(),
+        body_truncated: truncated,
+        json_valid: decoded.is_some(),
+        json: decoded,
+        assertions,
+        headers,
+        expected_status_match: expected_status,
+    };
+    Ok(Observation {
+        exit_code: if passed { 0 } else { 1 },
+        stdout: serde_json::to_string(&result).unwrap(),
+        stderr: String::new(),
+    })
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+fn parameter_string<'a>(request: &'a TestRequest, name: &str) -> Result<&'a str, ModuleError> {
+    request
+        .parameters
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ModuleError::InvalidRequest {
+            message: format!("{name} is required"),
+        })
+}
+fn integer(request: &TestRequest, name: &str, default: u64, max: u64) -> Result<u64, ModuleError> {
+    match request.parameters.get(name) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .filter(|value| (1..=max).contains(value))
+            .ok_or_else(|| ModuleError::InvalidRequest {
+                message: format!("{name} must be between 1 and {max}"),
+            }),
+    }
+}
+fn invalid<T>(message: &str) -> Result<T, ModuleError> {
+    Err(ModuleError::InvalidRequest {
+        message: message.into(),
+    })
+}
+fn is_non_public(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.octets()[0] == 0
+                || ip.octets()[0] >= 224
+        }
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_non_public(&IpAddr::V4(v4)))
+        }
+    }
+}

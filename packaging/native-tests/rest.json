@@ -1,0 +1,19 @@
+{
+  "module_id": "thot.test.rest",
+  "package": "thot-test-rest",
+  "capabilities": ["network.http-request"],
+  "operations": {"rest/request": null},
+  "parameter_specs": {
+    "rest/request": {
+      "url": {"kind": "text", "cardinality": "one", "required": true},
+      "allowed_hosts": {"kind": "text", "cardinality": "many", "required": true},
+      "method": {"kind": "text", "cardinality": "one", "required": false, "default": "GET"},
+      "query": {"kind": "any", "cardinality": "one", "required": false},
+      "timeout_ms": {"kind": "integer", "cardinality": "one", "required": false, "default": 10000},
+      "max_body_bytes": {"kind": "integer", "cardinality": "one", "required": false, "default": 65536},
+      "assert_json": {"kind": "text", "cardinality": "many", "required": false},
+      "headers": {"kind": "text", "cardinality": "many", "required": false},
+      "expected_status": {"kind": "integer", "cardinality": "one", "required": false}
+    }
+  }
+}

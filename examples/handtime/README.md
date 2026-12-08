@@ -3,7 +3,7 @@
 This is the Sprint 1 example for the `thot.test.http` native module. It runs a
 bounded GET request, reports status/timing/body size as structured JSON, and
 checks the synthetic home-page marker. The HTTP module is currently a GET-only
-smoke check; it does not yet support cookie sessions or REST assertions. Each
+smoke check; cookie sessions remain future work. Each
 request requires an explicit `allowed_hosts` assignment. It rejects non-public
 DNS results and nonstandard ports, pins resolved addresses, and revalidates
 each redirect destination. Selected header and body substring assertions
@@ -37,3 +37,11 @@ is a target schema/example and will require an explicitly approved network
 policy before it can run as a Thot project. Private/loopback targets are
 rejected by the module, so the local fixture is used only for Sprint 1 testing;
 Sprint 2 safety checks reject it as an outbound target.
+
+Sprint 3 adds the read-only `rest/request` operation for GET/HEAD, query
+parameters, selected response headers, expected status, bounded JSON parsing,
+and JSONPath type/value assertions. `assert_json` values are JSON-encoded
+assertion strings, for example `'{"path":"$.id","type":"number"}'`.
+Non-2xx statuses and invalid JSON are returned as student observations; DNS,
+connection and response-read failures are infrastructure errors. POST and
+other mutations remain unsupported.
