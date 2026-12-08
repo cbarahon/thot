@@ -23,6 +23,8 @@ Stop it with Ctrl-C.
 | `GET /fixture/timeout` | Waits two seconds before responding, exercising client timeout handling. |
 | `GET /fixture/oversized` | `200`, a one MiB text body, exercising client response limits. |
 | `GET /fixture/malformed-json` | `200`, invalid JSON, exercising parse diagnostics. |
+| `GET /session/start` | Sets a synthetic HttpOnly session cookie. |
+| `GET /session/check` | Returns `200` only when the session cookie is sent. |
 | Any other path | `404`, JSON not-found response. |
 
 The fixture intentionally has no contact, cart, order, cookie or AWS behavior in

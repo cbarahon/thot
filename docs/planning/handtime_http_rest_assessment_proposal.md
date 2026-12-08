@@ -386,6 +386,17 @@ failures.
 
 ### Sprint 4 — Cookie sessions and safe stateful flows
 
+**Status:** cookie sharing is implemented for HTTP and REST operations. A
+run/student/session-keyed store under guest `/tmp` persists bounded `Set-Cookie`
+records with mode `0600`; the cookie jar applies domain, path, expiry and secure
+rules. Requests sharing a session take an OS lock that releases when the module
+exits, and the disposable student guest cleanup removes the store. Observations report cookie names only;
+REST response JSON is omitted when a session is active, while assertion
+booleans remain available. The synthetic fixture includes start/check routes.
+Native modules share the guest test UID with test commands, so cookie sessions
+must only be used in projects that do not execute student-controlled programs
+in that guest.
+
 **Goal:** support multi-request workflows while isolating student state.
 
 - Define and implement a run-local session store, cookie jar semantics, expiry

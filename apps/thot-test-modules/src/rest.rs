@@ -1,6 +1,8 @@
 use serde::Serialize;
 use serde_json::Value;
 use serde_json_path::JsonPath;
+mod http_session;
+use http_session::Session;
 use std::{
     io::Read,
     net::{IpAddr, ToSocketAddrs},
@@ -24,6 +26,8 @@ struct RestResult {
     assertions: Vec<bool>,
     headers: serde_json::Map<String, Value>,
     expected_status_match: Option<bool>,
+    cookie_names_sent: Vec<String>,
+    cookie_names_accepted: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -105,7 +109,17 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         "HEAD" => reqwest::Method::HEAD,
         _ => return invalid("REST operation supports GET and HEAD only"),
     };
-    let client = reqwest::blocking::Client::builder()
+    let session_requested = request.parameters.get("session").is_some();
+    let mut session = match request.parameters.get("session") {
+        None => None,
+        Some(value) => Some(Session::open(
+            request,
+            value.as_str().ok_or_else(|| ModuleError::InvalidRequest {
+                message: "session must be text".into(),
+            })?,
+        )?),
+    };
+    let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_millis(timeout))
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(
@@ -113,18 +127,31 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
             &ips.iter()
                 .map(|ip| std::net::SocketAddr::new(*ip, port))
                 .collect::<Vec<_>>(),
-        )
+        );
+    if let Some(session) = &session {
+        builder = builder.cookie_provider(session.jar.clone());
+    }
+    let client = builder
         .build()
         .map_err(|error| ModuleError::Infrastructure {
             message: format!("HTTP client setup failed: {error}"),
         })?;
     let started = Instant::now();
+    let cookie_names_sent = session
+        .as_ref()
+        .map(|session| session.sent_cookie_names(&parsed))
+        .unwrap_or_default();
     let mut response = client
         .request(method.clone(), parsed.clone())
         .send()
         .map_err(|error| ModuleError::Infrastructure {
             message: format!("REST request failed: {}", error.without_url()),
         })?;
+    let cookie_names_accepted = session
+        .as_mut()
+        .map(|session| session.record(&parsed, response.headers()))
+        .transpose()?
+        .unwrap_or_default();
     let status = response.status().as_u16();
     let expected_status = request
         .parameters
@@ -210,10 +237,12 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         elapsed_ms: started.elapsed().as_millis(),
         body_truncated: truncated,
         json_valid: decoded.is_some(),
-        json: decoded,
+        json: if session_requested { None } else { decoded },
         assertions,
         headers,
         expected_status_match: expected_status,
+        cookie_names_sent,
+        cookie_names_accepted,
     };
     Ok(Observation {
         exit_code: if passed { 0 } else { 1 },

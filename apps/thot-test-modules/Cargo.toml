@@ -51,7 +51,7 @@ flate2 = "1"
 roxmltree = "0.21"
 libc = "0.2"
 tempfile = "3"
-reqwest = { workspace = true, features = ["blocking"] }
+reqwest = { workspace = true, features = ["blocking", "cookies"] }
 serde_json_path.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]

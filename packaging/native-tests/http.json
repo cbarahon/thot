@@ -12,7 +12,8 @@
       "timeout_ms": {"kind": "integer", "required": false, "default": 10000},
       "max_body_bytes": {"kind": "integer", "required": false, "default": 65536},
       "contains": {"kind": "text", "required": false},
-      "header_contains": {"kind": "text", "required": false},
+      "header_contains": {"kind": "any", "required": false},
+      "session": {"kind": "text", "required": false},
       "max_redirects": {"kind": "integer", "required": false, "default": 3}
     }
   }

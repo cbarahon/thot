@@ -23,7 +23,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def do_GET(self):
-        if self.path == "/":
+        if self.path == "/session/start":
+            self.send_response(200)
+            self.send_header("Set-Cookie", "handtime_session=synthetic-value; Path=/; HttpOnly; SameSite=Lax")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/session/check":
+            cookie = self.headers.get("Cookie", "")
+            status = 200 if "handtime_session=synthetic-value" in cookie else 401
+            self.send_body(status, json.dumps({"session": "present" if status == 200 else "missing"}))
+        elif self.path == "/":
             self.send_body(200, "<html><title>HandTime</title><body>HandTime catalogue</body></html>", "text/html; charset=utf-8")
         elif self.path == "/products":
             self.send_body(200, json.dumps(PRODUCTS))

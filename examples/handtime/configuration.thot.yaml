@@ -37,6 +37,22 @@ sandbox_platforms:
             - '{"path":"$","type":"array"}'
             - '{"path":"$[0].name","type":"string"}'
             - '{"path":"$[0].price","type":"number"}'
+      - id: session-establish
+        test: http/request
+        parameters:
+          url: "$.student.handtime_url/session/start"
+          allowed_hosts: "$.student.handtime_host"
+          session: shop
+      - id: session-check
+        test: rest/request
+        requires: [session-establish]
+        parameters:
+          url: "$.student.handtime_url/session/check"
+          allowed_hosts: "$.student.handtime_host"
+          session: shop
+          expected_status: 200
+          assert_json:
+            - '{"path":"$.session","equals":"present"}'
     evaluation:
       site_available:
         tests: [site-home]

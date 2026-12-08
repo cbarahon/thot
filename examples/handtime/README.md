@@ -45,3 +45,11 @@ assertion strings, for example `'{"path":"$.id","type":"number"}'`.
 Non-2xx statuses and invalid JSON are returned as student observations; DNS,
 connection and response-read failures are infrastructure errors. POST and
 other mutations remain unsupported.
+
+Tests can pass the same `session` name to HTTP and REST operations. Cookie state
+is isolated by run, student and session, persisted in a mode-`0600` guest temp
+file, and serialized with a lock. Test dependencies should still use
+`requires` to establish request order. Results expose cookie names and assertion
+outcomes, never cookie values; the guest lifecycle removes the store.
+Native modules share a guest UID with test commands. Keep these cookie checks in
+projects that do not execute student-controlled programs in the same guest.

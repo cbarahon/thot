@@ -1,3 +1,5 @@
+mod http_session;
+use http_session::Session;
 use serde::Serialize;
 use std::{
     io::Read,
@@ -23,6 +25,8 @@ struct HttpResult<'a> {
     contains_match: Option<bool>,
     header_matches: Vec<bool>,
     redirect_chain: Vec<String>,
+    cookie_names_sent: Vec<String>,
+    cookie_names_accepted: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -92,13 +96,23 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         .parameters
         .get("header_contains")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| ModuleError::InvalidRequest {
-            message: "header_contains is required as an object".into(),
-        })?;
+        .cloned()
+        .unwrap_or_default();
     let max_redirects = integer_parameter(request, "max_redirects", 3, 0, 5)? as usize;
+    let mut session = match request.parameters.get("session") {
+        None => None,
+        Some(value) => Some(Session::open(
+            request,
+            value.as_str().ok_or_else(|| ModuleError::InvalidRequest {
+                message: "session must be text".into(),
+            })?,
+        )?),
+    };
     let started = Instant::now();
     let mut current = parsed.clone();
     let mut redirect_chain = Vec::new();
+    let mut cookie_names_sent = Vec::new();
+    let mut cookie_names_accepted = Vec::new();
     let response =
         loop {
             let host = current.host_str().unwrap().to_ascii_lowercase();
@@ -127,7 +141,7 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
                     message: "request resolves to a non-public address".into(),
                 });
             }
-            let client = reqwest::blocking::Client::builder()
+            let mut builder = reqwest::blocking::Client::builder()
                 .timeout(std::time::Duration::from_millis(
                     timeout_ms
                         .saturating_sub(started.elapsed().as_millis() as u64)
@@ -139,16 +153,26 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
                     &ips.iter()
                         .map(|ip| std::net::SocketAddr::new(*ip, port))
                         .collect::<Vec<_>>(),
-                )
+                );
+            if let Some(session) = &session {
+                builder = builder.cookie_provider(session.jar.clone());
+            }
+            let client = builder
                 .build()
                 .map_err(|error| ModuleError::Infrastructure {
                     message: format!("HTTP client setup failed: {error}"),
                 })?;
+            if let Some(session) = &session {
+                cookie_names_sent.extend(session.sent_cookie_names(&current));
+            }
             let response = client.get(current.clone()).send().map_err(|error| {
                 ModuleError::Infrastructure {
                     message: format!("HTTP request failed: {}", error.without_url()),
                 }
             })?;
+            if let Some(session) = &mut session {
+                cookie_names_accepted.extend(session.record(&current, response.headers())?);
+            }
             if response.status().is_redirection() {
                 if redirect_chain.len() >= max_redirects {
                     break response;
@@ -212,6 +236,16 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         contains_match,
         header_matches: header_matches.clone(),
         redirect_chain,
+        cookie_names_sent: cookie_names_sent
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        cookie_names_accepted: cookie_names_accepted
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
     };
     let exit_code = if (200..300).contains(&status)
         && !body_truncated
