@@ -69,6 +69,7 @@ jobs:
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-stats "${package_dir}/thot-test-stats"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-disk "${package_dir}/thot-test-disk"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-network "${package_dir}/thot-test-network"
+          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-http "${package_dir}/thot-test-http"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-ssh "${package_dir}/thot-test-ssh"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-virtualbox "${package_dir}/thot-test-virtualbox"
           install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-output-fixture "${package_dir}/thot-test-output-fixture"
@@ -79,7 +80,7 @@ jobs:
           tar -C "${package_dir}" -czf dist/thot-linux-x86_64-unknown-linux-gnu.tar.gz \
             thot thotd thotd.service thotd.env.example thotd.socket thot-virtualbox-agent.socket sandbox-defaults.yaml \
             thot-virtualbox-agent thot-alpine-agent thot-virtualbox-agent.service \
-            thot-virtualbox-agent.config.yaml.example thot-test-libvirt thot-test-libvirt.json thot-test-stats thot-test-stats.json thot-test-output-fixture thot-test-output-fixture.json thot-test-network thot-test-network.json thot-test-ssh thot-test-ssh.json thot-test-virtualbox thot-test-virtualbox.json thot-test-disk thot-test-disk.json catalogue.json VERSION
+            thot-virtualbox-agent.config.yaml.example thot-test-libvirt thot-test-libvirt.json thot-test-stats thot-test-stats.json thot-test-output-fixture thot-test-output-fixture.json thot-test-network thot-test-network.json thot-test-http thot-test-http.json thot-test-ssh thot-test-ssh.json thot-test-virtualbox thot-test-virtualbox.json thot-test-disk thot-test-disk.json catalogue.json VERSION
           cd dist
           sha256sum thot-linux-x86_64-unknown-linux-gnu.tar.gz thot-install.sh > SHA256SUMS
 

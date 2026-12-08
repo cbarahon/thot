@@ -327,6 +327,12 @@ no student endpoint or real student data is used.
 
 ### Sprint 1 — First HTTP smoke assessment
 
+**Status:** implementation slice delivered. The GET operation, package
+declaration, example configuration and fixture instructions are in
+[`examples/handtime`](../../examples/handtime/README.md). Project execution
+through KVM remains gated on approved guest networking; the module is exercised
+directly against the synthetic fixture until that qualification is complete.
+
 **Goal:** make the earliest end-to-end Thot assessment useful.
 
 - Implement one `http/request` operation for GET over HTTP(S), bounded timeout

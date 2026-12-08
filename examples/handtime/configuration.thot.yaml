@@ -1,0 +1,35 @@
+schema_version: thot.dev/v4
+project_id: handtime-http-smoke
+name: HandTime HTTP smoke assessment
+language: en
+students_file: students.yaml
+assignments_file: assignments.yaml
+
+sandbox_platforms:
+  - id: http-smoke
+    kind: kvm-debian
+    profile: debian-libvirt
+    resources: {cpus: 2, memory_mib: 2048, disk_gib: 12}
+    limits:
+      student_timeout_seconds: 30
+      stdout_bytes: 4096
+      stderr_bytes: 2048
+    tests:
+      - id: site-home
+        test: http/request
+        parameters:
+          url: "$.student.handtime_url"
+          timeout_ms: 5000
+          max_body_bytes: 32768
+          contains: HandTime catalogue
+    evaluation:
+      site_available:
+        tests: [site-home]
+      rubric:
+        calculation: weighted_sum
+        scale: 10
+        criteria:
+          - {check: site_available, points: 10}
+      infrastructure_errors:
+        grade: pending
+        never_convert_to_zero: true

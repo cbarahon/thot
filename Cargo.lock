@@ -2621,6 +2621,7 @@ dependencies = [
  "flate2",
  "libc",
  "regex",
+ "reqwest",
  "roxmltree",
  "serde",
  "serde_json",

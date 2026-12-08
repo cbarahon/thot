@@ -1,0 +1,16 @@
+{
+  "module_id": "thot.test.http",
+  "package": "thot-test-http",
+  "capabilities": ["network.http-request"],
+  "operations": {
+    "http/request": null
+  },
+  "parameter_specs": {
+    "http/request": {
+      "url": {"kind": "text", "required": true},
+      "timeout_ms": {"kind": "integer", "required": false, "default": 10000},
+      "max_body_bytes": {"kind": "integer", "required": false, "default": 65536},
+      "contains": {"kind": "text", "required": false}
+    }
+  }
+}
