@@ -347,6 +347,10 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
             .filter(|line| {
                 line.contains(&format!("{student}: checking "))
                     || line.contains(&format!("{student}: removing the disposable student VM"))
+                    || line.contains(&format!("{student}: pending infrastructure review"))
+                    || line
+                        .split_once(&format!("{student}: "))
+                        .is_some_and(|(_, detail)| detail.contains('/'))
             })
             .collect::<Vec<_>>();
         let test_lines = student_lines
@@ -366,13 +370,17 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
         } else {
             "-"
         };
-        let current = test_lines
-            .last()
-            .and_then(|line| {
-                line.split_once(&format!("{student}: checking "))
-                    .map(|(_, test)| test)
-            })
-            .unwrap_or("-");
+        let current = if matches!(state, "ok" | "review" | "X" | "error") {
+            "-"
+        } else {
+            test_lines
+                .last()
+                .and_then(|line| {
+                    line.split_once(&format!("{student}: checking "))
+                        .map(|(_, test)| test)
+                })
+                .unwrap_or("-")
+        };
         rows.push(vec![
             student.to_owned(),
             state.to_owned(),
@@ -397,14 +405,14 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
 fn student_state(report: Option<&serde_json::Value>, active: bool, checking: bool) -> &'static str {
     if report.is_some_and(|report| report["delivery_status"] == "not_delivered") {
         "X"
-    } else if report.is_some_and(|report| report["infrastructure_pending"] == true) && !active {
+    } else if report.is_some_and(|report| report["infrastructure_pending"] == true) {
         "error"
     } else if report.is_some_and(|report| report["assessment_status"] == "complete") {
         "ok"
+    } else if report.is_some() {
+        "review"
     } else if active && checking {
         "running"
-    } else if report.is_some() {
-        "error"
     } else if active {
         "pending"
     } else {
@@ -537,7 +545,7 @@ mod tests {
             "tests": [{"result": {"assessment": "pending"}}]
         });
         assert_eq!(student_state(Some(&report), false, false), "error");
-        assert_eq!(student_state(Some(&report), true, true), "running");
+        assert_eq!(student_state(Some(&report), true, true), "error");
     }
 
     #[test]
