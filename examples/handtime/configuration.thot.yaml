@@ -19,9 +19,11 @@ sandbox_platforms:
         test: http/request
         parameters:
           url: "$.student.handtime_url"
+          allowed_hosts: "$.student.handtime_host"
           timeout_ms: 5000
           max_body_bytes: 32768
           contains: HandTime catalogue
+          header_contains: {content-type: text/html}
     evaluation:
       site_available:
         tests: [site-home]

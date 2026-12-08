@@ -1,5 +1,10 @@
 use serde::Serialize;
-use std::{io::Read, process::ExitCode, time::Instant};
+use std::{
+    io::Read,
+    net::{IpAddr, ToSocketAddrs},
+    process::ExitCode,
+    time::Instant,
+};
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
 use thot_test_sdk::{TestContext, serve};
 
@@ -16,6 +21,8 @@ struct HttpResult<'a> {
     body_bytes: u64,
     body_truncated: bool,
     contains_match: Option<bool>,
+    header_matches: Vec<bool>,
+    redirect_chain: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -64,22 +71,122 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
             message: "contains must be text".into(),
         });
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_millis(timeout_ms))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| ModuleError::Infrastructure {
-            message: format!("HTTP client setup failed: {error}"),
+    let allowed_hosts = request
+        .parameters
+        .get("allowed_hosts")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| ModuleError::InvalidRequest {
+            message: "allowed_hosts is required".into(),
+        })?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_ascii_lowercase)
+                .ok_or_else(|| ModuleError::InvalidRequest {
+                    message: "allowed_hosts must contain hostnames".into(),
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let allowed_headers = request
+        .parameters
+        .get("header_contains")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| ModuleError::InvalidRequest {
+            message: "header_contains is required as an object".into(),
         })?;
+    let max_redirects = integer_parameter(request, "max_redirects", 3, 0, 5)? as usize;
     let started = Instant::now();
+    let mut current = parsed.clone();
+    let mut redirect_chain = Vec::new();
     let response =
-        client
-            .get(parsed.clone())
-            .send()
-            .map_err(|error| ModuleError::Infrastructure {
-                message: format!("HTTP request failed: {}", error.without_url()),
+        loop {
+            let host = current.host_str().unwrap().to_ascii_lowercase();
+            if !allowed_hosts.iter().any(|allowed| allowed == &host) {
+                return Err(ModuleError::InvalidRequest {
+                    message: "request host is not approved".into(),
+                });
+            }
+            let port = current.port_or_known_default().unwrap();
+            if (current.scheme() == "http" && port != 80)
+                || (current.scheme() == "https" && port != 443)
+            {
+                return Err(ModuleError::InvalidRequest {
+                    message: "request port is not approved".into(),
+                });
+            }
+            let ips = (host.as_str(), port)
+                .to_socket_addrs()
+                .map_err(|_| ModuleError::Infrastructure {
+                    message: "hostname resolution failed".into(),
+                })?
+                .map(|address| address.ip())
+                .collect::<Vec<_>>();
+            if ips.is_empty() || ips.iter().any(is_non_public) {
+                return Err(ModuleError::InvalidRequest {
+                    message: "request resolves to a non-public address".into(),
+                });
+            }
+            let client = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_millis(
+                    timeout_ms
+                        .saturating_sub(started.elapsed().as_millis() as u64)
+                        .max(1),
+                ))
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve_to_addrs(
+                    &host,
+                    &ips.iter()
+                        .map(|ip| std::net::SocketAddr::new(*ip, port))
+                        .collect::<Vec<_>>(),
+                )
+                .build()
+                .map_err(|error| ModuleError::Infrastructure {
+                    message: format!("HTTP client setup failed: {error}"),
+                })?;
+            let response = client.get(current.clone()).send().map_err(|error| {
+                ModuleError::Infrastructure {
+                    message: format!("HTTP request failed: {}", error.without_url()),
+                }
             })?;
+            if response.status().is_redirection() {
+                if redirect_chain.len() >= max_redirects {
+                    break response;
+                }
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| ModuleError::InvalidRequest {
+                        message: "redirect has no valid location".into(),
+                    })?;
+                let next = current
+                    .join(location)
+                    .map_err(|_| ModuleError::InvalidRequest {
+                        message: "invalid redirect URL".into(),
+                    })?;
+                let mut safe_next = next.clone();
+                safe_next.set_query(None);
+                safe_next.set_fragment(None);
+                redirect_chain.push(safe_next.to_string());
+                current = next;
+                continue;
+            }
+            break response;
+        };
     let status = response.status().as_u16();
+    let header_matches = allowed_headers
+        .iter()
+        .map(|(name, expected)| {
+            expected.as_str().is_some_and(|expected| {
+                response
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.contains(expected))
+            })
+        })
+        .collect::<Vec<_>>();
     let mut body = Vec::new();
     response
         .take(max_body_bytes + 1)
@@ -103,18 +210,47 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         body_bytes: body.len() as u64,
         body_truncated,
         contains_match,
+        header_matches: header_matches.clone(),
+        redirect_chain,
     };
-    let exit_code =
-        if (200..300).contains(&status) && !body_truncated && contains_match != Some(false) {
-            0
-        } else {
-            1
-        };
+    let exit_code = if (200..300).contains(&status)
+        && !body_truncated
+        && contains_match != Some(false)
+        && header_matches.iter().all(|matched| *matched)
+    {
+        0
+    } else {
+        1
+    };
     Ok(Observation {
         exit_code,
         stdout: serde_json::to_string(&result).unwrap(),
         stderr: String::new(),
     })
+}
+
+fn is_non_public(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.octets()[0] == 0
+                || ip.octets()[0] >= 224
+        }
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_non_public(&IpAddr::V4(v4)))
+        }
+    }
 }
 
 fn integer_parameter(

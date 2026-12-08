@@ -8,9 +8,12 @@
   "parameter_specs": {
     "http/request": {
       "url": {"kind": "text", "required": true},
+      "allowed_hosts": {"kind": "text", "cardinality": "many", "required": true},
       "timeout_ms": {"kind": "integer", "required": false, "default": 10000},
       "max_body_bytes": {"kind": "integer", "required": false, "default": 65536},
-      "contains": {"kind": "text", "required": false}
+      "contains": {"kind": "text", "required": false},
+      "header_contains": {"kind": "text", "required": false},
+      "max_redirects": {"kind": "integer", "required": false, "default": 3}
     }
   }
 }
