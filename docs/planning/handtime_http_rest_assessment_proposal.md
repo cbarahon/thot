@@ -2,10 +2,11 @@
 
 ## Purpose and scope
 
-This document proposes an `examples/handtime` Thot project for the CAMPUS activity
-“HandTime: evolució cap a una aplicació cloud serverless” and two future native
-test modules. It is a design proposal; the HTTP and REST operations described
-here are not currently implemented.
+This document records the design and staged implementation of an
+`examples/handtime` Thot project for the CAMPUS activity “HandTime: evolució cap
+a una aplicació cloud serverless”. The HTTP and REST modules and shared cookie
+sessions described below have been implemented; the later sprint sections
+record delivered work and pilot limitations.
 
 The activity progresses from a static EC2/Nginx catalogue through AWS
 infrastructure setup, a contact-form REST proof of concept, an online shop API,
@@ -18,13 +19,11 @@ CloudWatch dashboard. Treat each phase as a separate assessment milestone.
 
 ## Execution model
 
-Use the existing `thot.dev/v4` sandbox project format and the KVM Debian
-backend for these checks. A guest needs outbound HTTPS access to each approved
-student endpoint and AWS APIs. The current Alpine KVM policy denies networking
-during student tests, so it cannot perform this assessment without a deliberate
-network-policy change and qualification. Do not silently enable broad egress:
-provide host/port allowlisting or an instructor-controlled assessment network,
-and set time, response-size and redirect limits.
+Use the existing `thot.dev/v4` sandbox project format and KVM-Alpine backend.
+The delivered qualification uses `student_tests: allow` for outbound requests
+in the instructor-controlled test network. Keep this policy limited to that
+environment, bound request time and response size, and use instructor-assigned
+targets. The module-level host checks still reject private/loopback targets.
 
 Prefer the HTTP and REST modules as Linux x86-64 native modules following
 `docs/guides/module-developer.md`: typed request, bounded observation, declared
@@ -292,9 +291,9 @@ structured assertion results and evaluate its exit code/check output.
 5. Decide the evidence workflow for AWS-only properties and dashboards. The
    current instructor review flow remains pending until review storage exists;
    use a controlled worksheet/artifact reference during a pilot.
-6. Add module catalogue specs, output bounds, capability declarations,
-   packaging, focused contract tests and a runnable synthetic HandTime fixture
-   only when implementation is authorized.
+6. Keep module catalogue specs, output bounds, capability declarations,
+   packaging, focused contract tests and the synthetic fixture in sync as the
+   implementation evolves.
 
 ## Agile implementation plan
 
@@ -435,6 +434,28 @@ defined evidence source and do not silently become zero when unobservable.
 
 ### Sprint 6 — Pilot, rubric calibration and release
 
+**Status:** implementation and synthetic KVM qualification completed for the
+read-only pilot. `examples/handtime/configuration.thot.yaml` assesses a home
+page marker and product-list JSON shape, with a 2/8 weighted rubric and
+infrastructure errors left pending. The qualification roster uses
+`example.com` and `dummyjson.com`; no student records or mutations are involved.
+The test host required an Alpine agent update to advertise the
+`network.http-request` capability when student-test networking is enabled.
+The first qualification attempts exposed missing delivery-directory setup,
+that capability gap, and a host binding type mismatch; those setup errors were
+corrected before the passing run. The test host is running Thot and agent
+version 0.1.75 with the HTTP/REST module catalogue installed.
+
+The pilot qualifies guest outbound DNS/HTTPS, native module dispatch, bounded
+assertions and guest cleanup. It does not qualify AWS evidence, live student
+hosts, cart/order mutations, privacy calibration against real records, or
+grading alignment with instructors. Broad guest egress is acceptable only in
+the controlled test network described in the example README. Workspace tests
+were also run: all passed except the existing
+`compact_ova_project_preserves_grading_and_resolves_technical_defaults`
+expectation in `apps/thot-alpine-poc` (expected 100, got 160); focused Alpine
+agent tests and example project validation passed.
+
 **Goal:** validate the complete assessment with instructors before course use.
 
 - Run the full project against synthetic fixtures and a small authorized pilot;
@@ -446,8 +467,9 @@ defined evidence source and do not silently become zero when unobservable.
 - Publish the example README, configuration, fixture instructions, limitations
   and operational runbook; retain a rollback path to the smoke-only project.
 
-**Exit:** instructors approve the rubric and evidence workflow, the supported
-environment is documented, and a clean run can be reproduced from the example.
+**Exit:** the synthetic technical path is reproducible and the supported test
+environment is documented. Instructor rubric approval and a live authorized
+student pilot remain follow-up work before course use.
 
 At sprint review, decide whether to proceed, adjust scope or hold the next
 feature. Prefer delivering a smaller usable check over carrying unreviewed

@@ -660,7 +660,11 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         },
     ];
     if Path::new("/etc/thot-student-network").is_file() {
-        for id in ["network.tcp-connect", "network.ssh-password-auth"] {
+        for id in [
+            "network.tcp-connect",
+            "network.ssh-password-auth",
+            "network.http-request",
+        ] {
             available.push(PlatformCapability {
                 id: id.into(),
                 version: 1,

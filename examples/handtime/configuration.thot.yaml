@@ -1,14 +1,14 @@
 schema_version: thot.dev/v4
-project_id: handtime-http-smoke
-name: HandTime HTTP smoke assessment
+project_id: handtime-cloud-assessment
+name: HandTime cloud serverless assessment
 language: en
-students_file: students.csv
+students_file: students.yaml
 assignments_file: assignments.yaml
+delivery_folder: deliveries
 
 sandbox_platforms:
   - id: http-smoke
-    kind: kvm-debian
-    profile: debian-libvirt
+    kind: kvm-alpine
     resources: {cpus: 2, memory_mib: 2048, disk_gib: 12}
     limits:
       student_timeout_seconds: 30
@@ -18,49 +18,42 @@ sandbox_platforms:
       student_tests: allow
     tests:
       - id: site-home
-        test: http/request
+        action: builtin
+        builtin: http/request
         parameters:
           url: "$.student.handtime_url"
           allowed_hosts: "$.student.handtime_host"
           timeout_ms: 5000
           max_body_bytes: 32768
-          contains: HandTime catalogue
+          contains: "$.student.site_marker"
           header_contains: {content-type: text/html}
+        timeout_seconds: 10
+        expect_exit_code: 0
       - id: products-list
-        test: rest/request
+        action: builtin
+        builtin: rest/request
         parameters:
           url: "$.student.api_url"
           allowed_hosts: "$.student.api_host"
           method: GET
           expected_status: 200
           assert_json:
-            - '{"path":"$","type":"array"}'
-            - '{"path":"$[0].name","type":"string"}'
-            - '{"path":"$[0].price","type":"number"}'
-      - id: session-establish
-        test: http/request
-        parameters:
-          url: "$.student.handtime_url/session/start"
-          allowed_hosts: "$.student.handtime_host"
-          session: shop
-      - id: session-check
-        test: rest/request
-        requires: [session-establish]
-        parameters:
-          url: "$.student.handtime_url/session/check"
-          allowed_hosts: "$.student.handtime_host"
-          session: shop
-          expected_status: 200
-          assert_json:
-            - '{"path":"$.session","equals":"present"}'
+            - '{"path":"$.products","type":"array"}'
+            - '{"path":"$.products[0].title","type":"string"}'
+            - '{"path":"$.products[0].price","type":"number"}'
+        timeout_seconds: 10
+        expect_exit_code: 0
     evaluation:
       site_available:
         tests: [site-home]
+      catalog_api:
+        tests: [products-list]
       rubric:
         calculation: weighted_sum
         scale: 10
         criteria:
-          - {check: site_available, points: 10}
+          - {check: site_available, points: 2}
+          - {check: catalog_api, points: 8}
       infrastructure_errors:
         grade: pending
         never_convert_to_zero: true

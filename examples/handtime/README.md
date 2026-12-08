@@ -1,13 +1,10 @@
-# HandTime HTTP smoke assessment
+# HandTime cloud assessment
 
-This is the Sprint 1 example for the `thot.test.http` native module. It runs a
-bounded GET request, reports status/timing/body size as structured JSON, and
-checks the synthetic home-page marker. The HTTP module is currently a GET-only
-smoke check; cookie sessions remain future work. Each
-request requires an explicit `allowed_hosts` assignment. It rejects non-public
-DNS results and nonstandard ports, pins resolved addresses, and revalidates
-each redirect destination. Selected header and body substring assertions
-produce booleans rather than copying the response body into reports.
+This example assesses a site's home page and a read-only product catalog API
+using `http/request` and `rest/request`. Both operations use bounded requests,
+explicit per-student host properties, and structured assertions. The modules
+support cookie sessions for dependent HTTP and REST requests; the sample
+assessment itself stays read-only and does not require session state.
 
 ## Local module and fixture smoke run
 
@@ -28,15 +25,16 @@ do not point this smoke assessment at student systems.
 `configuration.thot.yaml` shows the intended `thot.dev/v4` project shape.
 Create private `students.yaml` and `assignments.yaml` files with
 `handtime_url` and exact `handtime_host` properties for an authorized public
-target. Do not copy the
-provided personal roster into a shared project.
+target, plus `api_url` and `api_host` for the public REST endpoint. The supplied
+course `students.csv` has personal data and a different `handtime_ip` field; it
+is an instructor input, not a ready-to-share project roster. Normalize it into
+private student records and never commit that data.
 
-The current KVM-Alpine runner denies networking during student tests, and
-native modules currently execute in that sandbox. Therefore this configuration
-is a target schema/example and will require an explicitly approved network
-policy before it can run as a Thot project. Private/loopback targets are
-rejected by the module, so the local fixture is used only for Sprint 1 testing;
-Sprint 2 safety checks reject it as an outbound target.
+The example uses KVM-Alpine with `student_tests: allow` so tests can access
+assigned endpoints. The network qualification is broad outbound access; use it
+only in an instructor-controlled assessment network with instructor-assigned
+addresses and safe test operations. Private and loopback targets are rejected
+by the modules, so the synthetic qualification roster uses public test sites.
 
 Sprint 3 adds the read-only `rest/request` operation for GET/HEAD, query
 parameters, selected response headers, expected status, bounded JSON parsing,
@@ -47,6 +45,16 @@ Non-2xx statuses and invalid JSON are returned as student observations; DNS,
 connection and response-read failures are infrastructure errors. Live student
 contact/order mutations remain disabled until payload and reset behavior are
 approved. See [the review worksheet](review_worksheet.md) for AWS evidence.
+
+## Synthetic KVM qualification
+
+`fixture/qualification-students.yaml` is a one-student synthetic roster using
+public test endpoints; it contains no course records. For an end-to-end KVM
+smoke run, copy this file to `students.yaml` in a temporary copy of this project,
+keep `assignments.yaml` empty, and create the configured `deliveries/`
+directory. Then run `thot validate` and `thot run`. This qualifies outbound
+DNS/HTTPS, native module dispatch, structured evidence and guest cleanup. It
+does not evaluate AWS setup or make requests to student sites.
 
 Tests can pass the same `session` name to HTTP and REST operations. Cookie state
 is isolated by run, student and session, persisted in a mode-`0600` guest temp
