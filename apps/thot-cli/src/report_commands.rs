@@ -1,10 +1,13 @@
 //! Purpose: Fetches report summaries, statistics, and matrices and renders tables or structured output.
-use crate::{Settings, api_client::ApiClient, output::print_yaml};
+use crate::{Settings, api_client::ApiClient, jobs, output::print_yaml};
 use reqwest::Method;
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     error::Error,
+    fs,
     io::{self, IsTerminal, Write},
+    path::Path,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +32,20 @@ enum Report {
 
 pub async fn handle(args: &[String], settings: &Settings) -> Result<(), Box<dyn Error>> {
     let (report, run_id, format) = parse_args(args)?;
+    if matches!(report, Report::TestStats) {
+        let project = Path::new(".");
+        if jobs::is_sandbox(project)? {
+            let local_run = run_id.clone().or_else(|| {
+                jobs::selected(project, None)
+                    .ok()
+                    .map(|selected| selected.to_string())
+            });
+            if let Some(run_id) = local_run.filter(|id| jobs::has_local_run(project, id)) {
+                let response = local_test_stats(project, &run_id)?;
+                return render(report, format, &response);
+            }
+        }
+    }
     let client = ApiClient::new(settings)?;
     let response = match report {
         Report::Runs => {
@@ -76,13 +93,118 @@ pub async fn handle(args: &[String], settings: &Settings) -> Result<(), Box<dyn 
                 .await?
         }
     };
+    render(report, format, &response)
+}
+
+fn render(report: Report, format: Format, response: &Value) -> Result<(), Box<dyn Error>> {
     match format {
-        Format::Json => println!("{}", serde_json::to_string_pretty(&response)?),
-        Format::Yaml => print_yaml(&response)?,
-        Format::Csv => print_csv(report, &response)?,
-        Format::Table => print_table(report, &response)?,
+        Format::Json => println!("{}", serde_json::to_string_pretty(response)?),
+        Format::Yaml => print_yaml(response)?,
+        Format::Csv => print_csv(report, response)?,
+        Format::Table => print_table(report, response)?,
     }
     Ok(())
+}
+
+fn local_test_stats(project: &Path, run_id: &str) -> Result<Value, Box<dyn Error>> {
+    let reports_dir = project.join("results").join(run_id);
+    let reports = fs::read_dir(&reports_dir)?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "json")
+                && entry.file_name() != "run.json"
+        })
+        .filter_map(|entry| fs::read(entry.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|report| report["delivery_status"] == "assigned")
+        .collect::<Vec<_>>();
+    let names = reports
+        .iter()
+        .flat_map(|report| report["tests"].as_array().into_iter().flatten())
+        .filter_map(|test| test["test_id"].as_str().map(str::to_owned))
+        .collect::<BTreeSet<_>>();
+    let statistics = names
+        .into_iter()
+        .map(|name| {
+            let mut passed = 0usize;
+            let mut failed = 0usize;
+            let mut errors = 0usize;
+            let mut skipped = 0usize;
+            let mut pending = 0usize;
+            let mut running = 0usize;
+            let mut durations = Vec::new();
+            for report in &reports {
+                let result = report["tests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|test| test["test_id"].as_str() == Some(name.as_str()))
+                    .map(|test| &test["result"]);
+                let Some(result) = result else {
+                    pending += 1;
+                    continue;
+                };
+                match result["status"].as_str().unwrap_or_default() {
+                    "running" => running += 1,
+                    "skipped" => skipped += 1,
+                    "platform_error" | "interrupted" | "cancelled" => errors += 1,
+                    _ => match result["assessment"].as_str().unwrap_or_default() {
+                        "passed" => passed += 1,
+                        "failed" => failed += 1,
+                        "skipped" | "not_delivered" => skipped += 1,
+                        _ => pending += 1,
+                    },
+                }
+                if let Some(duration) = result["duration_ms"].as_u64() {
+                    durations.push(duration as f64);
+                }
+            }
+            durations.sort_by(f64::total_cmp);
+            let average = (!durations.is_empty())
+                .then(|| durations.iter().sum::<f64>() / durations.len() as f64);
+            let percentile = |percent: f64| {
+                if durations.is_empty() {
+                    return None;
+                }
+                let index = percent / 100.0 * (durations.len() - 1) as f64;
+                let lower = index.floor() as usize;
+                let upper = index.ceil() as usize;
+                Some(durations[lower] * (1.0 - (index - lower as f64))
+                    + durations[upper] * (index - lower as f64))
+            };
+            let completed = passed + failed + errors;
+            let mut signals = Vec::new();
+            if completed > 0 && passed == 0 {
+                signals.push("no expedient passed; verify test setup, assumptions, and prerequisites");
+            }
+            if reports.len() >= 3 && skipped * 2 >= reports.len() {
+                signals.push("at least half of expedients skipped this test; review its prerequisites");
+            }
+            serde_json::json!({
+                "name": name,
+                "test_reference": null,
+                "timeout_seconds": null,
+                "total_expedients": reports.len(),
+                "completed_successfully": passed,
+                "failed": failed,
+                "errors": errors,
+                "skipped": skipped,
+                "pending": pending,
+                "running": running,
+                "success_rate_percent": (completed > 0).then(|| passed as f64 * 100.0 / completed as f64),
+                "duration_samples": durations.len(),
+                "avg_duration_ms": average,
+                "median_duration_ms": percentile(50.0),
+                "p95_duration_ms": percentile(95.0),
+                "max_duration_ms": durations.last(),
+                "signals": signals,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({"run_id": run_id, "statistics": statistics}))
 }
 
 fn parse_args(args: &[String]) -> Result<(Report, Option<String>, Format), Box<dyn Error>> {
