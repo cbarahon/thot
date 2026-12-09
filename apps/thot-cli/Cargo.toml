@@ -9,6 +9,7 @@ name = "thot"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 serde_json.workspace = true
 libc = "0.2"
 thot-core = { path = "../../crates/thot-core" }

@@ -59,6 +59,7 @@ pub fn launch(project: &Path, agent: Option<PathBuf>, delivery: Option<&str>) ->
         .ok_or("install thot-alpine-agent beside thot or specify --agent PATH")?
         .canonicalize()?;
     let id = Uuid::new_v4();
+    let result_run_id = new_result_run_id(&project);
     let jobs = root(&project);
     fs::create_dir_all(&jobs)?;
     let guard = OpenOptions::new()
@@ -75,6 +76,7 @@ pub fn launch(project: &Path, agent: Option<PathBuf>, delivery: Option<&str>) ->
     }
     let dir = jobs.join(id.to_string());
     fs::create_dir(&dir)?;
+    fs::write(dir.join("result-run-id"), &result_run_id)?;
     // fd 0 carries the lock across exec. A dead worker releases it even after SIGKILL.
     let lock = File::create_new(dir.join("worker.lock"))?;
     lock.lock()?;
@@ -85,6 +87,7 @@ pub fn launch(project: &Path, agent: Option<PathBuf>, delivery: Option<&str>) ->
         .arg(&project)
         .arg(id.to_string())
         .arg(agent)
+        .arg(&result_run_id)
         .stdin(lock)
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -105,7 +108,7 @@ pub fn launch(project: &Path, agent: Option<PathBuf>, delivery: Option<&str>) ->
     fs::write(&tmp, id.to_string())?;
     fs::rename(tmp, jobs.join("latest"))?;
     println!(
-        "Started {} in the background\nRun {id}\nProject {}\nFrom the project folder: thot status   |   thot log   |   thot report",
+        "Started {} in the background\nRun {result_run_id}\nProject {}\nFrom the project folder: thot status   |   thot log   |   thot report",
         config.name,
         project.display()
     );
@@ -113,9 +116,30 @@ pub fn launch(project: &Path, agent: Option<PathBuf>, delivery: Option<&str>) ->
 }
 
 pub fn has_local_run(project: &Path, id: &str) -> bool {
-    Uuid::parse_str(id)
+    result_run_id(project, id).is_some()
+}
+
+pub fn result_run_id(project: &Path, id: &str) -> Option<String> {
+    let direct = project.join("results").join(id);
+    if direct.is_dir() {
+        return Some(id.to_owned());
+    }
+    let uuid = Uuid::parse_str(id).ok()?;
+    fs::read_to_string(root(project).join(uuid.to_string()).join("result-run-id"))
         .ok()
-        .is_some_and(|id| root(project).join(id.to_string()).is_dir())
+        .map(|value| value.trim().to_owned())
+}
+
+fn new_result_run_id(project: &Path) -> String {
+    let base = format!("run_{}", chrono::Utc::now().format("%Y-%m-%d-%H-%M-%S"));
+    let results = project.join("results");
+    let mut candidate = base.clone();
+    let mut suffix = 0u32;
+    while results.join(&candidate).exists() {
+        suffix += 1;
+        candidate = format!("{base}-{suffix:02}");
+    }
+    candidate
 }
 
 pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
@@ -142,7 +166,13 @@ pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub fn worker(project: &Path, id: Uuid, agent: &Path, delivery: Option<&str>) -> Result<()> {
+pub fn worker(
+    project: &Path,
+    id: Uuid,
+    agent: &Path,
+    result_run_id: &str,
+    delivery: Option<&str>,
+) -> Result<()> {
     let dir = root(project).join(id.to_string());
     let heartbeat = File::create_new(dir.join("worker.heartbeat"))?;
     let (done, stop) = std::sync::mpsc::channel::<()>();
@@ -160,7 +190,8 @@ pub fn worker(project: &Path, id: Uuid, agent: &Path, delivery: Option<&str>) ->
                 }
             }
         });
-        let result = thot_kvm_alpine::run_with_id(project, agent, id, delivery);
+        let result =
+            thot_kvm_alpine::run_with_result_id(project, agent, id, result_run_id, delivery);
         drop(done);
         result
     });
@@ -175,7 +206,22 @@ pub fn worker(project: &Path, id: Uuid, agent: &Path, delivery: Option<&str>) ->
 }
 pub fn selected(project: &Path, id: Option<&str>) -> Result<Uuid> {
     let id = match id {
-        Some(id) => id.to_owned(),
+        Some(id) if Uuid::parse_str(id).is_ok() => id.to_owned(),
+        Some(id) => {
+            let jobs = fs::read_dir(root(project))?;
+            let mut matching = None;
+            for entry in jobs.flatten() {
+                let path = entry.path();
+                if path.join("result-run-id").is_file()
+                    && fs::read_to_string(path.join("result-run-id"))
+                        .is_ok_and(|value| value.trim() == id)
+                {
+                    matching = entry.file_name().to_str().map(str::to_owned);
+                    break;
+                }
+            }
+            matching.ok_or_else(|| format!("no local evaluation found for run {id:?}"))?
+        }
         None => fs::read_to_string(root(project).join("latest")).map_err(
             |_| "no local evaluation selected; start one with thot run or specify a run ID",
         )?,
@@ -224,6 +270,7 @@ fn print_aligned_table(headers: &[&str], rows: &[Vec<String>]) -> io::Result<()>
 pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Result<()> {
     let id = selected(project, id)?;
     let dir = root(project).join(id.to_string());
+    let display_id = result_run_id(project, &id.to_string()).unwrap_or_else(|| id.to_string());
     let mut file =
         File::open(dir.join("worker.log")).map_err(|e| format!("cannot read run {id}: {e}"))?;
     if log {
@@ -261,7 +308,7 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
     println!(
-        "Run {id}   {outcome}\nLast update: {}",
+        "Run {display_id}   {outcome}\nLast update: {}",
         String::from_utf8_lossy(&tail)
             .lines()
             .rev()
@@ -280,17 +327,14 @@ pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Res
             );
         }
     }
-    let reports_dir = project.join("results").join(id.to_string());
+    let reports_dir = project.join("results").join(&display_id);
     let reports = fs::read_dir(&reports_dir)
         .ok()
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
-        .filter(|entry| {
-            entry.path().extension().is_some_and(|ext| ext == "json")
-                && entry.file_name() != "run.json"
-        })
-        .filter_map(|entry| fs::read(entry.path()).ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| fs::read(entry.path().join("expedient.json")).ok())
         .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .collect::<Vec<_>>();
     let reports = reports

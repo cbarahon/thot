@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "thot-alpine-agent"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "libc",
  "serde",
@@ -2461,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "thot-api"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "axum",
  "serde",
@@ -2478,9 +2478,10 @@ dependencies = [
 
 [[package]]
 name = "thot-cli"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "axum",
+ "chrono",
  "flate2",
  "image",
  "libc",
@@ -2500,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "thot-core"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "chrono",
  "regex",
@@ -2514,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "thot-delivery"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2531,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "thot-engine"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "chrono",
  "flate2",
@@ -2560,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "thot-kvm-alpine"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2582,7 +2583,7 @@ dependencies = [
 
 [[package]]
 name = "thot-runner"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "async-trait",
  "libc",
@@ -2597,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "thot-service"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "axum",
  "tokio",
@@ -2605,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "thot-test-logic"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "chrono",
  "regex",
@@ -2616,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "thot-test-modules"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "flate2",
  "libc",
@@ -2637,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "thot-test-sdk"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "serde",
  "serde_json",
@@ -2647,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "thot-virtualbox-agent"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "axum",
  "chrono",
@@ -2666,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "thotd"
-version = "0.1.74"
+version = "0.1.75"
 dependencies = [
  "axum",
  "thot-api",

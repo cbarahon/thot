@@ -107,17 +107,12 @@ fn render(report: Report, format: Format, response: &Value) -> Result<(), Box<dy
 }
 
 fn local_test_stats(project: &Path, run_id: &str) -> Result<Value, Box<dyn Error>> {
-    let reports_dir = project.join("results").join(run_id);
+    let run_id = jobs::result_run_id(project, run_id).unwrap_or_else(|| run_id.to_owned());
+    let reports_dir = project.join("results").join(&run_id);
     let reports = fs::read_dir(&reports_dir)?
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "json")
-                && entry.file_name() != "run.json"
-        })
-        .filter_map(|entry| fs::read(entry.path()).ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| fs::read(entry.path().join("expedient.json")).ok())
         .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .filter(|report| report["delivery_status"] == "assigned")
         .collect::<Vec<_>>();

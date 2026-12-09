@@ -64,7 +64,7 @@ pub async fn execute_project_tests(
                 }
             }
             let (record_dir, artifacts_dir) =
-                test_result_store::paths_for_test(report_dir, &input.delivery_id, &test_name)
+                test_result_store::paths_for_test(report_dir, &test_name)
                     .map_err(|e| format!("cannot create test record directory: {e}"))?;
             let mut outcome = if skipped_test_names.contains(&definition.name) {
                 TestOutcome {
