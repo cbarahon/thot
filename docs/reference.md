@@ -1,6 +1,19 @@
 # Tests, checks, rubrics and marks
 This reference describes the operations packaged in release 0.1.58. Parameters marked required must be supplied or resolved by the project. Preparation must install the tools and services needed by each operation. File limits are bytes. VirtualBox and libvirt are separate modules.
 ## Native test catalogue
+
+### `thot.test.http` (workspace build)
+
+`http/request` accepts an optional text parameter `host_header` to override
+the HTTP Host header for the original URL's origin. The URL and `allowed_hosts`
+still determine the connection destination; TLS server name verification uses
+the URL host. The override also applies to same-origin redirects, and is not
+forwarded to a different origin. For example, use `host_header: handtime.com`
+to reach a virtual host through an assigned IP address.
+
+`rest/request` in the workspace build also accepts `host_header` for its
+single request. Its `headers` parameter selects response headers to capture.
+
 ### `thot.test.disk`
 
 Executable: `thot-test-disk`. Capabilities: none declared.
@@ -253,3 +266,26 @@ can bind a value from the student record. Parameter kind and cardinality are
 checked against the catalogue. Assignment-selected delivery files work in the
 OVA example. Arbitrary JSONPath-selected file materialization is not yet
 integrated into the Alpine exchange; see the [binding reference](architecture/test-parameter-bindings.md).
+
+### HTTP and REST response evidence
+
+Both request operations accept either `url` or `base_url` with an
+origin-relative `path`. In the second form, the base URL's host is the
+default allowed host. The public-address and port restrictions still apply.
+
+Use `http/collect` or `rest/collect` to return a successful operation result whenever a
+response is collected, regardless of its HTTP status. Use an evaluation check
+with `decode: stdout` and a JSONPath predicate to grade the observation.
+Stdout includes status, headers, timing, a bounded text preview and parsed
+JSON when the preview contains a complete JSON document. The response body
+bytes and response metadata are available as `response.body` and
+`response.json` artifacts. Credential headers are redacted. Responses over
+8 MiB fail evidence collection. Response bodies may contain application data,
+so restrict access to the results.
+
+REST supports GET, HEAD, POST, PATCH and DELETE. POST and PATCH may send a
+JSON or form body. In `rest/request_from_result`, `source_test` selects an earlier result and
+`value_selector` selects one string from its decoded stdout. By default,
+the string is appended as one URL path segment. With `value_body_field`,
+it is inserted into that field of the JSON body instead. Use `requires` to
+declare the dependency and `session` to reuse cookies across calls.

@@ -1,3 +1,4 @@
+mod http_evidence;
 mod http_session;
 use http_session::Session;
 use serde::Serialize;
@@ -34,21 +35,12 @@ fn main() -> ExitCode {
 }
 
 fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, ModuleError> {
-    if request.operation != "http/request" {
+    if !matches!(request.operation.as_str(), "http/request" | "http/collect") {
         return Err(ModuleError::InvalidRequest {
             message: "unsupported HTTP operation".into(),
         });
     }
-    let url = request
-        .parameters
-        .get("url")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| ModuleError::InvalidRequest {
-            message: "url is required".into(),
-        })?;
-    let parsed = reqwest::Url::parse(url).map_err(|_| ModuleError::InvalidRequest {
-        message: "url must be an absolute HTTP(S) URL".into(),
-    })?;
+    let parsed = http_evidence::url(request)?;
     if !matches!(parsed.scheme(), "http" | "https")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -70,28 +62,25 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         .parameters
         .get("contains")
         .and_then(serde_json::Value::as_str);
+    let host_header = request
+        .parameters
+        .get("host_header")
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(|value| value.parse::<reqwest::header::HeaderValue>().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| ModuleError::InvalidRequest {
+                    message: "host_header must be a nonempty valid HTTP header value".into(),
+                })
+        })
+        .transpose()?;
     if request.parameters.contains_key("contains") && contains.is_none() {
         return Err(ModuleError::InvalidRequest {
             message: "contains must be text".into(),
         });
     }
-    let allowed_hosts = request
-        .parameters
-        .get("allowed_hosts")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| ModuleError::InvalidRequest {
-            message: "allowed_hosts is required".into(),
-        })?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_ascii_lowercase)
-                .ok_or_else(|| ModuleError::InvalidRequest {
-                    message: "allowed_hosts must contain hostnames".into(),
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let allowed_hosts = http_evidence::allowed_hosts(request, &parsed)?;
     let allowed_headers = request
         .parameters
         .get("header_contains")
@@ -113,91 +102,104 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
     let mut redirect_chain = Vec::new();
     let mut cookie_names_sent = Vec::new();
     let mut cookie_names_accepted = Vec::new();
-    let response =
-        loop {
-            let host = current.host_str().unwrap().to_ascii_lowercase();
-            if !allowed_hosts.iter().any(|allowed| allowed == &host) {
-                return Err(ModuleError::InvalidRequest {
-                    message: "request host is not approved".into(),
-                });
-            }
-            let port = current.port_or_known_default().unwrap();
-            if (current.scheme() == "http" && port != 80)
-                || (current.scheme() == "https" && port != 443)
-            {
-                return Err(ModuleError::InvalidRequest {
-                    message: "request port is not approved".into(),
-                });
-            }
-            let ips = (host.as_str(), port)
-                .to_socket_addrs()
-                .map_err(|_| ModuleError::Infrastructure {
-                    message: "hostname resolution failed".into(),
-                })?
-                .map(|address| address.ip())
-                .collect::<Vec<_>>();
-            if ips.is_empty() || ips.iter().any(is_non_public) {
-                return Err(ModuleError::InvalidRequest {
-                    message: "request resolves to a non-public address".into(),
-                });
-            }
-            let mut builder = reqwest::blocking::Client::builder()
-                .timeout(std::time::Duration::from_millis(
-                    timeout_ms
-                        .saturating_sub(started.elapsed().as_millis() as u64)
-                        .max(1),
-                ))
-                .redirect(reqwest::redirect::Policy::none())
-                .resolve_to_addrs(
-                    &host,
-                    &ips.iter()
-                        .map(|ip| std::net::SocketAddr::new(*ip, port))
-                        .collect::<Vec<_>>(),
-                );
-            if let Some(session) = &session {
-                builder = builder.cookie_provider(session.jar.clone());
-            }
-            let client = builder
-                .build()
-                .map_err(|error| ModuleError::Infrastructure {
-                    message: format!("HTTP client setup failed: {error}"),
-                })?;
-            if let Some(session) = &session {
-                cookie_names_sent.extend(session.sent_cookie_names(&current));
-            }
-            let response = client.get(current.clone()).send().map_err(|error| {
-                ModuleError::Infrastructure {
-                    message: format!("HTTP request failed: {}", error.without_url()),
-                }
+    let response = loop {
+        let host = current.host_str().unwrap().to_ascii_lowercase();
+        if !allowed_hosts.iter().any(|allowed| allowed == &host) {
+            return Err(ModuleError::InvalidRequest {
+                message: "request host is not approved".into(),
+            });
+        }
+        let port = current.port_or_known_default().unwrap();
+        if (current.scheme() == "http" && port != 80)
+            || (current.scheme() == "https" && port != 443)
+        {
+            return Err(ModuleError::InvalidRequest {
+                message: "request port is not approved".into(),
+            });
+        }
+        let ips = (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| ModuleError::Infrastructure {
+                message: "hostname resolution failed".into(),
+            })?
+            .map(|address| address.ip())
+            .collect::<Vec<_>>();
+        if ips.is_empty() || ips.iter().any(is_non_public) {
+            return Err(ModuleError::InvalidRequest {
+                message: "request resolves to a non-public address".into(),
+            });
+        }
+        let mut builder = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_millis(
+                timeout_ms
+                    .saturating_sub(started.elapsed().as_millis() as u64)
+                    .max(1),
+            ))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(
+                &host,
+                &ips.iter()
+                    .map(|ip| std::net::SocketAddr::new(*ip, port))
+                    .collect::<Vec<_>>(),
+            );
+        if let Some(session) = &session {
+            builder = builder.cookie_provider(session.jar.clone());
+        }
+        let client = builder
+            .build()
+            .map_err(|error| ModuleError::Infrastructure {
+                message: format!("HTTP client setup failed: {error}"),
             })?;
-            if let Some(session) = &mut session {
-                cookie_names_accepted.extend(session.record(&current, response.headers())?);
+        if let Some(session) = &session {
+            cookie_names_sent.extend(session.sent_cookie_names(&current));
+        }
+        let mut outgoing = client.get(current.clone());
+        if current.origin() == parsed.origin()
+            && let Some(value) = &host_header
+        {
+            outgoing = outgoing.header(reqwest::header::HOST, value.clone());
+        }
+        let response = outgoing
+            .send()
+            .map_err(|error| ModuleError::Infrastructure {
+                message: format!("HTTP request failed: {}", error.without_url()),
+            })?;
+        if let Some(session) = &mut session {
+            cookie_names_accepted.extend(session.record(&current, response.headers())?);
+        }
+        if response.status().is_redirection() {
+            if redirect_chain.len() >= max_redirects {
+                break response;
             }
-            if response.status().is_redirection() {
-                if redirect_chain.len() >= max_redirects {
-                    break response;
-                }
-                let location = response
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|value| value.to_str().ok())
-                    .ok_or_else(|| ModuleError::InvalidRequest {
-                        message: "redirect has no valid location".into(),
-                    })?;
-                let next = current
-                    .join(location)
-                    .map_err(|_| ModuleError::InvalidRequest {
-                        message: "invalid redirect URL".into(),
-                    })?;
-                let mut safe_next = next.clone();
-                safe_next.set_query(None);
-                safe_next.set_fragment(None);
-                redirect_chain.push(safe_next.to_string());
-                current = next;
-                continue;
-            }
-            break response;
-        };
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| ModuleError::InvalidRequest {
+                    message: "redirect has no valid location".into(),
+                })?;
+            let next = current
+                .join(location)
+                .map_err(|_| ModuleError::InvalidRequest {
+                    message: "invalid redirect URL".into(),
+                })?;
+            let mut safe_next = next.clone();
+            safe_next.set_query(None);
+            safe_next.set_fragment(None);
+            redirect_chain.push(safe_next.to_string());
+            current = next;
+            continue;
+        }
+        break response;
+    };
+    if request.operation == "http/collect" {
+        return http_evidence::collect(
+            request,
+            response,
+            max_body_bytes,
+            started.elapsed().as_millis(),
+        );
+    }
     let status = response.status().as_u16();
     let header_matches = allowed_headers
         .iter()

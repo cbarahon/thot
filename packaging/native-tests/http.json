@@ -1,20 +1,125 @@
 {
   "module_id": "thot.test.http",
   "package": "thot-test-http",
-  "capabilities": ["network.http-request"],
+  "capabilities": [
+    "network.http-request"
+  ],
   "operations": {
-    "http/request": null
+    "http/request": null,
+    "http/collect": null
   },
   "parameter_specs": {
     "http/request": {
-      "url": {"kind": "text", "required": true},
-      "allowed_hosts": {"kind": "text", "cardinality": "many", "required": true},
-      "timeout_ms": {"kind": "integer", "required": false, "default": 10000},
-      "max_body_bytes": {"kind": "integer", "required": false, "default": 65536},
-      "contains": {"kind": "text", "required": false},
-      "header_contains": {"kind": "any", "required": false},
-      "session": {"kind": "text", "required": false},
-      "max_redirects": {"kind": "integer", "required": false, "default": 3}
+      "url": {
+        "kind": "text",
+        "required": false
+      },
+      "host_header": {
+        "kind": "text",
+        "required": false
+      },
+      "allowed_hosts": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "timeout_ms": {
+        "kind": "integer",
+        "required": false,
+        "default": 10000
+      },
+      "max_body_bytes": {
+        "kind": "integer",
+        "required": false,
+        "default": 65536
+      },
+      "contains": {
+        "kind": "text",
+        "required": false
+      },
+      "header_contains": {
+        "kind": "any",
+        "required": false
+      },
+      "session": {
+        "kind": "text",
+        "required": false
+      },
+      "max_redirects": {
+        "kind": "integer",
+        "required": false,
+        "default": 3
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "path": {
+        "kind": "text"
+      }
+    },
+    "http/collect": {
+      "url": {
+        "kind": "text",
+        "required": false
+      },
+      "host_header": {
+        "kind": "text",
+        "required": false
+      },
+      "allowed_hosts": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "timeout_ms": {
+        "kind": "integer",
+        "required": false,
+        "default": 10000
+      },
+      "max_body_bytes": {
+        "kind": "integer",
+        "required": false,
+        "default": 65536
+      },
+      "contains": {
+        "kind": "text",
+        "required": false
+      },
+      "header_contains": {
+        "kind": "any",
+        "required": false
+      },
+      "session": {
+        "kind": "text",
+        "required": false
+      },
+      "max_redirects": {
+        "kind": "integer",
+        "required": false,
+        "default": 3
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "path": {
+        "kind": "text"
+      }
     }
+  },
+  "output_specs": {
+    "http/collect": [
+      {
+        "role": "response-body",
+        "path": "response.body",
+        "required": false,
+        "max_bytes": 8388608
+      },
+      {
+        "role": "response-metadata",
+        "path": "response.json",
+        "required": false,
+        "max_bytes": 1048576
+      }
+    ]
   }
 }

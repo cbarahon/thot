@@ -72,6 +72,7 @@ impl Session {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .mode(0o600)
             .open(&lock_path)
             .map_err(|error| ModuleError::Infrastructure {

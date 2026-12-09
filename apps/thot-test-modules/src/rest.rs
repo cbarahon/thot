@@ -1,3 +1,4 @@
+mod http_evidence;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json_path::JsonPath;
@@ -43,13 +44,52 @@ fn main() -> ExitCode {
 }
 
 fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, ModuleError> {
-    if request.operation != "rest/request" {
+    if !matches!(
+        request.operation.as_str(),
+        "rest/request" | "rest/collect" | "rest/request_from_result"
+    ) {
         return invalid("unsupported REST operation");
     }
-    let url = parameter_string(request, "url")?;
-    let mut parsed = reqwest::Url::parse(url).map_err(|_| ModuleError::InvalidRequest {
-        message: "url must be an absolute HTTP(S) URL".into(),
-    })?;
+    let mut parsed = http_evidence::url(request)?;
+    let mut resolved_body = request.parameters.get("body").cloned();
+    if let Some(selector) = request
+        .parameters
+        .get("value_selector")
+        .and_then(Value::as_str)
+    {
+        let path =
+            JsonPath::parse(selector).map_err(|_| invalid_error("invalid value_selector"))?;
+        let document: Value = request
+            .prior_results
+            .first()
+            .and_then(|result| result["stdout"].as_str())
+            .and_then(|stdout| serde_json::from_str(stdout).ok())
+            .ok_or_else(|| invalid_error("prior response evidence unavailable"))?;
+        let value = path
+            .query(&document)
+            .exactly_one()
+            .ok()
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && *value != "." && *value != "..")
+            .ok_or_else(|| invalid_error("value_selector must select one nonempty identifier"))?;
+        if let Some(field) = request
+            .parameters
+            .get("value_body_field")
+            .and_then(Value::as_str)
+        {
+            resolved_body
+                .as_mut()
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| invalid_error("value_body_field requires an object body"))?
+                .insert(field.into(), Value::String(value.into()));
+        } else {
+            parsed
+                .path_segments_mut()
+                .map_err(|_| invalid_error("URL has no path segments"))?
+                .pop_if_empty()
+                .push(value);
+        }
+    }
     if !matches!(parsed.scheme(), "http" | "https")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -69,18 +109,7 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         }
     }
     let host = parsed.host_str().unwrap().to_ascii_lowercase();
-    let allowed = request
-        .parameters
-        .get("allowed_hosts")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ModuleError::InvalidRequest {
-            message: "allowed_hosts is required".into(),
-        })?;
-    if !allowed.iter().any(|entry| {
-        entry
-            .as_str()
-            .is_some_and(|entry| entry.eq_ignore_ascii_case(&host))
-    }) {
+    if !http_evidence::allowed_hosts(request, &parsed)?.contains(&host) {
         return invalid("request host is not approved");
     }
     let port = parsed.port_or_known_default().unwrap();
@@ -108,21 +137,19 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         "GET" => reqwest::Method::GET,
         "HEAD" => reqwest::Method::HEAD,
         "POST" => reqwest::Method::POST,
-        _ => return invalid("REST operation supports GET, HEAD and POST only"),
+        "PATCH" => reqwest::Method::PATCH,
+        "DELETE" => reqwest::Method::DELETE,
+        _ => return invalid("REST operation supports GET, HEAD, POST, PATCH and DELETE only"),
     };
-    let body = request.parameters.get("body");
+    let body = resolved_body.as_ref();
     let body_format = request
         .parameters
         .get("body_format")
         .and_then(Value::as_str);
-    if method == reqwest::Method::POST && body_format.is_none() {
-        return invalid("POST requires body_format json or form");
-    }
-    if method == reqwest::Method::POST && body.is_none() {
-        return invalid("POST requires body");
-    }
-    if method != reqwest::Method::POST && (body.is_some() || body_format.is_some()) {
-        return invalid("body parameters are only supported with POST");
+    if body.is_some() != body_format.is_some()
+        || (body.is_some() && !matches!(method, reqwest::Method::POST | reqwest::Method::PATCH))
+    {
+        return invalid("a body and body_format must be supplied together, on POST or PATCH");
     }
     let form = if body_format == Some("form") {
         let fields =
@@ -189,6 +216,16 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         .map(|session| session.sent_cookie_names(&parsed))
         .unwrap_or_default();
     let mut builder = client.request(method.clone(), parsed.clone());
+    if let Some(value) = request.parameters.get("host_header") {
+        let value = value
+            .as_str()
+            .and_then(|v| v.parse::<reqwest::header::HeaderValue>().ok())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| ModuleError::InvalidRequest {
+                message: "host_header must be a nonempty valid HTTP header value".into(),
+            })?;
+        builder = builder.header(reqwest::header::HOST, value);
+    }
     if let Some(body) = body {
         builder = match body_format {
             Some("json") => builder.json(body),
@@ -206,6 +243,9 @@ fn run(request: &TestRequest, _: &mut TestContext<'_>) -> Result<Observation, Mo
         .map(|session| session.record(&parsed, response.headers()))
         .transpose()?
         .unwrap_or_default();
+    if request.operation != "rest/request" {
+        return http_evidence::collect(request, response, max_bytes, started.elapsed().as_millis());
+    }
     let status = response.status().as_u16();
     let expected_status = request
         .parameters
@@ -315,15 +355,6 @@ fn json_type(value: &Value) -> &'static str {
         Value::Object(_) => "object",
     }
 }
-fn parameter_string<'a>(request: &'a TestRequest, name: &str) -> Result<&'a str, ModuleError> {
-    request
-        .parameters
-        .get(name)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ModuleError::InvalidRequest {
-            message: format!("{name} is required"),
-        })
-}
 fn integer(request: &TestRequest, name: &str, default: u64, max: u64) -> Result<u64, ModuleError> {
     match request.parameters.get(name) {
         None => Ok(default),
@@ -361,5 +392,11 @@ fn is_non_public(ip: &IpAddr) -> bool {
                     .to_ipv4_mapped()
                     .is_some_and(|v4| is_non_public(&IpAddr::V4(v4)))
         }
+    }
+}
+
+fn invalid_error(message: &str) -> ModuleError {
+    ModuleError::InvalidRequest {
+        message: message.into(),
     }
 }

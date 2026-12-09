@@ -1,5 +1,12 @@
 # HandTime HTTP and REST assessment proposal
 
+> This document records the original design and pilot. The current
+> HandTime project uses a single delivery base URL per student, stores
+> response evidence as artifacts, and grades it in 26 evaluation checks.
+> See the [current coverage](../../examples/handtime/README.md) and
+> [professor guide](../../examples/handtime/professor-guide.md) for the
+> supported setup and configuration.
+
 ## Purpose and scope
 
 This document records the design and staged implementation of an

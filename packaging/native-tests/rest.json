@@ -1,22 +1,287 @@
 {
   "module_id": "thot.test.rest",
   "package": "thot-test-rest",
-  "capabilities": ["network.http-request"],
-  "operations": {"rest/request": null},
+  "capabilities": [
+    "network.http-request"
+  ],
+  "operations": {
+    "rest/request": null,
+    "rest/request_from_result": null,
+    "rest/collect": null
+  },
   "parameter_specs": {
     "rest/request": {
-      "url": {"kind": "text", "cardinality": "one", "required": true},
-      "allowed_hosts": {"kind": "text", "cardinality": "many", "required": true},
-      "method": {"kind": "text", "cardinality": "one", "required": false, "default": "GET"},
-      "query": {"kind": "any", "cardinality": "one", "required": false},
-      "timeout_ms": {"kind": "integer", "cardinality": "one", "required": false, "default": 10000},
-      "max_body_bytes": {"kind": "integer", "cardinality": "one", "required": false, "default": 65536},
-      "assert_json": {"kind": "text", "cardinality": "many", "required": false},
-      "headers": {"kind": "text", "cardinality": "many", "required": false},
-      "expected_status": {"kind": "integer", "cardinality": "one", "required": false},
-      "session": {"kind": "text", "cardinality": "one", "required": false},
-      "body_format": {"kind": "text", "cardinality": "one", "required": false},
-      "body": {"kind": "any", "cardinality": "one", "required": false}
+      "url": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "host_header": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "allowed_hosts": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "method": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "default": "GET"
+      },
+      "query": {
+        "kind": "any",
+        "cardinality": "one",
+        "required": false
+      },
+      "timeout_ms": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 10000
+      },
+      "max_body_bytes": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 65536
+      },
+      "assert_json": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "headers": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "expected_status": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false
+      },
+      "session": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "body_format": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "body": {
+        "kind": "any",
+        "cardinality": "one",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "path": {
+        "kind": "text"
+      }
+    },
+    "rest/request_from_result": {
+      "url": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "host_header": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "allowed_hosts": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "method": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "default": "GET"
+      },
+      "query": {
+        "kind": "any",
+        "cardinality": "one",
+        "required": false
+      },
+      "timeout_ms": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 10000
+      },
+      "max_body_bytes": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 65536
+      },
+      "assert_json": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "headers": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "expected_status": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false
+      },
+      "session": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "body_format": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "body": {
+        "kind": "any",
+        "cardinality": "one",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "path": {
+        "kind": "text"
+      },
+      "source_test": {
+        "kind": "text",
+        "required": true
+      },
+      "value_selector": {
+        "kind": "text",
+        "required": true
+      },
+      "value_body_field": {
+        "kind": "text",
+        "required": false
+      }
+    },
+    "rest/collect": {
+      "url": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "host_header": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "allowed_hosts": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "method": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "default": "GET"
+      },
+      "query": {
+        "kind": "any",
+        "cardinality": "one",
+        "required": false
+      },
+      "timeout_ms": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 10000
+      },
+      "max_body_bytes": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 65536
+      },
+      "assert_json": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "headers": {
+        "kind": "text",
+        "cardinality": "many",
+        "required": false
+      },
+      "expected_status": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false
+      },
+      "session": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "body_format": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false
+      },
+      "body": {
+        "kind": "any",
+        "cardinality": "one",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "path": {
+        "kind": "text"
+      }
     }
+  },
+  "output_specs": {
+    "rest/request_from_result": [
+      {
+        "role": "response-body",
+        "path": "response.body",
+        "required": false,
+        "max_bytes": 8388608
+      },
+      {
+        "role": "response-metadata",
+        "path": "response.json",
+        "required": false,
+        "max_bytes": 1048576
+      }
+    ],
+    "rest/collect": [
+      {
+        "role": "response-body",
+        "path": "response.body",
+        "required": false,
+        "max_bytes": 8388608
+      },
+      {
+        "role": "response-metadata",
+        "path": "response.json",
+        "required": false,
+        "max_bytes": 1048576
+      }
+    ]
+  },
+  "prior_results_parameters": {
+    "rest/request_from_result": "source_test"
   }
 }
