@@ -13,8 +13,8 @@ sandbox_platforms:
     kind: kvm-debian
     profile: debian-libvirt
     resources:
-      cpus: 4
-      memory_mib: 6144
+      cpus: 2
+      memory_mib: 4096
       disk_gib: 160
     preparation:
       timeout_seconds: 1800

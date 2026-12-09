@@ -43,6 +43,7 @@ flate2 = "1"
 roxmltree = "0.21"
 libc = "0.2"
 tempfile = "3"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 ssh2 = { workspace = true, features = ["vendored-openssl"] }
