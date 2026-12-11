@@ -4726,27 +4726,55 @@ mod tests {
                 .unwrap();
         let specs = serde_json::from_value(catalogue["parameter_specs"].clone()).unwrap();
         let project_path = TemporaryDirectory::create().unwrap();
-        let plan = include_str!("../../../docs/planning/20261206_complete_multiboot_usecase.md");
-        let start = plan.find("      - id: inventory\n").unwrap();
-        let end = start + plan[start..].find("      - id: import\n").unwrap();
-        let project = format!(
-            r#"
+        let project = r#"
 schema_version: thot.dev/v4
 project_id: targeted-binding-fixture
 name: Targeted binding fixture
 sandbox_platforms:
   - id: alpine
     tests:
-{}
+      - id: inventory
+        test: ova/inspect_disks
+        parameters: {ova: "$.student.ova"}
+        timeout_seconds: 900
+
+      - id: arch-root
+        test: libguestfs/linux_rootfs_info
+        timeout_seconds: 900
+        parameters:
+          ova: "$.student.ova"
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'}
+
+      - id: windows-system
+        test: libguestfs/windows_system_info
+        timeout_seconds: 900
+        parameters:
+          ova: "$.student.ova"
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id'}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number'}
+
+      - id: alpine-root
+        test: libguestfs/linux_rootfs_info
+        timeout_seconds: 900
+        parameters:
+          ova: "$.student.ova"
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id', on_missing: skip}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
+
     evaluation:
-      inventory_check: {{tests: [inventory]}}
+      inventory_check: {tests: [inventory]}
       rubric:
         calculation: weighted_sum
         scale: 10
-        criteria: [{{check: inventory_check, points: 10}}]
-"#,
-            &plan[start..end]
-        );
+        criteria: [{check: inventory_check, points: 10}]
+"#;
         fs::write(project_path.0.join("configuration.thot.yaml"), project).unwrap();
         let (project, _) = settings::load(&project_path.0).unwrap();
         let tests = &project.sandbox_platforms[0].tests;

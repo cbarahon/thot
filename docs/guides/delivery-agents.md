@@ -1,5 +1,7 @@
 # Deliverable intake agents
 
+This guide covers intake in the existing sandbox and daemon workflows. For the target staging and release contract, see [ADR 0011](../decisions/0011-deliverable-lifecycle-as-workflow-tests.md).
+
 Thot reads student work through a read-only delivery agent. The agent separates the location of submissions from evaluation configuration, so the sandbox runner and grading workflow use the same `list` and `get` contract regardless of where files are stored.
 
 ```mermaid
@@ -103,7 +105,7 @@ headless device-code login.
 ```sh
 thot deliveries list ./course-project
 thot deliveries get assignment-17.zip ./course-project --output ./review/assignment-17.zip
-sudo thot sandbox run ./course-project
+(cd ./course-project && thot run)
 ```
 
 `get` refuses to overwrite an existing output. `thot run` processes one student at a time. For a local source it hashes and reads the professor's file directly, without making a host-side payload copy. For Google Drive it downloads only the current student's deliverable into private temporary staging, transfers it to the guest, then deletes that staged download after the student's tests. The original Drive file is never deleted. Results keep the name, size, available timestamps, provider identifiers/revision, and SHA-256, but not the deliverable bytes. The standalone `thot deliveries get` command intentionally writes a copy to the professor's requested output path.
@@ -127,8 +129,7 @@ are normalized to lower-case snake case, so `Website URL` becomes
 `website_url`; values such as `00123` retain their leading zeroes. Duplicate
 headers after normalization are rejected. These values are returned by the
 student API/export and are joined with assignment locators in the Alpine
-student context. JSONPath test binding is implemented in a later migration
-sprint, so this release does not yet pass those properties into test parameters.
+student context. Sandbox projects using `thot.dev/v4` can select these properties in test parameters with `$.student`. See [tests and parameters](creating_project.md#tests-and-parameters).
 
 For Alpine activities, a single reviewed assignment is exposed in the context
 as `student.deliverable`, and multiple assignments as an ordered

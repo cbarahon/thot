@@ -102,7 +102,7 @@ To adapt the sample for a course, edit `configuration.thot.yaml`, the roster,
 assignments, instructor tests, and delivery folder. Assignments refer to exact
 names shown by `thot deliveries list`. Test commands and professor preparation
 scripts execute inside the guest; treat those instructor-authored files and
-configuration as trusted inputs. Review the [KVM POC limitations and status](docs/architecture/overview.md)
+configuration as trusted inputs. Review the [KVM POC limitations and status](docs/requirements.md#53-current-implementation-and-qualification-status)
 before using it for consequential grading.
 
 ## Other workflows

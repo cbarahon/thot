@@ -81,4 +81,4 @@ substantial free disk and memory. The
 
 For a smaller example using instructor shell tests, see
 [the KVM Alpine sample](../../examples/kvm-alpine-poc/README.md). For operation
-parameters and scoring, see [the reference](../reference.md).
+parameters and scoring, see [project guide](creating_project.md).

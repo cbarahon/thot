@@ -13,7 +13,7 @@ selections. Debian guest qualification has used synthetic VDI/ext4 data only;
 the instructor's actual OVA and Google Drive delivery have not been qualified.
 Use a test delivery, review the evidence, and do not use the provisional rubric
 for consequential marks. See the
-[Sprint 6 qualification record](../../docs/planning/20261207_multiboot_sprint6_qualification.md).
+[qualification status](../../docs/requirements.md#53-current-implementation-and-qualification-status).
 
 This example checks storage layout and selected OS boot evidence. Lifecycle
 operations are used for setup and cleanup; they do not earn points. Captured
@@ -66,8 +66,7 @@ df -h /var/lib/libvirt/images/thot-kvm-debian /tmp "$HOME"
 The network should say `Active: yes`. If `/dev/kvm` is missing, enable CPU
 virtualization in the computer's firmware or ask your administrator; if
 libvirt access fails, check group membership with `groups` and log in again.
-The default network is used to prepare Debian and install packages. Student
-test VMs have no network device.
+The current example uses the default network to prepare Debian and install packages; its student test VMs have no network device. Target architecture enables sandbox networking by default, with OVA import tests applying network instructions from the OVA manifest and professors able to restrict access.
 
 ## 2. Install Thot and obtain this example
 
@@ -268,7 +267,7 @@ Debian VM. The Debian profile configures guest-local libvirt, and the project
 preparation script verifies libguestfs and OCR as an unprivileged user with
 the KVM/libvirt groups used by test execution. Debian's nested KVM setup is
 independent of the Alpine `no-kvmapf` policy in the
-[Alpine runtime policy](../../docs/implementation/kvm-alpine-runtime.md).
+[Alpine runtime policy](../../docs/decisions/0008-alpine-no-kvmapf-kernel-policy.md).
 
 You can also ask Thot to suggest assignments from the configured Drive folder:
 
@@ -418,7 +417,7 @@ cover extracted archive files. Measure appliance scratch separately on the host.
 
 ### Targeted pre-import probes
 
-The [multiboot plan](../../docs/planning/20261206_complete_multiboot_usecase.md)
+The [architecture and multiboot pipeline](../../docs/architecture.md#34-multiboot-ova-inspection-import-and-boot-capture-pipeline)
 shows how to pass the inventory's disk ID and one-based partition number into
 `libguestfs/linux_rootfs_info` and `libguestfs/windows_system_info` with
 `from_result`. Both probes use the same staged OVA when supplied with `ova`,
