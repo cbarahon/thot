@@ -8,3 +8,4 @@
 *.log
 .DS_Store
 *.vdi
+examples/handtime/students.csv
