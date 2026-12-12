@@ -1,0 +1,2162 @@
+{
+  "source_revision": "e4c9155",
+  "host": "thot-ondemand.lan",
+  "connection": "qemu:///session",
+  "profile": "alpine",
+  "runs": [
+    {
+      "project": "reference-release",
+      "run_id": "run_20261212_185308_830",
+      "group": "demo",
+      "plan_digest": "5470a4bb536411f1b308e5a0aed05a577ae9f22fdac102872e2bd3e3ca02099a",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 25,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6936156e34d3d639cc9c4d89c58ab1ce734ef7cfb8ab3f92e956a296a5155da2",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-02",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 9.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-02/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "b3ccc31ba1a981c0deb320483875856675ff29785f00991ec12971062d823100",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-03",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 5.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-03/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6884dc38104d388dadc1ad0ae0a5700390bebff8c629ac5aef113b222bf2552e",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-04",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 8.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-04/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "054fac67ee3d1d7897242c28c2616c7ab9aea72bd8fb28fe9e3806cb89ae67f5",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-05",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 0.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 0.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-05/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "d075869e037b9e694dca6fd0516bf078ac38b25230c22aaa5e2da5f043f736f0",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 5,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 5,
+      "cleaned": false
+    },
+    {
+      "project": "reference-release",
+      "run_id": "run_20261212_185719_075",
+      "group": "demo",
+      "plan_digest": "5470a4bb536411f1b308e5a0aed05a577ae9f22fdac102872e2bd3e3ca02099a",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 25,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6936156e34d3d639cc9c4d89c58ab1ce734ef7cfb8ab3f92e956a296a5155da2",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-02",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 9.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-02/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "b3ccc31ba1a981c0deb320483875856675ff29785f00991ec12971062d823100",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-03",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 5.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-03/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6884dc38104d388dadc1ad0ae0a5700390bebff8c629ac5aef113b222bf2552e",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-04",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 8.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-04/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "054fac67ee3d1d7897242c28c2616c7ab9aea72bd8fb28fe9e3806cb89ae67f5",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-05",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 2
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 0.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 0.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-05/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "d075869e037b9e694dca6fd0516bf078ac38b25230c22aaa5e2da5f043f736f0",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 5,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 0,
+      "cleaned": true
+    },
+    {
+      "project": "transfer-wire",
+      "run_id": "run_20261212_190547_293",
+      "group": "demo",
+      "plan_digest": "6f4d2bbaf8029cd192d7844a44faf971c2beda9d794daa4dc608abf23c73d653",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 6,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "interrupted",
+                "exit_code": null
+              },
+              {
+                "number": 2,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "5d557ee7ee6d7350c8ceab75b94c3e1ce49dbdcc67b26d3c9ad00a59e7d21573",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 2,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 1,
+      "cleaned": false
+    },
+    {
+      "project": "recovery",
+      "run_id": "run_20261212_190117_625",
+      "group": "demo",
+      "plan_digest": "b2746d00284bfbe32bcd2d894cd2f880a88c9bcbab0a9dd9dfd7c0f4ad07e9f3",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 7,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "interrupted",
+                "exit_code": null
+              },
+              {
+                "number": 2,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "interrupted",
+                "exit_code": null
+              },
+              {
+                "number": 2,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "83ae3c27d1f8b228172135a92cb5faf40915db8ff78944df93adb2bf408d1eeb",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 3,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 1,
+      "cleaned": false
+    },
+    {
+      "project": "cancel",
+      "run_id": "run_20261212_190403_578",
+      "group": "demo",
+      "plan_digest": "a1e274afc5a2a7b1a6b623c2b2e9dae438519ec6644e39b07f346099e3c732ba",
+      "state": "cancelled",
+      "error": null,
+      "committed_attempts": 5,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "cancelled",
+                "exit_code": null
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "cancelled",
+                "exit_code": null
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "cancelled",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": null
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "pending",
+              "value": null
+            },
+            "format-status": {
+              "state": "pending",
+              "value": null
+            },
+            "format-text": {
+              "state": "pending",
+              "value": null
+            },
+            "normal-exit": {
+              "state": "pending",
+              "value": null
+            },
+            "zero-status": {
+              "state": "pending",
+              "value": null
+            },
+            "zero-text": {
+              "state": "pending",
+              "value": null
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "e2c665b2a9ee137d4ef7b1dd6361dd815bf34ebcb0e1a8403784b21ea39dd2e3",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 1,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 1,
+      "cleaned": false
+    },
+    {
+      "project": "exhaust",
+      "run_id": "run_20261212_190728_521",
+      "group": "demo",
+      "plan_digest": "d4c0b52194a512d30e06ea6b1d6d824ea051f61ad2582957b041d4fa276982af",
+      "state": "failed",
+      "error": "engine recovery budget exhausted; verified resources removed and evidence preserved",
+      "committed_attempts": 3,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "interrupted",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {},
+          "missing_deliveries": [],
+          "checks": {},
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "e2c665b2a9ee137d4ef7b1dd6361dd815bf34ebcb0e1a8403784b21ea39dd2e3",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 1,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 1,
+      "cleaned": false
+    },
+    {
+      "project": "groups",
+      "run_id": "run_20261212_190908_909",
+      "group": "demo",
+      "plan_digest": "7cfc7d4f0b749b1e1c0c90835dd194e726f2ed8b984d0dfc4fedeef1ce348f77",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 16,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "inspect-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "other": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/second.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "f8dcd7540ee1a020715c337578caa202e9ed0f390c3578d3f6696e2f0bda655e",
+              "reason": null
+            },
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/answer with spaces.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6936156e34d3d639cc9c4d89c58ab1ce734ef7cfb8ab3f92e956a296a5155da2",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-02",
+          "attempts": {
+            "acquire-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "inspect-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "other": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/second.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "f8dcd7540ee1a020715c337578caa202e9ed0f390c3578d3f6696e2f0bda655e",
+              "reason": null
+            },
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/answer with spaces.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6936156e34d3d639cc9c4d89c58ab1ce734ef7cfb8ab3f92e956a296a5155da2",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 2,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 4,
+      "cleaned": false
+    },
+    {
+      "project": "groups",
+      "run_id": "run_20261212_191043_010",
+      "group": "second",
+      "plan_digest": "ba93b62a796bbb6d4bb4236a3092165ea13fc394c6e5f9da3f8f8a61f459174f",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 16,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "inspect-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 5.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "other": {
+              "group": "second",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/second.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "5a757ef5a73248f9410a0168ad3a1015a8681a39644c8d7df59adc6e3daf3374",
+              "reason": null
+            },
+            "script": {
+              "group": "second",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/answer with spaces.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6884dc38104d388dadc1ad0ae0a5700390bebff8c629ac5aef113b222bf2552e",
+              "reason": null
+            }
+          }
+        },
+        {
+          "student_id": "student-02",
+          "attempts": {
+            "acquire-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "inspect-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-other": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 5.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 0.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "other": {
+              "group": "second",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/second.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "5a757ef5a73248f9410a0168ad3a1015a8681a39644c8d7df59adc6e3daf3374",
+              "reason": null
+            },
+            "script": {
+              "group": "second",
+              "source": "submissions",
+              "locator": "file:shared/deep folder/level 02/level03/level04/level05/answer with spaces.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6884dc38104d388dadc1ad0ae0a5700390bebff8c629ac5aef113b222bf2552e",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 2,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 4,
+      "cleaned": false
+    },
+    {
+      "project": "fault-paths",
+      "run_id": "run_20261212_191322_282",
+      "group": "demo",
+      "plan_digest": "1d534a47de0383ceed73a317de3fc6bdf5cbfe0ff6b9be44e2a29c3ec4971156",
+      "state": "failed",
+      "error": "student-02/acquire-script: inaccessible\nstudent-03/acquire-script: invalid_input",
+      "committed_attempts": 15,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "missing",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": null
+          },
+          "missing_deliveries": [
+            "script"
+          ],
+          "checks": {
+            "division": {
+              "state": "missing_submission",
+              "value": null
+            },
+            "format-status": {
+              "state": "missing_submission",
+              "value": null
+            },
+            "format-text": {
+              "state": "missing_submission",
+              "value": null
+            },
+            "normal-exit": {
+              "state": "missing_submission",
+              "value": null
+            },
+            "zero-status": {
+              "state": "missing_submission",
+              "value": null
+            },
+            "zero-text": {
+              "state": "missing_submission",
+              "value": null
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:absent/nested.sh",
+              "attempt": 1,
+              "available": false,
+              "sha256": null,
+              "reason": "missing: No such file or directory (os error 2)"
+            }
+          }
+        },
+        {
+          "student_id": "student-02",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "inaccessible",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": null
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "pending",
+              "value": null
+            },
+            "format-status": {
+              "state": "pending",
+              "value": null
+            },
+            "format-text": {
+              "state": "pending",
+              "value": null
+            },
+            "normal-exit": {
+              "state": "pending",
+              "value": null
+            },
+            "zero-status": {
+              "state": "pending",
+              "value": null
+            },
+            "zero-text": {
+              "state": "pending",
+              "value": null
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:locked/answer.sh",
+              "attempt": 1,
+              "available": false,
+              "sha256": null,
+              "reason": "inaccessible: Permission denied (os error 13)"
+            }
+          }
+        },
+        {
+          "student_id": "student-03",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "invalid_input",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "blocked",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": null
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "pending",
+              "value": null
+            },
+            "format-status": {
+              "state": "pending",
+              "value": null
+            },
+            "format-text": {
+              "state": "pending",
+              "value": null
+            },
+            "normal-exit": {
+              "state": "pending",
+              "value": null
+            },
+            "zero-status": {
+              "state": "pending",
+              "value": null
+            },
+            "zero-text": {
+              "state": "pending",
+              "value": null
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:link/answer.sh",
+              "attempt": 1,
+              "available": false,
+              "sha256": null,
+              "reason": "invalid_input: Not a directory (os error 20)"
+            }
+          }
+        }
+      ],
+      "owned_domains": 3,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 0,
+      "cleaned": false
+    },
+    {
+      "project": "reboot",
+      "run_id": "run_20261212_191541_769",
+      "group": "demo",
+      "plan_digest": "789e65ae224268fa1de441896e45c71d51c51ebe820cca153ed2b983abcbe0b5",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 6,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "interrupted",
+                "exit_code": null
+              },
+              {
+                "number": 2,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "e2c665b2a9ee137d4ef7b1dd6361dd815bf34ebcb0e1a8403784b21ea39dd2e3",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 2,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 1,
+      "cleaned": false
+    },
+    {
+      "project": "smoke",
+      "run_id": "run_20261212_190818_651",
+      "group": "demo",
+      "plan_digest": "c809b7e7d6699d728ce25373490f2b5e63ee95220f4dd01a0f8fb9fb9b2ec08e",
+      "state": "completed",
+      "error": null,
+      "committed_attempts": 5,
+      "students": [
+        {
+          "student_id": "student-01",
+          "attempts": {
+            "acquire-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ],
+            "divide": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 0
+              }
+            ],
+            "divide-by-zero": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 99
+              }
+            ],
+            "invalid-format": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": 1
+              }
+            ],
+            "transfer-script": [
+              {
+                "number": 1,
+                "outcome": "completed",
+                "exit_code": null
+              }
+            ]
+          },
+          "grades": {
+            "final": 10.0
+          },
+          "missing_deliveries": [],
+          "checks": {
+            "division": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "format-text": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "normal-exit": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-status": {
+              "state": "resolved",
+              "value": 1.0
+            },
+            "zero-text": {
+              "state": "resolved",
+              "value": 1.0
+            }
+          },
+          "availability": {
+            "script": {
+              "group": "demo",
+              "source": "submissions",
+              "locator": "file:student-01/divide.sh",
+              "attempt": 1,
+              "available": true,
+              "sha256": "6936156e34d3d639cc9c4d89c58ab1ce734ef7cfb8ab3f92e956a296a5155da2",
+              "reason": null
+            }
+          }
+        }
+      ],
+      "owned_domains": 1,
+      "all_resources_removed": true,
+      "retained_inputs_verified": 1,
+      "cleaned": false
+    }
+  ],
+  "cache_leases_released": true,
+  "immutable_baseline_unchanged": {
+    "cache_key": "08330a50ff39ffa084b9579fdba16442c5a095787400ec0f9f4547d82fec4f3d",
+    "inode": 14290,
+    "size": 190185472,
+    "mtime_ns": 1797101606488969230,
+    "sha256": "2b2faa84f7a5d1c1ac42fb339fe83137f0a3df93fc1f6fa071d24d2665592451"
+  },
+  "original_sha256": {
+    "instances/demo/deliveries/student-05/divide.sh": "d075869e037b9e694dca6fd0516bf078ac38b25230c22aaa5e2da5f043f736f0",
+    "instances/demo/deliveries/student-01/divide.sh": "6936156e34d3d639cc9c4d89c58ab1ce734ef7cfb8ab3f92e956a296a5155da2",
+    "instances/demo/deliveries/student-02/divide.sh": "b3ccc31ba1a981c0deb320483875856675ff29785f00991ec12971062d823100",
+    "instances/demo/deliveries/student-04/divide.sh": "054fac67ee3d1d7897242c28c2616c7ab9aea72bd8fb28fe9e3806cb89ae67f5",
+    "instances/demo/deliveries/student-03/divide.sh": "6884dc38104d388dadc1ad0ae0a5700390bebff8c629ac5aef113b222bf2552e"
+  },
+  "installed_sha256": {
+    "thot": "fce2daf2da4df5a45e9db835e80c259a40681b9a18d24f398494d26a556d8aeb",
+    "thot-engine": "c814d2e2ff7f6ce97bafecff6e07be79feb0ce6be86cd46efe6cb3ec1671d138",
+    "thot-alpine-agent": "e00356e5404109a76f8738e584cb523a08dce68608781bd5def9283350a2ad08",
+    "thot-test-bash": "3041c446e5797fda704fe59ea5dcf2e37c1c4d2cdc15b2831aa639c68d6f5853"
+  },
+  "domains_observed": 37,
+  "all_observed_domains_without_nic": true,
+  "fault_assertions_passed": true,
+  "terminal_service_inactive": true
+}

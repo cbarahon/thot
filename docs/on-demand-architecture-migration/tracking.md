@@ -2,7 +2,7 @@
 
 [Implementation plan](migration-plan.md) • on-demand-arch • baseline 93d620d plus local examples/bash-hello-world • 2026-12-12
 
-The 24 IDs cover the first use case only. Each ID maps to the work and acceptance criteria in the plan. Baseline dates record source inspection. End-to-end runtime qualification is pending under X03. A dash means no recorded transition.
+The 24 IDs cover the first use case only. Each ID maps to the work and acceptance criteria in the plan. Baseline dates record source inspection. End-to-end runtime qualification passed under X03 for this first use case; see [step 8 evidence](recovery-qualification-evidence.md). A dash means no recorded transition.
 
 | ID | Component | Current | Missing | Partial | Implemented | Validated | Baseline evidence or gap |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -27,9 +27,9 @@ The 24 IDs cover the first use case only. Each ID maps to the work and acceptanc
 | G01 | Exit and regex checks | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Current evaluator needs v1 evidence adapter |
 | G02 | Rubric and final grade | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Existing arithmetic needs normalized v1 aggregation |
 | G03 | Terminal instructor report | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Existing tables read prior result layout |
-| X01 | Detached recovery and cleanup | Implemented | 2026-12-12 | — | 2026-12-12 | — | Frozen-plan recovery, ownership reconciliation, interrupted attempts and conservative cleanup; host fault qualification pending |
-| X02 | Installation and retirement | Implemented | — | 2026-12-12 | 2026-12-12 | — | Complete on-demand archive and clean installation; historical sources excluded from active workspace |
-| X03 | End-to-end qualification | Partial | 2026-12-12 | 2026-12-12 | — | — | Workspace gates and installed single-student smoke pass; full cold/warm and fault qualification in progress |
+| X01 | Detached recovery and cleanup | Validated | 2026-12-12 | — | 2026-12-12 | 2026-12-12 | Frozen-plan recovery, actual transfer/Bash/agent loss, reboot, cancellation, stale metadata, exhausted budget and conservative cleanup passed |
+| X02 | Installation and retirement | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Complete verified archive installed on a clean account; retired executables/services removed; legacy entry paths rejected; historical sources excluded |
+| X03 | End-to-end qualification | Validated | 2026-12-12 | 2026-12-12 | 2026-12-12 | 2026-12-12 | Final cold/warm reference counts and grades, 27 real guest lifecycles, group/path isolation, history-preserving cleanup and reboot passed |
 
 ## Updating the record
 
@@ -43,7 +43,7 @@ For every transition set Current and the corresponding latest date in YYYY-MM-DD
 | 2026-12-12 | F01, C01, C03, D01, D02, X03 | Per table | Unchanged | [ADR 0015](../decisions/0015-instance-deliveries.md) supersedes the earlier requirement to flatten the fixture. Documentation decision only. |
 | 2026-12-12 | F01–F03 | Partial | Validated | See the commit that adds this entry. On `thot-ondemand.lan`, a disposable Alpine KVM guest verified five input identities and produced 15 observations. The six checks yielded grades of 10, 9, 5, 8 and 0. [Guest evidence](grading-contract-evidence.md). Thot run IDs apply at step 8. |
 
-Workspace testing remains blocked. `make test` stops because the legacy Alpine test target includes the missing `docs/planning/20261206_complete_multiboot_usecase.md`. A retry excluding that target exposed CLI job API compile errors. A further reduced run encountered test-module dependency errors and exhausted local build space.
+At step 1, workspace testing was blocked. `make test` stops because the legacy Alpine test target includes the missing `docs/planning/20261206_complete_multiboot_usecase.md`. A retry excluding that target exposed CLI job API compile errors. A further reduced run encountered test-module dependency errors and exhausted local build space.
 
 | 2026-12-12 | C01–C03 | Partial or Missing | Validated | See the commit adding this entry and [step 2 evidence](immutable-plan-evidence.md). Six compiler tests and the installed CLI on `thot-ondemand.lan` validate discovery, composition, contracts, frozen assignments and deterministic offline/startup plans. |
 
@@ -67,6 +67,10 @@ The engine now runs all five ordered nodes per student and publishes durable obs
 
 | 2026-12-12 | G01–G03 | Partial | Validated | See the commit adding this entry and [step 7 evidence](evaluation-evidence.md). Actual Alpine run `run_20261212_134638_711` produced 30 resolved checks and grades 10, 9, 5, 8 and 0. Reporting remained byte-identical with invalid live definition and the agent stopped. Focused tests cover pending propagation, scoring units and durable evaluation commits; the separate fault run covers missing work and operational pending. |
 
-The engine evaluates frozen predicates against committed evidence and commits student evaluation through the local agent before terminal status. `thot report [RUN_ID]` reads snapshots and expedients directly, showing checks, rubric points, grades, progress, elapsed time and pending reasons. Confirmed missing submissions retain their identity and null grade. Infrastructure faults retain pending grades and visible status errors. Recovery, obsolete-path removal, distribution and final cold/warm qualification remain open under X01–X03.
+The engine evaluates frozen predicates against committed evidence and commits student evaluation through the local agent before terminal status. `thot report [RUN_ID]` reads snapshots and expedients directly, showing checks, rubric points, grades, progress, elapsed time and pending reasons. Confirmed missing submissions retain their identity and null grade. Infrastructure faults retain pending grades and visible status errors. At the step 7 revision, recovery, obsolete-path removal, distribution and final cold/warm qualification remained open under X01–X03; the step 8 record below closes them.
 
 | 2026-12-12 | X01–X02, X03 | Missing or Partial | Implemented; X03 Partial | See the commit adding this entry. The migrated workspace passes formatting, Clippy, tests and release builds on `thot-ondemand.lan`. A clean ordinary-account installation completed smoke run `run_20261212_183830_655` with five nodes, six checks and grade 10. Full release and fault qualification remains open; this entry makes no recovery validation claim. |
+
+| 2026-12-12 | X01–X03 | Implemented or Partial | Validated | Implementation `14f165c`, `67bbef3`, `e4c9155`; see the commit adding this entry and [step 8 evidence](recovery-qualification-evidence.md), with [machine-readable results](qualification-results.json). `thot-ondemand.lan` final cold `run_20261212_185308_830` and warm `run_20261212_185719_075` each passed 25 nodes, 15 Bash observations, 30 checks and grades 10/9/5/8/0. Actual fault, cross-group and path trials passed; reboot `run_20261212_191541_769` resumed the same frozen plan and finished at grade 10. All 27 final guest resources were removed, leases released, original hashes preserved, and the user service inactive. |
+
+The first Bash/Alpine/local-file migration is qualified. `make fmt`, `make lint`, `make test`, release/static builds, generated-catalog verification and clean archive installation pass. Historical inspection remains independent of live definitions and services. The installer and active workspace ship only the on-demand path; independent historical source and deployment assets are retained under `retired/`. Deferred providers and configuration features remain outside this use case.

@@ -49,7 +49,7 @@ All submissions are synthetic teaching fixtures. Student 05 also writes a syntax
 
 ## Catalog dependencies and limitations
 
-`delivery/acquire`, `delivery/transfer`, and the native `bash/run` module are catalog operations required by this fixture. The assessment uses the built-in `exit_code` and `regex` checks, the `weighted_sum` rubric, and the default `weighted_avg` for the final grade. Bash and awk must be available in the guest. This use case supports the terminal instructor report; other report formats are deferred. Recovery, distribution retirement and final release qualification remain tracked in the [migration plan](../../docs/on-demand-architecture-migration/migration-plan.md). See the [configuration reference](../../docs/configuration.md).
+`delivery/acquire`, `delivery/transfer`, and the native `bash/run` module are catalog operations required by this fixture. The assessment uses the built-in `exit_code` and `regex` checks, the `weighted_sum` rubric, and the default `weighted_avg` for the final grade. Bash and awk must be available in the guest. This use case supports the terminal instructor report; other report formats are deferred. Recovery, distribution retirement and the final cold/warm release gate are qualified for this use case; see the [recorded evidence](../../docs/on-demand-architecture-migration/recovery-qualification-evidence.md). See the [configuration reference](../../docs/configuration.md).
 
 ## Activity statement
 
