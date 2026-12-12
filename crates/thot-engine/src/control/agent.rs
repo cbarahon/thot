@@ -102,14 +102,11 @@ pub fn launch(selection: Launch) -> Result<Active> {
     systemctl(&["daemon-reload"])?;
     let (_, state, _) = paths()?;
     let recovering = pointer(&state).exists();
-    if !recovering
-        && Process::new("systemctl")
-            .args(["--user", "is-failed", "--quiet", "thot-local-agent.service"])
-            .status()
-            .map_err(|error| error.to_string())?
-            .success()
-    {
-        systemctl(&["reset-failed", "thot-local-agent.service"])?;
+    if !recovering {
+        // A completed episode can retain its start counter even while inactive.
+        // On the very first launch systemd may not have loaded this unit yet;
+        // enable --now below reports actual loading/start failures.
+        let _ = systemctl(&["reset-failed", "thot-local-agent.service"]);
     }
     systemctl(&["enable", "--now", "thot-local-agent.service"])?;
     let deadline = Instant::now() + Duration::from_secs(30);
