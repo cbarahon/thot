@@ -14,6 +14,8 @@ Thot is a modular, project-centred automated assessment system migrating toward 
 
 ## Core Architecture & Reference Documentation
 
+- [Configuration architecture and YAML reference](configuration.md) covers the proposed on-demand files, precedence, professor workflow and field contracts.
+
 - [Requirements](requirements.md): functional requirements, quality requirements (on-demand execution, userspace isolation, failure separation, run-context interpretation), constraints, and qualification status.
 - [Domain Model](domain-model.md): the concepts Thot works with (`Project`, `Assessment Definition`, `Assessment Instance`, `Deliveries`, `Assessment Run`, `Student Expedient`, `Checks`, `Marks`, `Rubrics`, `Grades`) and their relationships.
 - [Architecture](architecture.md): main technical document covering the target on-demand system structure, components, interactions, processes, security, and deployment architecture.
