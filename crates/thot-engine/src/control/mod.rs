@@ -163,6 +163,19 @@ pub fn rpc(runtime: &Path, command: &Command) -> Result<Value> {
     Ok(response)
 }
 
+/// Engine writes have stable identities and can be replayed after a lost acknowledgment.
+/// Pause dispatch while the agent reconnects rather than losing a completed observation.
+pub fn durable_rpc(runtime: &Path, command: &Command) -> Result<Value> {
+    loop {
+        match rpc(runtime, command) {
+            Err(error) if error.starts_with("agent transport:") => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
 pub struct AgentOwnership {
     pub runtime: PathBuf,
     pub run_id: String,
@@ -172,7 +185,7 @@ impl thot_core::sandbox_contracts::provider::Ownership for AgentOwnership {
         &mut self,
         resource: &thot_core::sandbox_contracts::provider::OwnedResource,
     ) -> Result<()> {
-        rpc(
+        durable_rpc(
             &self.runtime,
             &Command::Resource {
                 run_id: self.run_id.clone(),
@@ -237,6 +250,34 @@ pub(crate) fn token() -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn durable_write_replays_the_same_command_after_a_lost_acknowledgment() {
+        let directory = std::env::temp_dir().join(format!("thot-replay-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let listener =
+            std::os::unix::net::UnixListener::bind(directory.join("agent.sock")).unwrap();
+        let task = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let first_command: Value = serde_json::from_reader(&mut first).unwrap();
+            drop(first);
+            let (mut second, _) = listener.accept().unwrap();
+            let replayed: Value = serde_json::from_reader(&mut second).unwrap();
+            assert_eq!(first_command, replayed);
+            serde_json::to_writer(second, &serde_json::json!({"acknowledged":true})).unwrap();
+        });
+        let command = Command::State {
+            run_id: "run_test".into(),
+            state: crate::sandbox_repository::on_demand::State::Running,
+            error: None,
+        };
+        assert_eq!(
+            durable_rpc(&directory, &command).unwrap()["acknowledged"],
+            true
+        );
+        task.join().unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn application_startup_errors_are_distinct_from_agent_transport_failures() {
         let directory = std::env::temp_dir().join(format!("thot-control-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
@@ -260,7 +301,7 @@ mod tests {
             )
             .unwrap();
         });
-        let error = rpc(&directory, &command).unwrap_err();
+        let error = durable_rpc(&directory, &command).unwrap_err();
         assert_eq!(error, "engine: No such file or directory");
         task.join().unwrap();
         fs::remove_dir_all(directory).unwrap();

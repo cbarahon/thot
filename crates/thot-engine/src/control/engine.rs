@@ -329,7 +329,7 @@ pub async fn engine_main(
                     &cache,
                     &mut crate::recovery::active_owner(&runtime, &run_id),
                 )?;
-                rpc(
+                durable_rpc(
                     &runtime,
                     &Command::Unfinished {
                         run_id: run_id.clone(),
@@ -360,7 +360,7 @@ pub async fn engine_main(
                 },
             );
             if matches!(result, Ok(false)) {
-                rpc(
+                durable_rpc(
                     &runtime,
                     &Command::Unfinished {
                         run_id: run_id.clone(),
@@ -370,7 +370,7 @@ pub async fn engine_main(
                 )?;
             }
             for evaluation in crate::grading::evaluate_run(&run)? {
-                rpc(
+                durable_rpc(
                     &runtime,
                     &Command::Evaluation {
                         run_id: run_id.clone(),

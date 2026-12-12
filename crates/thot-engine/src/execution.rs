@@ -130,7 +130,7 @@ pub fn execute(
                 for attempt in start_attempt..=start_attempt + retries {
                     let started_at = Utc::now();
                     let mut deadline = node_deadline.unwrap_or(student_deadline);
-                    control::rpc(
+                    control::durable_rpc(
                         &runtime,
                         &Command::Node {
                             run_id: active.run_id.clone(),
@@ -249,7 +249,7 @@ pub fn execute(
                                         }) {
                                         retained.clone()
                                     } else {
-                                        control::rpc(
+                                        control::durable_rpc(
                                             &runtime,
                                             &Command::Acquire {
                                                 run_id: active.run_id.clone(),
@@ -538,7 +538,7 @@ pub fn execute(
                         && !running.cancel.load(Ordering::SeqCst);
                     success =
                         crate::sandbox_requirements::successful(&outcome, observation.exit_code);
-                    control::rpc(
+                    control::durable_rpc(
                         &runtime,
                         &Command::Attempt {
                             run_id: active.run_id.clone(),
