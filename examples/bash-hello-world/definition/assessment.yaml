@@ -1,0 +1,68 @@
+schema_version: thot.assessment/v1
+name: Bash division activity
+deliveries:
+  script: {kind: file}
+platforms:
+  - id: alpine
+    profile: alpine
+    platform:
+      network: {student_tests: deny}
+    tests:
+      - id: acquire-script
+        test: delivery/acquire
+        parameters: {delivery: script}
+      - id: transfer-script
+        test: delivery/transfer
+        requires: [{delivery: script}]
+        parameters: {delivery: script}
+      - id: divide
+        test: bash/run
+        requires: [transfer-script]
+        parameters:
+          script: {delivery: script}
+          args: ["12", "3"]
+      - id: divide-by-zero
+        test: bash/run
+        requires: [transfer-script]
+        parameters:
+          script: {delivery: script}
+          args: ["12", "0"]
+      - id: invalid-format
+        test: bash/run
+        requires: [transfer-script]
+        parameters:
+          script: {delivery: script}
+          args: ["twelve", "3"]
+checks:
+  normal-exit:
+    tests: [divide]
+  division:
+    tests: [divide]
+    operation: regex
+    parameters: {pattern: '^4([.]0+)?\n?$'}
+  zero-status:
+    tests: [divide-by-zero]
+    parameters: {equals: 99}
+  zero-text:
+    tests: [divide-by-zero]
+    operation: regex
+    parameters: {field: stderr, pattern: '^Division by 0\n?$'}
+  format-status:
+    tests: [invalid-format]
+    parameters: {equals: 1}
+  format-text:
+    tests: [invalid-format]
+    operation: regex
+    parameters: {field: stderr, pattern: '^Incorrect parameter format\n?$'}
+rubrics:
+  correctness:
+    calculation: weighted_sum
+    criteria:
+      - {input: normal-exit}
+      - {input: division, weight: 5}
+      - {input: zero-status}
+      - {input: zero-text}
+      - {input: format-status}
+      - {input: format-text}
+grades:
+  final: {rubrics: [correctness]}

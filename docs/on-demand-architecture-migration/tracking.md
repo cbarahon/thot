@@ -1,0 +1,46 @@
+# Bash division migration tracker
+
+[Implementation plan](migration-plan.md) • on-demand-arch • baseline 93d620d plus local examples/bash-hello-world • 2026-12-12
+
+The 24 IDs cover the first use case only. Each ID maps to the work and acceptance criteria in the plan. Baseline dates record source inspection. End-to-end runtime qualification is pending under X03. A dash means no recorded transition.
+
+| ID | Component | Current | Missing | Partial | Implemented | Validated | Baseline evidence or gap |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F01 | Local roster and originals | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Five instance files already match ADR 0015, resolution awaits validation |
+| F02 | Assessment bindings | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Six intended criteria, miswired checks and escaped regex |
+| F03 | Submission outcomes | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Duplicate 01 and 04, no verified grade matrix |
+| C01 | V1 discovery and resolver | Missing | 2026-12-12 | — | — | — | Instance-relative source defaults missing |
+| C02 | Release catalogs and profiles | Partial | — | 2026-12-12 | — | — | Native catalogue generator exists, required entries absent |
+| C03 | Frozen compiler | Partial | — | 2026-12-12 | — | — | Freeze group and nested locators, enforce logical IDs |
+| R01 | Run storage and preflight | Partial | — | 2026-12-12 | — | — | Atomic helpers and old result directories |
+| R02 | Evidence and checkpoints | Partial | — | 2026-12-12 | — | — | Student persistence needs separate raw streams and v1 commits |
+| L01 | CLI launch and inspection | Partial | — | 2026-12-12 | — | — | jobs.rs directly invokes a worker |
+| L02 | Local agent and ownership | Missing | 2026-12-12 | — | — | — | No target user supervisor or shared run lock |
+| L03 | Engine executable and REST control | Missing | 2026-12-12 | — | — | — | No detached v1 authorization and completion protocol |
+| P01 | Host readiness and baseline cache | Partial | — | 2026-12-12 | — | — | Image and preparation helpers assume existing host setup |
+| P02 | Guest lifecycle and authentication | Partial | — | 2026-12-12 | — | — | Overlay and VSOCK code needs run ownership integration |
+| E01 | Engine scheduling | Partial | — | 2026-12-12 | — | — | Student loop lives in provider |
+| D01 | Acquire and host broker | Partial | — | 2026-12-12 | — | — | Extend direct-child lookup to confined nested paths and authenticated acquisition |
+| D02 | Transfer and binding | Partial | — | 2026-12-12 | — | — | Verify isolated copies for repeated basenames |
+| B01 | Native bash/run | Missing | 2026-12-12 | — | — | — | No Bash operation in native catalog |
+| B02 | Raw capture and limits | Partial | — | 2026-12-12 | — | — | Executor and SDK have text-oriented capture |
+| G01 | Exit and regex checks | Partial | — | 2026-12-12 | — | — | Current evaluator needs v1 evidence adapter |
+| G02 | Rubric and final grade | Partial | — | 2026-12-12 | — | — | Existing arithmetic needs normalized v1 aggregation |
+| G03 | Terminal instructor report | Partial | — | 2026-12-12 | — | — | Existing tables read prior result layout |
+| X01 | Detached recovery and cleanup | Missing | 2026-12-12 | — | — | — | Cancellation helpers alone cannot resume v1 work |
+| X02 | Installation and retirement | Partial | — | 2026-12-12 | — | — | Existing installer targets current binaries |
+| X03 | End-to-end qualification | Missing | 2026-12-12 | — | — | — | Pending cross-group path isolation and cleanup evidence |
+
+## Updating the record
+
+Missing means the target capability is absent. Partial means reusable pieces exist with outstanding integration or corrections. Implemented means the full ID's changes are merged and build with focused checks passing. Validated means its plan acceptance cases passed with evidence on the required environment. A simulated provider cannot validate KVM behavior.
+
+For every transition set Current and the corresponding latest date in YYYY-MM-DD. Append a history row with the commit and durable evidence reference, including host and run IDs for guest work. Preserve prior entries on regression, return the affected ID to Partial or Missing and describe the blocker. Update X03 when an earlier validation is invalidated. Keep original baseline observations intact.
+
+| Date | ID | From | To | Revision and evidence |
+| --- | --- | --- | --- | --- |
+| 2026-12-12 | All | Unassessed | Per table | Static review of 93d620d and local fixture, see corresponding plan IDs |
+| 2026-12-12 | F01, C01, C03, D01, D02, X03 | Per table | Unchanged | [ADR 0015](../decisions/0015-instance-deliveries.md) supersedes the earlier requirement to flatten the fixture. Documentation decision only. |
+| 2026-12-12 | F01–F03 | Partial | Validated | See the commit that adds this entry. On `thot-ondemand.lan`, a disposable Alpine KVM guest verified five input identities and produced 15 observations. The six checks yielded grades of 10, 9, 5, 8 and 0. [Guest evidence](grading-contract-evidence.md). Thot run IDs apply at step 8. |
+
+Workspace testing remains blocked. `make test` stops because the legacy Alpine test target includes the missing `docs/planning/20261206_complete_multiboot_usecase.md`. A retry excluding that target exposed CLI job API compile errors. A further reduced run encountered test-module dependency errors and exhausted local build space.
