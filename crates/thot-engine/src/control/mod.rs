@@ -53,6 +53,10 @@ pub enum Command {
         run_id: String,
         plan: Value,
     },
+    Resource {
+        run_id: String,
+        resource: thot_core::sandbox_contracts::provider::OwnedResource,
+    },
     Approval {
         run_id: String,
         approval: Authorization,
@@ -120,6 +124,26 @@ pub fn rpc(runtime: &Path, command: &Command) -> Result<Value> {
         return Err(error.into());
     }
     Ok(response)
+}
+
+pub struct AgentOwnership {
+    pub runtime: PathBuf,
+    pub run_id: String,
+}
+impl thot_core::sandbox_contracts::provider::Ownership for AgentOwnership {
+    fn commit(
+        &mut self,
+        resource: &thot_core::sandbox_contracts::provider::OwnedResource,
+    ) -> Result<()> {
+        rpc(
+            &self.runtime,
+            &Command::Resource {
+                run_id: self.run_id.clone(),
+                resource: resource.clone(),
+            },
+        )?;
+        Ok(())
+    }
 }
 
 pub(crate) fn durable(path: &Path, value: &impl Serialize) -> Result<()> {

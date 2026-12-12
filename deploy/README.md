@@ -16,22 +16,28 @@ Fresh installations enable `thotd.socket` and `thot-virtualbox-agent.socket`. Th
 
 ### KVM CLI host
 
-For `thot run`, use a Linux host with hardware virtualization enabled and install the KVM host packages. On Debian 13:
+The on-demand Alpine provider uses Linux KVM and an ordinary user's libvirt session. On Debian 13, install the host tools and grant KVM access during workstation setup.
 
 ```sh
 sudo apt update
-sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst libguestfs-tools cloud-image-utils curl
-sudo systemctl enable --now libvirtd
-sudo virsh net-autostart default
-sudo usermod -aG kvm,libvirt,libvirt-qemu "$USER"
-sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-kvm-debian
+sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst libguestfs-tools cloud-image-utils
+sudo modprobe vhost_vsock
+sudo usermod -aG kvm "$USER"
 ```
 
-The release build packages the static guest agent used by both Alpine and Debian providers. Maintainers building locally before `make deploy` need `musl-tools` and the Rust target `x86_64-unknown-linux-musl`; the GitHub release workflow installs both automatically.
+Apply the group change to both the login session and systemd user manager before launching Thot. A host reboot applies both. Verify access as the professor.
 
-After logging in again to apply group membership, confirm `/dev/kvm` exists and `sudo virsh net-list --all` shows the `default` network active. The `libvirt-qemu` group lets the CLI create linked images that QEMU can open and lets the professor create later overlays from libvirt-owned backing files. Keep the dedicated directory restricted to the professor and QEMU. In the current provider, preparation uses the default libvirt NAT network to install configured packages, while student VMs launch without a network device. The target architecture enables sandbox networking by default; OVA import tests follow manifest instructions and professors may restrict access. The Alpine provider persists `no-kvmapf` for its nested-KVM guest; that policy does not apply to Debian or the imported student OS. See the [KVM Alpine runtime policy](../docs/decisions/0008-alpine-no-kvmapf-kernel-policy.md). Run the CLI as `thot run PROJECT_DIR`, without `sudo`. The Debian provider uses `/var/lib/libvirt/images/thot-kvm-debian` by default (override with `THOT_KVM_DEBIAN_ROOT`); Alpine keeps `/var/lib/libvirt/images/thot-alpine-poc` (override with `THOT_KVM_ALPINE_ROOT`). Ensure the host has free disk space for the base image, prepared baseline, and per-student overlays. This KVM workflow currently uses the CLI's detached local worker and durable project results; daemon supervision and crash recovery remain incomplete.
+```sh
+test -r /dev/kvm && test -w /dev/kvm
+test -r /dev/vhost-vsock && test -w /dev/vhost-vsock
+virsh -c qemu:///session list --all
+```
 
-The opt-in virtiofs exchange is experimental and disabled by default in the current runner. It requires `virtiofsd`, libvirt/QEMU support for virtiofs with shared memfd memory, and root privileges in the Alpine runner for per-student quota-limited tmpfs mounts. This current implementation requirement is outside the initial target privilege model; a future target provider must either support it without escalation or leave this feature unavailable. Configure `runtime.virtiofs_enabled: true` and, optionally, `runtime.virtiofs_output_bytes` and `runtime.virtiofs_output_inodes` in the project configuration. The defaults are 67,108,864 bytes and 1,024 inodes per student unit, with a hard maximum of 2 GiB and 100,000 inodes. Running the current CLI with `sudo` changes its configuration home and storage permissions; provision those paths deliberately. Do not enable this mode on production workloads until the nested-host qualification is complete. With virtiofs enabled, selected test inputs use read-only shared paths and declared outputs can be ingested before task acknowledgement. VSOCK remains the control channel and legacy delivery mode. Keep virtiofs disabled until nested-host qualification passes.
+The release packages a static musl guest agent. Local maintainers need `musl-tools` and the Rust target `x86_64-unknown-linux-musl`. Prepared assets live under `~/.cache/thot/alpine/`; student overlays and seeds live in the owning run's `runtime/` directory.
+
+Preparation installs host-fetched Alpine mirror packages into the image offline and records Bash/awk availability, package inventory and the generated `no-kvmapf` APPEND line. Student guests launch with networking denied by omitting the NIC. Run the CLI as the ordinary professor account. The provider checks unprivileged access and resources before dispatch. See the [provider boundary and qualification harness](../crates/thot-provider-alpine/README.md).
+
+The supervised engine now uses this provider for preflight. Step 6 adds workflow scheduling and deliverable execution to the migrated path.
 
 ### Google Drive deliverables
 

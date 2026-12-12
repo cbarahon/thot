@@ -93,28 +93,9 @@ The installer verifies the release checksum and installs `thot`, `thotd`, `thot-
 
 ### 2.2. KVM / Libvirt Host Setup (for `thot run`)
 
-On Debian 13 with hardware virtualization enabled:
+Follow the [KVM CLI host setup](../deploy/README.md#kvm-cli-host) for the on-demand Alpine provider. It requires KVM/VSOCK access for the professor and a working `qemu:///session` connection. The systemd user manager must receive the updated group membership before launching an engine.
 
-```sh
-sudo apt update
-sudo apt install curl git qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst libguestfs-tools cloud-image-utils
-sudo systemctl enable --now libvirtd
-sudo virsh net-start default || true
-sudo virsh net-autostart default
-sudo usermod -aG kvm,libvirt,libvirt-qemu "$USER"
-sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-kvm-debian
-```
-
-Log out and back in for group membership to take effect, then verify:
-
-```sh
-test -c /dev/kvm && echo "KVM available"
-virsh -c qemu:///system list --all
-sudo virsh net-info default
-```
-
-- **Storage roots**: `kvm-debian` defaults to `/var/lib/libvirt/images/thot-kvm-debian` (`THOT_KVM_DEBIAN_ROOT`); `kvm-alpine` defaults to `/var/lib/libvirt/images/thot-alpine-poc` (`THOT_KVM_ALPINE_ROOT`). Ensure ample free disk space for base images, prepared baselines, and per-student overlays.
-- **Current provider networking**: This implementation uses libvirt `default` NAT only during baseline preparation; student test VMs have no network device. Target architecture enables sandbox networking by default and lets professors restrict it; see [Architecture](architecture.md#6-reliability-security-and-deployment).
+The provider prepares pinned images offline from the Alpine main mirror. Cache assets are immutable and digest-checked; writable overlays and cloud-init seeds belong to the run. Student network denial is enforced through the guest domain definition. See the [provider contract](../crates/thot-provider-alpine/README.md).
 
 ### 2.3. Detached Runs and systemd Lingering
 
@@ -122,7 +103,7 @@ The on-demand CLI installs `thot-engine` beside `thot` and uses `/etc/systemd/us
 
 System and personal YAML set `supervisor.restart_attempts` (0–20, default 5) and `supervisor.authorization_timeout_seconds` (1–86400, default 300). The launcher writes a private user-unit drop-in for that restart budget. The agent preserves an active engine across its own restart using the inherited account lock, process start identity and authenticated status. Durable run state stays under `runs/`; the private recovery pointer stays under `$XDG_STATE_HOME/thot/`, falling back to `~/.local/state/thot/`.
 
-At migration step 4, accepted plans reach the supervised engine and its authorization boundary. Dispatch then reports the pending Alpine provider and scheduler migration as a durable failure. Steps 5 and 6 supply execution. Reconciliation currently closes an engine-lost run only when its ownership manifest has no resources. Resource-bearing recovery remains assigned to step 8.
+The supervised engine now checks the extracted Alpine provider before dispatch. Step 6 supplies workflow scheduling; accepted plans currently report the pending scheduler as a durable failure. Reconciliation currently closes an engine-lost run only when its ownership manifest has no resources. Resource-bearing recovery remains assigned to step 8.
 
 The target on-demand workflow uses a user-level `thot local agent` systemd service to supervise assessment engines after the CLI or Web launcher exits. Starting a run enables and starts the unit with `systemctl --user enable --now thot-local-agent.service`; `--now` starts it immediately and `enable` arranges for it to start with the user manager at boot. Thot disables its unit on terminal shutdown, without stopping the already-running agent before its clean exit. Use `Restart=on-failure` with five automatic restart attempts per recovery episode by default and a user configuration override so crashes can recover but successful completion does not restart the unit. Thot never enables or disables systemd lingering.
 

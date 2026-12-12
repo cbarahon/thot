@@ -269,7 +269,7 @@ fn recover(runtime: &Path, state: &Path, cache: &Path) -> Result<Option<Owned>> 
             spawned_at: None,
         }));
     }
-    // A free lock invalidates stale live-process metadata. Step 4 has created no VM resources.
+    // Reconcile runs whose recorded resources have already been removed.
     if !writer.status().state.terminal() {
         let manifest: serde_yaml::Value = serde_yaml::from_reader(
             File::open(metadata.run.join("runtime/ownership.yaml"))
@@ -278,11 +278,18 @@ fn recover(runtime: &Path, state: &Path, cache: &Path) -> Result<Option<Owned>> 
         .map_err(|error| error.to_string())?;
         if !manifest["resources"]
             .as_sequence()
-            .is_some_and(Vec::is_empty)
+            .is_some_and(|resources| {
+                resources
+                    .iter()
+                    .all(|resource| resource["state"].as_str() == Some("removed"))
+            })
         {
             return Err("unfinished run owns resources requiring recovery reconciliation".into());
         }
-        writer.transition(State::Failed,Some("engine was lost before provider dispatch; no owned resources require reconciliation".into()))?;
+        writer.transition(
+            State::Failed,
+            Some("engine was lost with no outstanding owned resources".into()),
+        )?;
     }
     cleanup(runtime, state)?;
     Ok(None)
@@ -511,6 +518,11 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                             current.writer.freeze_value(
                                 serde_yaml::to_value(plan).map_err(|error| error.to_string())?,
                             )?;
+                        }
+                        Command::Resource { run_id, resource }
+                            if run_id == current.metadata.run_id =>
+                        {
+                            current.writer.record_resource(&resource)?;
                         }
                         Command::Approval { run_id, approval }
                             if run_id == current.metadata.run_id =>

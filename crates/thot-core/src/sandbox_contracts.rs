@@ -9,6 +9,7 @@ use sha2::Digest;
 use std::collections::BTreeMap;
 
 pub mod planning;
+pub mod provider;
 pub const SANDBOX_CONTRACT_VERSION: u32 = 1;
 pub const TEST_MODULE_MANIFEST_VERSION: u32 = 1;
 

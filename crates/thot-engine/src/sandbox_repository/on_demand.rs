@@ -331,6 +331,74 @@ impl RunWriter {
         Ok(self.ack())
     }
 
+    pub fn record_resource(
+        &self,
+        resource: &thot_core::sandbox_contracts::provider::OwnedResource,
+    ) -> Result<()> {
+        if self.status.state != State::Running || resource.run_id != self.status.run_id {
+            return Err("resource intent does not belong to the running assessment".into());
+        }
+        let uuid = uuid::Uuid::parse_str(&resource.uuid).map_err(|error| error.to_string())?;
+        if uuid.to_string() != resource.uuid || resource.domain != format!("thot-{uuid}") {
+            return Err("noncanonical resource UUID".into());
+        }
+        let directory = self.path.join("runtime/overlays").join(&resource.uuid);
+        let home = std::env::var_os("HOME").ok_or("HOME is required for cache ownership")?;
+        let cache = PathBuf::from(home).join(".cache/thot/alpine");
+        thot_core::sandbox_contracts::validate_sha256(&resource.cache_key)
+            .map_err(|error| error.to_string())?;
+        if resource.overlay != directory.join("disk.qcow2")
+            || resource.seed != directory.join("seed.iso")
+            || resource.baseline != cache.join(&resource.cache_key).join("baseline.qcow2")
+            || resource.cache_lease
+                != cache
+                    .join("leases")
+                    .join(&resource.cache_key)
+                    .join(format!("{}.json", resource.uuid))
+        {
+            return Err("resource paths are outside the owning run or cache".into());
+        }
+        let _: Expedient = read_yaml(
+            &self
+                .path
+                .join(format!("{}.yaml", encode_id(&resource.student_id))),
+        )?;
+        let mut manifest: serde_json::Value = read_yaml(&self.path.join("runtime/ownership.yaml"))?;
+        let resources = manifest["resources"]
+            .as_array_mut()
+            .ok_or("ownership manifest has no resources list")?;
+        let value = serde_json::to_value(resource).map_err(|error| error.to_string())?;
+        if let Some(previous) = resources
+            .iter_mut()
+            .find(|previous| previous["uuid"].as_str() == Some(&resource.uuid))
+        {
+            let old = previous["state"].as_str().ok_or("resource state missing")?;
+            let allowed = old == resource.state
+                || matches!(
+                    (old, resource.state.as_str()),
+                    ("intent", "active" | "destroying")
+                        | ("active", "authenticated" | "destroying")
+                        | ("authenticated", "destroying")
+                        | ("destroying", "removed")
+                );
+            if !allowed
+                || previous["overlay"] != value["overlay"]
+                || previous["student_id"] != value["student_id"]
+                || previous["domain"] != value["domain"]
+                || previous["baseline"] != value["baseline"]
+            {
+                return Err("resource identity or lifecycle transition changed".into());
+            }
+            *previous = value;
+        } else {
+            if resource.state != "intent" {
+                return Err("resource must be recorded before creation".into());
+            }
+            resources.push(value);
+        }
+        self.yaml("runtime/ownership.yaml", &manifest)
+    }
+
     pub fn record_approval(&self, approval: &impl Serialize) -> Result<()> {
         if self.status.state != State::AwaitingAuthorization {
             return Err("approval requires pending authorization".into());
@@ -888,5 +956,42 @@ mod tests {
                 .unwrap_err()
                 .contains("move active run storage")
         );
+    }
+    #[test]
+    fn guest_intents_are_confined_and_lifecycle_acknowledgments_are_durable() {
+        use thot_core::sandbox_contracts::provider::OwnedResource;
+        let fixture = Fixture::new();
+        let mut writer = fixture.writer();
+        running(&mut writer);
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let key = "a".repeat(64);
+        let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/thot/alpine");
+        let directory = writer.path.join("runtime/overlays").join(&uuid);
+        let mut resource = OwnedResource {
+            run_id: writer.status.run_id.clone(),
+            student_id: commit().student,
+            domain: format!("thot-{uuid}"),
+            uuid: uuid.clone(),
+            overlay: directory.join("disk.qcow2"),
+            baseline: cache.join(&key).join("baseline.qcow2"),
+            cache_key: key.clone(),
+            cache_lease: cache.join("leases").join(&key).join(format!("{uuid}.json")),
+            seed: directory.join("seed.iso"),
+            state: "intent".into(),
+        };
+        writer.record_resource(&resource).unwrap();
+        resource.state = "active".into();
+        writer.record_resource(&resource).unwrap();
+        resource.state = "removed".into();
+        assert!(writer.record_resource(&resource).is_err());
+        resource.state = "destroying".into();
+        writer.record_resource(&resource).unwrap();
+        resource.state = "removed".into();
+        writer.record_resource(&resource).unwrap();
+        let manifest: serde_json::Value =
+            read_yaml(&writer.path.join("runtime/ownership.yaml")).unwrap();
+        assert_eq!(manifest["resources"][0]["state"], "removed");
+        resource.overlay = "/tmp/unowned.qcow2".into();
+        assert!(writer.record_resource(&resource).is_err());
     }
 }

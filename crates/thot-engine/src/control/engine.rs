@@ -118,7 +118,9 @@ async fn transition(
 }
 
 #[tokio::main]
-pub async fn engine_main() -> Result<()> {
+pub async fn engine_main(
+    provider: Arc<dyn thot_core::sandbox_contracts::provider::SandboxProvider>,
+) -> Result<()> {
     let bootstrap: Bootstrap =
         serde_json::from_reader(io::stdin()).map_err(|error| error.to_string())?;
     // fd 3 is the inherited account lock. Keep it open until the process exits.
@@ -186,6 +188,21 @@ pub async fn engine_main() -> Result<()> {
             return Ok(());
         }
     };
+    let configuration = plan.alpine_configuration()?;
+    let (_, _, cache) = paths()?;
+    let preflight_provider = provider.clone();
+    let preflight_configuration = configuration.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        preflight_provider.preflight(&preflight_configuration, &cache)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    if let Err(error) = checked {
+        transition(&runtime, &server, State::Failed, Some(error)).await?;
+        let _ = stop.send(());
+        let _ = service.await;
+        return Ok(());
+    }
     persist(
         &runtime,
         Command::Freeze {
@@ -256,7 +273,7 @@ pub async fn engine_main() -> Result<()> {
             &runtime,
             &server,
             State::Failed,
-            Some("the migrated Alpine provider and scheduler are not installed".into()),
+            Some("the migrated workflow scheduler is not installed".into()),
         )
         .await?;
     }

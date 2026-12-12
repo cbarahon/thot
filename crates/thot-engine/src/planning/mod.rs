@@ -28,6 +28,56 @@ pub struct CompiledPlan {
 }
 
 impl CompiledPlan {
+    pub fn alpine_configuration(
+        &self,
+    ) -> Result<thot_core::sandbox_contracts::provider::AlpineConfiguration> {
+        let profile = &self.plan.profile;
+        let settings = &self.plan.settings;
+        let image = &profile["image"];
+        let resources = &settings["platform"]["resources"];
+        let mut packages: Vec<String> = profile
+            .get("template_packages")
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect();
+        packages.extend(
+            settings["platform"]["preparation"]["packages"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned()),
+        );
+        Ok(
+            thot_core::sandbox_contracts::provider::AlpineConfiguration {
+                image_url: image["url"].as_str().unwrap().into(),
+                image_sha512: image["sha512"].as_str().unwrap().into(),
+                release: image["release"].as_str().unwrap().into(),
+                cpus: resources["cpus"].as_u64().unwrap() as u32,
+                memory_mib: resources["memory_mib"].as_u64().unwrap() as u32,
+                disk_gib: resources["disk_gib"].as_u64().unwrap() as u32,
+                packages,
+                agent: self
+                    .plan
+                    .catalog_root
+                    .join(&self.plan.platform.agent.package),
+                agent_sha256: self.plan.platform.agent.sha256.clone(),
+                build: self.plan.platform.provider.build.clone(),
+                host_timeout_seconds: settings["runtime"]["host_command_timeout_seconds"]
+                    .as_u64()
+                    .unwrap() as u32,
+                preparation_timeout_seconds: settings["platform"]["preparation"]["timeout_seconds"]
+                    .as_u64()
+                    .unwrap() as u32,
+                guest_boot_timeout_seconds: settings["runtime"]["guest_boot_timeout_seconds"]
+                    .as_u64()
+                    .unwrap() as u32,
+                student_network: settings["platform"]["network"]["student_tests"].as_str()
+                    == Some("allow"),
+            },
+        )
+    }
     pub fn digest(&self) -> &str {
         &self.digest
     }
@@ -51,6 +101,7 @@ struct Plan {
     snapshots: BTreeMap<String, Value>,
     environment: BTreeMap<String, String>,
     project_root: PathBuf,
+    catalog_root: PathBuf,
     project_id: String,
     project_name: String,
     assessment_name: String,
@@ -78,7 +129,7 @@ pub fn compile(
 ) -> Result<CompiledPlan> {
     let source = on_demand::resolve(path, explicit, group, install)?;
     let catalog = InstallationCatalog::load(&install.catalog)?;
-    compile_resolved(source, &catalog)
+    compile_resolved(source, &catalog, &install.catalog)
 }
 
 /// The engine's entry point before run allocation, authorization or provisioning.
@@ -94,6 +145,7 @@ pub fn prepare_run(
 fn compile_resolved(
     mut source: on_demand::ResolvedProject,
     catalog: &InstallationCatalog,
+    catalog_directory: &Path,
 ) -> Result<CompiledPlan> {
     let project = &source.project;
     let project_id = id(
@@ -176,6 +228,9 @@ fn compile_resolved(
             ("engine_build".into(), env!("CARGO_PKG_VERSION").into()),
         ]),
         project_root: source.root,
+        catalog_root: catalog_directory
+            .canonicalize()
+            .map_err(|error| error.to_string())?,
         project_id: project_id.to_owned(),
         project_name,
         assessment_name,

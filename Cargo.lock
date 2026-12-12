@@ -2519,6 +2519,7 @@ dependencies = [
  "thiserror 2.0.21",
  "thot-core",
  "thot-delivery",
+ "thot-provider-alpine",
  "thot-runner",
  "thot-test-logic",
  "tokio",
@@ -2545,6 +2546,23 @@ dependencies = [
  "thot-delivery",
  "thot-engine",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "thot-provider-alpine"
+version = "0.1.75"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "libc",
+ "reqwest",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thot-core",
  "uuid",
 ]
 

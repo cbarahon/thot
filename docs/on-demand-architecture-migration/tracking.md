@@ -17,8 +17,8 @@ The 24 IDs cover the first use case only. Each ID maps to the work and acceptanc
 | L01 | CLI launch and inspection | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | jobs.rs directly invokes a worker |
 | L02 | Local agent and ownership | Validated | 2026-12-12 | — | 2026-12-12 | 2026-12-12 | No target user supervisor or shared run lock |
 | L03 | Engine executable and REST control | Validated | 2026-12-12 | — | 2026-12-12 | 2026-12-12 | No detached v1 authorization and completion protocol |
-| P01 | Host readiness and baseline cache | Partial | — | 2026-12-12 | — | — | Image and preparation helpers assume existing host setup |
-| P02 | Guest lifecycle and authentication | Partial | — | 2026-12-12 | — | — | Overlay and VSOCK code needs run ownership integration |
+| P01 | Host readiness and baseline cache | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Image and preparation helpers assume existing host setup |
+| P02 | Guest lifecycle and authentication | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Overlay and VSOCK code needs run ownership integration |
 | E01 | Engine scheduling | Partial | — | 2026-12-12 | — | — | Student loop lives in provider |
 | D01 | Acquire and host broker | Partial | — | 2026-12-12 | — | — | Extend direct-child lookup to confined nested paths and authenticated acquisition |
 | D02 | Transfer and binding | Partial | — | 2026-12-12 | — | — | Verify isolated copies for repeated basenames |
@@ -56,3 +56,7 @@ The on-demand CLI selects and inspects YAML under `runs/`. The host writer holds
 | 2026-12-12 | L01–L03 | Partial or Missing | Validated | See the commit adding this entry and [step 4 evidence](supervision-evidence.md). Systemd user-agent and engine tests on `thot-ondemand.lan` cover authentication, exact approval, timeout, cancellation, competing starts, client exit, same-engine reattachment, startup/engine loss and stale metadata. Terminal completion and lost acknowledgment use focused control tests; actual workflow completion remains assigned to X03. |
 
 The supervised engine reports the pending migrated Alpine provider and scheduler as a durable failure after reaching the dispatch boundary. It can accept approval and cancellation while awaiting authorization. Completed grading and resource-bearing recovery remain assigned to P01–P02, E01 and X01–X03.
+
+| 2026-12-12 | P01–P02 | Partial | Validated | See the commit adding this entry and [step 5 evidence](provider-evidence.md). Actual unprivileged session guests on `thot-ondemand.lan` cover cold/warm caches, corruption quarantine/rebuild, no NIC, student isolation, native module negotiation and verified cleanup. Invalid compiled plans create zero guests. |
+
+The engine executable injects the extracted provider through shared lifecycle contracts. Preparation uses offline image modification with host-fetched Alpine main-mirror packages. The agent durably acknowledges ownership intents and lifecycle updates. Step 6 connects eligible workflow nodes to baseline and student-session creation; the product currently reaches provider preflight and records the pending scheduler as a durable failure.

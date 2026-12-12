@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/thot-core",
+  "crates/thot-provider-alpine",
   "crates/thot-test-sdk",
   "crates/thot-test-logic",
   "crates/thot-engine",
