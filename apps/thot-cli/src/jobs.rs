@@ -1,15 +1,11 @@
-//! On-demand planning and inspection of existing local jobs.
+//! On-demand planning and durable run inspection.
 use std::{
     error::Error,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    fs,
     path::{Path, PathBuf},
 };
-use uuid::Uuid;
+use thot_engine::sandbox_repository::on_demand::{self as repository, RunWriter, State};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-fn root(project: &Path) -> PathBuf {
-    project.join("results/.jobs")
-}
 pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
     let (project, group, _) = selection(args, false)?;
     let plan = thot_engine::planning::compile(
@@ -57,418 +53,91 @@ fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option
 }
 
 pub fn is_sandbox(project: &Path) -> Result<bool> {
-    let path = project.join("configuration.thot.yaml");
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let raw: serde_yaml::Value = serde_yaml::from_reader(File::open(path)?)?;
-    Ok(raw.get("sandbox_platforms").is_some()
-        || matches!(
-            raw["schema_version"].as_str(),
-            Some("thot.dev/v2" | "thot.dev/v3")
-        ))
+    Ok(thot_core::on_demand::discover(project, false).is_ok())
 }
 pub fn has_local_run(project: &Path, id: &str) -> bool {
-    Uuid::parse_str(id)
-        .ok()
-        .is_some_and(|id| root(project).join(id.to_string()).is_dir())
+    repository::select(project, Some(id)).is_ok()
 }
-
-pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
-    let id = selected(project, id)?;
-    let dir = root(project).join(id.to_string());
-    if !running(&dir)? {
-        return Err(format!("local run {id} is not running").into());
-    }
-    let marker = dir.join("cancel.request");
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker)
-    {
-        Ok(mut file) => {
-            writeln!(file, "cancel requested")?;
-            file.sync_all()?;
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    println!("Cancellation requested for local run {id}.");
-    println!("The worker will stop after the current blocking operation and clean up its guest.");
+pub fn selected(project: &Path, id: Option<&str>) -> Result<String> {
+    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
+    Ok(repository::read_status(&path)?.run_id)
+}
+pub fn request_cancel(_: &Path, _: Option<&str>) -> Result<()> {
+    Err("run cancellation requires the local engine supervisor".into())
+}
+pub fn inspect(project: &Path, id: Option<&str>, _: bool, _: bool) -> Result<()> {
+    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
+    let status = repository::read_status(&path)?;
+    print!("{}", serde_yaml::to_string(&status)?);
     Ok(())
 }
-
-pub fn selected(project: &Path, id: Option<&str>) -> Result<Uuid> {
-    let id = match id {
-        Some(id) => id.to_owned(),
-        None => fs::read_to_string(root(project).join("latest")).map_err(
-            |_| "no local evaluation selected; start one with thot run or specify a run ID",
-        )?,
-    };
-    Ok(id.trim().parse()?)
-}
-fn running(dir: &Path) -> Result<bool> {
-    let lock = File::open(dir.join("worker.lock"))?;
-    match lock.try_lock_shared() {
-        Ok(()) => Ok(false),
-        Err(fs::TryLockError::WouldBlock) => Ok(true),
-        Err(fs::TryLockError::Error(e)) => Err(e.into()),
-    }
-}
-
-fn print_aligned_table(headers: &[&str], rows: &[Vec<String>]) -> io::Result<()> {
-    let widths = (0..headers.len())
-        .map(|column| {
-            rows.iter()
-                .filter_map(|row| row.get(column))
-                .map(|value| value.chars().count())
-                .fold(headers[column].chars().count(), usize::max)
-        })
-        .collect::<Vec<_>>();
-    let mut output = io::stdout().lock();
-    writeln!(output)?;
-    for row in std::iter::once(headers.iter().map(|value| *value).collect::<Vec<_>>()).chain(
-        rows.iter()
-            .map(|row| row.iter().map(String::as_str).collect()),
-    ) {
-        for (column, value) in row.iter().enumerate() {
-            if column > 0 {
-                write!(output, "  ")?;
-            }
-            if column + 1 == headers.len() {
-                write!(output, "{value}")?;
-            } else {
-                write!(output, "{value:<width$}", width = widths[column])?;
-            }
+pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
+    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
+    loop {
+        let status = repository::read_status(&path)?;
+        print!("{}", serde_yaml::to_string(&status)?);
+        if status.state.terminal() {
+            return Ok(());
         }
-        writeln!(output)?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    Ok(())
 }
-
-pub fn inspect(project: &Path, id: Option<&str>, log: bool, follow: bool) -> Result<()> {
-    let id = selected(project, id)?;
-    let dir = root(project).join(id.to_string());
-    let mut file =
-        File::open(dir.join("worker.log")).map_err(|e| format!("cannot read run {id}: {e}"))?;
-    if log {
-        let mut output = io::stdout().lock();
-        let mut offset = 0u64;
-        loop {
-            file.seek(SeekFrom::Start(offset))?;
-            let copied = io::copy(&mut file, &mut output)?;
-            offset = offset.saturating_add(copied);
-            output.flush()?;
-            if !follow || !running(&dir)? {
-                break;
+pub async fn run(args: &[String], _: &crate::Settings) -> Result<()> {
+    if args.first().is_some_and(|arg| arg == "cancel") {
+        return request_cancel(Path::new("."), args.get(1).map(String::as_str));
+    }
+    if args == ["list"] {
+        let root = thot_core::on_demand::discover(Path::new("."), false)?;
+        for entry in fs::read_dir(root.join("runs"))? {
+            let entry = entry?;
+            if let Some(id) = entry.file_name().to_str()
+                && repository::select(&root, Some(id)).is_ok()
+            {
+                inspect(&root, Some(id), false, false)?;
             }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            file = File::open(dir.join("worker.log"))?;
         }
         return Ok(());
     }
-    let active = running(&dir)?;
-    let outcome = match fs::read_to_string(dir.join("outcome")) {
-        Ok(v) => v,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if active && dir.join("cancel.request").exists() {
-                "cancelling".into()
-            } else if active {
-                "running".into()
-            } else {
-                "interrupted".into()
-            }
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let size = file.metadata()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(8192)))?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail)?;
-    println!(
-        "Run {id}   {outcome}\nLast update: {}",
-        String::from_utf8_lossy(&tail)
-            .lines()
-            .rev()
-            .find(|line| !line.starts_with("Error:") && !line.starts_with("  diagnostic:"))
-            .unwrap_or("Starting worker")
-    );
-    if active
-        && let Ok(age) = fs::metadata(dir.join("worker.log"))
-            .and_then(|m| m.modified())
-            .and_then(|t| t.elapsed().map_err(io::Error::other))
-    {
-        println!("Operation log updated {}s ago", age.as_secs());
-        if age >= std::time::Duration::from_secs(30) {
-            println!(
-                "The worker is alive but the current operation has not reported progress recently."
-            );
-        }
-    }
-    let reports_dir = project.join("results").join(id.to_string());
-    let reports = fs::read_dir(&reports_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| {
-            entry.path().extension().is_some_and(|ext| ext == "json")
-                && entry.file_name() != "run.json"
-        })
-        .filter_map(|entry| fs::read(entry.path()).ok())
-        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .collect::<Vec<_>>();
-    let reports = reports
-        .into_iter()
-        .filter_map(|row| {
-            let id = row["student_id"].as_str()?.to_owned();
-            Some((id, row))
-        })
-        .collect::<std::collections::HashMap<_, _>>();
-    let log_text = fs::read_to_string(dir.join("worker.log")).unwrap_or_default();
-    let (config, _) = thot_kvm_alpine::settings::load(project)?;
-    let roster = thot_kvm_alpine::read_students_file(project, &config.students_file)?;
-    let students = roster["students"]
-        .as_sequence()
-        .ok_or("students file must contain a students list")?;
-    let all_tests = config
-        .sandbox_platforms
-        .iter()
-        .map(|platform| platform.tests.len())
-        .sum::<usize>();
-    let headers = [
-        "Student",
-        "State",
-        "Started",
-        "Finished",
-        "Tests passed/total",
-        "Infra failures",
-        "Current test",
-    ];
-    let mut rows = Vec::with_capacity(students.len());
-    for student_record in students {
-        let student = student_record["student_id"].as_str().unwrap_or("?");
-        let report = reports.get(student);
-        let tests = report
-            .and_then(|report| report["tests"].as_array())
-            .cloned()
-            .unwrap_or_default();
-        let passed = tests
-            .iter()
-            .filter(|test| test["result"]["assessment"] == "passed")
-            .count();
-        let infra = tests
-            .iter()
-            .filter(|test| test["result"]["assessment"] == "pending")
-            .count();
-        let total = all_tests;
-        let state = student_state(
-            report,
-            active,
-            log_text.contains(&format!("{student}: checking ")),
-        );
-        let student_lines = log_text
-            .lines()
-            .filter(|line| {
-                line.contains(&format!("{student}: checking "))
-                    || line.contains(&format!("{student}: removing the disposable student VM"))
-                    || line.contains(&format!("{student}: pending infrastructure review"))
-                    || line
-                        .split_once(&format!("{student}: "))
-                        .is_some_and(|(_, detail)| detail.contains('/'))
-            })
-            .collect::<Vec<_>>();
-        let test_lines = student_lines
-            .iter()
-            .filter(|line| line.contains(&format!("{student}: checking ")))
-            .copied()
-            .collect::<Vec<_>>();
-        let started = test_lines
-            .first()
-            .and_then(|line| line.split_whitespace().next())
-            .unwrap_or("-");
-        let finished = if matches!(state, "ok" | "review" | "X" | "error") {
-            student_lines
-                .iter()
-                .rev()
-                .find_map(|line| {
-                    let timestamp = line.split_whitespace().next()?;
-                    (timestamp.len() >= 19
-                        && timestamp.as_bytes().get(4) == Some(&b'-')
-                        && timestamp.as_bytes().get(7) == Some(&b'-'))
-                    .then_some(timestamp)
-                })
-                .unwrap_or("-")
-        } else {
-            "-"
-        };
-        let current = if matches!(state, "ok" | "review" | "X" | "error") {
-            "-"
-        } else {
-            test_lines
-                .last()
-                .and_then(|line| {
-                    line.split_once(&format!("{student}: checking "))
-                        .map(|(_, test)| test)
-                })
-                .unwrap_or("-")
-        };
-        rows.push(vec![
-            student.to_owned(),
-            state.to_owned(),
-            started.to_owned(),
-            finished.to_owned(),
-            format!("{passed}/{total}"),
-            infra.to_string(),
-            current.to_owned(),
-        ]);
-    }
-    print_aligned_table(&headers, &rows)?;
-    if active
-        && let Ok(age) = fs::metadata(dir.join("worker.heartbeat"))
-            .and_then(|m| m.modified())
-            .and_then(|t| t.elapsed().map_err(io::Error::other))
-    {
-        println!("Worker heartbeat {}s ago", age.as_secs());
-    }
-    Ok(())
-}
-
-fn student_state(report: Option<&serde_json::Value>, active: bool, checking: bool) -> &'static str {
-    if report.is_some_and(|report| report["delivery_status"] == "not_delivered") {
-        "X"
-    } else if report.is_some_and(|report| report["infrastructure_pending"] == true) {
-        "error"
-    } else if report.is_some_and(|report| report["assessment_status"] == "complete") {
-        "ok"
-    } else if report.is_some() {
-        "review"
-    } else if active && checking {
-        "running"
-    } else if active {
-        "pending"
-    } else {
-        "error"
-    }
-}
-
-pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
-    let selected_id = selected(project, id)?;
-    loop {
-        print!("\x1b[2J\x1b[H");
-        inspect(project, Some(&selected_id.to_string()), false, false)?;
-        io::stdout().flush()?;
-        if !running(&root(project).join(selected_id.to_string()))? {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(2));
-    }
-    Ok(())
-}
-
-pub async fn run(args: &[String], settings: &crate::Settings) -> Result<()> {
-    if args.first().is_some_and(|arg| arg == "cancel")
-        && is_sandbox(Path::new("."))?
-        && (args.len() == 1
-            || args
-                .get(1)
-                .is_some_and(|id| has_local_run(Path::new("."), id)))
-    {
-        if args.len() > 2 {
-            return Err("usage: thot run cancel [RUN_ID]".into());
-        }
-        return request_cancel(Path::new("."), args.get(1).map(String::as_str));
-    }
-    if matches!(
-        args.first().map(String::as_str),
-        Some("list" | "status" | "checks" | "delete" | "expedient" | "cancel" | "cleanup")
-    ) {
-        if args == ["list"] && is_sandbox(Path::new("."))? {
-            let jobs = root(Path::new("."));
-            if jobs.is_dir() {
-                let mut entries =
-                    fs::read_dir(jobs)?.collect::<std::result::Result<Vec<_>, _>>()?;
-                entries.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-                for entry in entries {
-                    let name = entry.file_name();
-                    if name
-                        .to_str()
-                        .and_then(|s| Uuid::parse_str(s).ok())
-                        .is_some()
-                    {
-                        inspect(Path::new("."), name.to_str(), false, false)?;
-                    }
-                }
-            }
-            return Ok(());
-        }
-        if args.first().is_some_and(|s| s == "status")
-            && is_sandbox(Path::new("."))?
-            && args.len() <= 2
-        {
-            return inspect(
-                Path::new("."),
-                args.get(1).map(String::as_str),
-                false,
-                false,
-            );
-        }
-        return crate::delivery_commands::handle(args, settings).await;
-    }
-    let args = args.strip_prefix(&["create".into()]).unwrap_or(args);
     let (project, group, show_plan) = selection(args, true)?;
-    let plan = thot_engine::planning::prepare_run(
-        project.unwrap_or(Path::new(".")),
-        project.is_some(),
-        group,
-        &thot_core::on_demand::Installation::installed(),
-    )?;
+    let install = thot_core::on_demand::Installation::installed();
+    let start = project.unwrap_or(Path::new("."));
     if show_plan {
+        let plan = thot_engine::planning::prepare_run(start, project.is_some(), group, &install)?;
         print!("{}", serde_yaml::to_string(&plan)?);
         return Ok(());
     }
-    Err(format!(
-        "plan {} compiled; on-demand dispatch requires the local engine supervisor",
-        plan.digest()
-    )
-    .into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn infrastructure_pending_results_remain_visible_as_cli_errors() {
-        let report = serde_json::json!({
-            "assessment_status": "pending",
-            "infrastructure_pending": true,
-            "tests": [{"result": {"assessment": "pending"}}]
-        });
-        assert_eq!(student_state(Some(&report), false, false), "error");
-        assert_eq!(student_state(Some(&report), true, true), "error");
+    let root = thot_core::on_demand::discover(start, project.is_some())?;
+    let home = std::env::var_os("HOME").ok_or("HOME is required to locate the shared cache")?;
+    let cache = PathBuf::from(home).join(".cache/thot");
+    fs::create_dir_all(&cache)?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .ok_or("XDG_RUNTIME_DIR is required for private runtime storage")?
+        .join("thot");
+    fs::create_dir_all(&runtime)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
+    let mut writer = RunWriter::begin(&root, &cache, &runtime, group)?;
+    println!(
+        "Run {}
+{}",
+        writer.status().run_id,
+        writer.path().display()
+    );
+    writer.transition(State::Validating, None)?;
+    let result = thot_engine::planning::prepare_run(&root, true, group, &install);
+    let plan = match result {
+        Ok(plan) => plan,
+        Err(error) => {
+            writer.transition(State::Failed, Some(error.clone()))?;
+            return Err(error.into());
+        }
+    };
+    if let Err(error) = writer.freeze(&plan) {
+        writer.transition(State::Failed, Some(error.clone()))?;
+        return Err(error.into());
     }
-
-    #[test]
-    fn unassigned_students_keep_the_not_delivered_status() {
-        let report = serde_json::json!({"delivery_status": "not_delivered"});
-        assert_eq!(student_state(Some(&report), false, false), "X");
-    }
-
-    #[test]
-    fn local_cancel_request_is_idempotent_and_requires_a_running_worker() {
-        let project = std::env::temp_dir().join(format!("thot-cancel-{}", Uuid::new_v4()));
-        let id = Uuid::new_v4();
-        let dir = root(&project).join(id.to_string());
-        fs::create_dir_all(&dir).unwrap();
-        let worker_lock = File::create(dir.join("worker.lock")).unwrap();
-        worker_lock.lock().unwrap();
-
-        request_cancel(&project, Some(&id.to_string())).unwrap();
-        request_cancel(&project, Some(&id.to_string())).unwrap();
-        assert!(dir.join("cancel.request").is_file());
-
-        drop(worker_lock);
-        fs::remove_dir_all(project).unwrap();
-    }
+    let message = "on-demand dispatch requires the local engine supervisor";
+    writer.transition(State::Failed, Some(message.into()))?;
+    Err(message.into())
 }

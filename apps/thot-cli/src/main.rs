@@ -110,9 +110,7 @@ async fn run(options: CliOptions) -> Result<(), Box<dyn Error>> {
                 return Err("usage: thot status [RUN_ID] | thot log [RUN_ID] [--follow]".into());
             }
             if jobs::is_sandbox(&cwd)?
-                || ids
-                    .first()
-                    .is_some_and(|id| cwd.join("results/.jobs").join(id.as_str()).is_dir())
+                || ids.first().is_some_and(|id| jobs::has_local_run(&cwd, id))
             {
                 if watch {
                     jobs::watch(&cwd, ids.first().map(|id| id.as_str()))?;
@@ -138,21 +136,20 @@ async fn run(options: CliOptions) -> Result<(), Box<dyn Error>> {
         [cmd, args @ ..]
             if cmd == "report"
                 && jobs::is_sandbox(&cwd)?
-                && (args.is_empty()
-                    || args[0].starts_with('-')
-                    || uuid::Uuid::parse_str(&args[0]).is_ok()) =>
+                && (args.is_empty() || args[0].starts_with('-') || args[0].starts_with("run_")) =>
         {
             let has_id = args.first().is_some_and(|s| !s.starts_with('-'));
             let id = jobs::selected(&cwd, if has_id { Some(&args[0]) } else { None })?;
-            let mut report = vec![
-                "report".into(),
-                cwd.join("results")
-                    .join(id.to_string())
-                    .to_string_lossy()
-                    .into_owned(),
-            ];
-            report.extend_from_slice(&args[usize::from(has_id)..]);
-            sandbox_commands::handle(&report)?;
+            let path = thot_engine::sandbox_repository::on_demand::select(
+                &thot_core::on_demand::discover(&cwd, false)?,
+                Some(&id),
+            )?;
+            print!(
+                "{}",
+                serde_yaml::to_string(&thot_engine::sandbox_repository::on_demand::expedients(
+                    &path
+                )?)?
+            );
         }
         [command] if matches!(command.as_str(), "clean" | "prune" | "reset") => {
             maintenance_commands::handle(command, &settings).await?;

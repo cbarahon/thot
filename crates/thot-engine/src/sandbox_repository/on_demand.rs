@@ -1,0 +1,882 @@
+//! Durable run storage. The engine submits typed commits to this host-side writer.
+//! Acknowledgments are returned only after evidence, references and status are synced.
+use crate::planning::CompiledPlan;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+type Result<T> = std::result::Result<T, String>;
+
+fn io<T>(result: std::io::Result<T>) -> Result<T> {
+    result.map_err(|error| error.to_string())
+}
+
+pub fn encode_id(id: &str) -> String {
+    let mut output = String::from("id-");
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+            output.push(byte as char);
+        } else {
+            output.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    output
+}
+
+pub fn decode_id(encoded: &str) -> Result<String> {
+    let mut bytes = Vec::new();
+    let mut rest = encoded
+        .strip_prefix("id-")
+        .ok_or("invalid encoded ID prefix")?
+        .as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            if tail.len() < 2 {
+                return Err("invalid encoded ID".into());
+            }
+            let hex = std::str::from_utf8(&tail[..2]).map_err(|error| error.to_string())?;
+            bytes.push(u8::from_str_radix(hex, 16).map_err(|error| error.to_string())?);
+            rest = &tail[2..];
+        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+            bytes.push(byte);
+            rest = tail;
+        } else {
+            return Err("invalid encoded ID".into());
+        }
+    }
+    let id = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    if id.is_empty() || encode_id(&id) != encoded {
+        return Err("noncanonical encoded ID".into());
+    }
+    Ok(id)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Starting,
+    Validating,
+    AwaitingAuthorization,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+impl State {
+    pub fn terminal(&self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Status {
+    pub schema_version: String,
+    pub run_id: String,
+    pub project: PathBuf,
+    pub group: Option<String>,
+    pub state: State,
+    pub updated_at: DateTime<Utc>,
+    pub committed_attempts: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Stream {
+    pub path: String,
+    pub bytes: u64,
+    pub truncated: bool,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Attempt {
+    pub number: u32,
+    pub prerequisites: Vec<serde_yaml::Value>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub outcome: String,
+    pub exit_code: Option<i32>,
+    pub stdout: Stream,
+    pub stderr: Stream,
+    pub evaluation: serde_yaml::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Availability {
+    pub group: String,
+    pub source: String,
+    pub locator: String,
+    pub attempt: u32,
+    pub available: bool,
+    pub sha256: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Expedient {
+    pub schema_version: String,
+    pub student_id: String,
+    pub assignment: serde_yaml::Value,
+    pub availability: BTreeMap<String, Availability>,
+    pub tests: BTreeMap<String, Vec<Attempt>>,
+    pub evaluation: serde_yaml::Value,
+}
+
+/// Engine-owned command. Raw streams stay byte-exact and outside YAML summaries.
+pub struct AttemptCommit {
+    pub student: String,
+    pub test: String,
+    pub number: u32,
+    pub prerequisites: Vec<serde_yaml::Value>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub outcome: String,
+    pub exit_code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub evaluation: serde_yaml::Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Acknowledgment {
+    pub run_id: String,
+    pub committed_attempts: usize,
+}
+
+pub struct RunWriter {
+    path: PathBuf,
+    _lock: File,
+    status: Status,
+}
+
+impl RunWriter {
+    pub fn begin(
+        project: &Path,
+        cache: &Path,
+        runtime: &Path,
+        group: Option<&str>,
+    ) -> Result<Self> {
+        for (path, volatile) in [(project, false), (cache, false), (runtime, true)] {
+            preflight(path, volatile)?;
+        }
+        Self::reserve(project, group, Utc::now())
+    }
+
+    fn reserve(project: &Path, group: Option<&str>, now: DateTime<Utc>) -> Result<Self> {
+        let runs = project.join("runs");
+        directory(&runs)?;
+        let base = format!("run_{}", now.format("%Y%m%d_%H%M%S_%3f"));
+        let mut suffix = None;
+        let path = loop {
+            let name = suffix.map_or_else(|| base.clone(), |suffix| format!("{base}_{suffix}"));
+            let candidate = runs.join(name);
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    io(fs::set_permissions(
+                        &candidate,
+                        fs::Permissions::from_mode(0o700),
+                    ))?;
+                    sync(&runs)?;
+                    break candidate;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    suffix = Some(suffix.map_or(0u64, |suffix| suffix + 1))
+                }
+                Err(error) => return Err(format!("{}: {error}", candidate.display())),
+            }
+        };
+        let lock = writer_lock(&path)?;
+        let status = Status {
+            schema_version: "thot.status/v1".into(),
+            run_id: path.file_name().unwrap().to_str().unwrap().into(),
+            project: io(project.canonicalize())?,
+            group: group.map(str::to_owned),
+            state: State::Starting,
+            updated_at: now,
+            committed_attempts: 0,
+            error: None,
+        };
+        let mut writer = Self {
+            path,
+            _lock: lock,
+            status,
+        };
+        for relative in [
+            "snapshots",
+            "runtime",
+            "runtime/staging",
+            "runtime/overlays",
+        ] {
+            directory(&writer.path.join(relative))?;
+        }
+        writer.yaml(
+            "runtime/ownership.yaml",
+            &serde_json::json!({
+                "schema_version": "thot.ownership/v1",
+                "run_id": writer.status.run_id,
+                "project": writer.status.project,
+                "owner_uid": unsafe { libc::geteuid() },
+                "resources": [],
+                "staging": "runtime/staging",
+                "overlays": "runtime/overlays"
+            }),
+        )?;
+        writer.persist_status()?;
+        Ok(writer)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub fn transition(&mut self, state: State, error: Option<String>) -> Result<Acknowledgment> {
+        let allowed = matches!(
+            (&self.status.state, &state),
+            (
+                State::Starting,
+                State::Validating | State::Failed | State::Cancelled
+            ) | (
+                State::Validating,
+                State::AwaitingAuthorization | State::Running | State::Failed | State::Cancelled
+            ) | (
+                State::AwaitingAuthorization,
+                State::Running | State::Failed | State::Cancelled
+            ) | (
+                State::Running,
+                State::Completed | State::Failed | State::Cancelled
+            )
+        );
+        if !allowed {
+            return Err("invalid run state transition".into());
+        }
+        let mut next = self.status.clone();
+        next.state = state;
+        next.error = error;
+        next.updated_at = Utc::now();
+        self.yaml("status.yaml", &next)?;
+        self.status = next;
+        Ok(self.ack())
+    }
+
+    pub fn freeze(&mut self, plan: &CompiledPlan) -> Result<Acknowledgment> {
+        if self.status.state != State::Validating {
+            return Err("snapshots require validating state".into());
+        }
+        let existing = self.path.join("snapshots/effective-plan.yaml");
+        if existing.exists() {
+            let previous: serde_yaml::Value = read_yaml(&existing)?;
+            if previous["digest"].as_str() != Some(plan.digest()) {
+                return Err("run already has a different frozen plan".into());
+            }
+            self.status.group = previous["plan"]["group"].as_str().map(str::to_owned);
+            self.persist_status()?;
+            return Ok(self.ack());
+        }
+        let value = serde_yaml::to_value(plan).map_err(|error| error.to_string())?;
+        let source = &value["plan"];
+        if source["project_root"].as_str() != self.status.project.to_str() {
+            return Err("plan belongs to another project".into());
+        }
+        let tools = serde_yaml::to_value(serde_json::json!({
+            "platform": serde_json::to_value(&source["platform"]).map_err(|error| error.to_string())?,
+            "operations": serde_json::to_value(&source["operations"]).map_err(|error| error.to_string())?
+        })).map_err(|error| error.to_string())?;
+        for (file, value) in [
+            ("project", &source["snapshots"]["project"]),
+            ("instance", &source["snapshots"]["instance"]),
+            ("definition", &source["snapshots"]["assessment"]),
+            ("origins", &source["origins"]),
+            ("environment", &source["environment"]),
+            ("tool-identities", &tools),
+        ] {
+            self.yaml(&format!("snapshots/{file}.yaml"), value)?;
+        }
+        self.yaml("snapshots/approvals.yaml", &Vec::<String>::new())?;
+        for student in source["students"]
+            .as_sequence()
+            .ok_or("plan students missing")?
+        {
+            let id = student["student_id"]
+                .as_str()
+                .ok_or("plan student ID missing")?;
+            self.yaml(
+                &format!("{}.yaml", encode_id(id)),
+                &Expedient {
+                    schema_version: "thot.expedient/v1".into(),
+                    student_id: id.into(),
+                    assignment: student["assignments"].clone(),
+                    availability: BTreeMap::new(),
+                    tests: BTreeMap::new(),
+                    evaluation: serde_yaml::Value::Null,
+                },
+            )?;
+        }
+        self.yaml("snapshots/effective-plan.yaml", &value)?;
+        self.status.group = source["group"].as_str().map(str::to_owned);
+        self.persist_status()?;
+        Ok(self.ack())
+    }
+
+    pub fn record_availability(
+        &mut self,
+        student: &str,
+        delivery: &str,
+        record: Availability,
+    ) -> Result<Acknowledgment> {
+        if self.status.state != State::Running {
+            return Err("availability requires a running assessment".into());
+        }
+        let file = format!("{}.yaml", encode_id(student));
+        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        if expedient.student_id != student || expedient.assignment.get(delivery).is_none() {
+            return Err("availability does not match the frozen assignment".into());
+        }
+        let assignment = &expedient.assignment[delivery];
+        if assignment["source"].as_str() != Some(&record.source)
+            || assignment["locator"].as_str() != Some(&record.locator)
+            || self.status.group.as_deref() != Some(&record.group)
+            || record.attempt == 0
+            || record.available != record.sha256.is_some()
+        {
+            return Err("availability provenance does not match the frozen assignment".into());
+        }
+        if let Some(digest) = &record.sha256 {
+            thot_core::sandbox_contracts::validate_sha256(digest)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(previous) = expedient.availability.get(delivery)
+            && (previous.attempt > record.attempt
+                || previous.attempt == record.attempt && previous != &record)
+        {
+            return Err("availability attempt already committed".into());
+        }
+        expedient.availability.insert(delivery.into(), record);
+        self.yaml(&file, &expedient)?;
+        Ok(self.ack())
+    }
+
+    /// The local agent holds this writer exclusively and serializes engine commands.
+    pub fn commit_attempt(&mut self, commit: AttemptCommit) -> Result<Acknowledgment> {
+        if self.status.state != State::Running
+            || commit.number == 0
+            || commit.student.is_empty()
+            || commit.test.is_empty()
+            || commit.finished_at < commit.started_at
+        {
+            return Err("invalid attempt or run state".into());
+        }
+        let student = encode_id(&commit.student);
+        let test = encode_id(&commit.test);
+        let relative = format!("{student}/{test}/attempt-{}", commit.number);
+        let file = format!("{student}.yaml");
+        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        if expedient.student_id != commit.student {
+            return Err("student identity mismatch".into());
+        }
+        let stream = |name: &str, bytes: &[u8], truncated| Stream {
+            path: format!("{relative}/{name}"),
+            bytes: bytes.len() as u64,
+            truncated,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        };
+        let attempt = Attempt {
+            number: commit.number,
+            prerequisites: commit.prerequisites,
+            started_at: commit.started_at,
+            finished_at: commit.finished_at,
+            outcome: commit.outcome,
+            exit_code: commit.exit_code,
+            stdout: stream("stdout", &commit.stdout, commit.stdout_truncated),
+            stderr: stream("stderr", &commit.stderr, commit.stderr_truncated),
+            evaluation: commit.evaluation,
+        };
+        if let Some(previous) = expedient
+            .tests
+            .get(&commit.test)
+            .and_then(|attempts| attempts.iter().find(|old| old.number == commit.number))
+        {
+            if previous != &attempt {
+                return Err("attempt identity already committed with different evidence".into());
+            }
+            verify_stream(&self.path, &previous.stdout)?;
+            verify_stream(&self.path, &previous.stderr)?;
+        } else {
+            let attempts = expedient.tests.entry(commit.test).or_default();
+            if attempts
+                .last()
+                .is_some_and(|old| old.number >= attempt.number)
+            {
+                return Err("attempt numbers must increase".into());
+            }
+            directory(&self.path.join(&student))?;
+            directory(&self.path.join(&student).join(&test))?;
+            // Files left before the expedient commit are orphans and can be republished.
+            directory(&self.path.join(&relative))?;
+            atomic(&self.path.join(&relative).join("stdout"), &commit.stdout)?;
+            atomic(&self.path.join(&relative).join("stderr"), &commit.stderr)?;
+            attempts.push(attempt);
+            self.yaml(&file, &expedient)?;
+        }
+        self.reconcile_progress()?;
+        Ok(self.ack())
+    }
+
+    fn reconcile_progress(&mut self) -> Result<()> {
+        self.status.committed_attempts = expedients(&self.path)?
+            .iter()
+            .map(|student| student.tests.values().map(Vec::len).sum::<usize>())
+            .sum();
+        self.persist_status()
+    }
+
+    pub fn reopen(path: &Path, cache: &Path, runtime: &Path) -> Result<Self> {
+        for (path, volatile) in [(path, false), (cache, false), (runtime, true)] {
+            preflight(path, volatile)?;
+        }
+        let lock = writer_lock(path)?;
+        let status = read_status(path)?;
+        if io(path.canonicalize())? != status.project.join("runs").join(&status.run_id) {
+            return Err("persisted run belongs to another project".into());
+        }
+        let mut writer = Self {
+            path: path.into(),
+            _lock: lock,
+            status,
+        };
+        for student in expedients(path)? {
+            for attempt in student.tests.values().flatten() {
+                verify_stream(path, &attempt.stdout)?;
+                verify_stream(path, &attempt.stderr)?;
+            }
+        }
+        writer.reconcile_progress()?;
+        Ok(writer)
+    }
+    fn persist_status(&mut self) -> Result<()> {
+        self.status.updated_at = Utc::now();
+        self.yaml("status.yaml", &self.status)
+    }
+    fn yaml(&self, relative: &str, value: &impl Serialize) -> Result<()> {
+        atomic(
+            &self.path.join(relative),
+            serde_yaml::to_string(value)
+                .map_err(|error| error.to_string())?
+                .as_bytes(),
+        )
+    }
+    fn ack(&self) -> Acknowledgment {
+        Acknowledgment {
+            run_id: self.status.run_id.clone(),
+            committed_attempts: self.status.committed_attempts,
+        }
+    }
+}
+
+fn writer_lock(path: &Path) -> Result<File> {
+    let file = io(OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path.join("runtime-writer.lock")))?;
+    file.try_lock()
+        .map_err(|error| format!("{}: writer already active: {error}", path.display()))?;
+    Ok(file)
+}
+use std::os::unix::fs::OpenOptionsExt;
+fn directory(path: &Path) -> Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => {
+            io(fs::set_permissions(path, fs::Permissions::from_mode(0o700)))?;
+            sync(path.parent().unwrap())?;
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+                && io(fs::symlink_metadata(path))?.is_dir() => {}
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    Ok(())
+}
+fn sync(path: &Path) -> Result<()> {
+    io(io(File::open(path))?.sync_all())
+}
+fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or("missing parent")?;
+    let temporary = parent.join(format!(".partial-{}", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut file = io(OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temporary))?;
+        io(file.write_all(bytes))?;
+        io(file.set_permissions(fs::Permissions::from_mode(0o400)))?;
+        io(file.sync_all())?;
+        io(fs::rename(&temporary, path))?;
+        sync(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+pub fn read_status(path: &Path) -> Result<Status> {
+    let status: Status = read_yaml(&path.join("status.yaml"))?;
+    if status.schema_version != "thot.status/v1"
+        || path.file_name().and_then(|name| name.to_str()) != Some(&status.run_id)
+    {
+        return Err("invalid persisted run identity or schema".into());
+    }
+    Ok(status)
+}
+fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    serde_yaml::from_reader(io(OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path))?)
+    .map_err(|error| format!("{}: {error}", path.display()))
+}
+pub fn expedients(path: &Path) -> Result<Vec<Expedient>> {
+    let mut records = Vec::new();
+    for entry in io(fs::read_dir(path))? {
+        let entry = io(entry)?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or("non-UTF-8 run filename")?;
+        if name != "status.yaml" && name.ends_with(".yaml") && !name.starts_with('.') {
+            let id = decode_id(name.strip_suffix(".yaml").unwrap())?;
+            let record: Expedient = read_yaml(&entry.path())?;
+            if record.student_id != id {
+                return Err("expedient identity mismatch".into());
+            }
+            records.push(record);
+        }
+    }
+    records.sort_by(|a, b| a.student_id.cmp(&b.student_id));
+    Ok(records)
+}
+fn verify_stream(root: &Path, stream: &Stream) -> Result<()> {
+    thot_core::on_demand::validate_local_path(&stream.path, "stream path")?;
+    let mut path = root.to_path_buf();
+    for part in stream.path.split('/') {
+        path.push(part);
+        if io(fs::symlink_metadata(&path))?.is_symlink() {
+            return Err("symlink in evidence path".into());
+        }
+    }
+    let mut file = io(File::open(&path))?;
+    let mut digest = Sha256::new();
+    let bytes = io(std::io::copy(&mut file, &mut digest))?;
+    if bytes != stream.bytes || format!("{:x}", digest.finalize()) != stream.sha256 {
+        return Err(format!("{}: evidence digest mismatch", path.display()));
+    }
+    Ok(())
+}
+pub fn select(project: &Path, id: Option<&str>) -> Result<PathBuf> {
+    let runs = project.join("runs");
+    if let Some(id) = id {
+        if !valid_run_id(id) {
+            return Err("invalid run ID".into());
+        }
+        let path = runs.join(id);
+        read_status(&path)?;
+        return Ok(path);
+    }
+    let mut paths = Vec::new();
+    for entry in io(fs::read_dir(&runs))? {
+        let entry = io(entry)?;
+        if entry.file_name().to_str().is_some_and(valid_run_id)
+            && entry.path().join("status.yaml").is_file()
+        {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort_by_key(|path| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        (
+            name[..23].to_owned(),
+            name.get(24..).and_then(|suffix| suffix.parse::<u64>().ok()),
+        )
+    });
+    paths.pop().ok_or("no persisted run found".into())
+}
+fn valid_run_id(id: &str) -> bool {
+    if !id.is_ascii()
+        || !id.starts_with("run_")
+        || id.len() < 23
+        || chrono::NaiveDateTime::parse_from_str(&id[4..23], "%Y%m%d_%H%M%S_%3f").is_err()
+    {
+        return false;
+    }
+    id.len() == 23
+        || id.as_bytes().get(23) == Some(&b'_')
+            && id[24..]
+                .parse::<u64>()
+                .is_ok_and(|suffix| suffix.to_string() == id[24..])
+}
+
+pub fn preflight(path: &Path, volatile: bool) -> Result<()> {
+    let result = (|| {
+        let canonical = io(path.canonicalize())?;
+        let mounts = io(fs::read_to_string("/proc/self/mountinfo"))?;
+        let mut selected = None;
+        for line in mounts.lines() {
+            let Some((fields, filesystem)) = line.split_once(" - ") else {
+                continue;
+            };
+            let fields: Vec<_> = fields.split_whitespace().collect();
+            if fields.len() < 6 {
+                continue;
+            }
+            let mount = PathBuf::from(
+                fields[4]
+                    .replace("\\040", " ")
+                    .replace("\\011", "\t")
+                    .replace("\\134", "\\"),
+            );
+            if canonical.starts_with(&mount)
+                && selected
+                    .as_ref()
+                    .is_none_or(|(old, _, _): &(PathBuf, String, String)| {
+                        mount.components().count() > old.components().count()
+                    })
+            {
+                selected = Some((
+                    mount,
+                    filesystem
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_owned(),
+                    fields[2].to_owned(),
+                ));
+            }
+        }
+        let (_, filesystem, device) = selected.ok_or("cannot identify mount")?;
+        if !matches!(
+            filesystem.as_str(),
+            "ext4" | "ext3" | "xfs" | "btrfs" | "zfs"
+        ) && !(volatile && filesystem == "tmpfs")
+        {
+            return Err(format!("unsupported filesystem {filesystem}"));
+        }
+        let block = PathBuf::from("/sys/dev/block").join(device);
+        if block.exists() {
+            let actual = io(block.canonicalize())?;
+            for ancestor in actual.ancestors() {
+                let removable = ancestor.join("removable");
+                if removable.is_file() && io(fs::read_to_string(removable))?.trim() == "1" {
+                    return Err("removable storage".into());
+                }
+            }
+        }
+        let probe = canonical.join(format!(".thot-storage-probe-{}", uuid::Uuid::new_v4()));
+        directory(&probe)?;
+        let result = (|| {
+            let first = writer_lock(&probe)?;
+            let second = io(OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(probe.join("runtime-writer.lock")))?;
+            if second.try_lock().is_ok() {
+                return Err("advisory locks are ineffective".into());
+            }
+            atomic(&probe.join("data"), b"durability probe")?;
+            let mut actual = Vec::new();
+            io(io(File::open(probe.join("data")))?.read_to_end(&mut actual))?;
+            if actual != b"durability probe" {
+                return Err("atomic publication verification failed".into());
+            }
+            drop(first);
+            Ok(())
+        })();
+        io(fs::remove_dir_all(&probe))?;
+        sync(&canonical)?;
+        result
+    })();
+    result.map_err(|error: String| format!("{}: {error}; move active run storage to supported local storage with locking, atomic rename and fsync",path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("thot-store-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn writer(&self) -> RunWriter {
+            RunWriter::reserve(&self.0, Some("demo"), Utc::now()).unwrap()
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn commit() -> AttemptCommit {
+        let now = DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        AttemptCommit {
+            student: "../status/ñ".into(),
+            test: "divide".into(),
+            number: 1,
+            prerequisites: vec![],
+            started_at: now,
+            finished_at: now,
+            outcome: "completed".into(),
+            exit_code: Some(99),
+            stdout: vec![0, 255, 1],
+            stderr: b"Division by 0\n".to_vec(),
+            stdout_truncated: true,
+            stderr_truncated: false,
+            evaluation: serde_yaml::Value::Null,
+        }
+    }
+    fn running(writer: &mut RunWriter) {
+        writer.transition(State::Validating, None).unwrap();
+        writer
+            .yaml(
+                &format!("{}.yaml", encode_id(&commit().student)),
+                &Expedient {
+                    schema_version: "thot.expedient/v1".into(),
+                    student_id: commit().student,
+                    assignment: serde_yaml::Value::Null,
+                    availability: BTreeMap::new(),
+                    tests: BTreeMap::new(),
+                    evaluation: serde_yaml::Value::Null,
+                },
+            )
+            .unwrap();
+        writer.transition(State::Running, None).unwrap();
+    }
+    #[test]
+    fn identifiers_round_trip_and_cannot_collide_with_run_metadata() {
+        for id in [
+            "status",
+            "runtime",
+            "..",
+            "/",
+            "%2F",
+            "ñ/学生",
+            "a.yaml",
+            ".partial-1",
+        ] {
+            let safe = encode_id(id);
+            assert_eq!(decode_id(&safe).unwrap(), id);
+            assert!(!safe.contains(['/', '.']));
+        }
+    }
+    #[test]
+    fn colliding_run_names_are_reserved_exclusively() {
+        let fixture = Fixture::new();
+        let now = Utc::now();
+        let first = RunWriter::reserve(&fixture.0, None, now).unwrap();
+        let second = RunWriter::reserve(&fixture.0, None, now).unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(second.status.run_id.ends_with("_0"));
+        assert!(writer_lock(first.path()).is_err());
+        let mut last = second.status.run_id.clone();
+        for _ in 0..11 {
+            last = RunWriter::reserve(&fixture.0, None, now)
+                .unwrap()
+                .status
+                .run_id
+                .clone();
+        }
+        assert_eq!(
+            select(&fixture.0, None)
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            last
+        );
+    }
+    #[test]
+    fn commits_are_durable_idempotent_and_preserve_raw_bytes() {
+        let fixture = Fixture::new();
+        let mut writer = fixture.writer();
+        running(&mut writer);
+        writer.commit_attempt(commit()).unwrap();
+        writer.commit_attempt(commit()).unwrap();
+        assert_eq!(writer.status.committed_attempts, 1);
+        let mut student = expedients(writer.path()).unwrap().remove(0);
+        student.evaluation = serde_yaml::Value::String("x".repeat(5 * 1024 * 1024));
+        writer
+            .yaml(
+                &format!("{}.yaml", encode_id(&student.student_id)),
+                &student,
+            )
+            .unwrap();
+        let records = expedients(writer.path()).unwrap();
+        let attempt = &records[0].tests["divide"][0];
+        assert_eq!(
+            fs::read(writer.path().join(&attempt.stdout.path)).unwrap(),
+            vec![0, 255, 1]
+        );
+        assert_eq!(
+            fs::metadata(writer.path().join(&attempt.stdout.path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o400
+        );
+        let mut changed = commit();
+        changed.exit_code = Some(0);
+        assert!(writer.commit_attempt(changed).is_err());
+        let mut other = commit();
+        other.test = "independent".into();
+        writer.commit_attempt(other).unwrap();
+        assert_eq!(writer.status.committed_attempts, 2);
+    }
+    #[test]
+    fn orphan_streams_are_ignored_and_progress_can_be_reconciled() {
+        let fixture = Fixture::new();
+        let mut writer = fixture.writer();
+        running(&mut writer);
+        let directory_path = writer.path.join(encode_id(&commit().student));
+        directory(&directory_path).unwrap();
+        atomic(&directory_path.join(".partial-orphan"), b"interrupted").unwrap();
+        let test_path = directory_path.join(encode_id("divide"));
+        directory(&test_path).unwrap();
+        let orphan_attempt = test_path.join("attempt-1");
+        directory(&orphan_attempt).unwrap();
+        atomic(&orphan_attempt.join("stdout"), b"interrupted before stderr").unwrap();
+        assert!(expedients(writer.path()).unwrap()[0].tests.is_empty());
+        writer.commit_attempt(commit()).unwrap();
+        // Simulate process loss after expedient publication and before status publication.
+        writer.status.committed_attempts = 0;
+        writer.persist_status().unwrap();
+        writer.reconcile_progress().unwrap();
+        assert_eq!(read_status(writer.path()).unwrap().committed_attempts, 1);
+        let record = &expedients(writer.path()).unwrap()[0].tests["divide"][0];
+        fs::remove_file(writer.path.join(&record.stderr.path)).unwrap();
+        assert!(verify_stream(writer.path(), &record.stderr).is_err());
+    }
+    #[test]
+    fn unsupported_mounts_are_inspectable_but_cannot_execute() {
+        assert!(
+            preflight(Path::new("/proc"), false)
+                .unwrap_err()
+                .contains("move active run storage")
+        );
+    }
+}

@@ -18,6 +18,7 @@ use thot_core::sandbox_contracts::{
 };
 use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
+pub mod on_demand;
 const RUN_SCHEMA: &str = "thot.run/v1";
 const MAX_RUN_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_RUN_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024 * 1024;

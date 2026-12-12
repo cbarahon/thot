@@ -48,6 +48,8 @@ impl CompiledPlan {
 #[derive(Debug, Serialize)]
 struct Plan {
     schema_version: &'static str,
+    snapshots: BTreeMap<String, Value>,
+    environment: BTreeMap<String, String>,
     project_root: PathBuf,
     project_id: String,
     project_name: String,
@@ -163,6 +165,16 @@ fn compile_resolved(
         .collect();
     let plan = Plan {
         schema_version: "thot.plan/v1",
+        snapshots: BTreeMap::from([
+            ("project".into(), source.project.value.clone()),
+            ("instance".into(), source.instance.value.clone()),
+            ("assessment".into(), source.assessment.value.clone()),
+        ]),
+        environment: BTreeMap::from([
+            ("os".into(), std::env::consts::OS.into()),
+            ("architecture".into(), std::env::consts::ARCH.into()),
+            ("engine_build".into(), env!("CARGO_PKG_VERSION").into()),
+        ]),
         project_root: source.root,
         project_id: project_id.to_owned(),
         project_name,
