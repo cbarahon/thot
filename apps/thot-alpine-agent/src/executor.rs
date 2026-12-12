@@ -309,6 +309,15 @@ pub async fn execute_task(
                 }
             }
         }
+        if output_manifest.is_some()
+            && let Some((directory, _)) = &declared_outputs
+            && let Err(error) = make_output_collectible(Path::new(directory))
+        {
+            execution = ExecutionStatus::PlatformError;
+            exit_code = None;
+            output_manifest = None;
+            diagnostic = format!("cannot publish native test outputs to the host: {error}");
+        }
         // Reserve room for JSON escaping in the one-MiB agent frame.
         truncated |= cap_text(&mut stdout, out_limit.min(48 * 1024));
         truncated |= cap_text(&mut stderr, err_limit.min(48 * 1024));
@@ -393,6 +402,39 @@ fn prepare_output_directory(path: &str) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+fn make_output_collectible(root: &Path) -> io::Result<()> {
+    if root.parent() != Some(Path::new("/run/thot/outputs/attempts")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsafe native output directory",
+        ));
+    }
+    publish_output_tree(Path::new("/run/thot/outputs/attempts"), root)
+}
+
+fn publish_output_tree(attempts: &Path, root: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn publish(path: &Path) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Ok(());
+        }
+        if metadata.is_dir() {
+            for entry in fs::read_dir(path)? {
+                publish(&entry?.path())?;
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        } else if metadata.is_file() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644))?;
+        }
+        Ok(())
+    }
+
+    publish(attempts)?;
+    publish(root)
 }
 
 fn verify_output_manifest(
@@ -618,7 +660,11 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         },
     ];
     if Path::new("/etc/thot-student-network").is_file() {
-        for id in ["network.tcp-connect", "network.ssh-password-auth"] {
+        for id in [
+            "network.tcp-connect",
+            "network.ssh-password-auth",
+            "network.http-request",
+        ] {
             available.push(PlatformCapability {
                 id: id.into(),
                 version: 1,
@@ -1127,6 +1173,36 @@ mod tests {
     use sha2::Digest;
     use thot_core::sandbox_contracts::PlatformCapability;
     use tokio::io::BufReader;
+
+    #[test]
+    fn native_outputs_are_readable_by_the_host_collector() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let attempts = root.path().join("attempts");
+        let task = attempts.join("task-1");
+        fs::create_dir_all(&task).unwrap();
+        fs::set_permissions(&attempts, fs::Permissions::from_mode(0o711)).unwrap();
+        fs::set_permissions(&task, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = task.join("capture.png");
+        fs::write(&output, b"image").unwrap();
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o600)).unwrap();
+
+        publish_output_tree(&attempts, &task).unwrap();
+
+        assert_eq!(
+            fs::metadata(&attempts).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(&task).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(&output).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+    }
 
     #[test]
     fn module_infrastructure_exit_is_not_a_student_failure() {

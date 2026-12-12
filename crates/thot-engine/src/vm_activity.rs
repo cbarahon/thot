@@ -61,7 +61,8 @@ pub async fn load_project(
         let configuration_bytes = fs::read(&config_path)
             .map_err(|e| format!("cannot read project configuration.yaml: {e}"))?;
         let configuration = crate::project_config::parse_configuration(&configuration_bytes)?;
-        let mut excluded = vec![path.join("runs")];
+        // Generated evaluation results must not become part of a later project snapshot.
+        let mut excluded = vec![path.join("runs"), path.join("results")];
         if let Some(local) = crate::delivery_source::local_path(&configuration) {
             excluded.push(resolve_project_delivery(&path, local)?);
         }
@@ -568,7 +569,6 @@ pub async fn execute_delivery(
     let mut disk_paths = Vec::<String>::new();
     let mut import_attempted = false;
     let mut cleanup_errors = Vec::new();
-    let _ = fs::create_dir_all(report_dir.join("logs"));
     let manifest_path = report_dir.join("cleanup-manifest.json");
     let _ = atomic_write(&manifest_path,&serde_json::to_vec_pretty(&json!({"schema_version":1,"run_id":run_id,"delivery_id":input.delivery_id,"vm_name":vm_name,"vm_uuid":null,"disk_paths":[],"may_be_registered":false,"storage_path":vm_folder.display().to_string()})).unwrap_or_default());
     start_result(&mut report, "OVA-001");
@@ -625,7 +625,7 @@ pub async fn execute_delivery(
             .await;
             match imported {
                 Ok(output) if output.exit_code == Some(0) => {
-                    write_command_log(report_dir, "import", &output);
+                    write_command_log(&report_dir.join("OVA-001"), "import", &output);
                     let safety_result = disable_guest_features(runtime, &vm_name).await;
                     match vbox(
                         runtime,
@@ -636,7 +636,7 @@ pub async fn execute_delivery(
                     {
                         Ok(info) if info.exit_code == Some(0) => {
                             start_result(&mut report, "VBOX-002");
-                            write_command_log(report_dir, "inspect", &info);
+                            write_command_log(&report_dir.join("OVA-001"), "inspect", &info);
                             let parsed = parse_machine_info(&info.stdout);
                             let uuid = parsed.get("UUID").cloned();
                             vm_uuid = uuid.clone();
@@ -796,7 +796,7 @@ pub async fn execute_delivery(
                     }
                 }
                 Ok(output) => {
-                    write_command_log(report_dir, "import", &output);
+                    write_command_log(&report_dir.join("OVA-001"), "import", &output);
                     set_result(
                         &mut report,
                         "VBOX-001",
@@ -1225,7 +1225,9 @@ async fn diagnostic_boot(
     .await
     {
         Ok(out) if out.exit_code == Some(0) => {
-            let shot = report_dir.join("screenshot.png");
+            let screenshot_dir = report_dir.join("VBOX-003");
+            let _ = fs::create_dir_all(&screenshot_dir);
+            let shot = screenshot_dir.join("screenshot.png");
             let screenshot_start = Instant::now();
             match vbox(
                 runtime,
@@ -1240,9 +1242,7 @@ async fn diagnostic_boot(
             .await
             {
                 Ok(out) if out.exit_code == Some(0) => {
-                    report["screenshot"] = json!({"status":"passed","path":"evidence/screenshot.png","captured_at":now_string(),"duration_ms":screenshot_start.elapsed().as_millis()});
-                    let _ = fs::create_dir_all(report_dir.join("evidence"));
-                    let _ = fs::rename(&shot, report_dir.join("evidence/screenshot.png"));
+                    report["screenshot"] = json!({"status":"passed","path":"VBOX-003/screenshot.png","captured_at":now_string(),"duration_ms":screenshot_start.elapsed().as_millis()});
                 }
                 Ok(out) => report["screenshot"] = json!({"status":"failed","error":out.stderr}),
                 Err(e) => report["screenshot"] = json!({"status":"failed","error":e}),
@@ -1463,9 +1463,12 @@ async fn run_http_trial(
                 }
             }
             let filename = format!("web-trial-{trial}.html");
-            let _ = atomic_write(&report_dir.join("evidence").join(&filename), &body);
+            let _ = atomic_write(
+                &report_dir.join(format!("WEB-{trial:03}")).join(&filename),
+                &body,
+            );
             let shutdown = shutdown_vm(runtime, vm).await;
-            return json!({"trial":trial,"status":if shutdown["powered_off"]==true{"passed"}else{"failed"},"started_at":started_at,"ready_at":ready_at,"elapsed_ms":elapsed,"poll_count":polls,"http_status":status,"response_bytes":body.len(),"truncated":truncated,"html_evidence":format!("evidence/{filename}"),"error":if shutdown["powered_off"]==true{Value::Null}else{json!("VM failed to power off after HTTP trial")},"shutdown":shutdown});
+            return json!({"trial":trial,"status":if shutdown["powered_off"]==true{"passed"}else{"failed"},"started_at":started_at,"ready_at":ready_at,"elapsed_ms":elapsed,"poll_count":polls,"http_status":status,"response_bytes":body.len(),"truncated":truncated,"html_evidence":format!("WEB-{trial:03}/{filename}"),"error":if shutdown["powered_off"]==true{Value::Null}else{json!("VM failed to power off after HTTP trial")},"shutdown":shutdown});
         }
         sleep(Duration::from_secs(1)).await;
     }
@@ -1573,15 +1576,15 @@ async fn collect_df(
             stderr_truncated,
         ))) => {
             let _ = atomic_write(
-                &report_dir.join("logs/ssh-df.stdout.txt"),
+                &report_dir.join("SSH-001/ssh-df.stdout.txt"),
                 stdout.as_bytes(),
             );
             let _ = atomic_write(
-                &report_dir.join("logs/ssh-df.stderr.txt"),
+                &report_dir.join("SSH-001/ssh-df.stderr.txt"),
                 stderr.as_bytes(),
             );
             let rows = parse_df(&stdout);
-            json!({"status":if exit==0{"passed"}else{"failed"},"command":"LC_ALL=C df -B1","raw_output_path":"logs/ssh-df.stdout.txt","stderr_path":"logs/ssh-df.stderr.txt","connect_duration_ms":connect_ms,"command_duration_ms":command_ms,"exit_code":exit,"stdout_truncated":stdout_truncated,"stderr_truncated":stderr_truncated,"filesystems":rows})
+            json!({"status":if exit==0{"passed"}else{"failed"},"command":"LC_ALL=C df -B1","raw_output_path":"SSH-001/ssh-df.stdout.txt","stderr_path":"SSH-001/ssh-df.stderr.txt","connect_duration_ms":connect_ms,"command_duration_ms":command_ms,"exit_code":exit,"stdout_truncated":stdout_truncated,"stderr_truncated":stderr_truncated,"filesystems":rows})
         }
         Ok(Err(e)) => {
             json!({"status":"failed","command":"LC_ALL=C df -B1","filesystems":[],"error":e})
@@ -1949,15 +1952,15 @@ async fn vbox(
 }
 fn write_command_log(dir: &Path, name: &str, output: &CommandOutput) {
     let _ = atomic_write(
-        &dir.join(format!("logs/{name}.stdout.txt")),
+        &dir.join(format!("{name}.stdout.txt")),
         output.stdout.as_bytes(),
     );
     let _ = atomic_write(
-        &dir.join(format!("logs/{name}.stderr.txt")),
+        &dir.join(format!("{name}.stderr.txt")),
         output.stderr.as_bytes(),
     );
     let _ = atomic_write(
-        &dir.join(format!("logs/{name}.json")),
+        &dir.join(format!("{name}.json")),
         &serde_json::to_vec_pretty(
             &json!({"exit_code":output.exit_code,"duration_ms":output.duration_ms}),
         )

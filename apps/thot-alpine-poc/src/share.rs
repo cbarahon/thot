@@ -18,6 +18,9 @@ use thot_delivery::{InputLease, ManifestEntry};
 
 const INPUT_TAG_PREFIX: &str = "thot-in-";
 const OUTPUT_TAG_PREFIX: &str = "thot-out-";
+// Test modules run as the unprivileged student UID. They need to traverse this
+// directory to reach their private task directory, but should not list it.
+const OUTPUT_ROOT_MODE: u32 = 0o711;
 const INPUT_MOUNT: &str = "/run/thot/inputs";
 const OUTPUT_MOUNT: &str = "/run/thot/outputs";
 
@@ -206,7 +209,7 @@ pub fn prepare_exchange(
     write_journal(&journal_path, &journal)?;
     fs::create_dir(&input_root).map_err(|error| error.to_string())?;
     fs::create_dir(&output_root).map_err(|error| error.to_string())?;
-    set_mode(&output_root, 0o770)?;
+    set_mode(&output_root, OUTPUT_ROOT_MODE)?;
     let mut entries = Vec::<ManifestEntry>::new();
     for input in inputs {
         let slot = safe_component(&input.slot)?;
@@ -779,6 +782,19 @@ mod tests {
             safe_component("a/b").unwrap(),
             safe_component("a-b").unwrap()
         );
+    }
+
+    #[test]
+    fn output_root_allows_traversal_without_directory_listing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory =
+            std::env::temp_dir().join(format!("thot-output-mode-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        set_mode(&directory, OUTPUT_ROOT_MODE).unwrap();
+        let mode = fs::metadata(&directory).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o711);
+        fs::remove_dir(directory).unwrap();
     }
 }
 

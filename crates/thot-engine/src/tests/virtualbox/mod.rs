@@ -97,11 +97,7 @@ async fn submit(
     if let Some(reason) = validation_error {
         parameters.insert("_validation_error".into(), reason.into());
     }
-    let test_directory = invocation
-        .artifacts_dir
-        .parent()
-        .unwrap_or(&invocation.artifacts_dir)
-        .to_path_buf();
+    let test_directory = invocation.artifacts_dir.clone();
     let task = AgentTask {
         protocol_version: AGENT_PROTOCOL_VERSION,
         task_id: uuid::Uuid::new_v4().simple().to_string(),
@@ -240,10 +236,7 @@ pub async fn cleanup(
         run_id: run_id.into(),
         submission_id: input.delivery_id.clone(),
         deliverable_path: input.source.clone(),
-        test_directory: report_dir
-            .join("tests")
-            .join(&input.delivery_id)
-            .join("cleanup"),
+        test_directory: report_dir.join("cleanup"),
         vm_storage_path: storage,
         context,
     };

@@ -185,6 +185,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if std::path::Path::new(&output_dir).exists() {
                             fs::remove_dir_all(&output_dir)?;
                         }
+                        let attempts = std::path::Path::new("/run/thot/outputs/attempts");
+                        if attempts.exists() && fs::read_dir(attempts)?.next().is_none() {
+                            fs::remove_dir(attempts)?;
+                        }
                         pending_ack = None;
                         last_ack = Some(acknowledgement);
                     }

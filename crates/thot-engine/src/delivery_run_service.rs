@@ -123,6 +123,12 @@ fn collect_artifacts(
         if metadata.is_dir() {
             collect_artifacts(report_root, &path, artifact_root, test_id, artifacts)?;
         } else if metadata.is_file() {
+            if matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("stdout.txt" | "stderr.txt" | "result.yaml")
+            ) {
+                continue;
+            }
             let canonical = fs::canonicalize(&path)
                 .map_err(|error| ServiceError::Internal(error.to_string()))?;
             if !canonical.starts_with(&canonical_root) {
@@ -202,6 +208,7 @@ struct StudentExpedientWork {
     student_external_id: String,
     delivery_id: Option<String>,
     delivery_filename: Option<String>,
+    result_dir: PathBuf,
     report_path: PathBuf,
 }
 
@@ -298,38 +305,41 @@ impl DeliveryRunService {
         let project_root = project_root.canonicalize().map_err(|error| {
             ServiceError::Internal(format!("cannot resolve project run root: {error}"))
         })?;
-        let runs_root = project_root.join("runs");
+        // `results/` is the professor-facing archive: each execution is a
+        // date-readable folder and each student's evidence is self-contained.
+        let runs_root = project_root.join("results");
         match fs::symlink_metadata(&runs_root) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 return Err(ServiceError::Invalid(
-                    "project runs path must be a real directory, not a symlink".into(),
+                    "project results path must be a real directory, not a symlink".into(),
                 ));
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 fs::create_dir(&runs_root).map_err(|error| {
-                    ServiceError::Internal(format!("cannot create project runs directory: {error}"))
+                    ServiceError::Internal(format!(
+                        "cannot create project results directory: {error}"
+                    ))
                 })?;
             }
             Err(error) => {
                 return Err(ServiceError::Internal(format!(
-                    "cannot inspect project runs directory: {error}"
+                    "cannot inspect project results directory: {error}"
                 )));
             }
         }
         let canonical_runs_root = runs_root.canonicalize().map_err(|error| {
-            ServiceError::Internal(format!("cannot resolve project runs directory: {error}"))
+            ServiceError::Internal(format!("cannot resolve project results directory: {error}"))
         })?;
         if canonical_runs_root.parent() != Some(project_root.as_path()) {
             return Err(ServiceError::Invalid(
-                "project runs directory resolves outside the project root".into(),
+                "project results directory resolves outside the project root".into(),
             ));
         }
         let now = chrono::Utc::now();
         let created_at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let timestamp = now.format("%Y%m%d_%H%M%S").to_string();
-        let project_name = project_file_component(Path::new(&project_path));
-        let base_run_id = format!("{project_name}-{timestamp}");
+        let timestamp = now.format("%Y-%m-%d-%H-%M-%S").to_string();
+        let base_run_id = format!("run_{timestamp}");
         let mut collision = 0_u32;
         let run_id = loop {
             let candidate = if collision == 0 {
@@ -520,16 +530,8 @@ impl DeliveryRunService {
             &[],
         )
         .map_err(ServiceError::Invalid)?;
-        std::fs::create_dir_all(run_root.join("expedients")).map_err(|error| {
-            ServiceError::Internal(format!("cannot create expedients directory: {error}"))
-        })?;
-        std::fs::create_dir_all(run_root.join("tests")).map_err(|error| {
-            ServiceError::Internal(format!("cannot create tests directory: {error}"))
-        })?;
-        std::fs::create_dir_all(run_root.join("reports")).map_err(|error| {
-            ServiceError::Internal(format!("cannot create reports directory: {error}"))
-        })?;
         let mut student_work = Vec::with_capacity(students.len());
+        let mut used_student_directories = std::collections::HashSet::new();
         for (
             student_id,
             student_name,
@@ -582,9 +584,22 @@ impl DeliveryRunService {
                 expedient_id = format!("{base}-{collision:02}");
                 collision += 1;
             }
-            let report_path = run_root
-                .join("expedients")
-                .join(format!("{expedient_id}.yaml"));
+            let base_student_directory = student_directory_component(&student_external_id);
+            let mut student_directory = base_student_directory.clone();
+            let mut suffix = 0_u32;
+            while !used_student_directories.insert(student_directory.clone()) {
+                suffix += 1;
+                student_directory = if suffix == 1 {
+                    format!("{base_student_directory}-{student_id}")
+                } else {
+                    format!("{base_student_directory}-{student_id}-{suffix}")
+                };
+            }
+            let student_dir = run_root.join(student_directory);
+            std::fs::create_dir_all(&student_dir).map_err(|error| {
+                ServiceError::Internal(format!("cannot create student result directory: {error}"))
+            })?;
+            let report_path = student_dir.join("expedient.yaml");
             student_work.push(StudentExpedientWork {
                 expedient_id,
                 student_id,
@@ -594,6 +609,7 @@ impl DeliveryRunService {
                 student_external_id,
                 delivery_id,
                 delivery_filename,
+                result_dir: student_dir,
                 report_path,
             });
         }
@@ -774,7 +790,7 @@ impl DeliveryRunService {
                 tracing::error!(%delivery_id, "assigned delivery disappeared before execution");
                 continue;
             };
-            let report_dir = run_root.clone();
+            let report_dir = assigned_students[0].result_dir.clone();
             let external_ids = assigned_students
                 .iter()
                 .map(|student| student.student_external_id.clone())
@@ -857,6 +873,13 @@ impl DeliveryRunService {
                 let result_status = report["overall_status"].as_str().unwrap_or("completed_with_errors");
                 let mut copy_failed = false;
                 for student in &work.students {
+                    let student_dir = student.report_path.parent().unwrap_or(&work.report_dir);
+                    if student_dir != work.report_dir
+                        && let Err(error) = replicate_test_records(&work.report_dir, student_dir, &report)
+                    {
+                        tracing::error!(%error, expedient_id = %student.expedient_id, "could not copy shared delivery test artifacts");
+                        copy_failed = true;
+                    }
                     let mut student_report = report.clone();
                     student_report["schema_version"] = serde_json::json!(3);
                     student_report["expedient_id"] = serde_json::json!(student.expedient_id);
@@ -1544,10 +1567,14 @@ impl DeliveryRunService {
                 continue;
             };
             let relative_dir = safe_report_relative_path(dir)?;
-            if !(relative_dir.starts_with("tests") || relative_dir.starts_with("test_records"))
-                || relative_dir.components().count() < 4
-                || relative_dir.file_name().and_then(|name| name.to_str()) != Some("artifacts")
-            {
+            let direct_test_folder = relative_dir.components().count() == 1
+                && relative_dir.file_name().and_then(|name| name.to_str())
+                    == Some(crate::test_result_store::safe_component(test_id).as_str());
+            let legacy_artifacts_folder = (relative_dir.starts_with("tests")
+                || relative_dir.starts_with("test_records"))
+                && relative_dir.components().count() >= 4
+                && relative_dir.file_name().and_then(|name| name.to_str()) == Some("artifacts");
+            if !direct_test_folder && !legacy_artifacts_folder {
                 continue;
             }
             let disk_dir = report_root.join(&relative_dir);
@@ -1727,10 +1754,15 @@ impl DeliveryRunService {
             Err(_) => return Ok(None),
         };
         let expedient_dir = Path::new(&path).parent().unwrap_or(Path::new("."));
-        let tests_root = expedient_dir
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("tests");
+        let tests_root =
+            if expedient_dir.file_name().and_then(|name| name.to_str()) == Some("expedients") {
+                expedient_dir
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("tests")
+            } else {
+                expedient_dir.to_path_buf()
+            };
         let source_path = report["source"]["source_ref"]
             .as_str()
             .map(PathBuf::from)
@@ -1890,17 +1922,24 @@ pub(crate) fn validated_run_directory(
     run_id: &str,
 ) -> Result<Option<PathBuf>, ServiceError> {
     let report = Path::new(report_path);
-    if report.file_name().is_none()
-        || report.parent().and_then(Path::file_name) != Some(std::ffi::OsStr::new("expedients"))
+    let Some(report_parent) = report.parent() else {
+        return Ok(None);
+    };
+    let legacy_report = report_parent.file_name() == Some(std::ffi::OsStr::new("expedients"));
+    if !legacy_report
+        && (report.file_name() != Some(std::ffi::OsStr::new("expedient.yaml"))
+            || report_parent.file_name().is_none())
     {
         return Ok(None);
     }
-    let run_directory = report
+    let run_directory = report_parent
         .parent()
-        .and_then(Path::parent)
         .ok_or_else(|| ServiceError::Internal("stored report path has no run directory".into()))?;
     if run_directory.file_name() != Some(std::ffi::OsStr::new(run_id))
-        || run_directory.parent().and_then(Path::file_name) != Some(std::ffi::OsStr::new("runs"))
+        || !matches!(
+            run_directory.parent().and_then(Path::file_name),
+            Some(name) if name == "runs" || name == "results"
+        )
     {
         return Ok(None);
     }
@@ -1981,6 +2020,7 @@ fn unassigned_expedient_report(
     })
 }
 
+#[cfg(test)]
 fn project_file_component(path: &Path) -> String {
     let filename = path
         .file_name()
@@ -2011,6 +2051,7 @@ fn project_file_component(path: &Path) -> String {
     safe_id_component(&stem)
 }
 
+#[cfg(test)]
 fn safe_id_component(value: &str) -> String {
     let component: String = value
         .chars()
@@ -2045,6 +2086,67 @@ fn expedient_external_id_component(value: &str) -> String {
     } else {
         encoded
     }
+}
+
+fn student_directory_component(external_id: &str) -> String {
+    let mut encoded = expedient_external_id_component(external_id);
+    if matches!(encoded.as_str(), "." | "..") {
+        encoded = encoded.replace('.', "%2E");
+    }
+    // Keep the professor-facing external student ID recognizable and portable.
+    encoded.chars().take(120).collect()
+}
+
+fn replicate_test_records(
+    source_student_dir: &Path,
+    destination_student_dir: &Path,
+    report: &serde_json::Value,
+) -> Result<(), String> {
+    for result in report["test_results"].as_array().into_iter().flatten() {
+        let Some(record_dir) = result["record_dir"].as_str() else {
+            continue;
+        };
+        let relative = safe_report_relative_path(record_dir).map_err(|error| error.to_string())?;
+        if relative.components().count() != 1 {
+            return Err(format!(
+                "test record directory is not a direct child: {record_dir:?}"
+            ));
+        }
+        let source = source_student_dir.join(&relative);
+        let destination = destination_student_dir.join(relative);
+        replicate_regular_tree(&source, &destination)?;
+    }
+    Ok(())
+}
+
+fn replicate_regular_tree(source: &Path, destination: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!(
+            "test result path is not a regular directory: {}",
+            source.display()
+        ));
+    }
+    fs::create_dir_all(destination).map_err(|error| error.to_string())?;
+    for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let metadata = entry.file_type().map_err(|error| error.to_string())?;
+        let target = destination.join(entry.file_name());
+        if metadata.is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            replicate_regular_tree(&entry.path(), &target)?;
+        } else if metadata.is_file() {
+            match fs::hard_link(entry.path(), &target) {
+                Ok(()) => {}
+                Err(_) => {
+                    fs::copy(entry.path(), &target).map_err(|error| error.to_string())?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_directory(

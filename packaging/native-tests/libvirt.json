@@ -59,19 +59,416 @@
       }
     },
     "libvirt/boot_capture": {
-      "name": {"kind":"text","cardinality":"one","required":true},
-      "boot_capture": {"kind":"boolean","cardinality":"one","required":false,"default":true},
-      "boot_option": {"kind":"integer","cardinality":"one","required":false},
-      "detection_timeout_ms": {"kind":"integer","cardinality":"one","required":false,"default":60000},
-      "time_to_capture_ms": {"kind":"integer","cardinality":"one","required":false,"default":60000}
+      "name": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": true
+      },
+      "boot_capture": {
+        "kind": "boolean",
+        "cardinality": "one",
+        "required": false,
+        "default": true
+      },
+      "boot_option": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false
+      },
+      "detection_timeout_ms": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 60000
+      },
+      "time_to_capture_ms": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 60000
+      },
+      "capture_interval_ms": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 400
+      },
+      "diagnostic_frame_count": {
+        "kind": "integer",
+        "cardinality": "one",
+        "required": false,
+        "default": 16
+      }
     }
   },
   "output_specs": {
     "libvirt/boot_capture": [
-      {"role":"menu","path":"menu.png","required":false,"max_bytes":8388608},
-      {"role":"selected_highlight","path":"selected-highlight.png","required":false,"max_bytes":8388608},
-      {"role":"post_selection","path":"post-selection.png","required":false,"max_bytes":8388608},
-      {"role":"last_frame","path":"last-frame.png","required":false,"max_bytes":8388608}
+      {
+        "role": "menu",
+        "path": "menu.png",
+        "required": false,
+        "max_bytes": 8388608
+      },
+      {
+        "role": "selected_highlight",
+        "path": "selected-highlight.png",
+        "required": false,
+        "max_bytes": 8388608
+      },
+      {
+        "role": "post_selection",
+        "path": "post-selection.png",
+        "required": false,
+        "max_bytes": 8388608
+      },
+      {
+        "role": "last_frame",
+        "path": "last-frame.png",
+        "required": false,
+        "max_bytes": 8388608
+      },
+      {
+        "role": "capture_diagnostics",
+        "path": "capture-diagnostics.json",
+        "required": false,
+        "max_bytes": 262144
+      },
+      {
+        "role": "diagnostic_frame_01",
+        "path": "diagnostic-frame-01.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_02",
+        "path": "diagnostic-frame-02.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_03",
+        "path": "diagnostic-frame-03.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_04",
+        "path": "diagnostic-frame-04.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_05",
+        "path": "diagnostic-frame-05.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_06",
+        "path": "diagnostic-frame-06.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_07",
+        "path": "diagnostic-frame-07.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_08",
+        "path": "diagnostic-frame-08.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_09",
+        "path": "diagnostic-frame-09.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_10",
+        "path": "diagnostic-frame-10.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_11",
+        "path": "diagnostic-frame-11.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_12",
+        "path": "diagnostic-frame-12.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_13",
+        "path": "diagnostic-frame-13.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_14",
+        "path": "diagnostic-frame-14.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_15",
+        "path": "diagnostic-frame-15.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_16",
+        "path": "diagnostic-frame-16.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_17",
+        "path": "diagnostic-frame-17.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_18",
+        "path": "diagnostic-frame-18.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_19",
+        "path": "diagnostic-frame-19.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_20",
+        "path": "diagnostic-frame-20.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_21",
+        "path": "diagnostic-frame-21.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_22",
+        "path": "diagnostic-frame-22.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_23",
+        "path": "diagnostic-frame-23.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_24",
+        "path": "diagnostic-frame-24.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_25",
+        "path": "diagnostic-frame-25.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_26",
+        "path": "diagnostic-frame-26.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_27",
+        "path": "diagnostic-frame-27.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_28",
+        "path": "diagnostic-frame-28.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_29",
+        "path": "diagnostic-frame-29.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_30",
+        "path": "diagnostic-frame-30.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_31",
+        "path": "diagnostic-frame-31.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_32",
+        "path": "diagnostic-frame-32.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_33",
+        "path": "diagnostic-frame-33.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_34",
+        "path": "diagnostic-frame-34.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_35",
+        "path": "diagnostic-frame-35.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_36",
+        "path": "diagnostic-frame-36.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_37",
+        "path": "diagnostic-frame-37.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_38",
+        "path": "diagnostic-frame-38.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_39",
+        "path": "diagnostic-frame-39.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_40",
+        "path": "diagnostic-frame-40.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_41",
+        "path": "diagnostic-frame-41.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_42",
+        "path": "diagnostic-frame-42.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_43",
+        "path": "diagnostic-frame-43.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_44",
+        "path": "diagnostic-frame-44.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_45",
+        "path": "diagnostic-frame-45.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_46",
+        "path": "diagnostic-frame-46.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_47",
+        "path": "diagnostic-frame-47.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_48",
+        "path": "diagnostic-frame-48.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_49",
+        "path": "diagnostic-frame-49.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_50",
+        "path": "diagnostic-frame-50.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_51",
+        "path": "diagnostic-frame-51.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_52",
+        "path": "diagnostic-frame-52.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_53",
+        "path": "diagnostic-frame-53.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_54",
+        "path": "diagnostic-frame-54.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_55",
+        "path": "diagnostic-frame-55.jpg",
+        "required": false,
+        "max_bytes": 65536
+      },
+      {
+        "role": "diagnostic_frame_56",
+        "path": "diagnostic-frame-56.jpg",
+        "required": false,
+        "max_bytes": 65536
+      }
     ]
   }
 }

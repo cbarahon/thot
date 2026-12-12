@@ -10,7 +10,7 @@ thot log --follow
 thot report
 ```
 
-The configuration selects the backend. The launch command returns a run ID and releases the terminal. For sandbox projects, status and log select the last launch in the current project. Specify a run ID to inspect an earlier launch. A worker that exits unexpectedly shows as interrupted. The technical log is under `results/.jobs/<id>/worker.log`; verified evidence is under `results/<id>/`. Read an older or imported run directly with `thot sandbox report RUN_DIR`. Daemon status selects the latest run for the current project and daemon logs include its expedients. Use `--host` and `--port` before the command to select a daemon endpoint.
+The configuration selects the backend. The launch command returns a run ID and releases the terminal. For sandbox projects, status and log select the last launch in the current project. Specify a run ID to inspect an earlier launch. A worker that exits unexpectedly shows as interrupted. The technical log is under `results/.jobs/<job-id>/worker.log`; verified evidence is under `results/run_<date>-<time>/`. Read an older or imported run directly with `thot sandbox report RUN_DIR`. Daemon status selects the latest run for the current project and daemon logs include its expedients. Use `--host` and `--port` before the command to select a daemon endpoint.
 
 The worker updates its heartbeat every ten seconds. A separate five-second heartbeat comes from the guest during a test. The KVM defaults are in `/etc/thot/sandbox-defaults.yaml` or `${XDG_CONFIG_HOME:-~/.config}/thot/sandbox-defaults.yaml`. Override individual keys in the project. For working paths and timeouts the precedence from lowest to highest is installed defaults, project `runtime`, project `.env`, process environment. Supported keys are `THOT_KVM_ALPINE_ROOT`, `THOT_KVM_DEBIAN_ROOT`, `TMPDIR`, `THOT_HOST_COMMAND_TIMEOUT_SECONDS`, `THOT_AGENT_IDLE_SECONDS`, `THOT_GUEST_BOOT_TIMEOUT_SECONDS` and `THOT_TRANSFER_TIMEOUT_SECONDS`. The project can override CPU, RAM and disk once under `sandbox_platforms[].lifecycle.template_vm`. Limits govern execution times and output sizes. [OVA example](../../examples/ova-screening-kvm-debian/configuration.thot.yaml)
 
@@ -61,8 +61,11 @@ thot [-h HOST] [-p PORT] reset
 loads `configuration.thot.yaml`, the configured student and assignment files,
 the selected delivery agent, and instructor tests from the project directory. It does not need
 `thotd`; it launches disposable KVM guests and delegates test and rubric
-evaluation to `thot-engine`. Result JSON is written under
-`PROJECT_DIR/results/<evaluation-id>/`, preserving earlier evaluations.
+evaluation to `thot-engine`. Results are written under
+`PROJECT_DIR/results/run_<YYYY-MM-DD-HH-MM-SS>/<student_id>/<test_id>/`,
+preserving earlier evaluations. Each student folder also contains
+`expedient.json`; test output and evidence files sit directly in the test
+folder (for example, `capture001.png`).
 After a run, `thot report` in the project directory verifies the
 committed run journal and evidence hashes before displaying a compact
 student/item summary. Use `--json` or `--csv` for spreadsheet/import workflows,
@@ -149,10 +152,12 @@ Student commands also print structured output as YAML. The explicit
 cancelling run; otherwise specify `RUN_ID`. Status output includes one
 expedient per student, its assigned delivery, and lifecycle state (`pending`,
 `running`, or `finished`). Cleanup uses the persisted agent context and checks
-recorded VM identity and storage ownership. Runs live under the project `runs/`
-directory (archive sources use the managed artifact project root); `run.yaml`
-records configuration/input hashes and agent metadata, and deleting a run removes
-that run folder after validating its manifest.
+recorded VM identity and storage ownership. New evaluations are saved under the
+project `results/run_<YYYY-MM-DD-HH-MM-SS>/` directory (archive sources use the
+managed artifact project root). Each student has a directory containing their
+expedient and one directory per test; test evidence is placed directly beside
+the test's captured output. The run root contains `run.yaml` and the project
+snapshot. Older runs under `runs/` remain readable and maintainable.
 
 `thot report runs` shows run status, start/finish time, duration, and test
 progress/error totals. For each active run, it also shows a delivery table with

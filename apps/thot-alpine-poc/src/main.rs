@@ -73,6 +73,19 @@ fn progress(message: impl std::fmt::Display) {
     );
 }
 
+fn new_result_run_id(project: &Path) -> Result<String, String> {
+    let project = project.canonicalize().map_err(|error| error.to_string())?;
+    let base = format!("run_{}", chrono::Utc::now().format("%Y-%m-%d-%H-%M-%S"));
+    let results = project.join("results");
+    let mut candidate = base.clone();
+    let mut suffix = 0u32;
+    while results.join(&candidate).exists() {
+        suffix += 1;
+        candidate = format!("{base}-{suffix:02}");
+    }
+    Ok(candidate)
+}
+
 pub fn run_project(
     project_path: &std::path::Path,
     agent_path: &std::path::Path,
@@ -85,8 +98,26 @@ pub fn run_with_id(
     id: uuid::Uuid,
     delivery: Option<&str>,
 ) -> Result<(), String> {
+    let result_run_id = new_result_run_id(project_path)?;
+    run_with_result_id(project_path, agent_path, id, &result_run_id, delivery)
+}
+
+pub fn run_with_result_id(
+    project_path: &std::path::Path,
+    agent_path: &std::path::Path,
+    job_id: uuid::Uuid,
+    result_run_id: &str,
+    delivery: Option<&str>,
+) -> Result<(), String> {
     let mut repository = None;
-    let result = execute_project(project_path, agent_path, id, delivery, &mut repository);
+    let result = execute_project(
+        project_path,
+        agent_path,
+        job_id,
+        result_run_id,
+        delivery,
+        &mut repository,
+    );
     if let Err(error) = &result
         && let Some(mut repo) = repository
     {
@@ -98,7 +129,8 @@ pub fn run_with_id(
 fn execute_project(
     project_path: &std::path::Path,
     agent_path: &std::path::Path,
-    id: uuid::Uuid,
+    job_id: uuid::Uuid,
+    evaluation_id: &str,
     delivery: Option<&str>,
     repository: &mut Option<thot_engine::sandbox_repository::ProjectRunRepository>,
 ) -> Result<(), String> {
@@ -235,7 +267,7 @@ fn execute_project(
     } else {
         None
     };
-    let evaluation_id = id.to_string();
+    let control_job_id = job_id.to_string();
     let snapshot_files = vec![
         ("configuration.thot.yaml".to_owned(), config_bytes),
         (
@@ -254,7 +286,7 @@ fn execute_project(
     let run_repository = repository.insert(
         thot_engine::sandbox_repository::ProjectRunRepository::begin(
             &project,
-            &evaluation_id,
+            evaluation_id,
             &config.project_id,
             &snapshot_files,
         )?,
@@ -380,7 +412,7 @@ fn execute_project(
         .count();
     let mut students_with_failed_tests = 0;
     for (index, entry) in roster.into_iter().enumerate() {
-        check_cancel_requested(&project, &evaluation_id)?;
+        check_cancel_requested(&project, &control_job_id)?;
         let id = entry.context.student_id.clone();
         let selections = entry.selections;
         let test_deliveries = p
@@ -617,7 +649,7 @@ fn execute_project(
             work: None,
             exchange: exchange.take(),
         };
-        let run_id = evaluation_id.clone();
+        let run_id = evaluation_id.to_owned();
         let unit_id = format!("{run_id}-{id}");
         let token = new_session_token()?;
         let port = 49152
@@ -815,7 +847,7 @@ fn execute_project(
         let mut delivery_paths = vec![String::new(); selections.len()];
         let mut legacy_delivery_paths = vec![String::new(); selections.len()];
         for (position, selected) in selections.iter().enumerate() {
-            check_cancel_requested(&project, &evaluation_id)?;
+            check_cancel_requested(&project, &control_job_id)?;
             if !needed.contains(&position) {
                 continue;
             }
@@ -855,7 +887,7 @@ fn execute_project(
                 run_input_leases.insert(selected.selector.clone(), lease.clone());
                 lease
             };
-            check_cancel_requested(&project, &evaluation_id)?;
+            check_cancel_requested(&project, &control_job_id)?;
             let result = (|| {
                 if acquired.info() != &selected.info {
                     return Err(format!(
@@ -1000,7 +1032,7 @@ fn execute_project(
         let mut test_results: Vec<TestResult> = Vec::new();
         let mut infrastructure_pending = false;
         for (test, planned_delivery) in p.tests.iter().zip(test_deliveries) {
-            check_cancel_requested(&project, &evaluation_id)?;
+            check_cancel_requested(&project, &control_job_id)?;
             progress(format!("{id}: checking {}", test.id));
             let StudentTestPlan {
                 positions: matching_positions,
@@ -1295,7 +1327,7 @@ fn execute_project(
                         task_id,
                         elapsed_seconds,
                     } if task_id == request.task_id => {
-                        check_cancel_requested(&project, &evaluation_id)?;
+                        check_cancel_requested(&project, &control_job_id)?;
                         check_disk_capacity(&root)?;
                         progress(format!(
                             "{id}: {} running in Alpine ({elapsed_seconds}s)",
@@ -1324,7 +1356,20 @@ fn execute_project(
                         &module.output_specs,
                         run_repository,
                     ) {
-                        Ok(artifacts) => (artifacts, None),
+                        Ok(artifacts) => (
+                            artifacts
+                                .into_iter()
+                                .zip(&manifest.files)
+                                .map(|(artifact, file)| {
+                                    serde_json::json!({
+                                        "path": file.path,
+                                        "role": file.role,
+                                        "artifact": artifact
+                                    })
+                                })
+                                .collect::<Vec<_>>(),
+                            None,
+                        ),
                         Err(error) => (Vec::new(), Some(error)),
                     },
                     _ => (
@@ -1809,6 +1854,92 @@ fn not_delivered(test: &SandboxTest) -> serde_json::Value {
     })
 }
 
+fn persist_professor_facing_test_results(
+    run_dir: &Path,
+    student_dir: &Path,
+    tests: &serde_json::Value,
+) -> Result<(), String> {
+    for test in tests.as_array().into_iter().flatten() {
+        let Some(test_id) = test["test_id"].as_str() else {
+            continue;
+        };
+        let test_dir = student_dir.join(thot_engine::test_result_store::safe_component(test_id));
+        fs::create_dir_all(&test_dir).map_err(|error| error.to_string())?;
+        let result = &test["result"];
+        for (stream, filename) in [
+            ("stdout_artifact", "stdout.txt"),
+            ("stderr_artifact", "stderr.txt"),
+        ] {
+            if result[stream].is_object() {
+                link_run_artifact(run_dir, &result[stream], &test_dir.join(filename))?;
+            } else if let Some(text) = result[stream.trim_end_matches("_artifact")].as_str() {
+                fs::write(test_dir.join(filename), text).map_err(|error| error.to_string())?;
+            }
+        }
+        fs::write(
+            test_dir.join("result.json"),
+            serde_json::to_vec_pretty(result).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+
+        for output in result["artifacts"].as_array().into_iter().flatten() {
+            let Some(name) = output["path"]
+                .as_str()
+                .and_then(|path| Path::new(path).file_name())
+            else {
+                continue;
+            };
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let name = thot_engine::test_result_store::safe_component(name);
+            let mut destination = test_dir.join(&name);
+            if destination.exists() {
+                let role = output["role"].as_str().unwrap_or("artifact");
+                destination = test_dir.join(format!(
+                    "{}-{name}",
+                    thot_engine::test_result_store::safe_component(role)
+                ));
+            }
+            link_run_artifact(run_dir, &output["artifact"], &destination)?;
+        }
+    }
+    Ok(())
+}
+
+fn link_run_artifact(
+    run_dir: &Path,
+    reference: &serde_json::Value,
+    destination: &Path,
+) -> Result<(), String> {
+    let relative = reference["relative_path"]
+        .as_str()
+        .ok_or("artifact reference has no relative_path")?;
+    let relative = Path::new(relative);
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("artifact reference path is not a safe relative path".into());
+    }
+    let source = run_dir.join(relative);
+    let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("artifact reference does not identify a regular file".into());
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    match fs::hard_link(&source, destination) {
+        Ok(()) => Ok(()),
+        Err(_) => fs::copy(source, destination)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+    }
+}
+
 fn persist_student_result(
     run_repository: &mut thot_engine::sandbox_repository::ProjectRunRepository,
     p: &SandboxPlatform,
@@ -1824,7 +1955,11 @@ fn persist_student_result(
         infrastructure_pending,
     } = result;
     let cleanup_clean = cleanup_status != "failed";
-    let result_path = run_repository.run_dir().join(format!("{id}.json"));
+    let student_dir = run_repository
+        .run_dir()
+        .join(thot_engine::test_result_store::safe_component(id));
+    fs::create_dir_all(&student_dir).map_err(|error| error.to_string())?;
+    let result_path = student_dir.join("expedient.json");
     let records = observation_records(&test_results);
     let mut checks = std::collections::HashMap::new();
     let mut test_passed = test_results
@@ -1933,6 +2068,11 @@ fn persist_student_result(
         .map(|(test_id, _, result)| serde_json::json!({"test_id":test_id,"result":result}))
         .collect();
     let report = serde_json::json!({"schema_version":if p.evaluation.rubric.is_some(){"thot.result/v2"}else{"thot.result/v3"},"student_id":id,"run_id":run_id,"platform":p.kind,"provider":p.kind,"deliverable":primary_provenance,"deliverables":provenances,"tests":test_json,"checks":check_reports,"criteria":earned,"evaluation_items":item_results,"grade":grade,"scale":grade_scale,"assessment_status":if cleanup_clean && !grade_pending{"complete"}else{"pending"},"cleanup_status":cleanup_status,"infrastructure_pending":infrastructure_pending,"delivery_status":if has_assignments{"assigned"}else{"not_delivered"}});
+    persist_professor_facing_test_results(
+        run_repository.run_dir(),
+        &student_dir,
+        &report["tests"],
+    )?;
     thot_engine::test_result_store::persist_report(&result_path, &report)
         .map_err(|error| error.to_string())?;
     run_repository.append_event(
@@ -3801,18 +3941,26 @@ fn read_project_file_bounded(
 }
 
 fn roster_result_paths(result_dir: &std::path::Path) -> Result<Vec<String>, String> {
-    let mut paths = fs::read_dir(result_dir)
-        .map_err(|error| error.to_string())?
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| {
-            let path = entry.path();
-            (entry.file_name() != "run.json"
-                && entry.file_type().ok().is_some_and(|kind| kind.is_file())
-                && path.extension().and_then(|extension| extension.to_str()) == Some("json"))
-            .then(|| path.file_name()?.to_str().map(str::to_owned))
-            .flatten()
-        })
-        .collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(result_dir).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let metadata = entry.file_type().map_err(|error| error.to_string())?;
+        if metadata.is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        let report = entry.path().join("expedient.json");
+        if fs::symlink_metadata(&report)
+            .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        {
+            paths.push(
+                report
+                    .strip_prefix(result_dir)
+                    .map_err(|error| error.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
     paths.sort();
     if paths.is_empty() {
         return Err("evaluation completed without any student result records".into());
@@ -4726,55 +4874,27 @@ mod tests {
                 .unwrap();
         let specs = serde_json::from_value(catalogue["parameter_specs"].clone()).unwrap();
         let project_path = TemporaryDirectory::create().unwrap();
-        let project = r#"
+        let plan = include_str!("../../../docs/planning/20261206_complete_multiboot_usecase.md");
+        let start = plan.find("      - id: inventory\n").unwrap();
+        let end = start + plan[start..].find("      - id: import\n").unwrap();
+        let project = format!(
+            r#"
 schema_version: thot.dev/v4
 project_id: targeted-binding-fixture
 name: Targeted binding fixture
 sandbox_platforms:
   - id: alpine
     tests:
-      - id: inventory
-        test: ova/inspect_disks
-        parameters: {ova: "$.student.ova"}
-        timeout_seconds: 900
-
-      - id: arch-root
-        test: libguestfs/linux_rootfs_info
-        timeout_seconds: 900
-        parameters:
-          ova: "$.student.ova"
-          disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
-          partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'}
-
-      - id: windows-system
-        test: libguestfs/windows_system_info
-        timeout_seconds: 900
-        parameters:
-          ova: "$.student.ova"
-          disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id'}
-          partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number'}
-
-      - id: alpine-root
-        test: libguestfs/linux_rootfs_info
-        timeout_seconds: 900
-        parameters:
-          ova: "$.student.ova"
-          disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id', on_missing: skip}
-          partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
-
+{}
     evaluation:
-      inventory_check: {tests: [inventory]}
+      inventory_check: {{tests: [inventory]}}
       rubric:
         calculation: weighted_sum
         scale: 10
-        criteria: [{check: inventory_check, points: 10}]
-"#;
+        criteria: [{{check: inventory_check, points: 10}}]
+"#,
+            &plan[start..end]
+        );
         fs::write(project_path.0.join("configuration.thot.yaml"), project).unwrap();
         let (project, _) = settings::load(&project_path.0).unwrap();
         let tests = &project.sandbox_platforms[0].tests;
@@ -5023,11 +5143,20 @@ sandbox_platforms:
 
         let id = uuid::Uuid::new_v4();
         run_with_id(&scratch.0, &scratch.0.join("absent-agent"), id, None).unwrap();
-        let run_dir = scratch.0.join("results").join(id.to_string());
+        let run_dir = fs::read_dir(scratch.0.join("results"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("run_"))
+            })
+            .unwrap();
         for student in ["first", "second"] {
-            let report: serde_json::Value =
-                serde_json::from_slice(&fs::read(run_dir.join(format!("{student}.json"))).unwrap())
-                    .unwrap();
+            let report: serde_json::Value = serde_json::from_slice(
+                &fs::read(run_dir.join(student).join("expedient.json")).unwrap(),
+            )
+            .unwrap();
             assert_eq!(report["grade"], 0);
             assert_eq!(report["scale"], 10);
             assert_eq!(report["assessment_status"], "complete");

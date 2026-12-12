@@ -93,11 +93,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             jobs::validate_project(Path::new("."), true)?;
             Ok(())
         }
-        [cmd, project, id, agent, extra @ ..] if cmd == "__sandbox-worker" && extra.len() <= 1 => {
+        [cmd, project, id, agent, result_run_id, extra @ ..]
+            if cmd == "__sandbox-worker" && extra.len() <= 1 =>
+        {
             jobs::worker(
                 Path::new(project),
                 id.parse()?,
                 Path::new(agent),
+                result_run_id,
                 extra.first().map(String::as_str),
             )
         }

@@ -284,9 +284,6 @@ async fn execute(config: &Config, task: &AgentTask) -> Result<AgentResult, Strin
         .map_err(|e| format!("cannot create assigned test folder: {e}"))?;
     let test_directory = test_directory.canonicalize().map_err(|e| e.to_string())?;
     config::path_is_within(&test_directory, &config.allowed_output_roots)?;
-    tokio::fs::create_dir_all(test_directory.join("artifacts"))
-        .await
-        .map_err(|e| format!("cannot create assigned artifacts folder: {e}"))?;
     let remote_deliverable = if task.test_reference == "VirtualBox/import_ova" {
         let source_metadata = std::fs::symlink_metadata(&task.deliverable_path)
             .map_err(|e| format!("deliverable is unavailable: {e}"))?;
@@ -386,12 +383,7 @@ async fn import_ova(
     }
     let pending_context = json!({"run_id":task.run_id,"submission_id":task.submission_id,"vm_name":name,"vm_uuid":null,"storage_path":storage,"may_be_registered":true});
     let pending_manifest = json!({"schema_version":1,"run_id":task.run_id,"submission_id":task.submission_id,"vm_name":name,"vm_uuid":null,"storage_path":storage,"may_be_registered":true});
-    write_task_file(
-        &test_dir.join("artifacts"),
-        "cleanup-manifest.json",
-        &pending_manifest,
-    )
-    .await?;
+    write_task_file(&test_dir, "cleanup-manifest.json", &pending_manifest).await?;
     let make_dir = run_ssh(
         config,
         task.timeout_seconds,
@@ -463,12 +455,7 @@ async fn import_ova(
     }
     let context = json!({"run_id":task.run_id,"submission_id":task.submission_id,"vm_name":name,"vm_uuid":uuid,"storage_path":storage,"may_be_registered":true});
     let manifest = json!({"schema_version":1,"run_id":task.run_id,"submission_id":task.submission_id,"vm_name":name,"vm_uuid":uuid,"storage_path":storage,"may_be_registered":true});
-    write_task_file(
-        &test_dir.join("artifacts"),
-        "cleanup-manifest.json",
-        &manifest,
-    )
-    .await?;
+    write_task_file(&test_dir, "cleanup-manifest.json", &manifest).await?;
     let mut stdout = info.stdout.clone();
     let mut stderr = info.stderr.clone();
     let isolation = match run_vbox(
@@ -533,7 +520,7 @@ async fn import_ova(
                     "could not remove imported shared folder".into(),
                     json!({"vm_name":name}),
                     context,
-                    vec!["artifacts/cleanup-manifest.json".into()],
+                    vec!["cleanup-manifest.json".into()],
                 ));
             }
         }
@@ -576,7 +563,7 @@ async fn import_ova(
             "VirtualBox isolation settings did not verify".into(),
             json!({"vm_name":name}),
             context,
-            vec!["artifacts/cleanup-manifest.json".into()],
+            vec!["cleanup-manifest.json".into()],
         ));
     }
     Ok((
@@ -587,7 +574,7 @@ async fn import_ova(
         String::new(),
         json!({"vm_name":name,"vm_uuid":uuid,"storage_path":storage}),
         context,
-        vec!["artifacts/cleanup-manifest.json".into()],
+        vec!["cleanup-manifest.json".into()],
     ))
 }
 
@@ -612,7 +599,7 @@ fn failure_with_context(
         message,
         json!({}),
         context,
-        vec!["artifacts/cleanup-manifest.json".into()],
+        vec!["cleanup-manifest.json".into()],
     )
 }
 
@@ -814,12 +801,7 @@ async fn destroy_vm(
                 "run_storage_removed": storage_removed,
                 "details": if storage_removed { Vec::<String>::new() } else { vec!["could not remove partial-import VM storage".to_owned()] }
             });
-            write_task_file(
-                &task.test_directory.join("artifacts"),
-                "cleanup-result.yaml",
-                &cleanup,
-            )
-            .await?;
+            write_task_file(&task.test_directory, "cleanup-result.yaml", &cleanup).await?;
             let context = json!({"cleaned":storage_removed,"run_id":task.run_id,"submission_id":task.submission_id,"vm_name":name,"vm_uuid":expected_uuid,"storage_path":storage});
             return Ok((
                 if storage_removed {
@@ -837,7 +819,7 @@ async fn destroy_vm(
                 },
                 cleanup,
                 context,
-                vec!["artifacts/cleanup-result.yaml".into()],
+                vec!["cleanup-result.yaml".into()],
             ));
         }
         return Ok(with_context(
@@ -925,12 +907,7 @@ async fn destroy_vm(
         "run_storage_removed": storage_removed,
         "details": if passed { Vec::<String>::new() } else { vec!["manifest-scoped VM cleanup failed".to_owned()] }
     });
-    write_task_file(
-        &task.test_directory.join("artifacts"),
-        "cleanup-result.yaml",
-        &cleanup,
-    )
-    .await?;
+    write_task_file(&task.test_directory, "cleanup-result.yaml", &cleanup).await?;
     let result_context = json!({"cleaned":passed,"run_id":task.run_id,"submission_id":task.submission_id,"vm_name":name,"vm_uuid":uuid,"storage_path":storage});
     Ok((
         if passed {
@@ -955,7 +932,7 @@ async fn destroy_vm(
         },
         cleanup,
         result_context,
-        vec!["artifacts/cleanup-result.yaml".into()],
+        vec!["cleanup-result.yaml".into()],
     ))
 }
 

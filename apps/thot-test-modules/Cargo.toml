@@ -25,6 +25,14 @@ name = "thot-test-network"
 path = "src/network.rs"
 
 [[bin]]
+name = "thot-test-http"
+path = "src/http.rs"
+
+[[bin]]
+name = "thot-test-rest"
+path = "src/rest.rs"
+
+[[bin]]
 name = "thot-test-ssh"
 path = "src/ssh.rs"
 
@@ -43,6 +51,8 @@ flate2 = "1"
 roxmltree = "0.21"
 libc = "0.2"
 tempfile = "3"
+reqwest = { workspace = true, features = ["blocking", "cookies"] }
+serde_json_path.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
 ssh2 = { workspace = true, features = ["vendored-openssl"] }

@@ -1,0 +1,621 @@
+schema_version: thot.dev/v4
+project_id: handtime-cloud-assessment
+name: HandTime cloud serverless assessment
+language: en
+students_file: students.csv
+assignments_file: assignments.yaml
+delivery_folder: deliveries
+sandbox_platforms:
+- id: handtime
+  kind: kvm-alpine
+  resources:
+    cpus: 2
+    memory_mib: 2048
+    disk_gib: 12
+  limits:
+    student_timeout_seconds: 240
+    stdout_bytes: 131072
+    stderr_bytes: 2048
+  network:
+    student_tests: allow
+  tests:
+  - id: home
+    action: builtin
+    builtin: http/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+    timeout_seconds: 10
+    requires: []
+  - id: products-page
+    action: builtin
+    builtin: http/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /product.html
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+    timeout_seconds: 10
+    requires: []
+  - id: contact-page
+    action: builtin
+    builtin: http/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /contact.html
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+    timeout_seconds: 10
+    requires: []
+  - id: cart-page
+    action: builtin
+    builtin: http/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /cart.html
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+    timeout_seconds: 10
+    requires: []
+  - id: catalog
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/products
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      query:
+        limit: 1
+    timeout_seconds: 10
+    requires: []
+  - id: catalog-page-two
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/products
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      query:
+        limit: 1
+        page: 2
+    timeout_seconds: 10
+    requires: []
+  - id: catalog-filter
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/products
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      query:
+        q: thot-assessment-no-matching-product-8a60
+    timeout_seconds: 10
+    requires: []
+  - id: product-detail
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/products
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      source_test: catalog
+      value_selector: $.json.items[0].id
+    timeout_seconds: 10
+    requires:
+    - catalog
+  - id: missing-product
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/products/thot-nonexistent-product
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+    timeout_seconds: 10
+    requires: []
+  - id: no-session
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/sessions/current
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+    timeout_seconds: 10
+    requires: []
+  - id: session-create
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/sessions
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: POST
+      session: shop
+    timeout_seconds: 10
+    requires: []
+  - id: session-current
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/sessions/current
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      session: shop
+    timeout_seconds: 10
+    requires:
+    - session-create
+  - id: session-other
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/sessions
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: POST
+      session: other
+    timeout_seconds: 10
+    requires: []
+  - id: cart-add
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart/items
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: POST
+      body_format: json
+      body:
+        quantity: 1
+      session: shop
+      source_test: catalog
+      value_selector: $.json.items[0].id
+      value_body_field: product_id
+    timeout_seconds: 10
+    requires:
+    - session-current
+    - catalog
+  - id: cart-read
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      session: shop
+    timeout_seconds: 10
+    requires:
+    - cart-add
+  - id: cart-isolation
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      session: other
+    timeout_seconds: 10
+    requires:
+    - session-other
+    - cart-add
+  - id: cart-update
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart/items
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: PATCH
+      body_format: json
+      body:
+        quantity: 2
+      session: shop
+      source_test: catalog
+      value_selector: $.json.items[0].id
+    timeout_seconds: 10
+    requires:
+    - cart-read
+  - id: cart-remove
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart/items
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: DELETE
+      session: shop
+      source_test: catalog
+      value_selector: $.json.items[0].id
+    timeout_seconds: 10
+    requires:
+    - cart-update
+  - id: cart-empty
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      session: shop
+    timeout_seconds: 10
+    requires:
+    - cart-remove
+  - id: cart-refill
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart/items
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: POST
+      body_format: json
+      body:
+        quantity: 1
+      session: shop
+      source_test: catalog
+      value_selector: $.json.items[0].id
+      value_body_field: product_id
+    timeout_seconds: 10
+    requires:
+    - cart-empty
+  - id: order-create
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/orders
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: POST
+      body_format: json
+      body:
+        customer:
+          name: Thot Assessment
+          email: assessment@example.invalid
+        shipping_address:
+          line1: Assessment fixture
+          city: Barcelona
+          postal_code: 08001
+          country: ES
+      session: shop
+    timeout_seconds: 10
+    requires:
+    - cart-refill
+  - id: order-read
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/orders
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      session: shop
+      source_test: order-create
+      value_selector: $.json.order.id
+    timeout_seconds: 10
+    requires:
+    - order-create
+  - id: cart-after-order
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      session: shop
+    timeout_seconds: 10
+    requires:
+    - order-create
+  - id: order-isolation
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/orders
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: GET
+      session: other
+      source_test: order-create
+      value_selector: $.json.order.id
+    timeout_seconds: 10
+    requires:
+    - session-other
+    - order-create
+  - id: contact-submit
+    action: builtin
+    builtin: rest/collect
+    parameters:
+      base_url: $.student.handtime_url
+      path: /contact
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: POST
+      body_format: json
+      body:
+        name: Thot Assessment
+        email: assessment@example.invalid
+        message: Synthetic assessment record
+    timeout_seconds: 10
+    requires: []
+  - id: cart-invalid-quantity
+    action: builtin
+    builtin: rest/request_from_result
+    parameters:
+      base_url: $.student.handtime_url
+      path: /api/v1/cart/items
+      host_header: handtime.com
+      timeout_ms: 5000
+      max_body_bytes: 24000
+      method: POST
+      body_format: json
+      body:
+        quantity: 0
+      session: other
+      source_test: catalog
+      value_selector: $.json.items[0].id
+      value_body_field: product_id
+    timeout_seconds: 10
+    requires:
+    - session-other
+    - catalog
+  evaluation:
+    home:
+      tests:
+      - home
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
+    products-page:
+      tests:
+      - products-page
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
+    contact-page:
+      tests:
+      - contact-page
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
+    cart-page:
+      tests:
+      - cart-page
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
+    catalog:
+      tests:
+      - catalog
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.items[0].id
+        && @.observation.json.items[0].price && @.observation.json.pagination)]
+    catalog-page-two:
+      tests:
+      - catalog-page-two
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.pagination.page
+        == 2)]
+    catalog-filter:
+      tests:
+      - catalog-filter
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.pagination.total_items
+        == 0)]
+    product-detail:
+      tests:
+      - product-detail
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.id && @.observation.json.currency
+        == "EUR")]
+    missing-product:
+      tests:
+      - missing-product
+      decode: stdout
+      predicate: $[?(@.observation.status == 404 && @.observation.json.error.code)]
+    no-session:
+      tests:
+      - no-session
+      decode: stdout
+      predicate: $[?(@.observation.status == 401 && @.observation.json.error.code)]
+    session-create:
+      tests:
+      - session-create
+      decode: stdout
+      predicate: $[?(@.observation.status == 201 && @.observation.json.session.id)]
+    session-current:
+      tests:
+      - session-current
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.session.id)]
+    session-other:
+      tests:
+      - session-other
+      decode: stdout
+      predicate: $[?(@.observation.status == 201 && @.observation.json.session.id)]
+    cart-add:
+      tests:
+      - cart-add
+      decode: stdout
+      predicate: $[?(@.observation.status == 201 && @.observation.json.item.quantity
+        == 1)]
+    cart-read:
+      tests:
+      - cart-read
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
+        == 1 && @.observation.json.currency == "EUR")]
+    cart-isolation:
+      tests:
+      - cart-isolation
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
+        == 0)]
+    cart-update:
+      tests:
+      - cart-update
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.item.quantity
+        == 2)]
+    cart-remove:
+      tests:
+      - cart-remove
+      decode: stdout
+      predicate: $[?(@.observation.status == 204 && @.observation.body_bytes == 0)]
+    cart-empty:
+      tests:
+      - cart-empty
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
+        == 0 && @.observation.json.total == "0.00")]
+    cart-refill:
+      tests:
+      - cart-refill
+      decode: stdout
+      predicate: $[?(@.observation.status == 201 && @.observation.json.item.quantity
+        == 1)]
+    order-create:
+      tests:
+      - order-create
+      decode: stdout
+      predicate: $[?(@.observation.status == 201 && @.observation.json.order.id &&
+        @.observation.json.order.items[0].quantity == 1)]
+    order-read:
+      tests:
+      - order-read
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.order.id)]
+    cart-after-order:
+      tests:
+      - cart-after-order
+      decode: stdout
+      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
+        == 0)]
+    order-isolation:
+      tests:
+      - order-isolation
+      decode: stdout
+      predicate: $[?(@.observation.status == 404 && @.observation.json.error.code)]
+    contact-submit:
+      tests:
+      - contact-submit
+      decode: stdout
+      predicate: $[?(@.observation.status == 201)]
+    cart-invalid-quantity:
+      tests:
+      - cart-invalid-quantity
+      decode: stdout
+      predicate: $[?(@.observation.status == 422 && @.observation.json.error.code)]
+    rubric:
+      calculation: weighted_sum
+      scale: 26
+      criteria:
+      - check: home
+        points: 1
+      - check: products-page
+        points: 1
+      - check: contact-page
+        points: 1
+      - check: cart-page
+        points: 1
+      - check: catalog
+        points: 1
+      - check: catalog-page-two
+        points: 1
+      - check: catalog-filter
+        points: 1
+      - check: product-detail
+        points: 1
+      - check: missing-product
+        points: 1
+      - check: no-session
+        points: 1
+      - check: session-create
+        points: 1
+      - check: session-current
+        points: 1
+      - check: session-other
+        points: 1
+      - check: cart-add
+        points: 1
+      - check: cart-read
+        points: 1
+      - check: cart-isolation
+        points: 1
+      - check: cart-update
+        points: 1
+      - check: cart-remove
+        points: 1
+      - check: cart-empty
+        points: 1
+      - check: cart-refill
+        points: 1
+      - check: order-create
+        points: 1
+      - check: order-read
+        points: 1
+      - check: cart-after-order
+        points: 1
+      - check: order-isolation
+        points: 1
+      - check: contact-submit
+        points: 1
+      - check: cart-invalid-quantity
+        points: 1
+    infrastructure_errors:
+      grade: pending
+      never_convert_to_zero: true
+runtime:
+  virtiofs_enabled: true
+  virtiofs_output_bytes: 16777216
+  virtiofs_output_inodes: 16

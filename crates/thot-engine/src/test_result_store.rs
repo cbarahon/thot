@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn safe_component(value: &str) -> String {
+pub fn safe_component(value: &str) -> String {
     let cleaned = value
         .chars()
         .map(|c| {
@@ -23,18 +23,10 @@ fn safe_component(value: &str) -> String {
     }
 }
 
-pub fn paths_for_test(
-    report_dir: &Path,
-    delivery_filename: &str,
-    test_name: &str,
-) -> io::Result<(PathBuf, PathBuf)> {
-    let record_dir = report_dir
-        .join("tests")
-        .join(safe_component(delivery_filename))
-        .join(safe_component(test_name));
-    let artifacts = record_dir.join("artifacts");
-    fs::create_dir_all(&artifacts)?;
-    Ok((record_dir, artifacts))
+pub fn paths_for_test(report_dir: &Path, test_name: &str) -> io::Result<(PathBuf, PathBuf)> {
+    let test_dir = report_dir.join(safe_component(test_name));
+    fs::create_dir_all(&test_dir)?;
+    Ok((test_dir.clone(), test_dir))
 }
 
 pub fn persist_output(record_dir: &Path, stdout: &str, stderr: &str) -> io::Result<()> {
@@ -76,11 +68,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn artifact_paths_are_scoped_and_include_the_requested_layout() {
+    fn test_paths_are_directly_under_the_student_directory() {
         let root = std::env::temp_dir().join(format!("thot-record-{}", uuid::Uuid::new_v4()));
-        let (record, artifacts) =
-            paths_for_test(&root, "student one.ova", "start_time_01").unwrap();
-        assert!(artifacts.ends_with("tests/student_one.ova/start_time_01/artifacts"));
+        let (record, artifacts) = paths_for_test(&root, "start_time_01").unwrap();
+        assert_eq!(record, root.join("start_time_01"));
+        assert_eq!(artifacts, record);
         assert!(record.starts_with(&root));
         fs::remove_dir_all(root).unwrap();
     }

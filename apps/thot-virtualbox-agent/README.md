@@ -2,7 +2,7 @@
 
 `thot-virtualbox-agent` runs VirtualBox project tests independently from `thotd`. The engine sends version 1 JSON tasks over HTTP and polls task status until a normalized result is available. Tasks include a stable task ID, test reference, submission ID, read-only deliverable path, assigned test output folder, VM storage path, parameters, timeout, and the engine-owned context returned by earlier tests.
 
-The service implements `VirtualBox/import_ova`, `VirtualBox/start_vm`, `VirtualBox/stop_vm`, and `VirtualBox/destroy_vm`. It serializes host VM operations, applies bounded SSH output capture and timeouts, and only writes local evidence such as `cleanup-manifest.json` inside the task's test folder. It never opens or writes expedient reports. Engine result records live in `runs/<run-id>/tests/<submission-id>/<test-id>/`; expedients are separate files under `runs/<run-id>/expedients/`.
+The service implements `VirtualBox/import_ova`, `VirtualBox/start_vm`, `VirtualBox/stop_vm`, and `VirtualBox/destroy_vm`. It serializes host VM operations, applies bounded SSH output capture and timeouts, and only writes local evidence such as `cleanup-manifest.json` inside the task's test folder. It never opens or writes expedient reports. New result records live in `results/run_<date>-<time>/<student-id>/<test-id>/`, beside any captured evidence; each student’s expedient is in that student’s directory. Older runs under `runs/` remain readable.
 
 ## Configure and start
 
