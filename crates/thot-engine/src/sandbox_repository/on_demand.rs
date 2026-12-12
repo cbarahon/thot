@@ -120,6 +120,8 @@ pub struct Availability {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeProgress {
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
     pub attempt: u32,
     pub eligible: bool,
     pub reason: Option<String>,
@@ -445,7 +447,7 @@ impl RunWriter {
         let local = thot_delivery::LocalFilesystemAgent::with_limits(
             &self.status.project,
             ".",
-            &thot_core::sandbox_project::DeliveryLimits {
+            &thot_core::DeliveryLimits {
                 max_bytes: limits["max_bytes"]
                     .as_u64()
                     .ok_or("delivery max_bytes missing")?,
@@ -517,21 +519,114 @@ impl RunWriter {
         }
         let value = serde_yaml::to_value(evaluation).map_err(|e| e.to_string())?;
         if !student.evaluation.is_null() {
-            return if student.evaluation == value {
-                Ok(())
-            } else {
-                Err("student evaluation already committed with different results".into())
-            };
+            let previous: crate::grading::StudentEvaluation =
+                serde_yaml::from_value(student.evaluation.clone()).map_err(|e| e.to_string())?;
+            let next: crate::grading::StudentEvaluation =
+                serde_yaml::from_value(value.clone()).map_err(|e| e.to_string())?;
+            for (old, new) in [
+                (&previous.checks, &next.checks),
+                (&previous.rubrics, &next.rubrics),
+                (&previous.grades, &next.grades),
+            ] {
+                for (id, result) in old {
+                    if result.state == crate::grading::State::Resolved
+                        && new.get(id) != Some(result)
+                    {
+                        return Err(
+                            "student evaluation already committed with different results".into(),
+                        );
+                    }
+                }
+            }
+            if student.evaluation == value {
+                return Ok(());
+            }
         }
         student.evaluation = value;
         self.yaml(&name, &student)
+    }
+
+    pub fn recovery_restart(&self, limit: u32) -> Result<bool> {
+        let file = self.path.join("runtime/recovery.yaml");
+        let previous = if file.exists() {
+            read_yaml::<serde_json::Value>(&file)?["restarts"]
+                .as_u64()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let exhausted = previous >= u64::from(limit);
+        self.yaml(
+            "runtime/recovery.yaml",
+            &serde_json::json!({"restarts":previous+1,"limit":limit,"exhausted":exhausted}),
+        )?;
+        Ok(exhausted)
+    }
+    pub fn unfinished(&mut self, outcome: &str, all: bool) -> Result<()> {
+        if !["interrupted", "cancelled"].contains(&outcome) {
+            return Err("invalid unfinished outcome".into());
+        }
+        let plan: serde_json::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+        for student in expedients(&self.path)? {
+            for node in plan["plan"]["nodes"]
+                .as_array()
+                .ok_or("frozen nodes missing")?
+            {
+                let test = node["id"].as_str().ok_or("node id missing")?;
+                let progress = student.nodes.get(test);
+                let latest = student
+                    .tests
+                    .get(test)
+                    .and_then(|a| a.iter().max_by_key(|a| a.number));
+                let number = progress.map(|p| p.attempt).unwrap_or(1);
+                if latest.is_some_and(|a| a.number >= number) || (!all && progress.is_none()) {
+                    continue;
+                }
+                self.commit_attempt(AttemptCommit {
+                    student: student.student_id.clone(),
+                    test: test.into(),
+                    number,
+                    prerequisites: node["requires"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|r| serde_yaml::to_value(r).unwrap())
+                        .collect(),
+                    started_at: progress.and_then(|p| p.started_at).unwrap_or_else(Utc::now),
+                    finished_at: Utc::now(),
+                    outcome: outcome.into(),
+                    exit_code: None,
+                    stdout: vec![],
+                    stderr: format!("work {outcome} before a committed observation").into_bytes(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                    evaluation: serde_yaml::Value::Null,
+                })?;
+            }
+        }
+        Ok(())
     }
 
     pub fn record_resource(
         &self,
         resource: &thot_core::sandbox_contracts::provider::OwnedResource,
     ) -> Result<()> {
-        if self.status.state != State::Running || resource.run_id != self.status.run_id {
+        self.record_resource_inner(resource, false)
+    }
+    pub fn record_reconciled_resource(
+        &self,
+        resource: &thot_core::sandbox_contracts::provider::OwnedResource,
+    ) -> Result<()> {
+        self.record_resource_inner(resource, true)
+    }
+    fn record_resource_inner(
+        &self,
+        resource: &thot_core::sandbox_contracts::provider::OwnedResource,
+        cleanup: bool,
+    ) -> Result<()> {
+        if (self.status.state != State::Running && !(cleanup && self.status.state.terminal()))
+            || resource.run_id != self.status.run_id
+        {
             return Err("resource intent does not belong to the running assessment".into());
         }
         let uuid = uuid::Uuid::parse_str(&resource.uuid).map_err(|error| error.to_string())?;
@@ -595,6 +690,23 @@ impl RunWriter {
         self.yaml("runtime/ownership.yaml", &manifest)
     }
 
+    pub fn mark_cleaned(&self) -> Result<()> {
+        if !self.status.state.terminal() {
+            return Err("cannot clean an unfinished run".into());
+        }
+        let mut manifest: serde_json::Value = read_yaml(&self.path.join("runtime/ownership.yaml"))?;
+        if manifest["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["state"] != "removed")
+        {
+            return Err("owned resources remain; runtime preserved".into());
+        }
+        manifest["cleaned"] = true.into();
+        manifest["cleaned_at"] = Utc::now().to_rfc3339().into();
+        self.yaml("runtime/ownership.yaml", &manifest)
+    }
     pub fn record_approval(&self, approval: &impl Serialize) -> Result<()> {
         if self.status.state != State::AwaitingAuthorization {
             return Err("approval requires pending authorization".into());
@@ -707,11 +819,15 @@ impl RunWriter {
     }
 
     fn reconcile_progress(&mut self) -> Result<()> {
-        self.status.committed_attempts = expedients(&self.path)?
+        let committed = expedients(&self.path)?
             .iter()
             .map(|student| student.tests.values().map(Vec::len).sum::<usize>())
             .sum();
-        self.persist_status()
+        if self.status.committed_attempts != committed {
+            self.status.committed_attempts = committed;
+            self.persist_status()?;
+        }
+        Ok(())
     }
 
     pub fn reopen(path: &Path, cache: &Path, runtime: &Path) -> Result<Self> {
@@ -1104,6 +1220,7 @@ mod tests {
                 &student,
                 "acquire-script",
                 NodeProgress {
+                    started_at: None,
                     attempt: 1,
                     eligible: true,
                     reason: None,

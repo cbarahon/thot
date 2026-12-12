@@ -1,28 +1,26 @@
+//! Execute sealed native Bash SDK requests as the locked student account.
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::unix::{
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-        process::CommandExt,
-    },
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Component, Path, PathBuf},
-    process::{Command as StdCommand, Stdio},
+    process::Stdio,
 };
-use thot_core::native_test;
-use thot_core::sandbox_contracts::PlatformCapability;
-use thot_core::sandbox_protocol::{
-    ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, InstallPackageRequest,
-    InstallPackageResult, ModuleLaunch, StageFileChunkRequest, StageFileChunkResult, SyncRequest,
-    SyncResult,
+use thot_core::{
+    native_test,
+    sandbox_contracts::PlatformCapability,
+    sandbox_protocol::{
+        ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, ModuleLaunch,
+        StageFileChunkRequest, StageFileChunkResult,
+    },
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     time::{Duration, Instant, timeout},
 };
-
 const MODULE_INFRASTRUCTURE_EXIT_CODE: i32 = 75;
 
 pub async fn execute_task(
@@ -43,7 +41,13 @@ pub async fn execute_task(
                 return Ok(early_result(&task, status, &diagnostic));
             }
         },
-        None => (PathBuf::from(&task.argv[0]), task.argv[1..].to_vec()),
+        None => {
+            return Ok(early_result(
+                &task,
+                ExecutionStatus::Unsupported,
+                "only sealed native modules can execute",
+            ));
+        }
     };
     let native = task.module.as_ref().is_some_and(|module| {
         module
@@ -51,7 +55,13 @@ pub async fn execute_task(
             .iter()
             .any(|cap| cap.id == native_test::CAPABILITY && cap.version >= 1)
     });
-    let mut declared_outputs = None;
+    if !native {
+        return Ok(early_result(
+            &task,
+            ExecutionStatus::Unsupported,
+            "native SDK required",
+        ));
+    }
     let mut raw_capture = None;
     let mut capture_options = None;
     let (args, input) = if native {
@@ -102,30 +112,12 @@ pub async fn execute_task(
             options.directory = Some(directory);
             capture_options = Some((id, options.clone()));
         }
-        if request.schema_version == native_test::OUTPUT_ABI_VERSION {
-            if !task.module.as_ref().is_some_and(|module| {
-                module.capabilities.iter().any(|capability| {
-                    capability.id == native_test::CAPABILITY
-                        && capability.version == native_test::OUTPUT_ABI_VERSION as u16
-                })
-            }) {
-                return Ok(early_result(
-                    &task,
-                    ExecutionStatus::Unsupported,
-                    "native module does not advertise output ABI v2",
-                ));
-            }
-            let expected = format!("/run/thot/outputs/attempts/{}", task.task_id);
-            if request.output_dir.as_deref() != Some(expected.as_str())
-                || prepare_output_directory(&expected).is_err()
-            {
-                return Ok(early_result(
-                    &task,
-                    ExecutionStatus::PlatformError,
-                    "cannot prepare the task-scoped output directory",
-                ));
-            }
-            declared_outputs = Some((expected, request.output_specs.clone()));
+        if request.schema_version != native_test::VERSION || request.operation != "bash/run" {
+            return Ok(early_result(
+                &task,
+                ExecutionStatus::Unsupported,
+                "only Bash observations are supported",
+            ));
         }
         let mut context = serde_json::to_value(&request)?;
         let object = context
@@ -160,20 +152,6 @@ pub async fn execute_task(
     } else {
         (args, None)
     };
-    let module = task.module.clone();
-    let supplementary_gids =
-        match tokio::task::spawn_blocking(move || module_supplementary_gids(module.as_ref()))
-            .await?
-        {
-            Ok(groups) => groups,
-            Err(diagnostic) => {
-                return Ok(early_result(
-                    &task,
-                    ExecutionStatus::PlatformError,
-                    &diagnostic,
-                ));
-            }
-        };
     let cwd = task.working_dir.canonicalize()?;
     if !cwd.starts_with("/work") || !cwd.is_dir() {
         return Err("working directory is outside /work".into());
@@ -198,12 +176,7 @@ pub async fn execute_task(
         command.process_group(0);
         unsafe {
             command.as_std_mut().pre_exec(move || {
-                let (group_count, group_pointer) = if supplementary_gids.is_empty() {
-                    (0, std::ptr::null())
-                } else {
-                    (supplementary_gids.len(), supplementary_gids.as_ptr())
-                };
-                if libc::setgroups(group_count, group_pointer) != 0 {
+                if libc::setgroups(0, std::ptr::null()) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 if libc::setgid(1001) != 0 {
@@ -321,15 +294,6 @@ pub async fn execute_task(
                     diagnostic = "Bash deadline exceeded".into();
                 }
                 output_manifest = manifest;
-                if let Some((directory, specs)) = &declared_outputs
-                    && verify_output_manifest(Path::new(directory), specs, output_manifest.as_ref())
-                        .is_err()
-                {
-                    execution = ExecutionStatus::PlatformError;
-                    exit_code = None;
-                    output_manifest = None;
-                    diagnostic = "native output manifest or file verification failed".into();
-                }
             }
             failure => {
                 stdout.clear();
@@ -345,15 +309,6 @@ pub async fn execute_task(
                     };
                 }
             }
-        }
-        if output_manifest.is_some()
-            && let Some((directory, _)) = &declared_outputs
-            && let Err(error) = make_output_collectible(Path::new(directory))
-        {
-            execution = ExecutionStatus::PlatformError;
-            exit_code = None;
-            output_manifest = None;
-            diagnostic = format!("cannot publish native test outputs to the host: {error}");
         }
         // Reserve room for JSON escaping in the one-MiB agent frame.
         truncated |= cap_text(&mut stdout, out_limit.min(48 * 1024));
@@ -388,155 +343,6 @@ fn cap_text(value: &mut String, limit: usize) -> bool {
     }
     value.truncate(value.floor_char_boundary(limit));
     true
-}
-
-fn prepare_output_directory(path: &str) -> io::Result<()> {
-    let expected_prefix = Path::new("/run/thot/outputs/attempts");
-    let path = Path::new(path);
-    if path.parent() != Some(expected_prefix)
-        || path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_none_or(|name| {
-                name.is_empty()
-                    || !name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            })
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "unsafe output path",
-        ));
-    }
-    let output_root = Path::new("/run/thot/outputs");
-    if fs::symlink_metadata(output_root)?.file_type().is_symlink() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "output mount is a symlink",
-        ));
-    }
-    let attempts = expected_prefix;
-    match fs::create_dir(attempts) {
-        Ok(()) => (),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let metadata = fs::symlink_metadata(attempts)?;
-            if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unsafe output parent",
-                ));
-            }
-        }
-        Err(error) => return Err(error),
-    }
-    fs::set_permissions(attempts, fs::Permissions::from_mode(0o711))?;
-    fs::create_dir(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    let path = path.to_string_lossy();
-    let path = std::ffi::CString::new(path.as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid output path"))?;
-    if unsafe { libc::chown(path.as_ptr(), 1001, 1001) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn make_output_collectible(root: &Path) -> io::Result<()> {
-    if root.parent() != Some(Path::new("/run/thot/outputs/attempts")) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "unsafe native output directory",
-        ));
-    }
-    publish_output_tree(Path::new("/run/thot/outputs/attempts"), root)
-}
-
-fn publish_output_tree(attempts: &Path, root: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fn publish(path: &Path) -> io::Result<()> {
-        let metadata = fs::symlink_metadata(path)?;
-        if metadata.file_type().is_symlink() {
-            return Ok(());
-        }
-        if metadata.is_dir() {
-            for entry in fs::read_dir(path)? {
-                publish(&entry?.path())?;
-            }
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
-        } else if metadata.is_file() {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o644))?;
-        }
-        Ok(())
-    }
-
-    publish(attempts)?;
-    publish(root)
-}
-
-fn verify_output_manifest(
-    root: &Path,
-    specs: &[native_test::OutputSpec],
-    manifest: Option<&native_test::OutputManifest>,
-) -> io::Result<()> {
-    let manifest = manifest.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "ABI v2 omitted output manifest")
-    })?;
-    if manifest.schema_version != native_test::OUTPUT_ABI_VERSION {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "wrong output manifest version",
-        ));
-    }
-    let mut total_bytes = 0u64;
-    for file in &manifest.files {
-        let spec = specs
-            .iter()
-            .find(|spec| spec.role == file.role && spec.path == file.path)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "undeclared output file"))?;
-        let path = root.join(&spec.path);
-        let metadata = fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink()
-            || !metadata.is_file()
-            || metadata.nlink() != 1
-            || metadata.len() != file.size_bytes
-            || metadata.len() > spec.max_bytes
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "output file violates its declaration",
-            ));
-        }
-        let mut input = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        let mut digest = Sha256::new();
-        let bytes = io::copy(&mut input, &mut digest)?;
-        if bytes != file.size_bytes || format!("{:x}", digest.finalize()) != file.sha256 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "output file digest mismatch",
-            ));
-        }
-        total_bytes = total_bytes.saturating_add(bytes);
-    }
-    for spec in specs {
-        if spec.required && !manifest.files.iter().any(|file| file.role == spec.role) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "required output is missing",
-            ));
-        }
-    }
-    if total_bytes > 2 * 1024 * 1024 * 1024 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "output manifest exceeds total limit",
-        ));
-    }
-    Ok(())
 }
 
 fn execution_status(timed_out: bool, is_module: bool, exit_code: Option<i32>) -> ExecutionStatus {
@@ -627,9 +433,10 @@ fn validate_module_launch_at(
             .map_err(|e| (ExecutionStatus::PlatformError, e.to_string()))?;
         return Ok((canonical, module_args.to_vec()));
     }
-    let mut args = vec![canonical.to_string_lossy().into_owned()];
-    args.extend_from_slice(module_args);
-    Ok((PathBuf::from("/bin/sh"), args))
+    Err((
+        ExecutionStatus::Unsupported,
+        "only native ELF modules are supported".into(),
+    ))
 }
 
 fn early_result(
@@ -660,228 +467,22 @@ fn early_result(
 }
 
 pub fn capabilities() -> Vec<PlatformCapability> {
-    let mut available = vec![
-        PlatformCapability {
-            id: native_test::CAPABILITY.into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: native_test::CAPABILITY.into(),
-            version: native_test::OUTPUT_ABI_VERSION as u16,
-        },
-        PlatformCapability {
-            id: "module.linux-x86_64-elf".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "observation.raw-files".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "delivery.request".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "task.progress".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "process.argv".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "files.stage".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "files.virtiofs-mount".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "files.sha256".into(),
-            version: 1,
-        },
-        PlatformCapability {
-            id: "module.posix-shell".into(),
-            version: 1,
-        },
-    ];
-    if Path::new("/etc/thot-student-network").is_file() {
-        for id in [
-            "network.tcp-connect",
-            "network.ssh-password-auth",
-            "network.http-request",
-        ] {
-            available.push(PlatformCapability {
-                id: id.into(),
-                version: 1,
-            });
-        }
-        if Path::new("/usr/bin/nmap").is_file() {
-            available.push(PlatformCapability {
-                id: "network.nmap".into(),
-                version: 1,
-            });
-        }
-    }
-    if ["/usr/bin/guestfish", "/usr/sbin/guestfish"]
-        .iter()
-        .any(|path| Path::new(path).is_file())
-    {
-        available.push(PlatformCapability {
-            id: "disk.inspect".into(),
-            version: 1,
-        });
-    }
-    use std::os::unix::fs::FileTypeExt;
-    if fs::metadata("/dev/kvm").is_ok_and(|metadata| metadata.file_type().is_char_device()) {
-        available.push(PlatformCapability {
-            id: "nested.kvm".into(),
-            version: 1,
-        });
-    }
-    if [
-        "/usr/local/bin/VBoxManage",
-        "/usr/bin/VBoxManage",
-        "/bin/VBoxManage",
+    [
+        "module.native-args-context",
+        "module.linux-x86_64-elf",
+        "task.progress",
+        "files.stage",
+        "files.sha256",
+        "delivery.request",
+        "observation.raw-files",
     ]
-    .iter()
-    .any(|path| Path::new(path).is_file())
-    {
-        available.push(PlatformCapability {
-            id: "virtualbox.manage".into(),
-            version: 1,
-        });
-    }
-    if libvirt_system_installed() {
-        available.push(PlatformCapability {
-            id: "libvirt.system".into(),
-            version: 1,
-        });
-    }
-    available
+    .into_iter()
+    .map(|id| PlatformCapability {
+        id: id.into(),
+        version: 1,
+    })
+    .collect()
 }
-
-fn libvirt_system_installed() -> bool {
-    group_id("libvirt").ok().flatten().is_some()
-        && ["/usr/bin/virsh", "/usr/bin/qemu-system-x86_64"]
-            .iter()
-            .all(|path| Path::new(path).is_file())
-}
-
-fn module_supplementary_gids(module: Option<&ModuleLaunch>) -> Result<Vec<libc::gid_t>, String> {
-    let Some(module) = module else {
-        return Ok(Vec::new());
-    };
-    let needs_libvirt = module
-        .capabilities
-        .iter()
-        .any(|capability| capability.id == "libvirt.system" && capability.version == 1);
-    if !needs_libvirt {
-        return Ok(Vec::new());
-    }
-    let gid = group_id("libvirt")?.ok_or_else(|| {
-        "module requires libvirt.system but the libvirt group is missing".to_owned()
-    })?;
-    if !libvirt_system_socket_ready() {
-        ensure_guest_libvirt_services()?;
-    }
-    if !libvirt_system_socket_ready() {
-        return Err(
-            "module requires libvirt.system but the restricted libvirt socket is unavailable"
-                .into(),
-        );
-    }
-    Ok(vec![gid])
-}
-
-fn ensure_guest_libvirt_services() -> Result<(), String> {
-    // Alpine's modular libvirt daemons may not have started yet when the
-    // guest agent accepts its first task. Start only the fixed, platform-owned
-    // service set; never accept service names or commands from a project.
-    let service_manager = ["/sbin/rc-service", "/usr/sbin/rc-service"]
-        .iter()
-        .find(|path| Path::new(path).is_file());
-    let Some(service_manager) = service_manager else {
-        return Ok(());
-    };
-    let mut failures = Vec::new();
-    for service in [
-        "dbus",
-        "polkit",
-        "virtlogd",
-        "virtlockd",
-        "virtqemud",
-        "virtproxyd",
-    ] {
-        let result = StdCommand::new("/bin/busybox")
-            .args([
-                "timeout",
-                "-s",
-                "KILL",
-                "30",
-                service_manager,
-                service,
-                "start",
-            ])
-            .output()
-            .map_err(|error| {
-                format!("could not start Alpine libvirt service {service}: {error}")
-            })?;
-        if !result.status.success() {
-            let stderr = String::from_utf8_lossy(&result.stderr).trim().to_owned();
-            let stdout = String::from_utf8_lossy(&result.stdout).trim().to_owned();
-            failures.push(format!(
-                "{service} exit={} stdout={stdout:?} stderr={stderr:?}",
-                result.status
-            ));
-        }
-    }
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < deadline {
-        if libvirt_system_socket_ready() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if !failures.is_empty() {
-        return Err(format!(
-            "could not initialize guest-local libvirt services: {}",
-            failures.join("; ")
-        ));
-    }
-    Ok(())
-}
-
-fn group_id(name: &str) -> Result<Option<libc::gid_t>, String> {
-    let groups = fs::read_to_string("/etc/group").map_err(|error| error.to_string())?;
-    for line in groups.lines() {
-        let fields = line.split(':').collect::<Vec<_>>();
-        if fields.len() >= 3 && fields[0] == name {
-            let gid = fields[2]
-                .parse::<libc::gid_t>()
-                .map_err(|error| format!("invalid GID for `{name}` group: {error}"))?;
-            return Ok(Some(gid));
-        }
-    }
-    Ok(None)
-}
-
-fn libvirt_system_socket_ready() -> bool {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-    let Some(gid) = group_id("libvirt").ok().flatten() else {
-        return false;
-    };
-    ["/run/libvirt/libvirt-sock", "/var/run/libvirt/libvirt-sock"]
-        .iter()
-        .filter_map(|path| fs::symlink_metadata(path).ok())
-        .any(|metadata| {
-            metadata.file_type().is_socket()
-                && metadata.gid() == gid
-                && metadata.permissions().mode() & 0o060 == 0o060
-        })
-}
-
 fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
@@ -1101,141 +702,10 @@ impl Drop for StageStore {
     }
 }
 
-pub async fn install_package(task: InstallPackageRequest) -> InstallPackageResult {
-    let start = Instant::now();
-    if task.package_name.is_empty()
-        || !task
-            .package_name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    {
-        return package_error(task.task_id, "invalid package name", start);
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let Some(manager) = package_manager_in_path(&path) else {
-        return package_error(
-            task.task_id,
-            "guest platform has neither apk nor apt-get; package installation is unavailable",
-            start,
-        );
-    };
-    let output = package_install_command(manager, &task.package_name)
-        .output()
-        .await;
-    match output {
-        Ok(o) => {
-            let mut stdout = String::from_utf8_lossy(&o.stdout).into_owned();
-            let mut stderr = String::from_utf8_lossy(&o.stderr).into_owned();
-            let truncated = cap_text(&mut stdout, 48 * 1024) | cap_text(&mut stderr, 48 * 1024);
-            InstallPackageResult {
-                task_id: task.task_id,
-                exit_code: o.status.code(),
-                stdout,
-                stderr,
-                diagnostics: String::new(),
-                elapsed_ms: start.elapsed().as_millis(),
-                timed_out: matches!(o.status.code(), Some(124 | 137)),
-                truncated,
-            }
-        }
-        Err(e) => package_error(task.task_id, &e.to_string(), start),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GuestPackageManager {
-    Apk,
-    AptGet,
-}
-
-fn package_manager_in_path(path: &std::ffi::OsStr) -> Option<GuestPackageManager> {
-    if command_available_in_path("apk", path) {
-        Some(GuestPackageManager::Apk)
-    } else if command_available_in_path("apt-get", path) {
-        Some(GuestPackageManager::AptGet)
-    } else {
-        None
-    }
-}
-
-fn package_install_command(manager: GuestPackageManager, package: &str) -> Command {
-    let mut command = Command::new("timeout");
-    command.args(["-k", "5", "300"]);
-    match manager {
-        GuestPackageManager::Apk => {
-            command.args(["apk", "add", "--no-progress", package]);
-        }
-        GuestPackageManager::AptGet => {
-            command
-                .args([
-                    "apt-get",
-                    "install",
-                    "-y",
-                    "--no-install-recommends",
-                    package,
-                ])
-                .env("DEBIAN_FRONTEND", "noninteractive");
-        }
-    }
-    command
-}
-
-fn command_available_in_path(command: &str, path: &std::ffi::OsStr) -> bool {
-    std::env::split_paths(path).any(|directory| {
-        let candidate = directory.join(command);
-        fs::metadata(candidate).is_ok_and(|metadata| {
-            use std::os::unix::fs::PermissionsExt;
-            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-        })
-    })
-}
-
-fn package_error(task_id: String, message: &str, start: Instant) -> InstallPackageResult {
-    InstallPackageResult {
-        task_id,
-        exit_code: None,
-        stdout: String::new(),
-        stderr: String::new(),
-        diagnostics: message.to_string(),
-        elapsed_ms: start.elapsed().as_millis(),
-        timed_out: false,
-        truncated: false,
-    }
-}
-
-pub async fn sync(task: SyncRequest) -> SyncResult {
-    let start = Instant::now();
-    match Command::new("sync").status().await {
-        Ok(status) => SyncResult {
-            task_id: task.task_id,
-            exit_code: status.code(),
-            stdout: String::new(),
-            stderr: String::new(),
-            diagnostics: String::new(),
-            elapsed_ms: start.elapsed().as_millis(),
-            timed_out: false,
-            truncated: false,
-        },
-        Err(error) => SyncResult {
-            task_id: task.task_id,
-            exit_code: None,
-            stdout: String::new(),
-            stderr: String::new(),
-            diagnostics: error.to_string(),
-            elapsed_ms: start.elapsed().as_millis(),
-            timed_out: false,
-            truncated: false,
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::Digest;
-    use thot_core::sandbox_contracts::PlatformCapability;
     use tokio::io::BufReader;
-
     #[test]
     fn interrupted_and_wrong_digest_transfers_never_publish_input() {
         let root = tempfile::tempdir().unwrap();
@@ -1274,36 +744,6 @@ mod tests {
         );
     }
     #[test]
-    fn native_outputs_are_readable_by_the_host_collector() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = tempfile::tempdir().unwrap();
-        let attempts = root.path().join("attempts");
-        let task = attempts.join("task-1");
-        fs::create_dir_all(&task).unwrap();
-        fs::set_permissions(&attempts, fs::Permissions::from_mode(0o711)).unwrap();
-        fs::set_permissions(&task, fs::Permissions::from_mode(0o700)).unwrap();
-        let output = task.join("capture.png");
-        fs::write(&output, b"image").unwrap();
-        fs::set_permissions(&output, fs::Permissions::from_mode(0o600)).unwrap();
-
-        publish_output_tree(&attempts, &task).unwrap();
-
-        assert_eq!(
-            fs::metadata(&attempts).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::metadata(&task).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::metadata(&output).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-    }
-
-    #[test]
     fn module_infrastructure_exit_is_not_a_student_failure() {
         assert_eq!(
             execution_status(false, true, Some(MODULE_INFRASTRUCTURE_EXIT_CODE)),
@@ -1320,29 +760,6 @@ mod tests {
         assert_eq!(
             execution_status(true, true, Some(MODULE_INFRASTRUCTURE_EXIT_CODE)),
             ExecutionStatus::TimedOut
-        );
-    }
-
-    #[test]
-    fn package_manager_detection_supports_alpine_and_debian_guests() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().as_os_str();
-        assert_eq!(package_manager_in_path(path), None);
-        let apk = directory.path().join("apk");
-        fs::write(&apk, b"binary").unwrap();
-        fs::set_permissions(&apk, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            package_manager_in_path(path),
-            Some(GuestPackageManager::Apk)
-        );
-
-        fs::remove_file(apk).unwrap();
-        let apt = directory.path().join("apt-get");
-        fs::write(&apt, b"binary").unwrap();
-        fs::set_permissions(&apt, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            package_manager_in_path(path),
-            Some(GuestPackageManager::AptGet)
         );
     }
 
@@ -1376,7 +793,7 @@ mod tests {
                 version: 1,
             }],
         };
-        assert!(validate_module_launch_at(&module, &["arg".into()], &root).is_ok());
+        assert!(validate_module_launch_at(&module, &["arg".into()], &root).is_err());
 
         // Exercise the native launch path with a real ELF and argv, preserving the shell fixture above.
         let native_path = root.join("module");
@@ -1393,7 +810,11 @@ mod tests {
         let (program, args) =
             validate_module_launch_at(&native, &["native-ok".into()], &root).unwrap();
         assert_eq!(
-            StdCommand::new(program).args(args).output().unwrap().stdout,
+            std::process::Command::new(program)
+                .args(args)
+                .output()
+                .unwrap()
+                .stdout,
             b"native-ok\n"
         );
 

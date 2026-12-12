@@ -174,6 +174,7 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
             root.clone(),
             root.clone(),
             running,
+            crate::recovery::History::default(),
             |_| {}
         )
         .unwrap()

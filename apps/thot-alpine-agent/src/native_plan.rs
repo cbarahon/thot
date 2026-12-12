@@ -147,7 +147,7 @@ impl NativePlan {
 
     pub fn check_task(&mut self, task: &ExecuteTaskRequest) -> Result<(), &'static str> {
         let Some(module) = &task.module else {
-            return Ok(());
+            return Err("only sealed native modules can execute");
         };
         if !module
             .capabilities
@@ -286,7 +286,10 @@ mod tests {
             .offer(offer.clone(), "run", "unit", &entry.capabilities)
             .unwrap();
         assert_eq!(actual, hash);
-        assert_eq!(missing, [entry.executable_sha256.clone()]);
+        assert_eq!(
+            missing.as_slice(),
+            std::slice::from_ref(&entry.executable_sha256)
+        );
         assert!(plan.check_chunk(&chunk).is_ok());
         chunk.total_size += 1;
         assert!(plan.check_chunk(&chunk).is_err());

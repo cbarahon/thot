@@ -36,7 +36,10 @@ impl Environment {
         let disk = document.descendants().any(|node| {
             node.has_tag_name("source") && node.attribute("file") == self.resource.overlay.to_str()
         });
-        if !named || !disk {
+        let seed = document.descendants().any(|node| {
+            node.has_tag_name("source") && node.attribute("file") == self.resource.seed.to_str()
+        });
+        if !named || !disk || !seed {
             return Err("owned guest identity or overlay changed; resources preserved".into());
         }
         Ok(true)
@@ -435,5 +438,218 @@ pub(super) fn create(
             }
             Err(error)
         }
+    }
+}
+
+/// Validate lexical ownership, every existing ancestor and the independent lease identity
+/// before constructing a destructor-capable environment.
+pub(super) fn reconcile(
+    config: &AlpineConfiguration,
+    resource: &OwnedResource,
+    run_root: &Path,
+    cache: &Path,
+    ownership: &mut dyn Ownership,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let run_root = run_root.canonicalize().map_err(|e| e.to_string())?;
+    let cache = cache.canonicalize().map_err(|e| e.to_string())?;
+    let uuid = uuid::Uuid::parse_str(&resource.uuid).map_err(|e| e.to_string())?;
+    thot_core::sandbox_contracts::validate_sha256(&resource.cache_key)
+        .map_err(|e| e.to_string())?;
+    let directory = run_root.join("runtime/overlays").join(&resource.uuid);
+    let baseline = cache
+        .join("alpine")
+        .join(&resource.cache_key)
+        .join("baseline.qcow2");
+    let lease = cache
+        .join("alpine/leases")
+        .join(&resource.cache_key)
+        .join(format!("{}.json", resource.uuid));
+    if uuid.to_string() != resource.uuid
+        || resource.domain != format!("thot-{uuid}")
+        || run_root.file_name().and_then(|n| n.to_str()) != Some(&resource.run_id)
+        || resource.overlay != directory.join("disk.qcow2")
+        || resource.seed != directory.join("seed.iso")
+        || resource.baseline != baseline
+        || resource.cache_lease != lease
+        || !["intent", "active", "authenticated", "destroying", "removed"]
+            .contains(&resource.state.as_str())
+    {
+        return Err("unverifiable resource ownership or paths; resources preserved".into());
+    }
+    let check = |root: &Path, path: &Path| -> Result<(), String> {
+        let mut current = root.to_path_buf();
+        for part in path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .components()
+        {
+            current.push(part);
+            match fs::symlink_metadata(&current) {
+                Ok(meta)
+                    if meta.file_type().is_symlink()
+                        || meta.uid() != unsafe { libc::geteuid() } =>
+                {
+                    return Err(format!(
+                        "unverifiable resource path {}; preserved",
+                        current.display()
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    };
+    check(&run_root, &resource.overlay)?;
+    check(&run_root, &resource.seed)?;
+    check(&cache, &resource.baseline)?;
+    check(&cache, &lease)?;
+    if lease.exists() {
+        let recorded: OwnedResource =
+            serde_json::from_slice(&fs::read(&lease).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        if recorded.run_id != resource.run_id
+            || recorded.student_id != resource.student_id
+            || recorded.uuid != resource.uuid
+            || recorded.overlay != resource.overlay
+            || recorded.baseline != resource.baseline
+            || recorded.seed != resource.seed
+        {
+            return Err("lease identity mismatch; resources preserved".into());
+        }
+    } else if directory.exists() {
+        return Err("owned files lack their cache lease record; resources preserved".into());
+    }
+    // Lease files may not exist when the engine died immediately after intent acknowledgment.
+    let file = if baseline.parent().unwrap().join("lease").exists() {
+        File::open(baseline.parent().unwrap().join("lease")).map_err(|e| e.to_string())?
+    } else {
+        File::open("/dev/null").map_err(|e| e.to_string())?
+    };
+    file.lock_shared().map_err(|e| e.to_string())?;
+    let mut environment = Environment {
+        config: config.clone(),
+        resource: resource.clone(),
+        stream: None,
+        capabilities: vec![],
+        _lease: file,
+        lease_record: lease,
+        closed: true,
+    };
+    check(&cache, &baseline.parent().unwrap().join("lease"))?;
+    if directory.exists() {
+        for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+            if !meta.is_file()
+                || meta.uid() != unsafe { libc::geteuid() }
+                || !["disk.qcow2", "seed.iso", "user-data", "meta-data"]
+                    .contains(&entry.file_name().to_str().unwrap_or(""))
+            {
+                return Err("unrecognized owned-directory member; resources preserved".into());
+            }
+        }
+    }
+    if !environment.lease_record.exists() && environment.verify_domain()? {
+        return Err("domain lacks an independent lease identity; resources preserved".into());
+    }
+    if resource.overlay.exists() {
+        let info = run(
+            config,
+            "qemu-img",
+            &[
+                "info",
+                "--force-share",
+                "--output=json",
+                text(&resource.overlay)?,
+            ],
+        )?;
+        let info: serde_json::Value = serde_json::from_str(&info).map_err(|e| e.to_string())?;
+        if info["full-backing-filename"].as_str() != resource.baseline.to_str() {
+            return Err("owned overlay backing identity changed; resources preserved".into());
+        }
+    }
+    if resource.state == "removed" && environment.verify_domain()? {
+        return Err("removed resource unexpectedly has a domain; preserved".into());
+    }
+    // close() owns all effects, including durable manifest transitions and verified removal.
+    environment.closed = false;
+    environment.close(ownership)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    struct NoEffects;
+    impl Ownership for NoEffects {
+        fn commit(&mut self, _: &OwnedResource) -> Result<(), String> {
+            panic!("unverified resource must never be committed or destroyed")
+        }
+    }
+    #[test]
+    fn forged_and_symlinked_resource_paths_are_preserved() {
+        let root = std::env::temp_dir().join(format!("thot-reconcile-{}", uuid::Uuid::new_v4()));
+        let run = root.join("run_test");
+        let cache = root.join("cache");
+        fs::create_dir_all(run.join("runtime/overlays")).unwrap();
+        fs::create_dir(&cache).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let key = "a".repeat(64);
+        let directory = run.join("runtime/overlays").join(&id);
+        let mut resource = OwnedResource {
+            run_id: "run_test".into(),
+            student_id: "student".into(),
+            domain: format!("thot-{id}"),
+            uuid: id,
+            overlay: root.join("foreign"),
+            seed: directory.join("seed.iso"),
+            baseline: cache.join("alpine").join(&key).join("baseline.qcow2"),
+            cache_lease: cache.join("alpine/leases").join(&key).join(format!(
+                "{}.json",
+                directory.file_name().unwrap().to_str().unwrap()
+            )),
+            cache_key: key,
+            state: "active".into(),
+        };
+        let config = AlpineConfiguration {
+            image_url: "https://example.invalid/image".into(),
+            image_sha512: "b".repeat(128),
+            release: "3.24.1".into(),
+            cpus: 1,
+            memory_mib: 512,
+            disk_gib: 8,
+            packages: vec![],
+            agent: root.join("agent"),
+            agent_sha256: "c".repeat(64),
+            build: "test".into(),
+            host_timeout_seconds: 1,
+            preparation_timeout_seconds: 1,
+            guest_boot_timeout_seconds: 1,
+            student_network: false,
+        };
+        fs::write(&resource.overlay, b"unowned").unwrap();
+        assert!(
+            reconcile(&config, &resource, &run, &cache, &mut NoEffects)
+                .unwrap_err()
+                .contains("preserved")
+        );
+        assert_eq!(fs::read(&resource.overlay).unwrap(), b"unowned");
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("disk.qcow2"), b"foreign disk").unwrap();
+        std::os::unix::fs::symlink(&outside, &directory).unwrap();
+        resource.overlay = directory.join("disk.qcow2");
+        assert!(
+            reconcile(&config, &resource, &run, &cache, &mut NoEffects)
+                .unwrap_err()
+                .contains("preserved")
+        );
+        assert_eq!(
+            fs::read(outside.join("disk.qcow2")).unwrap(),
+            b"foreign disk"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

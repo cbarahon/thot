@@ -89,12 +89,35 @@ fn evaluate(
     rules: &Evaluation,
     student: &Expedient,
 ) -> Result<StudentEvaluation> {
+    let previous = if student.evaluation.is_null() {
+        None
+    } else {
+        Some(
+            serde_yaml::from_value::<StudentEvaluation>(student.evaluation.clone())
+                .map_err(|e| e.to_string())?,
+        )
+    };
     let mut checks = BTreeMap::new();
     for (id, rule) in &rules.checks {
-        checks.insert(id.clone(), check(run, plan, student, rule));
+        let result = previous
+            .as_ref()
+            .and_then(|p| p.checks.get(id))
+            .filter(|r| r.state == State::Resolved)
+            .cloned()
+            .unwrap_or_else(|| check(run, plan, student, rule));
+        checks.insert(id.clone(), result);
     }
     let mut rubrics = BTreeMap::new();
     for (id, rule) in &rules.rubrics {
+        if let Some(resolved) = previous
+            .as_ref()
+            .and_then(|p| p.rubrics.get(id))
+            .filter(|r| r.state == State::Resolved)
+        {
+            rubrics.insert(id.clone(), resolved.clone());
+            continue;
+        }
+
         let inputs = rule
             .criteria
             .iter()
@@ -124,6 +147,15 @@ fn evaluate(
     }
     let mut grades = BTreeMap::new();
     for (id, rule) in &rules.grades {
+        if let Some(resolved) = previous
+            .as_ref()
+            .and_then(|p| p.grades.get(id))
+            .filter(|r| r.state == State::Resolved)
+        {
+            grades.insert(id.clone(), resolved.clone());
+            continue;
+        }
+
         let inputs = rule
             .rubrics
             .iter()

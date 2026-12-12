@@ -127,6 +127,10 @@ pub async fn engine_main(
     if unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
         return Err("engine has no inherited account lock".into());
     }
+    // Keep the account lock in this engine, never in helper tools or daemons.
+    if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err("cannot protect inherited account lock".into());
+    }
     let (runtime, _, _) = paths()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -168,104 +172,141 @@ pub async fn engine_main(
         },
     )
     .await?;
-    transition(&runtime, &server, State::Validating, None).await?;
-    let project = bootstrap.active.project.clone();
-    let group = bootstrap.group.clone();
-    let compilation = tokio::task::spawn_blocking(move || {
-        planning::prepare_run(
-            &project,
-            true,
-            group.as_deref(),
-            &thot_core::on_demand::Installation::installed(),
-        )
-    });
-    let plan = match compilation.await.map_err(|error| error.to_string())? {
-        Ok(plan) => plan,
-        Err(error) => {
+    let (value, configuration, cache) = if bootstrap.resume {
+        let run = bootstrap.active.run.clone();
+        let recovered = tokio::task::spawn_blocking(move || -> Result<_> {
+            let value = crate::recovery::frozen(&run)?;
+            crate::recovery::approved(&run, &value)?;
+            crate::recovery::verify_tools(&value)?;
+            let configuration = planning::configuration_from_value(&value["plan"])?;
+            Ok((value, configuration))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let (value, configuration) = match recovered {
+            Ok(value) => value,
+            Err(error) => {
+                transition(
+                    &runtime,
+                    &server,
+                    State::Failed,
+                    Some(format!("recovery refused: {error}")),
+                )
+                .await?;
+                let _ = stop.send(());
+                let _ = service.await;
+                return Ok(());
+            }
+        };
+        {
+            let mut status = server.status.lock().await;
+            status.digest = value["digest"].as_str().map(str::to_owned);
+            status.warnings = serde_json::from_value(value["plan"]["risks"].clone())
+                .map_err(|e| e.to_string())?;
+        }
+        let (_, _, cache) = paths()?;
+        (value, configuration, cache)
+    } else {
+        transition(&runtime, &server, State::Validating, None).await?;
+        let project = bootstrap.active.project.clone();
+        let group = bootstrap.group.clone();
+        let compilation = tokio::task::spawn_blocking(move || {
+            planning::prepare_run(
+                &project,
+                true,
+                group.as_deref(),
+                &thot_core::on_demand::Installation::installed(),
+            )
+        });
+        let plan = match compilation.await.map_err(|error| error.to_string())? {
+            Ok(plan) => plan,
+            Err(error) => {
+                transition(&runtime, &server, State::Failed, Some(error)).await?;
+                let _ = stop.send(());
+                let _ = service.await;
+                return Ok(());
+            }
+        };
+        let configuration = plan.alpine_configuration()?;
+        let (_, _, cache) = paths()?;
+        let preflight_provider = provider.clone();
+        let preflight_configuration = configuration.clone();
+        let preflight_cache = cache.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            preflight_provider.preflight(&preflight_configuration, &preflight_cache)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Err(error) = checked {
             transition(&runtime, &server, State::Failed, Some(error)).await?;
             let _ = stop.send(());
             let _ = service.await;
             return Ok(());
         }
-    };
-    let configuration = plan.alpine_configuration()?;
-    let (_, _, cache) = paths()?;
-    let preflight_provider = provider.clone();
-    let preflight_configuration = configuration.clone();
-    let preflight_cache = cache.clone();
-    let checked = tokio::task::spawn_blocking(move || {
-        preflight_provider.preflight(&preflight_configuration, &preflight_cache)
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    if let Err(error) = checked {
-        transition(&runtime, &server, State::Failed, Some(error)).await?;
-        let _ = stop.send(());
-        let _ = service.await;
-        return Ok(());
-    }
-    persist(
-        &runtime,
-        Command::Freeze {
-            run_id: bootstrap.active.run_id.clone(),
-            plan: serde_json::to_value(&plan).map_err(|error| error.to_string())?,
-        },
-    )
-    .await?;
-    let value = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
-    {
-        let mut current = server.status.lock().await;
-        current.digest = Some(plan.digest().into());
-        current.warnings = serde_json::from_value(value["plan"]["risks"].clone())
-            .map_err(|error| error.to_string())?;
-    }
-    let warnings = server.status.lock().await.warnings.clone();
-    if !warnings.is_empty() {
-        transition(&runtime, &server, State::AwaitingAuthorization, None).await?;
-        let action = tokio::time::timeout(
-            Duration::from_secs(bootstrap.authorization_timeout_seconds),
-            actions.recv(),
+        persist(
+            &runtime,
+            Command::Freeze {
+                run_id: bootstrap.active.run_id.clone(),
+                plan: serde_json::to_value(&plan).map_err(|error| error.to_string())?,
+            },
         )
-        .await;
-        match action {
-            Ok(Some(Action::Authorization(approval))) => {
-                let approved = approval.approve;
-                persist(
-                    &runtime,
-                    Command::Approval {
-                        run_id: bootstrap.active.run_id.clone(),
-                        approval,
-                    },
-                )
-                .await?;
-                if !approved {
+        .await?;
+        let value = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+        {
+            let mut current = server.status.lock().await;
+            current.digest = Some(plan.digest().into());
+            current.warnings = serde_json::from_value(value["plan"]["risks"].clone())
+                .map_err(|error| error.to_string())?;
+        }
+        let warnings = server.status.lock().await.warnings.clone();
+        if !warnings.is_empty() {
+            transition(&runtime, &server, State::AwaitingAuthorization, None).await?;
+            let action = tokio::time::timeout(
+                Duration::from_secs(bootstrap.authorization_timeout_seconds),
+                actions.recv(),
+            )
+            .await;
+            match action {
+                Ok(Some(Action::Authorization(approval))) => {
+                    let approved = approval.approve;
+                    persist(
+                        &runtime,
+                        Command::Approval {
+                            run_id: bootstrap.active.run_id.clone(),
+                            approval,
+                        },
+                    )
+                    .await?;
+                    if !approved {
+                        transition(&runtime, &server, State::Cancelled, None).await?;
+                        let _ = stop.send(());
+                        let _ = service.await;
+                        return Ok(());
+                    }
+                }
+                Ok(Some(_)) => {
                     transition(&runtime, &server, State::Cancelled, None).await?;
                     let _ = stop.send(());
                     let _ = service.await;
                     return Ok(());
                 }
-            }
-            Ok(Some(_)) => {
-                transition(&runtime, &server, State::Cancelled, None).await?;
-                let _ = stop.send(());
-                let _ = service.await;
-                return Ok(());
-            }
-            _ => {
-                transition(
-                    &runtime,
-                    &server,
-                    State::Failed,
-                    Some("authorization timed out".into()),
-                )
-                .await?;
-                let _ = stop.send(());
-                let _ = service.await;
-                return Ok(());
+                _ => {
+                    transition(
+                        &runtime,
+                        &server,
+                        State::Failed,
+                        Some("authorization timed out".into()),
+                    )
+                    .await?;
+                    let _ = stop.send(());
+                    let _ = service.await;
+                    return Ok(());
+                }
             }
         }
-    }
-    if actions.try_recv().is_ok() {
+        (value, configuration, cache)
+    };
+    if !bootstrap.resume && actions.try_recv().is_ok() {
         transition(&runtime, &server, State::Cancelled, None).await?;
     } else {
         transition(&runtime, &server, State::Running, None).await?;
@@ -273,11 +314,38 @@ pub async fn engine_main(
             cancel: Default::default(),
             channel: Arc::new(std::sync::Mutex::new(None)),
         });
+        if actions.try_recv().is_ok() {
+            running.cancel();
+        }
         let worker_running = running.clone();
         let updates = server.clone();
         let mut work = tokio::task::spawn_blocking(move || {
             let run = bootstrap.active.run.clone();
             let run_id = bootstrap.active.run_id.clone();
+            if bootstrap.resume {
+                crate::recovery::reconcile(
+                    provider.as_ref(),
+                    &run,
+                    &cache,
+                    &mut crate::recovery::active_owner(&runtime, &run_id),
+                )?;
+                rpc(
+                    &runtime,
+                    &Command::Unfinished {
+                        run_id: run_id.clone(),
+                        outcome: "interrupted".into(),
+                        all: false,
+                    },
+                )?;
+                if bootstrap.recovery_exhausted {
+                    return Err("engine recovery budget exhausted; verified resources removed and evidence preserved".into());
+                }
+            }
+            if bootstrap.resume {
+                provider.preflight(&configuration, &cache)?;
+            }
+            let history = crate::recovery::history(&run)?;
+            updates.status.blocking_lock().progress = history.committed;
             let result = crate::execution::execute(
                 value,
                 provider,
@@ -286,10 +354,21 @@ pub async fn engine_main(
                 runtime.clone(),
                 cache,
                 worker_running,
+                history,
                 move |progress| {
                     updates.status.blocking_lock().progress = progress;
                 },
             );
+            if matches!(result, Ok(false)) {
+                rpc(
+                    &runtime,
+                    &Command::Unfinished {
+                        run_id: run_id.clone(),
+                        outcome: "cancelled".into(),
+                        all: true,
+                    },
+                )?;
+            }
             for evaluation in crate::grading::evaluate_run(&run)? {
                 rpc(
                     &runtime,

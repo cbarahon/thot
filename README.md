@@ -1,128 +1,40 @@
 # Thot
 
-Thot is a project-based assessment tool for professors. It collects student
-deliverables from a configured source, runs instructor-defined checks in
-disposable Linux/KVM guests, captures evidence, and evaluates results with
-checks and a rubric. A read-only delivery-agent interface currently supports
-local folders and Google Drive. The Alpine KVM workflow runs locally through the CLI; the daemon also offers a
-separate VirtualBox workflow.
+Thot is an on-demand assessment tool for professors. It acquires assigned student files, transfers verified copies into disposable Alpine KVM guests, executes instructor-defined Bash tests, and grades committed evidence. The first migrated workflow is [Bash division](examples/bash-hello-world/README.md).
 
-Run an evaluation with `thot run` from its project directory. The project selects the KVM worker or HTTP engine. The command returns immediately with a run ID. Use `thot status`, `thot log` and `thot report` from the same folder.
+One systemd user agent supervises one short-lived engine per account. The engine compiles an immutable plan before dispatch, persists attempts and raw output, and exits after recording terminal status. Reports read retained evidence without starting services or guests. Student guests have no network interface.
 
-## Install
+## Install and run
 
-### Install a published Linux release
+See [installation and operation](deploy/ON_DEMAND.md) for release installation, ordinary-user KVM/libvirt prerequisites, recovery and explicit cleanup. The distribution contains the CLI, engine, user unit, static guest agent, native Bash module, defaults and verified catalogs. It installs no system daemon. Lingering remains an operator choice.
 
-On a supported x86_64 Linux system with systemd, download the installer from
-the [latest GitHub release](https://github.com/cbarahon/thot/releases/latest):
+Copy the reference project to a writable local filesystem, then run:
 
 ```sh
-curl -fLO https://github.com/cbarahon/thot/releases/latest/download/thot-install.sh
-sudo bash thot-install.sh
-```
-
-The installer sets up `thot`, `thotd`, the VirtualBox agent, systemd services,
-and service configuration. It does not install KVM/libvirt or VirtualBox. For
-the local KVM evaluation workflow, install its host dependencies separately.
-On Debian 13:
-
-```sh
-sudo apt update
-sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst \
-  libguestfs-tools cloud-image-utils curl
-sudo systemctl enable --now libvirtd
-sudo virsh net-autostart default
-sudo usermod -aG kvm,libvirt "$USER"
-sudo install -d -o "$USER" -g libvirt -m 2775 /var/lib/libvirt/images/thot-alpine-poc
-```
-
-Log out and back in for the group changes. Confirm `/dev/kvm` exists and the libvirt `default` network is active. The
-network is used for the Alpine preparation phase; student guests have no
-network device. The installer places the static `thot-alpine-agent` next to the
-CLI. See [deployment instructions](deploy/README.md) for details and the
-VirtualBox configuration path.
-
-### Build from source
-
-Install a Rust stable toolchain and the platform dependencies above, then run:
-
-```sh
-cargo build --release -p thot-cli -p thot-alpine-agent
-```
-
-The Alpine guest agent needs the musl target and `musl-tools`:
-
-```sh
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl -p thot-alpine-agent
-```
-
-The workspace development commands are `make build`, `make test`, `make fmt`,
-and `make lint`.
-
-## Getting started: evaluate a project
-
-Start with the runnable synthetic project in
-[`examples/kvm-alpine-poc`](examples/kvm-alpine-poc/). It contains a project
-configuration, sample student roster and assignments, instructor tests, and
-three sample submissions. Copy it to a writable location before editing or
-running it so generated results stay with your copy.
-
-```sh
-cp -a examples/kvm-alpine-poc "$HOME/thot-course-project"
-thot deliveries list "$HOME/thot-course-project"
-cd "$HOME/thot-course-project"
+cp -a examples/bash-hello-world ~/thot-course-project
+cd ~/thot-course-project
+thot validate
 thot run
-thot status
-thot log
+thot status --watch
+thot report
 ```
 
-The first run downloads and verifies a pinned Alpine cloud image, prepares a
-reusable project baseline, creates a disposable guest for each student, runs
-the configured tests, and writes result JSON under
-`<project>/results/<evaluation-id>/`. The sample students should score 10/10,
-2/10, and 0/10. Subsequent runs reuse the local image and prepared baseline
-when possible. The CLI runs KVM locally and does not require `thotd`.
+The first run downloads the pinned Alpine image and prepares an immutable baseline. Subsequent runs reuse the verified cache. Each student receives a fresh disposable overlay. Staged submissions and historical evidence remain until explicit `thot cleanup [RUN_ID]`; cleanup preserves reports and originals.
 
-Use `thot deliveries list PROJECT_DIR` to inspect names and sizes from the
-configured delivery source. Retrieve one item with:
+## Build and validate
+
+Use a current stable Rust toolchain:
 
 ```sh
-thot deliveries get student1 "$HOME/thot-course-project" --output /tmp/student1
+make fmt
+make lint
+make test
+make build
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl -p thot-alpine-agent -p thot-test-modules
+packaging/package.sh target/release target/x86_64-unknown-linux-musl/release dist
 ```
 
-The project YAML selects the delivery source. If `delivery_agent` is omitted,
-Thot uses the configured local `delivery_folder`; if that is omitted, it uses
-the project’s existing local delivery layout. The Google Drive agent reads a
-configured Drive folder with read-only OAuth. The intended model uses a
-developer-registered Desktop client and each professor’s consent. Release builds can bundle the developer client; professors consent individually. See the [professor guide](docs/guides/delivery-agents.md#google-drive-professor-setup)
-and [developer setup](docs/guides/google-drive-developer.md).
+Static guest builds require `musl-tools`. Actual VM integration requires a configured Linux KVM host; unit tests do not establish host compatibility.
 
-To adapt the sample for a course, edit `configuration.thot.yaml`, the roster,
-assignments, instructor tests, and delivery folder. Assignments refer to exact
-names shown by `thot deliveries list`. Test commands and professor preparation
-scripts execute inside the guest; treat those instructor-authored files and
-configuration as trusted inputs. Review the [KVM POC limitations and status](docs/requirements.md#53-current-implementation-and-qualification-status)
-before using it for consequential grading.
-
-## Other workflows
-
-- **Daemon and existing project runs:** install the service, configure a
-  project, then use `thot run PROJECT_PATH` and the `thot run status`,
-  `thot run expedient`, and `thot report` commands. See the
-  [CLI guide](apps/thot-cli/README.md) and [deployment guide](deploy/README.md).
-- **VirtualBox activity evaluation:** the daemon and VirtualBox agent support
-  the existing VM activity workflow. It has separate host and agent setup; it
-  is not the KVM Alpine sandbox. See
-  [VirtualBox deployment](apps/thot-virtualbox-agent/README.md).
-
-## Project layout
-
-- `apps/`: CLI, daemon, Alpine guest agent, and VirtualBox agent.
-- `crates/`: reusable core types, delivery agents, API, engine, and runners.
-- `docs/`: architecture, user and developer guides, and reference material.
-- `examples/`: sample projects, including the Alpine KVM fixture.
-- `deploy/`: release installer and service assets.
-
-Start with the [documentation index](docs/README.md) for architecture and
-implementation status. Thot is licensed under AGPL-3.0-or-later.
+The Cargo workspace contains reusable crates under `crates/` and applications under `apps/`. See [architecture](docs/architecture.md), [configuration](docs/configuration.md), [migration plan](docs/on-demand-architecture-migration/migration-plan.md) and [tracking](docs/on-demand-architecture-migration/tracking.md). Independent historical capabilities live under [retired/](retired/README.md), outside the active dependency graph. Daemon, VirtualBox and legacy project commands are retired; legacy-only projects must be migrated to the v1 project layout.

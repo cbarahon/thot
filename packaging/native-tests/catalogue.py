@@ -8,6 +8,14 @@ import json
 from pathlib import Path
 
 
+def digest_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def distribution(directory, version):
     manifests = {}
     catalogue = {}
@@ -79,7 +87,7 @@ def plan_catalogs(directory, version):
         if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
             raise ValueError(f"{package}: expected a regular executable")
         return {"package": package, "build": version,
-                "sha256": hashlib.file_digest(path.open("rb"), "sha256").hexdigest()}
+                "sha256": digest_file(path)}
 
     provider = binary("thot")
     agent = binary("thot-alpine-agent")

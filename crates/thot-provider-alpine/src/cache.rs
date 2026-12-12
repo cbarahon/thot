@@ -18,7 +18,7 @@ pub(super) fn key(config: &AlpineConfiguration) -> Result<String, String> {
         "disk_gib":config.disk_gib,"packages":config.packages,"agent":config.agent_sha256,
         "build":config.build,"agent_protocol":thot_core::sandbox_protocol::ALPINE_PROTOCOL_VERSION,
         "native_abi":thot_core::native_test::PROCESS_ABI,"target":thot_core::sandbox_protocol::ALPINE_NATIVE_TARGET,
-        "boot_policy":POLICY,"preparation_revision":1,"apk_tools":APK_VERSION,
+        "boot_policy":POLICY,"preparation_revision":2,"apk_tools":APK_VERSION,
         "network":"offline-guest-host-alpine-main-mirror-only"
     });
     Ok(format!(
@@ -359,7 +359,7 @@ fn build(config: &AlpineConfiguration, directory: &Path) -> Result<(), String> {
             "/tmp/thot-kernel.sh",
             ":",
             "sh",
-            "set -eu; apk --no-network add /tmp/packages/*.apk; mkdir -p /var/lib/thot-preparation; sh /tmp/thot-kernel.sh; command -v bash; command -v awk; apk info -v > /var/lib/thot-preparation/packages.txt; rm -rf /tmp/packages /tmp/thot-kernel.sh; cloud-init clean --logs",
+            r#"set -eu; apk --no-network add /tmp/packages/*.apk; mkdir -p /var/lib/thot-preparation; sh /tmp/thot-kernel.sh; command -v bash; command -v awk; apk info -v > /var/lib/thot-preparation/packages.txt; rm -rf /tmp/packages /tmp/thot-kernel.sh; mkdir -p /etc/cloud/cloud.cfg.d; printf 'datasource_list: [NoCloud]\nnetwork: {config: disabled}\n' > /etc/cloud/cloud.cfg.d/90-thot.cfg; cloud-init clean --logs"#,
         ],
     )?;
     for (guest, host) in [

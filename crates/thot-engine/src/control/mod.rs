@@ -39,6 +39,11 @@ pub struct Active {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Command {
+    Unfinished {
+        run_id: String,
+        outcome: String,
+        all: bool,
+    },
     Evaluation {
         run_id: String,
         evaluation: crate::grading::StudentEvaluation,
@@ -125,6 +130,10 @@ impl ControlStatus {
 
 #[derive(Serialize, Deserialize)]
 pub struct Bootstrap {
+    #[serde(default)]
+    pub resume: bool,
+    #[serde(default)]
+    pub recovery_exhausted: bool,
     pub active: Active,
     pub group: Option<String>,
     pub token: String,

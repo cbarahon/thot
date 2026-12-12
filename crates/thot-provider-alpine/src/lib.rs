@@ -118,6 +118,16 @@ impl SandboxProvider for AlpineProvider {
         config.validate()?;
         cache::prepare(config, cache)
     }
+    fn reconcile(
+        &self,
+        config: &AlpineConfiguration,
+        resource: &OwnedResource,
+        run: &Path,
+        cache: &Path,
+        ownership: &mut dyn Ownership,
+    ) -> Result<(), String> {
+        guest::reconcile(config, resource, run, cache, ownership)
+    }
     fn create_student(
         &self,
         config: &AlpineConfiguration,

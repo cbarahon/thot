@@ -142,6 +142,14 @@ pub fn discover(start: &Path, explicit: bool) -> Result<PathBuf> {
                 ));
             }
         }
+        if candidate.join("configuration.thot.yaml").exists()
+            || candidate.join("project.thot.yaml").exists()
+        {
+            return Err(format!(
+                "{}: legacy-only project is retired; use project.yaml (thot.project/v1), definition/assessment.yaml and instances/",
+                candidate.display()
+            ));
+        }
         if explicit {
             break;
         }

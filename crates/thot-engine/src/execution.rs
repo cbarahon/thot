@@ -46,6 +46,7 @@ pub fn execute(
     runtime: PathBuf,
     cache: PathBuf,
     running: Arc<Running>,
+    history: crate::recovery::History,
     progress: impl Fn(usize),
 ) -> Result<bool> {
     let source = &plan["plan"];
@@ -53,7 +54,7 @@ pub fn execute(
         .as_u64()
         .ok_or("transfer timeout missing")?;
     let mut baseline = None;
-    let mut completed = 0usize;
+    let mut completed = history.committed;
     let mut infrastructure = Vec::new();
     let mut ownership = AgentOwnership {
         runtime: runtime.clone(),
@@ -67,15 +68,24 @@ pub fn execute(
             return Ok(false);
         }
         let id = student["student_id"].as_str().ok_or("student ID missing")?;
+        let previous = history.students.get(id);
+        let elapsed = previous
+            .and_then(|student| student.tests.values().flatten().map(|a| a.started_at).min())
+            .map(|start| Utc::now().signed_duration_since(start).num_seconds().max(0) as u64)
+            .unwrap_or(0);
         let student_deadline = Instant::now()
             + Duration::from_secs(
                 source["settings"]["platform"]["student_timeout_seconds"]
                     .as_u64()
-                    .ok_or("student deadline missing")?,
+                    .ok_or("student timeout missing")?
+                    .saturating_sub(elapsed),
             );
         let mut guest: Option<Box<dyn Guest>> = None;
         let mut results: BTreeMap<String, bool> = BTreeMap::new();
-        let mut available: BTreeMap<String, Value> = BTreeMap::new();
+        let mut available = previous
+            .map(|student| crate::recovery::retained(&active.run, student))
+            .transpose()?
+            .unwrap_or_default();
         let mut transferred: BTreeMap<String, String> = BTreeMap::new();
         let mut modules_ready = false;
         let student_result: Result<()> = (|| {
@@ -86,6 +96,25 @@ pub fn execute(
                 let test = node["id"].as_str().ok_or("node ID missing")?;
                 let operation = node["operation"].as_str().ok_or("operation missing")?;
                 let prerequisites = node["requires"].as_array().ok_or("prerequisites missing")?;
+                let prior = previous
+                    .and_then(|student| student.tests.get(test))
+                    .and_then(|a| a.iter().max_by_key(|a| a.number));
+                if let Some(prior) = prior
+                    && prior.outcome != "interrupted"
+                {
+                    results.insert(
+                        test.into(),
+                        crate::sandbox_requirements::successful(&prior.outcome, prior.exit_code),
+                    );
+                    if matches!(
+                        prior.outcome.as_str(),
+                        "platform_error" | "timed_out" | "inaccessible" | "invalid_input"
+                    ) {
+                        infrastructure.push(format!("{id}/{test}: {}", prior.outcome));
+                    }
+                    continue;
+                }
+                let start_attempt = prior.map(|a| a.number + 1).unwrap_or(1);
                 let blocked_reason = prerequisite_failure(prerequisites, &results, &available);
                 let blocked = blocked_reason.is_some();
                 let retries = node["settings"]["retries"]
@@ -93,7 +122,12 @@ pub fn execute(
                     .ok_or("retry budget missing")? as u32;
                 let mut success = false;
                 let mut node_deadline = None;
-                for attempt in 1..=retries + 1 {
+                let failures = previous
+                    .and_then(|s| s.tests.get(test))
+                    .map(|a| a.iter().filter(|a| a.outcome == "platform_error").count() as u32)
+                    .unwrap_or(0);
+                let retries = retries.saturating_sub(failures);
+                for attempt in start_attempt..=start_attempt + retries {
                     let started_at = Utc::now();
                     let mut deadline = node_deadline.unwrap_or(student_deadline);
                     control::rpc(
@@ -103,6 +137,7 @@ pub fn execute(
                             student: id.into(),
                             test: test.into(),
                             progress: NodeProgress {
+                                started_at: Some(started_at),
                                 attempt,
                                 eligible: !blocked,
                                 reason: blocked_reason.clone(),
@@ -202,22 +237,35 @@ pub fn execute(
                                             );
                                         }
                                     }
-                                    let result = control::rpc(
-                                        &runtime,
-                                        &Command::Acquire {
-                                            run_id: active.run_id.clone(),
-                                            student: id.into(),
-                                            test: test.into(),
-                                            delivery: delivery.into(),
-                                            source: source_id.into(),
-                                            attempt,
-                                            timeout_ms: deadline
-                                                .saturating_duration_since(Instant::now())
-                                                .as_millis()
-                                                .max(1)
-                                                as u64,
-                                        },
-                                    )?;
+                                    let result = if let Some(retained) =
+                                        available.get(delivery).filter(|v| {
+                                            v["available"] == true
+                                                && previous.is_some_and(|student| {
+                                                    student
+                                                        .availability
+                                                        .get(delivery)
+                                                        .is_some_and(|a| a.available)
+                                                })
+                                        }) {
+                                        retained.clone()
+                                    } else {
+                                        control::rpc(
+                                            &runtime,
+                                            &Command::Acquire {
+                                                run_id: active.run_id.clone(),
+                                                student: id.into(),
+                                                test: test.into(),
+                                                delivery: delivery.into(),
+                                                source: source_id.into(),
+                                                attempt,
+                                                timeout_ms: deadline
+                                                    .saturating_duration_since(Instant::now())
+                                                    .as_millis()
+                                                    .max(1)
+                                                    as u64,
+                                            },
+                                        )?
+                                    };
                                     observation.stdout = serde_json::to_vec(&result)
                                         .map_err(|error| error.to_string())?;
                                     if result["available"] != true {
@@ -486,25 +534,10 @@ pub fn execute(
                     };
                     let retry = outcome == "platform_error"
                         && observation.retryable
-                        && attempt <= retries
+                        && attempt - start_attempt < retries
                         && !running.cancel.load(Ordering::SeqCst);
-                    let gate_record = crate::sandbox_requirements::ObservationRecord {
-                        test_id: test.into(),
-                        repetition: 1,
-                        execution_status: Some(if outcome == "completed" {
-                            ExecutionStatus::Completed
-                        } else {
-                            ExecutionStatus::PlatformError
-                        }),
-                        observation: serde_json::json!({"exit_code":observation.exit_code.unwrap_or(0)}),
-                    };
-                    success = matches!(
-                        crate::sandbox_requirements::evaluate_requirement(
-                            &thot_core::sandbox_project::Requirement::Test(test.into()),
-                            &[gate_record]
-                        ),
-                        crate::sandbox_requirements::Gate::Ready
-                    );
+                    success =
+                        crate::sandbox_requirements::successful(&outcome, observation.exit_code);
                     control::rpc(
                         &runtime,
                         &Command::Attempt {

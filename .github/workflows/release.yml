@@ -42,53 +42,19 @@ jobs:
             exit 1
           fi
 
-      - name: Build release binaries
-        env:
-          THOT_GDRIVE_CLIENT_ID: ${{ secrets.THOT_GDRIVE_CLIENT_ID }}
-          THOT_GDRIVE_CLIENT_SECRET: ${{ secrets.THOT_GDRIVE_CLIENT_SECRET }}
+      - name: Validate migrated workspace
         run: |
-          test -n "$THOT_GDRIVE_CLIENT_ID" && test -n "$THOT_GDRIVE_CLIENT_SECRET" || { echo "Configure Google OAuth release secrets" >&2; exit 1; }
-          cargo build --release --locked -p thot-engine -p thot-cli -p thotd -p thot-virtualbox-agent
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build release binaries
+        run: |
+          cargo build --release --locked -p thot-engine -p thot-cli
           cargo build --release --locked --target x86_64-unknown-linux-musl -p thot-alpine-agent -p thot-test-modules
 
-      - name: Package binaries and installer
-        run: |
-          set -eu
-          package_dir="${RUNNER_TEMP}/thot-release"
-          mkdir -p "${package_dir}" dist
-          install -m 0755 target/release/thot "${package_dir}/thot"
-          install -m 0755 target/release/thot-engine "${package_dir}/thot-engine"
-          install -m 0644 deploy/thot-local-agent.service "${package_dir}/thot-local-agent.service"
-          install -m 0755 target/release/thotd "${package_dir}/thotd"
-          install -m 0644 deploy/*.socket deploy/sandbox-defaults.yaml "${package_dir}/"
-          install -m 0644 deploy/thotd.service "${package_dir}/thotd.service"
-          install -m 0644 deploy/thotd.env.example "${package_dir}/thotd.env.example"
-          install -m 0755 target/release/thot-virtualbox-agent "${package_dir}/thot-virtualbox-agent"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-alpine-agent "${package_dir}/thot-alpine-agent"
-          install -m 0644 deploy/thot-virtualbox-agent.service "${package_dir}/thot-virtualbox-agent.service"
-          install -m 0644 deploy/thot-virtualbox-agent.config.yaml.example "${package_dir}/thot-virtualbox-agent.config.yaml.example"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-libvirt "${package_dir}/thot-test-libvirt"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-stats "${package_dir}/thot-test-stats"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-disk "${package_dir}/thot-test-disk"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-network "${package_dir}/thot-test-network"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-http "${package_dir}/thot-test-http"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-rest "${package_dir}/thot-test-rest"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-ssh "${package_dir}/thot-test-ssh"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-virtualbox "${package_dir}/thot-test-virtualbox"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-output-fixture "${package_dir}/thot-test-output-fixture"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/thot-test-bash "${package_dir}/thot-test-bash"
-          install -m 0644 deploy/defaults.yaml "${package_dir}/defaults.yaml"
-          install -m 0644 deploy/platforms/alpine.yaml "${package_dir}/alpine.yaml"
-          python3 packaging/native-tests/catalogue.py "${package_dir}" "${GITHUB_REF_NAME}"
-          python3 packaging/native-tests/catalogue.py "${package_dir}" "${GITHUB_REF_NAME}" --verify
-          printf '%s\n' "${GITHUB_REF_NAME}" > "${package_dir}/VERSION"
-          install -m 0755 deploy/install.sh dist/thot-install.sh
-          tar -C "${package_dir}" -czf dist/thot-linux-x86_64-unknown-linux-gnu.tar.gz \
-            thot thotd thotd.service thotd.env.example thotd.socket thot-virtualbox-agent.socket sandbox-defaults.yaml \
-            thot-virtualbox-agent thot-alpine-agent thot-virtualbox-agent.service \
-            thot-virtualbox-agent.config.yaml.example thot-test-libvirt thot-test-libvirt.json thot-test-stats thot-test-stats.json thot-test-output-fixture thot-test-output-fixture.json thot-test-network thot-test-network.json thot-test-http thot-test-http.json thot-test-rest thot-test-rest.json thot-test-ssh thot-test-ssh.json thot-test-virtualbox thot-test-virtualbox.json thot-test-disk thot-test-disk.json thot-engine thot-local-agent.service catalogue.json tests.json platforms.json thot-test-bash thot-test-bash.json defaults.yaml alpine.yaml VERSION
-          cd dist
-          sha256sum thot-linux-x86_64-unknown-linux-gnu.tar.gz thot-install.sh > SHA256SUMS
+      - name: Package verified on-demand distribution
+        run: packaging/package.sh target/release target/x86_64-unknown-linux-musl/release dist
 
       - name: Publish GitHub Release
         env:

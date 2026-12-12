@@ -27,9 +27,9 @@ The 24 IDs cover the first use case only. Each ID maps to the work and acceptanc
 | G01 | Exit and regex checks | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Current evaluator needs v1 evidence adapter |
 | G02 | Rubric and final grade | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Existing arithmetic needs normalized v1 aggregation |
 | G03 | Terminal instructor report | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Existing tables read prior result layout |
-| X01 | Detached recovery and cleanup | Missing | 2026-12-12 | — | — | — | Cancellation helpers alone cannot resume v1 work |
-| X02 | Installation and retirement | Partial | — | 2026-12-12 | — | — | Existing installer targets current binaries |
-| X03 | End-to-end qualification | Missing | 2026-12-12 | — | — | — | Pending cross-group path isolation and cleanup evidence |
+| X01 | Detached recovery and cleanup | Implemented | 2026-12-12 | — | 2026-12-12 | — | Frozen-plan recovery, ownership reconciliation, interrupted attempts and conservative cleanup; host fault qualification pending |
+| X02 | Installation and retirement | Implemented | — | 2026-12-12 | 2026-12-12 | — | Complete on-demand archive and clean installation; historical sources excluded from active workspace |
+| X03 | End-to-end qualification | Partial | 2026-12-12 | 2026-12-12 | — | — | Workspace gates and installed single-student smoke pass; full cold/warm and fault qualification in progress |
 
 ## Updating the record
 
@@ -68,3 +68,5 @@ The engine now runs all five ordered nodes per student and publishes durable obs
 | 2026-12-12 | G01–G03 | Partial | Validated | See the commit adding this entry and [step 7 evidence](evaluation-evidence.md). Actual Alpine run `run_20261212_134638_711` produced 30 resolved checks and grades 10, 9, 5, 8 and 0. Reporting remained byte-identical with invalid live definition and the agent stopped. Focused tests cover pending propagation, scoring units and durable evaluation commits; the separate fault run covers missing work and operational pending. |
 
 The engine evaluates frozen predicates against committed evidence and commits student evaluation through the local agent before terminal status. `thot report [RUN_ID]` reads snapshots and expedients directly, showing checks, rubric points, grades, progress, elapsed time and pending reasons. Confirmed missing submissions retain their identity and null grade. Infrastructure faults retain pending grades and visible status errors. Recovery, obsolete-path removal, distribution and final cold/warm qualification remain open under X01–X03.
+
+| 2026-12-12 | X01–X02, X03 | Missing or Partial | Implemented; X03 Partial | See the commit adding this entry. The migrated workspace passes formatting, Clippy, tests and release builds on `thot-ondemand.lan`. A clean ordinary-account installation completed smoke run `run_20261212_183830_655` with five nodes, six checks and grade 10. Full release and fault qualification remains open; this entry makes no recovery validation claim. |

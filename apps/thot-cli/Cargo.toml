@@ -1,31 +1,16 @@
 [package]
-name = "thot-cli"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
+name="thot-cli"
+version.workspace=true
+edition.workspace=true
+license.workspace=true
 [[bin]]
-name = "thot"
-path = "src/main.rs"
-
+name="thot"
+path="src/main.rs"
 [dependencies]
-chrono.workspace = true
-serde_json.workspace = true
-libc = "0.2"
-thot-core = { path = "../../crates/thot-core" }
-thot-kvm-alpine = { path = "../thot-alpine-poc" }
-thot-delivery = { path = "../../crates/thot-delivery" }
-thot-engine = { path = "../../crates/thot-engine" }
-tokio.workspace = true
-reqwest.workspace = true
-serde_yaml.workspace = true
-uuid.workspace = true
-unicode-normalization = "0.1"
-flate2 = "1.0"
-image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
-
-[dev-dependencies]
-axum.workspace = true
-thot-api = { path = "../../crates/thot-api" }
-thot-engine = { path = "../../crates/thot-engine" }
-tower = { version = "0.5", features = ["util"] }
+thot-core={path="../../crates/thot-core"}
+thot-engine={path="../../crates/thot-engine"}
+thot-provider-alpine={path="../../crates/thot-provider-alpine"}
+serde_json.workspace=true
+serde_yaml.workspace=true
+chrono.workspace=true
+uuid.workspace=true

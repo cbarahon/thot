@@ -102,8 +102,7 @@ pub fn launch(selection: Launch) -> Result<Active> {
     systemctl(&["daemon-reload"])?;
     let (_, state, _) = paths()?;
     let recovering = pointer(&state).exists();
-    let mut restarted_after_recovery = false;
-    if !pointer(&state).exists()
+    if !recovering
         && Process::new("systemctl")
             .args(["--user", "is-failed", "--quiet", "thot-local-agent.service"])
             .status()
@@ -118,9 +117,8 @@ pub fn launch(selection: Launch) -> Result<Active> {
         match rpc(&runtime, &Command::Launch(selection.clone())) {
             Ok(value) => return serde_json::from_value(value).map_err(|error| error.to_string()),
             Err(error) if error.starts_with("agent transport:") && Instant::now() < deadline => {
-                if recovering && !restarted_after_recovery && !pointer(&state).exists() {
+                if recovering && !pointer(&state).exists() {
                     systemctl(&["enable", "--now", "thot-local-agent.service"])?;
-                    restarted_after_recovery = true;
                 }
                 std::thread::sleep(Duration::from_millis(100))
             }
@@ -216,7 +214,13 @@ fn save(runtime: &Path, state: &Path, active: &Active) -> Result<()> {
     durable(&pointer(state), active)
 }
 
-fn recover(runtime: &Path, state: &Path, cache: &Path) -> Result<Option<Owned>> {
+fn recover(
+    runtime: &Path,
+    state: &Path,
+    cache: &Path,
+    engine: &Path,
+    timeout: u64,
+) -> Result<Option<Owned>> {
     let lock = account_lock(runtime)?;
     let held = lock.try_lock().is_err();
     let path = pointer(state);
@@ -269,31 +273,44 @@ fn recover(runtime: &Path, state: &Path, cache: &Path) -> Result<Option<Owned>> 
             spawned_at: None,
         }));
     }
-    // Reconcile runs whose recorded resources have already been removed.
-    if !writer.status().state.terminal() {
-        let manifest: serde_yaml::Value = serde_yaml::from_reader(
-            File::open(metadata.run.join("runtime/ownership.yaml"))
-                .map_err(|error| error.to_string())?,
+    if writer.status().state == State::Running {
+        let frozen = crate::recovery::frozen(&metadata.run)?;
+        let limit = frozen["plan"]["settings"]["supervisor"]["restart_attempts"]
+            .as_u64()
+            .unwrap_or(u64::from(supervisor_settings()?.0)) as u32;
+        let exhausted = writer.recovery_restart(limit)?;
+        return spawn(
+            engine, writer, lock, timeout, runtime, state, None, true, exhausted,
         )
-        .map_err(|error| error.to_string())?;
-        if !manifest["resources"]
-            .as_sequence()
-            .is_some_and(|resources| {
-                resources
-                    .iter()
-                    .all(|resource| resource["state"].as_str() == Some("removed"))
-            })
-        {
-            return Err("unfinished run owns resources requiring recovery reconciliation".into());
-        }
+        .map(Some);
+    }
+    if !writer.status().state.terminal() {
         writer.transition(
             State::Failed,
-            Some("engine was lost with no outstanding owned resources".into()),
+            Some("engine lost before an approved plan reached running; no work resumed".into()),
         )?;
+    }
+    if outstanding(&metadata.run)? {
+        return Err(format!(
+            "run {} retains unverifiable resources; use thot status and thot cleanup {} after inspecting its ownership manifest",
+            metadata.run_id, metadata.run_id
+        ));
     }
     cleanup(runtime, state)?;
     Ok(None)
 }
+fn outstanding(run: &Path) -> Result<bool> {
+    let manifest: Value = serde_yaml::from_slice(
+        &fs::read(run.join("runtime/ownership.yaml")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(manifest["resources"]
+        .as_array()
+        .ok_or("ownership resources missing")?
+        .iter()
+        .any(|r| r["state"] != "removed"))
+}
+
 fn cleanup(runtime: &Path, state: &Path) -> Result<()> {
     systemctl(&["disable", "thot-local-agent.service"])?;
     for path in [
@@ -350,7 +367,7 @@ pub fn agent_main(engine: &Path) -> Result<()> {
         .try_lock()
         .map_err(|_| "a local agent is already active")?;
     let had_pointer = pointer(&state).exists();
-    let mut owned = recover(&runtime, &state, &cache)?;
+    let mut owned = recover(&runtime, &state, &cache, engine, timeout)?;
     if had_pointer && owned.is_none() {
         return Ok(());
     }
@@ -386,17 +403,26 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                     != Some(&current.metadata.start_identity)
             };
             if exited {
-                if !current.writer.status().state.terminal() {
-                    current.writer.transition(
-                        State::Failed,
-                        Some("engine exited before durable completion".into()),
-                    )?;
+                let terminal = current.writer.status().state.terminal();
+                let run = current.metadata.run.clone();
+                // Release the agent's inherited lock description before checking for recovery.
+                drop(owned.take());
+                if terminal {
+                    if outstanding(&run)? {
+                        return Err("terminal run retains resources; inspect its manifest and use thot cleanup".into());
+                    }
+                    cleanup(&runtime, &state)?;
+                    let _ = fs::remove_file(&socket);
+                    return Ok(());
                 }
-                cleanup(&runtime, &state)?;
-                fs::remove_file(&socket).map_err(|error| error.to_string())?;
-                return Ok(());
+                owned = recover(&runtime, &state, &cache, engine, timeout)?;
+                if owned.is_none() {
+                    let _ = fs::remove_file(&socket);
+                    return Ok(());
+                }
             }
         }
+
         match listener.accept() {
             Ok((mut stream, _)) => {
                 stream
@@ -434,64 +460,19 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                                 writer.path().display()
                             ));
                         }
-                        let token = token()?;
-                        durable(&runtime.join("token.json"), &token)?;
-                        let mut process = Process::new(engine);
-                        process
-                            .stdin(Stdio::piped())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::inherit());
-                        let descriptor = lock.as_raw_fd();
-                        unsafe {
-                            process.pre_exec(move || {
-                                if libc::dup2(descriptor, 3) < 0
-                                    || libc::fcntl(3, libc::F_SETFD, 0) < 0
-                                {
-                                    return Err(std::io::Error::last_os_error());
-                                }
-                                Ok(())
-                            });
-                        }
-                        let mut child = match process.spawn() {
-                            Ok(child) => child,
-                            Err(error) => {
-                                writer.transition(
-                                    State::Failed,
-                                    Some(format!("cannot start engine: {error}")),
-                                )?;
-                                cleanup(&runtime, &state)?;
-                                return Err(format!("cannot start engine: {error}"));
-                            }
-                        };
-                        let metadata = Active {
-                            version: 1,
-                            run: writer.path().into(),
-                            project,
-                            run_id: writer.status().run_id.clone(),
-                            pid: child.id(),
-                            start_identity: start_identity(child.id())?,
-                            boot_id: boot_id()?,
-                            endpoint: None,
-                        };
-                        save(&runtime, &state, &metadata)?;
-                        let bootstrap = Bootstrap {
-                            active: metadata.clone(),
-                            group: selection.group,
-                            token,
-                            authorization_timeout_seconds: timeout,
-                        };
-                        serde_json::to_writer(
-                            child.stdin.take().ok_or("engine input missing")?,
-                            &bootstrap,
-                        )
-                        .map_err(|error| error.to_string())?;
-                        owned = Some(Owned {
-                            metadata: metadata.clone(),
+                        let current = spawn(
+                            engine,
                             writer,
-                            child: Some(child),
-                            _lock: Some(lock),
-                            spawned_at: Some(Instant::now()),
-                        });
+                            lock,
+                            timeout,
+                            &runtime,
+                            &state,
+                            selection.group,
+                            false,
+                            false,
+                        )?;
+                        let metadata = current.metadata.clone();
+                        owned = Some(current);
                         return serde_json::to_value(metadata).map_err(|error| error.to_string());
                     }
                     let current = owned.as_mut().ok_or("no active run")?;
@@ -540,6 +521,13 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                                 .writer
                                 .acquire(&student, &test, &delivery, &source, attempt, timeout_ms);
                         }
+                        Command::Unfinished {
+                            run_id,
+                            outcome,
+                            all,
+                        } if run_id == current.metadata.run_id => {
+                            current.writer.unfinished(&outcome, all)?;
+                        }
                         Command::Evaluation { run_id, evaluation }
                             if run_id == current.metadata.run_id =>
                         {
@@ -579,4 +567,74 @@ pub fn agent_main(engine: &Path) -> Result<()> {
             Err(error) => return Err(error.to_string()),
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)] // A fresh engine receives one durable ownership episode.
+fn spawn(
+    engine: &Path,
+    mut writer: RunWriter,
+    lock: File,
+    timeout: u64,
+    runtime: &Path,
+    state: &Path,
+    group: Option<String>,
+    resume: bool,
+    recovery_exhausted: bool,
+) -> Result<Owned> {
+    verify_engine(engine)?;
+    let token = token()?;
+    durable(&runtime.join("token.json"), &token)?;
+    let mut process = Process::new(engine);
+    process
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    let descriptor = lock.as_raw_fd();
+    unsafe {
+        process.pre_exec(move || {
+            if libc::dup2(descriptor, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = match process.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            writer.transition(State::Failed, Some(format!("cannot start engine: {error}")))?;
+            cleanup(runtime, state)?;
+            return Err(format!("cannot start engine: {error}"));
+        }
+    };
+    let metadata = Active {
+        version: 1,
+        run: writer.path().into(),
+        project: writer.status().project.clone(),
+        run_id: writer.status().run_id.clone(),
+        pid: child.id(),
+        start_identity: start_identity(child.id())?,
+        boot_id: boot_id()?,
+        endpoint: None,
+    };
+    save(runtime, state, &metadata)?;
+    let bootstrap = Bootstrap {
+        active: metadata.clone(),
+        group,
+        resume,
+        recovery_exhausted,
+        token,
+        authorization_timeout_seconds: timeout,
+    };
+    serde_json::to_writer(
+        child.stdin.take().ok_or("engine input missing")?,
+        &bootstrap,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(Owned {
+        metadata,
+        writer,
+        child: Some(child),
+        _lock: Some(lock),
+        spawned_at: Some(Instant::now()),
+    })
 }

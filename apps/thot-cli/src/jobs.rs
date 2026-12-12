@@ -51,16 +51,6 @@ fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option
     Ok((project, group, plan))
 }
 
-pub fn is_sandbox(project: &Path) -> Result<bool> {
-    Ok(thot_core::on_demand::discover(project, false).is_ok())
-}
-pub fn has_local_run(project: &Path, id: &str) -> bool {
-    repository::select(project, Some(id)).is_ok()
-}
-pub fn selected(project: &Path, id: Option<&str>) -> Result<String> {
-    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
-    Ok(repository::read_status(&path)?.run_id)
-}
 pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     let active = active_for(&path)?;
@@ -120,7 +110,7 @@ pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
-pub async fn run(args: &[String], _: &crate::Settings) -> Result<()> {
+pub fn run(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|arg| arg == "cancel") {
         return request_cancel(Path::new("."), args.get(1).map(String::as_str));
     }

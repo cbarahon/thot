@@ -103,6 +103,17 @@ pub trait SandboxProvider: Send + Sync {
         config: &AlpineConfiguration,
         cache: &std::path::Path,
     ) -> Result<Baseline, String>;
+    /// Reconcile only the exact manifest-owned resource. Never infer ownership from a name alone.
+    fn reconcile(
+        &self,
+        _config: &AlpineConfiguration,
+        _resource: &OwnedResource,
+        _run: &std::path::Path,
+        _cache: &std::path::Path,
+        _ownership: &mut dyn Ownership,
+    ) -> Result<(), String> {
+        Err("provider does not implement ownership reconciliation".into())
+    }
     fn create_student(
         &self,
         config: &AlpineConfiguration,
