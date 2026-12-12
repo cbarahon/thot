@@ -3,12 +3,12 @@ use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-struct Fixture {
-    root: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) root: PathBuf,
     install: Installation,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = std::env::temp_dir().join(format!("thot-plan-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("instances/demo")).unwrap();
         fs::create_dir_all(root.join("definition")).unwrap();
@@ -78,7 +78,7 @@ impl Fixture {
         }]}).to_string()).unwrap();
         Self { root, install }
     }
-    fn compile(&self) -> Result<CompiledPlan> {
+    pub(crate) fn compile(&self) -> Result<CompiledPlan> {
         compile(&self.root, true, None, &self.install)
     }
     fn replace(&self, file: &str, from: &str, to: &str) {

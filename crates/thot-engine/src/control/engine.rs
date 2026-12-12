@@ -276,7 +276,9 @@ pub async fn engine_main(
         let worker_running = running.clone();
         let updates = server.clone();
         let mut work = tokio::task::spawn_blocking(move || {
-            crate::execution::execute(
+            let run = bootstrap.active.run.clone();
+            let run_id = bootstrap.active.run_id.clone();
+            let result = crate::execution::execute(
                 value,
                 provider,
                 configuration,
@@ -287,7 +289,17 @@ pub async fn engine_main(
                 move |progress| {
                     updates.status.blocking_lock().progress = progress;
                 },
-            )
+            );
+            for evaluation in crate::grading::evaluate_run(&run)? {
+                rpc(
+                    &runtime,
+                    &Command::Evaluation {
+                        run_id: run_id.clone(),
+                        evaluation,
+                    },
+                )?;
+            }
+            result
         });
         let result = loop {
             tokio::select! {

@@ -6,6 +6,7 @@ mod delivery_commands;
 mod grade_reports;
 mod jobs;
 mod maintenance_commands;
+mod on_demand_report;
 mod output;
 mod report_commands;
 mod sandbox_commands;
@@ -149,23 +150,8 @@ async fn run(options: CliOptions) -> Result<(), Box<dyn Error>> {
         {
             sandbox_commands::handle(args)?
         }
-        [cmd, args @ ..]
-            if cmd == "report"
-                && jobs::is_sandbox(&cwd)?
-                && (args.is_empty() || args[0].starts_with('-') || args[0].starts_with("run_")) =>
-        {
-            let has_id = args.first().is_some_and(|s| !s.starts_with('-'));
-            let id = jobs::selected(&cwd, if has_id { Some(&args[0]) } else { None })?;
-            let path = thot_engine::sandbox_repository::on_demand::select(
-                &thot_core::on_demand::discover(&cwd, false)?,
-                Some(&id),
-            )?;
-            print!(
-                "{}",
-                serde_yaml::to_string(&thot_engine::sandbox_repository::on_demand::expedients(
-                    &path
-                )?)?
-            );
+        [cmd, args @ ..] if cmd == "report" && jobs::is_sandbox(&cwd)? => {
+            on_demand_report::handle(&cwd, args)?;
         }
         [command] if matches!(command.as_str(), "clean" | "prune" | "reset") => {
             maintenance_commands::handle(command, &settings).await?;
@@ -747,7 +733,7 @@ Submissions and rosters
   thot assignments guess | get | import FILE [--json]
 
 Reports and archives
-  thot report [RUN_ID] [--json | --csv | --html FILE]              (sandbox)
+  thot report [RUN_ID]           Inspect stored checks, rubric and final grade
   thot archive export RUN_DIR ARCHIVE.zip | import ARCHIVE.zip DEST_DIR
   thot report runs | deliveries [tests|checks] | expedients
   thot report test_stats | checks_stats | rubric_stats [RUN_ID] [--csv|--yaml|--json]

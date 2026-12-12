@@ -1,0 +1,369 @@
+//! Evaluation of frozen rules against committed evidence. No execution backend is used.
+use crate::{
+    planning::evaluation::{Check, Evaluation, Predicate},
+    sandbox_repository::on_demand::{self as repository, Attempt, Expedient, Stream},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Resolved,
+    MissingSubmission,
+    Pending,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub test: String,
+    pub attempt: u32,
+    pub outcome: String,
+    pub exit_code: Option<i32>,
+    pub stream: Option<Stream>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ValueResult {
+    pub state: State,
+    pub value: Option<f64>,
+    pub scale: Option<f64>,
+    pub reasons: Vec<String>,
+    pub evidence: Vec<Evidence>,
+}
+impl ValueResult {
+    fn resolved(value: f64) -> Self {
+        Self {
+            state: State::Resolved,
+            value: Some(value),
+            scale: None,
+            reasons: vec![],
+            evidence: vec![],
+        }
+    }
+    fn unresolved(state: State, reason: impl Into<String>) -> Self {
+        Self {
+            state,
+            value: None,
+            scale: None,
+            reasons: vec![reason.into()],
+            evidence: vec![],
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudentEvaluation {
+    pub schema_version: String,
+    pub plan_digest: String,
+    pub student_id: String,
+    pub missing_deliveries: Vec<String>,
+    pub checks: BTreeMap<String, ValueResult>,
+    pub rubrics: BTreeMap<String, ValueResult>,
+    pub grades: BTreeMap<String, ValueResult>,
+}
+
+/// Only complete expedient references participate. Orphan stream files are ignored.
+pub fn evaluate_run(run: &Path) -> Result<Vec<StudentEvaluation>> {
+    let frozen: Value = serde_yaml::from_slice(
+        &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let rules: Evaluation = serde_json::from_value(frozen["plan"]["evaluation"].clone())
+        .map_err(|e| format!("frozen evaluation: {e}"))?;
+    let digest = frozen["digest"]
+        .as_str()
+        .ok_or("frozen plan digest missing")?;
+    repository::expedients(run)?
+        .iter()
+        .map(|student| evaluate(run, &frozen["plan"], digest, &rules, student))
+        .collect()
+}
+fn evaluate(
+    run: &Path,
+    plan: &Value,
+    digest: &str,
+    rules: &Evaluation,
+    student: &Expedient,
+) -> Result<StudentEvaluation> {
+    let mut checks = BTreeMap::new();
+    for (id, rule) in &rules.checks {
+        checks.insert(id.clone(), check(run, plan, student, rule));
+    }
+    let mut rubrics = BTreeMap::new();
+    for (id, rule) in &rules.rubrics {
+        let inputs = rule
+            .criteria
+            .iter()
+            .map(|c| {
+                checks
+                    .get(&c.input)
+                    .ok_or_else(|| format!("unknown check {}", c.input))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut result = combine(&inputs);
+        if result.state == State::Resolved {
+            let weighted = inputs
+                .iter()
+                .zip(&rule.criteria)
+                .map(|(r, c)| r.value.unwrap() * c.weight)
+                .collect::<Vec<_>>();
+            if rule.calculation != "weighted_sum" {
+                return Err("unsupported frozen rubric calculation".into());
+            }
+            numeric(
+                &mut result,
+                crate::rubrics::calculate(&weighted, "sum", None),
+            );
+        }
+        result.scale = Some(rule.scale);
+        rubrics.insert(id.clone(), result);
+    }
+    let mut grades = BTreeMap::new();
+    for (id, rule) in &rules.grades {
+        let inputs = rule
+            .rubrics
+            .iter()
+            .map(|id| {
+                rubrics
+                    .get(id)
+                    .ok_or_else(|| format!("unknown rubric {id}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut result = combine(&inputs);
+        // Operational pending wins over missing-work policy. The compiler supports null only.
+        if rule.not_delivered_mark.is_some() {
+            return Err("unsupported frozen missing-work policy".into());
+        }
+        if result.state == State::Resolved {
+            if rule.calculation != "weighted_avg" {
+                return Err("unsupported frozen grade calculation".into());
+            }
+            let normalized = inputs
+                .iter()
+                .map(|r| r.value.unwrap() / r.scale.unwrap())
+                .collect::<Vec<_>>();
+            numeric(
+                &mut result,
+                crate::rubrics::calculate(&normalized, "weighted_avg", Some(&rule.weights))
+                    .map(|n| n * rule.scale),
+            );
+        }
+        result.scale = Some(rule.scale);
+        grades.insert(id.clone(), result);
+    }
+    let mut missing_deliveries = BTreeSet::new();
+    for node in plan["nodes"].as_array().ok_or("frozen nodes missing")? {
+        let Some(id) = node["id"].as_str() else {
+            continue;
+        };
+        if node["operation"] == "delivery/acquire"
+            && latest(student, id).is_some_and(|a| a.outcome == "missing")
+            && let Some(delivery) = node["parameters"]["delivery"]["delivery_id"].as_str()
+        {
+            missing_deliveries.insert(delivery.into());
+        }
+    }
+    Ok(StudentEvaluation {
+        schema_version: "thot.evaluation/v1".into(),
+        plan_digest: digest.into(),
+        student_id: student.student_id.clone(),
+        missing_deliveries: missing_deliveries.into_iter().collect(),
+        checks,
+        rubrics,
+        grades,
+    })
+}
+fn numeric(result: &mut ValueResult, value: Result<f64>) {
+    match value {
+        Ok(n) if n.is_finite() => result.value = Some(n),
+        error => {
+            result.state = State::Pending;
+            result.value = None;
+            result.reasons.push(format!(
+                "non-finite or invalid scoring arithmetic: {error:?}"
+            ));
+        }
+    }
+}
+fn combine(inputs: &[&ValueResult]) -> ValueResult {
+    let mut result = ValueResult::resolved(1.0);
+    for input in inputs {
+        result.evidence.extend(input.evidence.clone());
+        result.reasons.extend(input.reasons.clone());
+        if input.state == State::Pending
+            || (input.state == State::MissingSubmission && result.state == State::Resolved)
+        {
+            result.state = input.state;
+        }
+        if input.value == Some(0.0) {
+            result.value = Some(0.0);
+        }
+    }
+    if result.state != State::Resolved {
+        result.value = None;
+    }
+    result.reasons.sort();
+    result.reasons.dedup();
+    result
+}
+fn latest<'a>(student: &'a Expedient, test: &str) -> Option<&'a Attempt> {
+    student.tests.get(test)?.iter().max_by_key(|a| a.number)
+}
+fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence {
+    Evidence {
+        test: test.into(),
+        attempt: attempt.number,
+        outcome: attempt.outcome.clone(),
+        exit_code: attempt.exit_code,
+        stream,
+    }
+}
+fn check(run: &Path, plan: &Value, student: &Expedient, rule: &Check) -> ValueResult {
+    let values = rule
+        .tests
+        .iter()
+        .map(|test| {
+            let Some(attempt) = latest(student, test) else {
+                return ValueResult::unresolved(
+                    State::Pending,
+                    format!("{test}: committed observation missing"),
+                );
+            };
+            let mut result = if attempt.outcome != "completed" {
+                causes(plan, student, test, &mut BTreeSet::new())
+            } else {
+                match &rule.predicate {
+                    Predicate::ExitCode { equals } => match attempt.exit_code {
+                        Some(code) if (0..=255).contains(&code) => {
+                            ValueResult::resolved(f64::from(code == i32::from(*equals)))
+                        }
+                        _ => ValueResult::unresolved(
+                            State::Pending,
+                            format!("{test}: exit status missing or invalid"),
+                        ),
+                    },
+                    Predicate::Regex { field, pattern } => {
+                        let stream = if field == "stdout" {
+                            &attempt.stdout
+                        } else {
+                            &attempt.stderr
+                        };
+                        if stream.truncated {
+                            ValueResult::unresolved(
+                                State::Pending,
+                                format!("{test}: {field} truncated"),
+                            )
+                        } else {
+                            match repository::read_stream(run, stream) {
+                                Err(error) => ValueResult::unresolved(
+                                    State::Pending,
+                                    format!("{test}: {field} evidence: {error}"),
+                                ),
+                                Ok(bytes) => match std::str::from_utf8(&bytes) {
+                                    Err(_) => ValueResult::unresolved(
+                                        State::Pending,
+                                        format!("{test}: {field} is not valid UTF-8"),
+                                    ),
+                                    Ok(text) => {
+                                        ValueResult::resolved(f64::from(pattern.is_match(text)))
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            };
+            let stream = match &rule.predicate {
+                Predicate::Regex { field, .. } => Some(if field == "stdout" {
+                    attempt.stdout.clone()
+                } else {
+                    attempt.stderr.clone()
+                }),
+                _ => None,
+            };
+            result.evidence.push(reference(test, attempt, stream));
+            result
+        })
+        .collect::<Vec<_>>();
+    combine(&values.iter().collect::<Vec<_>>())
+}
+fn causes(
+    plan: &Value,
+    student: &Expedient,
+    test: &str,
+    seen: &mut BTreeSet<String>,
+) -> ValueResult {
+    if !seen.insert(test.into()) {
+        return ValueResult::unresolved(
+            State::Pending,
+            format!("{test}: invalid frozen dependency cycle"),
+        );
+    }
+    let result = match latest(student, test) {
+        Some(attempt) if attempt.outcome == "missing" => ValueResult::unresolved(
+            State::MissingSubmission,
+            format!("{test}: confirmed missing submission"),
+        ),
+        Some(attempt) if attempt.outcome == "blocked" => {
+            let node = plan["nodes"]
+                .as_array()
+                .and_then(|nodes| nodes.iter().find(|node| node["id"] == test));
+            let mut inputs = Vec::new();
+            if let Some(node) = node {
+                for requirement in node["requires"].as_array().into_iter().flatten() {
+                    let dependency = requirement["test"].as_str().or_else(|| {
+                        let delivery = requirement["delivery"].as_str()?;
+                        plan["nodes"].as_array()?.iter().find(|n| {
+                            n["operation"] == "delivery/acquire"
+                                && n["parameters"]["delivery"]["delivery_id"] == delivery
+                        })?["id"]
+                            .as_str()
+                    });
+                    if let Some(dependency) = dependency
+                        && !latest(student, dependency).is_some_and(|a| a.outcome == "completed")
+                    {
+                        inputs.push(causes(plan, student, dependency, seen));
+                    }
+                }
+            }
+            if inputs.is_empty() {
+                ValueResult::unresolved(
+                    State::Pending,
+                    format!("{test}: blocked prerequisite unavailable"),
+                )
+            } else {
+                combine(&inputs.iter().collect::<Vec<_>>())
+            }
+        }
+        Some(attempt) => {
+            let acquisition_reason = plan["nodes"]
+                .as_array()
+                .and_then(|nodes| {
+                    nodes
+                        .iter()
+                        .find(|node| node["id"] == test && node["operation"] == "delivery/acquire")
+                })
+                .and_then(|node| node["parameters"]["delivery"]["delivery_id"].as_str())
+                .and_then(|delivery| student.availability.get(delivery))
+                .and_then(|availability| availability.reason.as_deref());
+            let reason = acquisition_reason.unwrap_or(&attempt.outcome);
+            ValueResult::unresolved(
+                State::Pending,
+                format!("{test}: {reason} (see {})", attempt.stderr.path),
+            )
+        }
+        None => ValueResult::unresolved(
+            State::Pending,
+            format!("{test}: committed observation missing"),
+        ),
+    };
+    seen.remove(test);
+    result
+}
+
+#[cfg(test)]
+mod tests;

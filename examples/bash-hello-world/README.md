@@ -1,25 +1,37 @@
 # Bash hello world use case
 
-A small end-to-end project fixture for the proposed on-demand architecture. It asks students to submit `divide.sh`, which divides two numeric arguments and reports the required error statuses and messages. The project keeps assessment criteria in `definition/assessment.yaml`, while the demo roster and local submissions live under `instances/demo/`.
+A small end-to-end project fixture for the first on-demand architecture migration. It asks students to submit `divide.sh`, which divides two numeric arguments and reports the required error statuses and messages. The project keeps assessment criteria in `definition/assessment.yaml`, while the demo roster and local submissions live under `instances/demo/`.
 
 ## Requirements
 
 - A Thot build that implements the on-demand `thot.project/v1`, `thot.instance/v1`, and `thot.assessment/v1` configuration described in [`docs/configuration.md`](../../docs/configuration.md).
 - An installed `kvm-alpine` provider and `alpine` profile, plus a Linux host with working KVM/libvirt as required by that provider.
 - The guest must provide Bash and `awk` (or the provider must install them during preparation).
-- The proposed `bash/run` test module must accept a delivered script and an `args` list, execute the script with those positional arguments, and capture stdout, stderr, and exit status. It is not present in the current test catalog; this example specifies its expected interface.
+- The installed catalog must include `delivery/acquire`, `delivery/transfer` and the native `bash/run` module from the same build. The module accepts a delivered script and ordered `args`, retaining raw stdout, stderr and the child exit status.
 
-No external delivery service or credentials are required. The demo source is `instances/demo/deliveries/`. Each student keeps the filename `divide.sh`. The instance maps `script` to a source-relative locator such as `file:student-01/divide.sh`. Only `script` appears as the delivery ID in the assessment. Acquisition stages a verified copy under the run. Cleanup preserves originals and execution evidence. See [local paths](../../docs/configuration.md#instance-data-and-source-identities).
+No external delivery service or credentials are required. The demo source is `instances/demo/deliveries/`. Each student keeps the filename `divide.sh`. The instance maps `script` to a source-relative locator such as `file:student-01/divide.sh`. Only `script` appears as the delivery ID in the assessment. Acquisition stages a verified copy under the run. The workflow preserves originals and retains execution evidence under `runs/`. See [local paths](../../docs/configuration.md#instance-data-and-source-identities).
 
 ## Run
 
-From a Thot build that supports the new project architecture, select this project and the `demo` instance using that build's project/group selection interface. The portable configuration is split across:
+With the matching on-demand binaries, catalogs and Alpine profile installed, run from the repository root:
+
+```sh
+cd examples/bash-hello-world
+thot validate --group demo
+thot run --group demo
+thot status --watch
+thot report
+```
+
+`thot run` prints the run ID and directory, then detaches once the engine is running. The report shows completed counts, elapsed time, the six checks, rubric points and final grade. Use `thot report RUN_ID` to inspect a historical run. Reports read the run's stored results and snapshots, so editing the live assessment does not change an earlier report or start execution.
+
+The portable configuration is split across:
 
 - [`project.yaml`](project.yaml): project identity.
 - [`instances/demo/instance.yaml`](instances/demo/instance.yaml): five simulated students, local source and assignments.
 - [`definition/assessment.yaml`](definition/assessment.yaml): platform, ordered acquisition/transfer/execution tests, checks and grading.
 
-The workflow acquires and transfers each student's `script` delivery. Each of the three Bash invocations (`12 3`, `12 0`, and `twelve 3`) requires only `transfer-script`, so a student exit status cannot block another invocation. Use the project's validation command once the v1 resolver and catalog are available.
+The workflow acquires and transfers each student's `script` delivery. Each of the three Bash invocations (`12 3`, `12 0`, and `twelve 3`) requires only `transfer-script`, so a student exit status cannot block another invocation. A missing submission keeps the grade unset with its missing-work identity. Timeouts, inaccessible sources, undecodable required text and relevant truncation leave affected results pending with a reason; complete independent checks still resolve.
 
 ## Expected results
 
@@ -37,7 +49,7 @@ All submissions are synthetic teaching fixtures. Student 05 also writes a syntax
 
 ## Catalog dependencies and limitations
 
-`delivery/acquire`, `delivery/transfer`, and the native `bash/run` module are catalog operations required by this fixture. The assessment uses the built-in `exit_code` and `regex` checks, the `weighted_sum` rubric, and the default `weighted_avg` for the final grade. Bash and awk must be available in the guest. See the [configuration reference](../../docs/configuration.md).
+`delivery/acquire`, `delivery/transfer`, and the native `bash/run` module are catalog operations required by this fixture. The assessment uses the built-in `exit_code` and `regex` checks, the `weighted_sum` rubric, and the default `weighted_avg` for the final grade. Bash and awk must be available in the guest. This use case supports the terminal instructor report; other report formats are deferred. Recovery, distribution retirement and final release qualification remain tracked in the [migration plan](../../docs/on-demand-architecture-migration/migration-plan.md). See the [configuration reference](../../docs/configuration.md).
 
 ## Activity statement
 

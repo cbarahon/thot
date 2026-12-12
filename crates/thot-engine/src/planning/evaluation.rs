@@ -1,36 +1,45 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 use thot_core::on_demand::{Result, keys, list, map, string};
 
 use super::{id, unsupported_unless_empty, workflow::Node};
 
-#[derive(Debug, Serialize)]
-pub(super) struct Evaluation {
-    checks: BTreeMap<String, Check>,
-    rubrics: BTreeMap<String, Rubric>,
-    grades: BTreeMap<String, Grade>,
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Evaluation {
+    pub(crate) checks: BTreeMap<String, Check>,
+    pub(crate) rubrics: BTreeMap<String, Rubric>,
+    pub(crate) grades: BTreeMap<String, Grade>,
 }
 
-#[derive(Debug, Serialize)]
-struct Check {
-    tests: Vec<String>,
-    predicate: Predicate,
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Check {
+    pub(crate) tests: Vec<String>,
+    pub(crate) predicate: Predicate,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Predicate {
+pub(crate) enum Predicate {
     ExitCode {
         equals: u8,
     },
     Regex {
         field: String,
-        #[serde(serialize_with = "serialize_regex")]
+        #[serde(
+            serialize_with = "serialize_regex",
+            deserialize_with = "deserialize_regex"
+        )]
         pattern: Regex,
     },
+}
+
+fn deserialize_regex<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Regex, D::Error> {
+    Regex::new(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
 
 fn serialize_regex<S: serde::Serializer>(
@@ -40,26 +49,26 @@ fn serialize_regex<S: serde::Serializer>(
     serializer.serialize_str(value.as_str())
 }
 
-#[derive(Debug, Serialize)]
-struct Criterion {
-    input: String,
-    weight: f64,
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Criterion {
+    pub(crate) input: String,
+    pub(crate) weight: f64,
 }
 
-#[derive(Debug, Serialize)]
-struct Rubric {
-    calculation: &'static str,
-    scale: f64,
-    criteria: Vec<Criterion>,
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Rubric {
+    pub(crate) calculation: String,
+    pub(crate) scale: f64,
+    pub(crate) criteria: Vec<Criterion>,
 }
 
-#[derive(Debug, Serialize)]
-struct Grade {
-    calculation: &'static str,
-    scale: f64,
-    rubrics: Vec<String>,
-    weights: Vec<f64>,
-    not_delivered_mark: Option<f64>,
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Grade {
+    pub(crate) calculation: String,
+    pub(crate) scale: f64,
+    pub(crate) rubrics: Vec<String>,
+    pub(crate) weights: Vec<f64>,
+    pub(crate) not_delivered_mark: Option<f64>,
 }
 
 pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> {
@@ -202,7 +211,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         rubrics.insert(
             name,
             Rubric {
-                calculation: "weighted_sum",
+                calculation: "weighted_sum".into(),
                 scale,
                 criteria,
             },
@@ -254,7 +263,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         grades.insert(
             name,
             Grade {
-                calculation: "weighted_avg",
+                calculation: "weighted_avg".into(),
                 scale,
                 rubrics: references,
                 weights,

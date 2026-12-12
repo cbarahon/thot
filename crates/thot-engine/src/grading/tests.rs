@@ -1,0 +1,385 @@
+use super::*;
+use crate::{
+    planning::tests::Fixture,
+    sandbox_repository::on_demand::{AttemptCommit, RunWriter, State as RunState},
+};
+use chrono::Utc;
+fn writer(fixture: &Fixture) -> RunWriter {
+    let mut writer = repository::test_reserve(&fixture.root).unwrap();
+    writer.transition(RunState::Validating, None).unwrap();
+    let plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+    writer
+        .freeze_value(serde_yaml::to_value(plan).unwrap())
+        .unwrap();
+    writer.transition(RunState::Running, None).unwrap();
+    writer
+}
+fn commit(
+    writer: &mut RunWriter,
+    student: &str,
+    test: &str,
+    outcome: &str,
+    code: Option<i32>,
+    out: &[u8],
+    err: &[u8],
+) {
+    writer
+        .commit_attempt(AttemptCommit {
+            student: student.into(),
+            test: test.into(),
+            number: 1,
+            prerequisites: vec![],
+            started_at: Utc::now(),
+            finished_at: Utc::now(),
+            outcome: outcome.into(),
+            exit_code: code,
+            stdout: out.into(),
+            stderr: err.into(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            evaluation: serde_yaml::Value::Null,
+        })
+        .unwrap();
+}
+fn reference_student(writer: &mut RunWriter, id: &str) {
+    commit(writer, id, "divide", "completed", Some(0), b"4\n", b"");
+    commit(
+        writer,
+        id,
+        "divide-by-zero",
+        "completed",
+        Some(99),
+        b"",
+        b"Division by 0\n",
+    );
+    commit(
+        writer,
+        id,
+        "invalid-format",
+        "completed",
+        Some(1),
+        b"",
+        b"Incorrect parameter format\n",
+    );
+}
+fn student(run: &Path) -> StudentEvaluation {
+    evaluate_run(run)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.student_id == "student-01")
+        .unwrap()
+}
+#[test]
+fn five_reference_rows_grade_10_9_5_8_0_and_commit_once() {
+    let fixture = Fixture::new();
+    let mut writer = writer(&fixture);
+    for number in 1..=5 {
+        let id = format!("student-{number:02}");
+        let syntax = b"syntax error: unexpected end of file\n";
+        commit(
+            &mut writer,
+            &id,
+            "divide",
+            "completed",
+            Some(if number == 5 { 2 } else { 0 }),
+            if number == 5 {
+                b""
+            } else if number == 3 {
+                b"36\n"
+            } else {
+                b"4\n"
+            },
+            if number == 5 { syntax } else { b"" },
+        );
+        commit(
+            &mut writer,
+            &id,
+            "divide-by-zero",
+            "completed",
+            Some(if number == 2 || number == 5 { 2 } else { 99 }),
+            b"",
+            if number == 5 {
+                syntax
+            } else {
+                b"Division by 0\n"
+            },
+        );
+        commit(
+            &mut writer,
+            &id,
+            "invalid-format",
+            "completed",
+            Some(if number >= 4 { 2 } else { 1 }),
+            b"",
+            if number == 4 {
+                b""
+            } else if number == 5 {
+                syntax
+            } else {
+                b"Incorrect parameter format\n"
+            },
+        );
+    }
+    let evaluations = evaluate_run(writer.path()).unwrap();
+    assert_eq!(
+        evaluations
+            .iter()
+            .map(|e| e.grades["final"].value.unwrap())
+            .collect::<Vec<_>>(),
+        [10., 9., 5., 8., 0.]
+    );
+    assert_eq!(
+        evaluations.iter().flat_map(|e| e.checks.values()).count(),
+        30
+    );
+    for evaluation in evaluations {
+        assert!(
+            evaluation
+                .checks
+                .values()
+                .all(|c| c.state == State::Resolved && !c.evidence.is_empty())
+        );
+        writer.commit_evaluation(evaluation.clone()).unwrap();
+        writer.commit_evaluation(evaluation.clone()).unwrap();
+        let mut changed = evaluation;
+        changed.grades.get_mut("final").unwrap().value = Some(123.);
+        assert!(
+            writer
+                .commit_evaluation(changed)
+                .unwrap_err()
+                .contains("already committed")
+        );
+    }
+    writer.transition(RunState::Completed, None).unwrap();
+    assert!(
+        repository::expedients(writer.path())
+            .unwrap()
+            .iter()
+            .all(|e| !e.evaluation.is_null())
+    );
+}
+#[test]
+fn selected_stream_faults_leave_independent_status_and_other_stream_checks_resolved() {
+    for fault in ["invalid_utf8", "truncated", "missing", "digest", "symlink"] {
+        let fixture = Fixture::new();
+        let mut writer = writer(&fixture);
+        reference_student(&mut writer, "student-01");
+        let file = writer
+            .path()
+            .join(format!("{}.yaml", repository::encode_id("student-01")));
+        let mut expedient: Expedient = serde_yaml::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let stream = &mut expedient.tests.get_mut("divide").unwrap()[0].stdout;
+        let path = writer.path().join(&stream.path);
+        use std::os::unix::fs::PermissionsExt;
+        match fault {
+            "truncated" => stream.truncated = true,
+            "missing" => fs::remove_file(&path).unwrap(),
+            "symlink" => {
+                fs::remove_file(&path).unwrap();
+                std::os::unix::fs::symlink("/etc/passwd", &path).unwrap();
+            }
+            _ => {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                fs::write(&path, [255]).unwrap();
+                if fault == "invalid_utf8" {
+                    use sha2::Digest;
+                    stream.bytes = 1;
+                    stream.sha256 = format!("{:x}", sha2::Sha256::digest([255]));
+                }
+            }
+        }
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&file, serde_yaml::to_string(&expedient).unwrap()).unwrap();
+        let result = student(writer.path());
+        assert_eq!(result.checks["normal-exit"].value, Some(1.), "{fault}");
+        assert_eq!(result.checks["zero-text"].value, Some(1.));
+        assert_eq!(result.checks["division"].state, State::Pending);
+        assert!(!result.checks["division"].reasons.is_empty());
+        assert_eq!(result.grades["final"].state, State::Pending);
+    }
+}
+#[test]
+fn missing_work_is_preserved_and_operational_pending_takes_precedence() {
+    for operational in [false, true] {
+        let fixture = Fixture::new();
+        let mut writer = writer(&fixture);
+        commit(
+            &mut writer,
+            "student-01",
+            "acquire-script",
+            "missing",
+            None,
+            b"",
+            b"",
+        );
+        for test in [
+            "transfer-script",
+            "divide",
+            "divide-by-zero",
+            "invalid-format",
+        ] {
+            commit(
+                &mut writer,
+                "student-01",
+                test,
+                if operational && test == "divide-by-zero" {
+                    "platform_error"
+                } else {
+                    "blocked"
+                },
+                None,
+                b"",
+                b"",
+            );
+        }
+        let result = student(writer.path());
+        assert_eq!(result.missing_deliveries, ["script"]);
+        assert_eq!(result.grades["final"].value, None);
+        assert_eq!(
+            result.grades["final"].state,
+            if operational {
+                State::Pending
+            } else {
+                State::MissingSubmission
+            }
+        );
+        assert_eq!(result.checks["normal-exit"].state, State::MissingSubmission);
+    }
+}
+#[test]
+fn latest_retry_is_selected_and_timeout_stays_pending() {
+    let fixture = Fixture::new();
+    let mut writer = writer(&fixture);
+    commit(
+        &mut writer,
+        "student-01",
+        "divide",
+        "platform_error",
+        None,
+        b"",
+        b"I/O failure",
+    );
+    writer
+        .commit_attempt(AttemptCommit {
+            student: "student-01".into(),
+            test: "divide".into(),
+            number: 2,
+            prerequisites: vec![],
+            started_at: Utc::now(),
+            finished_at: Utc::now(),
+            outcome: "completed".into(),
+            exit_code: Some(0),
+            stdout: b"4\n".to_vec(),
+            stderr: vec![],
+            stdout_truncated: false,
+            stderr_truncated: false,
+            evaluation: serde_yaml::Value::Null,
+        })
+        .unwrap();
+    commit(
+        &mut writer,
+        "student-01",
+        "divide-by-zero",
+        "timed_out",
+        None,
+        b"",
+        b"Division by 0\n",
+    );
+    let result = student(writer.path());
+    assert_eq!(result.checks["division"].value, Some(1.));
+    assert_eq!(result.checks["division"].evidence[0].attempt, 2);
+    assert_eq!(result.checks["zero-status"].state, State::Pending);
+    assert_eq!(result.checks["zero-text"].state, State::Pending);
+}
+#[test]
+fn grade_normalizes_rubric_units_and_keeps_fractional_precision() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("definition/assessment.yaml");
+    let mut assessment: serde_yaml::Value =
+        serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assessment["rubrics"]["correctness"]["scale"] = 20.into();
+    assessment["rubrics"]["other"] = serde_yaml::from_str(
+        "{calculation: weighted_sum, scale: 4, criteria: [{input: normal-exit}]}",
+    )
+    .unwrap();
+    assessment["grades"]["final"] =
+        serde_yaml::from_str("{rubrics: [correctness, other], weights: [2, 1], scale: 100}")
+            .unwrap();
+    fs::write(&path, serde_yaml::to_string(&assessment).unwrap()).unwrap();
+    let mut writer = writer(&fixture);
+    reference_student(&mut writer, "student-01");
+    let result = student(writer.path());
+    assert_eq!(result.rubrics["correctness"].value, Some(10.));
+    assert_eq!(
+        result.grades["final"].value,
+        Some((0.5 * 2. + 0.25) / 3. * 100.)
+    );
+    fs::write(path, b"invalid live definition").unwrap();
+    assert_eq!(student(writer.path()), result);
+}
+
+#[test]
+fn pending_selected_evidence_wins_over_a_known_mismatch() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("definition/assessment.yaml");
+    let mut assessment: serde_yaml::Value =
+        serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assessment["checks"]["normal-exit"]["tests"] =
+        serde_yaml::from_str("[divide, divide-by-zero]").unwrap();
+    fs::write(path, serde_yaml::to_string(&assessment).unwrap()).unwrap();
+    let mut writer = writer(&fixture);
+    commit(
+        &mut writer,
+        "student-01",
+        "divide",
+        "completed",
+        Some(2),
+        b"wrong",
+        b"",
+    );
+    commit(
+        &mut writer,
+        "student-01",
+        "divide-by-zero",
+        "timed_out",
+        None,
+        b"",
+        b"",
+    );
+    let result = student(writer.path());
+    assert_eq!(result.checks["normal-exit"].state, State::Pending);
+    assert_eq!(result.checks["division"].value, Some(0.));
+}
+#[test]
+fn irrelevant_binary_streams_do_not_hold_complete_checks_pending() {
+    let fixture = Fixture::new();
+    let mut writer = writer(&fixture);
+    commit(
+        &mut writer,
+        "student-01",
+        "divide",
+        "completed",
+        Some(0),
+        b"4\n",
+        &[255],
+    );
+    commit(
+        &mut writer,
+        "student-01",
+        "divide-by-zero",
+        "completed",
+        Some(99),
+        &[255],
+        b"Division by 0\n",
+    );
+    commit(
+        &mut writer,
+        "student-01",
+        "invalid-format",
+        "completed",
+        Some(1),
+        &[255],
+        b"Incorrect parameter format\n",
+    );
+    assert_eq!(student(writer.path()).grades["final"].value, Some(10.));
+}

@@ -500,6 +500,33 @@ impl RunWriter {
         Ok(response)
     }
 
+    pub fn commit_evaluation(&self, evaluation: crate::grading::StudentEvaluation) -> Result<()> {
+        if self.status.state != State::Running {
+            return Err("evaluation requires a running run".into());
+        }
+        let plan: serde_yaml::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+        if evaluation.schema_version != "thot.evaluation/v1"
+            || plan["digest"].as_str() != Some(&evaluation.plan_digest)
+        {
+            return Err("evaluation belongs to another frozen plan".into());
+        }
+        let name = format!("{}.yaml", encode_id(&evaluation.student_id));
+        let mut student: Expedient = read_yaml(&self.path.join(&name))?;
+        if student.student_id != evaluation.student_id {
+            return Err("evaluation student identity mismatch".into());
+        }
+        let value = serde_yaml::to_value(evaluation).map_err(|e| e.to_string())?;
+        if !student.evaluation.is_null() {
+            return if student.evaluation == value {
+                Ok(())
+            } else {
+                Err("student evaluation already committed with different results".into())
+            };
+        }
+        student.evaluation = value;
+        self.yaml(&name, &student)
+    }
+
     pub fn record_resource(
         &self,
         resource: &thot_core::sandbox_contracts::provider::OwnedResource,
@@ -730,6 +757,11 @@ impl RunWriter {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_reserve(project: &Path) -> Result<RunWriter> {
+    RunWriter::reserve(project, Some("demo"), Utc::now())
+}
+
 fn writer_lock(path: &Path) -> Result<File> {
     let file = io(OpenOptions::new()
         .create(true)
@@ -814,6 +846,36 @@ pub fn expedients(path: &Path) -> Result<Vec<Expedient>> {
     records.sort_by(|a, b| a.student_id.cmp(&b.student_id));
     Ok(records)
 }
+/// Verify the exact bytes used for evaluation, without following evidence symlinks.
+pub fn read_stream(root: &Path, stream: &Stream) -> Result<Vec<u8>> {
+    use std::io::Read;
+    thot_core::on_demand::validate_local_path(&stream.path, "stream path")?;
+    let mut path = root.to_path_buf();
+    for part in stream.path.split('/') {
+        path.push(part);
+        if io(fs::symlink_metadata(&path))?.is_symlink() {
+            return Err("symlink in evidence path".into());
+        }
+    }
+    let file = io(OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path))?;
+    if !io(file.metadata())?.is_file() {
+        return Err("evidence is not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    io(file
+        .take(stream.bytes.saturating_add(1))
+        .read_to_end(&mut bytes))?;
+    if bytes.len() as u64 != stream.bytes
+        || format!("{:x}", Sha256::digest(&bytes)) != stream.sha256
+    {
+        return Err("evidence digest or size mismatch".into());
+    }
+    Ok(bytes)
+}
+
 fn verify_stream(root: &Path, stream: &Stream) -> Result<()> {
     thot_core::on_demand::validate_local_path(&stream.path, "stream path")?;
     let mut path = root.to_path_buf();

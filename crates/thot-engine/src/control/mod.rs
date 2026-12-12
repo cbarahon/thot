@@ -39,6 +39,10 @@ pub struct Active {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Command {
+    Evaluation {
+        run_id: String,
+        evaluation: crate::grading::StudentEvaluation,
+    },
     Node {
         run_id: String,
         student: String,

@@ -24,9 +24,9 @@ The 24 IDs cover the first use case only. Each ID maps to the work and acceptanc
 | D02 | Transfer and binding | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Verify isolated copies for repeated basenames |
 | B01 | Native bash/run | Validated | 2026-12-12 | — | 2026-12-12 | 2026-12-12 | No Bash operation in native catalog |
 | B02 | Raw capture and limits | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Executor and SDK have text-oriented capture |
-| G01 | Exit and regex checks | Partial | — | 2026-12-12 | — | — | Current evaluator needs v1 evidence adapter |
-| G02 | Rubric and final grade | Partial | — | 2026-12-12 | — | — | Existing arithmetic needs normalized v1 aggregation |
-| G03 | Terminal instructor report | Partial | — | 2026-12-12 | — | — | Existing tables read prior result layout |
+| G01 | Exit and regex checks | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Current evaluator needs v1 evidence adapter |
+| G02 | Rubric and final grade | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Existing arithmetic needs normalized v1 aggregation |
+| G03 | Terminal instructor report | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Existing tables read prior result layout |
 | X01 | Detached recovery and cleanup | Missing | 2026-12-12 | — | — | — | Cancellation helpers alone cannot resume v1 work |
 | X02 | Installation and retirement | Partial | — | 2026-12-12 | — | — | Existing installer targets current binaries |
 | X03 | End-to-end qualification | Missing | 2026-12-12 | — | — | — | Pending cross-group path isolation and cleanup evidence |
@@ -55,7 +55,7 @@ The on-demand CLI selects and inspects YAML under `runs/`. The host writer holds
 
 | 2026-12-12 | L01–L03 | Partial or Missing | Validated | See the commit adding this entry and [step 4 evidence](supervision-evidence.md). Systemd user-agent and engine tests on `thot-ondemand.lan` cover authentication, exact approval, timeout, cancellation, competing starts, client exit, same-engine reattachment, startup/engine loss and stale metadata. Terminal completion and lost acknowledgment use focused control tests; actual workflow completion remains assigned to X03. |
 
-The step 4 revision reported the pending migrated Alpine provider and scheduler as a durable failure after reaching the dispatch boundary. Steps 5 and 6 now supply those components. Grading and resource-bearing recovery remain assigned to G01–G03 and X01–X03.
+The step 4 revision reported the pending migrated Alpine provider and scheduler as a durable failure after reaching the dispatch boundary. Steps 5 and 6 now supply those components. Step 7 now supplies grading and instructor inspection. Resource-bearing recovery remains assigned to X01–X03.
 
 | 2026-12-12 | P01–P02 | Partial | Validated | See the commit adding this entry and [step 5 evidence](provider-evidence.md). Actual unprivileged session guests on `thot-ondemand.lan` cover cold/warm caches, corruption quarantine/rebuild, no NIC, student isolation, native module negotiation and verified cleanup. Invalid compiled plans create zero guests. |
 
@@ -63,4 +63,8 @@ The engine executable injects the extracted provider through shared lifecycle co
 
 | 2026-12-12 | E01, D01–D02, B01–B02 | Partial or Missing | Validated | See the commit adding this entry and [step 6 evidence](execution-evidence.md). The five-student Alpine run `run_20261212_131832_072` completed with 25 committed attempts. Native probes and separate fault runs cover binary capture, timeout, nonzero exits, missing work and inaccessible sources. Focused tests cover confined paths, acquisition identity/replay, rejected transfer publication and operational retries. |
 
-The engine now runs all five ordered nodes per student and publishes durable observation evidence. Host acquisition uses only frozen assignments and retains staged copies. Fresh Alpine guests execute Bash through the native SDK, with separate raw streams, bounded capture and deadlines. Independent invocations continue after nonzero exits and timeouts. Workflow completion currently means that observations were collected. Evaluation, scoring and instructor reporting remain pending under G01–G03, and X03 remains unvalidated until recovery, retirement and final end-to-end qualification are complete.
+The engine now runs all five ordered nodes per student and publishes durable observation evidence. Host acquisition uses only frozen assignments and retains staged copies. Fresh Alpine guests execute Bash through the native SDK, with separate raw streams, bounded capture and deadlines. Independent invocations continue after nonzero exits and timeouts. At step 6, workflow completion meant that observations were collected. Step 7 now persists evaluation and provides instructor reporting. X03 remains unvalidated until recovery, retirement and final end-to-end qualification are complete.
+
+| 2026-12-12 | G01–G03 | Partial | Validated | See the commit adding this entry and [step 7 evidence](evaluation-evidence.md). Actual Alpine run `run_20261212_134638_711` produced 30 resolved checks and grades 10, 9, 5, 8 and 0. Reporting remained byte-identical with invalid live definition and the agent stopped. Focused tests cover pending propagation, scoring units and durable evaluation commits; the separate fault run covers missing work and operational pending. |
+
+The engine evaluates frozen predicates against committed evidence and commits student evaluation through the local agent before terminal status. `thot report [RUN_ID]` reads snapshots and expedients directly, showing checks, rubric points, grades, progress, elapsed time and pending reasons. Confirmed missing submissions retain their identity and null grade. Infrastructure faults retain pending grades and visible status errors. Recovery, obsolete-path removal, distribution and final cold/warm qualification remain open under X01–X03.

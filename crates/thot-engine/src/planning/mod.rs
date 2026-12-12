@@ -1,6 +1,6 @@
 //! Compile a selected group, installed contracts and assessment into a frozen run plan.
 
-mod evaluation;
+pub(crate) mod evaluation;
 mod inputs;
 mod workflow;
 
@@ -299,4 +299,4 @@ fn unsupported_unless_empty(value: &Value, parent: &str, key: &str, sequence: bo
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

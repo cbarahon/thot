@@ -540,6 +540,11 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                                 .writer
                                 .acquire(&student, &test, &delivery, &source, attempt, timeout_ms);
                         }
+                        Command::Evaluation { run_id, evaluation }
+                            if run_id == current.metadata.run_id =>
+                        {
+                            current.writer.commit_evaluation(evaluation)?;
+                        }
                         Command::Attempt { run_id, attempt }
                             if run_id == current.metadata.run_id =>
                         {
