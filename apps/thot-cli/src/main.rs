@@ -77,6 +77,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     // Intake uses blocking HTTP. Build the async runtime only for API commands.
     match options.command.as_slice() {
+        [local, agent] if local == "local" && agent == "agent" => {
+            let engine = std::env::current_exe()?
+                .parent()
+                .ok_or("CLI executable directory missing")?
+                .join("thot-engine");
+            thot_engine::control::agent_main(&engine).map_err(Into::into)
+        }
+        [command, choice]
+            if command == "authorize" && matches!(choice.as_str(), "--approve" | "--refuse") =>
+        {
+            jobs::authorize(choice == "--approve")
+        }
+        [command, ids @ ..] if command == "cancel" && ids.len() <= 1 => {
+            jobs::request_cancel(Path::new("."), ids.first().map(String::as_str))
+        }
+
         [cmd, args @ ..] if cmd == "validate" => jobs::validate_project(args, false),
         [cmd, sub, args @ ..] if cmd == "config" && sub == "show" => {
             let args = args
@@ -718,6 +734,9 @@ fn print_usage() {
 
   thot run [PROJECT]              Start an evaluation in the background
   thot status [RUN_ID]            See the last update
+  thot cancel [RUN_ID]            Cancel the active local engine
+  thot authorize --approve        Approve the pending plan and risks
+  thot authorize --refuse         Refuse the pending plan and cancel
   thot log [RUN_ID]               Read diagnostic details
   thot report                     Show grades
   thot run list                   List evaluations

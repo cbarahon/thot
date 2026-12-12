@@ -270,20 +270,23 @@ impl RunWriter {
     }
 
     pub fn freeze(&mut self, plan: &CompiledPlan) -> Result<Acknowledgment> {
+        self.freeze_value(serde_yaml::to_value(plan).map_err(|error| error.to_string())?)
+    }
+
+    pub fn freeze_value(&mut self, value: serde_yaml::Value) -> Result<Acknowledgment> {
         if self.status.state != State::Validating {
             return Err("snapshots require validating state".into());
         }
         let existing = self.path.join("snapshots/effective-plan.yaml");
         if existing.exists() {
             let previous: serde_yaml::Value = read_yaml(&existing)?;
-            if previous["digest"].as_str() != Some(plan.digest()) {
+            if previous["digest"] != value["digest"] {
                 return Err("run already has a different frozen plan".into());
             }
             self.status.group = previous["plan"]["group"].as_str().map(str::to_owned);
             self.persist_status()?;
             return Ok(self.ack());
         }
-        let value = serde_yaml::to_value(plan).map_err(|error| error.to_string())?;
         let source = &value["plan"];
         if source["project_root"].as_str() != self.status.project.to_str() {
             return Err("plan belongs to another project".into());
@@ -326,6 +329,13 @@ impl RunWriter {
         self.status.group = source["group"].as_str().map(str::to_owned);
         self.persist_status()?;
         Ok(self.ack())
+    }
+
+    pub fn record_approval(&self, approval: &impl Serialize) -> Result<()> {
+        if self.status.state != State::AwaitingAuthorization {
+            return Err("approval requires pending authorization".into());
+        }
+        self.yaml("snapshots/approvals.yaml", approval)
     }
 
     pub fn record_availability(

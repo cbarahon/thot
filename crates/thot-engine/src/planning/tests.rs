@@ -41,7 +41,7 @@ impl Fixture {
             install.system.join("platforms/alpine.yaml"),
         )
         .unwrap();
-        for package in ["thot", "thot-alpine-agent", "thot-test-bash"] {
+        for package in ["thot", "thot-alpine-agent", "thot-test-bash", "thot-engine"] {
             fs::write(install.catalog.join(package), b"test executable").unwrap();
             fs::set_permissions(
                 install.catalog.join(package),
@@ -73,7 +73,7 @@ impl Fixture {
         )
         .unwrap();
         fs::write(install.catalog.join("platforms.json"), json!({"schema_version":1,"entries":[{
-            "id":"kvm-alpine","provider":binary("thot"),"agent":binary("thot-alpine-agent"),
+            "id":"kvm-alpine","provider":binary("thot"),"agent":binary("thot-alpine-agent"),"engine":binary("thot-engine"),
             "capabilities":["delivery.acquire/v1","delivery.transfer/v1","module.native-args-context/v1"],"risks":[]
         }]}).to_string()).unwrap();
         Self { root, install }

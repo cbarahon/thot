@@ -1,10 +1,9 @@
 //! On-demand planning and durable run inspection.
-use std::{
-    error::Error,
-    fs,
-    path::{Path, PathBuf},
+use std::{error::Error, fs, path::Path};
+use thot_engine::{
+    control::{self, Active, Authorization, Launch},
+    sandbox_repository::on_demand::{self as repository, State},
 };
-use thot_engine::sandbox_repository::on_demand::{self as repository, RunWriter, State};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
     let (project, group, _) = selection(args, false)?;
@@ -62,12 +61,51 @@ pub fn selected(project: &Path, id: Option<&str>) -> Result<String> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     Ok(repository::read_status(&path)?.run_id)
 }
-pub fn request_cancel(_: &Path, _: Option<&str>) -> Result<()> {
-    Err("run cancellation requires the local engine supervisor".into())
+pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
+    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
+    let active = active_for(&path)?;
+    control::request(&active, "POST", "/v1/cancel", None)?;
+    println!("Cancellation requested for {}", active.run_id);
+    Ok(())
+}
+fn active_for(path: &Path) -> Result<Active> {
+    let (runtime, _, _) = control::paths()?;
+    let active: Active = serde_json::from_slice(&fs::read(runtime.join("active.json"))?)?;
+    if active.run != path {
+        return Err("selected run has no active engine".into());
+    }
+    Ok(active)
+}
+pub fn authorize(approve: bool) -> Result<()> {
+    let root = thot_core::on_demand::discover(Path::new("."), false)?;
+    let path = repository::select(&root, None)?;
+    let active = active_for(&path)?;
+    let status = control::request(&active, "GET", "/v1/status", None)?;
+    let authorization = Authorization {
+        version: 1,
+        run_id: active.run_id.clone(),
+        digest: status.digest.ok_or("plan is not awaiting authorization")?,
+        risks: status.warnings,
+        approve,
+    };
+    control::request(
+        &active,
+        "POST",
+        "/v1/authorization",
+        Some(serde_json::to_value(authorization)?),
+    )?;
+    Ok(())
 }
 pub fn inspect(project: &Path, id: Option<&str>, _: bool, _: bool) -> Result<()> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     let status = repository::read_status(&path)?;
+    if !status.state.terminal()
+        && let Ok(active) = active_for(&path)
+        && let Ok(live) = control::request(&active, "GET", "/v1/status", None)
+    {
+        print!("{}", serde_yaml::to_string(&live)?);
+        return Ok(());
+    }
     print!("{}", serde_yaml::to_string(&status)?);
     Ok(())
 }
@@ -75,7 +113,7 @@ pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     loop {
         let status = repository::read_status(&path)?;
-        print!("{}", serde_yaml::to_string(&status)?);
+        inspect(project, Some(&status.run_id), false, false)?;
         if status.state.terminal() {
             return Ok(());
         }
@@ -107,37 +145,53 @@ pub async fn run(args: &[String], _: &crate::Settings) -> Result<()> {
         return Ok(());
     }
     let root = thot_core::on_demand::discover(start, project.is_some())?;
-    let home = std::env::var_os("HOME").ok_or("HOME is required to locate the shared cache")?;
-    let cache = PathBuf::from(home).join(".cache/thot");
-    fs::create_dir_all(&cache)?;
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .ok_or("XDG_RUNTIME_DIR is required for private runtime storage")?
-        .join("thot");
-    fs::create_dir_all(&runtime)?;
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
-    let mut writer = RunWriter::begin(&root, &cache, &runtime, group)?;
-    println!(
-        "Run {}
-{}",
-        writer.status().run_id,
-        writer.path().display()
-    );
-    writer.transition(State::Validating, None)?;
-    let result = thot_engine::planning::prepare_run(&root, true, group, &install);
-    let plan = match result {
-        Ok(plan) => plan,
-        Err(error) => {
-            writer.transition(State::Failed, Some(error.clone()))?;
-            return Err(error.into());
+    let active = control::launch(Launch {
+        project: root,
+        group: group.map(str::to_owned),
+    })?;
+    println!("Run {}\n{}", active.run_id, active.run.display());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let persisted = repository::read_status(&active.run)?;
+        if persisted.state.terminal() {
+            if persisted.state == State::Completed {
+                return Ok(());
+            }
+            return Err(persisted
+                .error
+                .unwrap_or_else(|| format!("run ended as {:?}", persisted.state))
+                .into());
         }
-    };
-    if let Err(error) = writer.freeze(&plan) {
-        writer.transition(State::Failed, Some(error.clone()))?;
-        return Err(error.into());
+        let current = match active_for(&active.run) {
+            Ok(current) => current,
+            Err(_) if repository::read_status(&active.run)?.state.terminal() => continue,
+            Err(error) => return Err(error),
+        };
+        if current.endpoint.is_some() {
+            if let Ok(status) = control::request(&current, "GET", "/v1/status", None) {
+                if status.state == State::Running {
+                    return Ok(());
+                }
+                if status.state == State::AwaitingAuthorization {
+                    println!(
+                        "Approval required for {}. Use thot authorize --approve or --refuse.",
+                        status.warnings.join(", ")
+                    );
+                    // Keep the launching client attached until running or terminal.
+                    while !repository::read_status(&active.run)?.state.terminal() {
+                        if let Ok(status) = control::request(&current, "GET", "/v1/status", None)
+                            && status.state == State::Running
+                        {
+                            return Ok(());
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    continue;
+                }
+            }
+        } else if std::time::Instant::now() >= deadline {
+            return Err("engine startup confirmation timed out; inspect thot status".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let message = "on-demand dispatch requires the local engine supervisor";
-    writer.transition(State::Failed, Some(message.into()))?;
-    Err(message.into())
 }

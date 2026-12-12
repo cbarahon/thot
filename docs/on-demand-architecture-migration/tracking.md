@@ -14,9 +14,9 @@ The 24 IDs cover the first use case only. Each ID maps to the work and acceptanc
 | C03 | Frozen compiler | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Freeze group and nested locators, enforce logical IDs |
 | R01 | Run storage and preflight | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Atomic helpers and old result directories |
 | R02 | Evidence and checkpoints | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Student persistence needs separate raw streams and v1 commits |
-| L01 | CLI launch and inspection | Partial | — | 2026-12-12 | — | — | jobs.rs directly invokes a worker |
-| L02 | Local agent and ownership | Missing | 2026-12-12 | — | — | — | No target user supervisor or shared run lock |
-| L03 | Engine executable and REST control | Missing | 2026-12-12 | — | — | — | No detached v1 authorization and completion protocol |
+| L01 | CLI launch and inspection | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | jobs.rs directly invokes a worker |
+| L02 | Local agent and ownership | Validated | 2026-12-12 | — | 2026-12-12 | 2026-12-12 | No target user supervisor or shared run lock |
+| L03 | Engine executable and REST control | Validated | 2026-12-12 | — | 2026-12-12 | 2026-12-12 | No detached v1 authorization and completion protocol |
 | P01 | Host readiness and baseline cache | Partial | — | 2026-12-12 | — | — | Image and preparation helpers assume existing host setup |
 | P02 | Guest lifecycle and authentication | Partial | — | 2026-12-12 | — | — | Overlay and VSOCK code needs run ownership integration |
 | E01 | Engine scheduling | Partial | — | 2026-12-12 | — | — | Student loop lives in provider |
@@ -47,8 +47,12 @@ Workspace testing remains blocked. `make test` stops because the legacy Alpine t
 
 | 2026-12-12 | C01–C03 | Partial or Missing | Validated | See the commit adding this entry and [step 2 evidence](immutable-plan-evidence.md). Six compiler tests and the installed CLI on `thot-ondemand.lan` validate discovery, composition, contracts, frozen assignments and deterministic offline/startup plans. |
 
-The CLI now compiles v1 projects through the engine planner. `thot run --plan` exercises the startup compiler and prints the frozen plan. Dispatch requires the supervisor introduced by step 4. The retired CLI worker and standalone POC launcher have been removed from that entry path. Provider extraction and retirement of daemon dependencies remain assigned to P01 and X02.
+The CLI now compiles v1 projects through the engine planner. `thot run --plan` exercises the startup compiler and prints the frozen plan. Step 4 now supplies the supervisor and control boundary; provider dispatch remains assigned to steps 5 and 6. The retired CLI worker and standalone POC launcher have been removed from that entry path. Provider extraction and retirement of daemon dependencies remain assigned to P01 and X02.
 
 | 2026-12-12 | R01–R02 | Partial | Validated | See the commit adding this entry and [step 3 evidence](persistence-evidence.md). Local library tests and host tests cover collision reservation, serialized durable commits, interruption boundaries, byte digests, reversible IDs, filesystem rejection and persisted validation failure. |
 
-The on-demand CLI selects and inspects YAML under `runs/`. The host writer holds an exclusive advisory lock and acknowledges engine-owned state and attempt commands after durable publication. Step 4 connects that writer to the supervised local agent. Daemon-era repository consumers remain scheduled for provider extraction and distribution retirement under P01 and X02.
+The on-demand CLI selects and inspects YAML under `runs/`. The host writer holds an exclusive advisory lock and acknowledges engine-owned state and attempt commands after durable publication. Step 4 connects that writer to the supervised local agent through its private command socket. Daemon-era repository consumers remain scheduled for provider extraction and distribution retirement under P01 and X02.
+
+| 2026-12-12 | L01–L03 | Partial or Missing | Validated | See the commit adding this entry and [step 4 evidence](supervision-evidence.md). Systemd user-agent and engine tests on `thot-ondemand.lan` cover authentication, exact approval, timeout, cancellation, competing starts, client exit, same-engine reattachment, startup/engine loss and stale metadata. Terminal completion and lost acknowledgment use focused control tests; actual workflow completion remains assigned to X03. |
+
+The supervised engine reports the pending migrated Alpine provider and scheduler as a durable failure after reaching the dispatch boundary. It can accept approval and cancellation while awaiting authorization. Completed grading and resource-bearing recovery remain assigned to P01–P02, E01 and X01–X03.

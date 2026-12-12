@@ -1,0 +1,207 @@
+//! User-scoped engine supervision and authenticated control protocol.
+mod agent;
+mod engine;
+pub use agent::{agent_main, launch, paths, request, supervisor_settings};
+pub use engine::engine_main;
+
+use crate::sandbox_repository::on_demand::{State, Status};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+};
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launch {
+    pub project: PathBuf,
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Active {
+    pub version: u32,
+    pub run: PathBuf,
+    pub project: PathBuf,
+    pub run_id: String,
+    pub pid: u32,
+    pub start_identity: String,
+    pub boot_id: String,
+    pub endpoint: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Command {
+    Launch(Launch),
+    Ready {
+        run_id: String,
+        endpoint: String,
+    },
+    State {
+        run_id: String,
+        state: State,
+        error: Option<String>,
+    },
+    Freeze {
+        run_id: String,
+        plan: Value,
+    },
+    Approval {
+        run_id: String,
+        approval: Authorization,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Authorization {
+    pub version: u32,
+    pub run_id: String,
+    pub digest: String,
+    pub risks: Vec<String>,
+    pub approve: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlStatus {
+    pub version: u32,
+    pub run_id: String,
+    pub project: PathBuf,
+    pub state: State,
+    pub progress: usize,
+    pub warnings: Vec<String>,
+    pub error: Option<String>,
+    pub digest: Option<String>,
+}
+
+impl ControlStatus {
+    pub fn from_status(status: Status) -> Self {
+        Self {
+            version: 1,
+            run_id: status.run_id,
+            project: status.project,
+            state: status.state,
+            progress: status.committed_attempts,
+            warnings: vec![],
+            error: status.error,
+            digest: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Bootstrap {
+    pub active: Active,
+    pub group: Option<String>,
+    pub token: String,
+    pub authorization_timeout_seconds: u64,
+}
+
+pub fn rpc(runtime: &Path, command: &Command) -> Result<Value> {
+    let mut socket = UnixStream::connect(runtime.join("agent.sock"))
+        .map_err(|error| format!("agent transport: {error}"))?;
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .map_err(|error| format!("agent transport: {error}"))?;
+    serde_json::to_writer(&mut socket, command)
+        .map_err(|error| format!("agent transport: {error}"))?;
+    socket
+        .shutdown(std::net::Shutdown::Write)
+        .map_err(|error| format!("agent transport: {error}"))?;
+    let response: Value =
+        serde_json::from_reader(socket).map_err(|error| format!("agent transport: {error}"))?;
+    if let Some(error) = response.get("error").and_then(Value::as_str) {
+        return Err(error.into());
+    }
+    Ok(response)
+}
+
+pub(crate) fn durable(path: &Path, value: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    let parent = path.parent().ok_or("missing parent")?;
+    let temp = parent.join(format!(".partial-{}", uuid::Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|error| error.to_string())?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    fs::rename(&temp, path)
+        .and_then(|_| File::open(parent)?.sync_all())
+        .map_err(|error| error.to_string())
+}
+pub(crate) fn private_directory(path: &Path) -> Result<()> {
+    fs::create_dir_all(path).map_err(|error| error.to_string())?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_dir() || metadata.is_symlink() {
+        return Err(format!("{}: expected a private directory", path.display()));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| error.to_string())
+}
+pub(crate) fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T> {
+    serde_json::from_reader(File::open(path).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())
+}
+pub(crate) fn start_identity(pid: u32) -> Result<String> {
+    let stat =
+        fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|error| error.to_string())?;
+    stat.rsplit_once(')')
+        .and_then(|(_, tail)| tail.split_whitespace().nth(19))
+        .map(str::to_owned)
+        .ok_or("invalid process identity".into())
+}
+pub(crate) fn boot_id() -> Result<String> {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|id| id.trim().into())
+        .map_err(|error| error.to_string())
+}
+pub(crate) fn token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn application_startup_errors_are_distinct_from_agent_transport_failures() {
+        let directory = std::env::temp_dir().join(format!("thot-control-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let command = Command::Launch(Launch {
+            project: "/project".into(),
+            group: None,
+        });
+        assert!(
+            rpc(&directory, &command)
+                .unwrap_err()
+                .starts_with("agent transport:")
+        );
+        let listener =
+            std::os::unix::net::UnixListener::bind(directory.join("agent.sock")).unwrap();
+        let task = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _: Command = serde_json::from_reader(&mut socket).unwrap();
+            serde_json::to_writer(
+                socket,
+                &serde_json::json!({"error":"engine: No such file or directory"}),
+            )
+            .unwrap();
+        });
+        let error = rpc(&directory, &command).unwrap_err();
+        assert_eq!(error, "engine: No such file or directory");
+        task.join().unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

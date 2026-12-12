@@ -28,6 +28,7 @@ pub struct Binary {
 pub struct Platform {
     pub id: String,
     pub provider: Binary,
+    pub engine: Binary,
     pub agent: Binary,
     pub capabilities: BTreeSet<String>,
     pub risks: Vec<Risk>,
@@ -109,7 +110,10 @@ impl InstallationCatalog {
             validate_risks(&platform.risks)?;
             verify_binary(directory, &platform.provider)?;
             verify_binary(directory, &platform.agent)?;
-            if platform.provider.package != "thot" || platform.agent.package != "thot-alpine-agent"
+            verify_binary(directory, &platform.engine)?;
+            if platform.provider.package != "thot"
+                || platform.engine.package != "thot-engine"
+                || platform.agent.package != "thot-alpine-agent"
             {
                 return Err(format!(
                     "catalog platforms.{}: incompatible executables",

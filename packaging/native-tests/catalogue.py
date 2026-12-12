@@ -83,6 +83,7 @@ def plan_catalogs(directory, version):
 
     provider = binary("thot")
     agent = binary("thot-alpine-agent")
+    engine = binary("thot-engine")
     bash = binary("thot-test-bash")
     entries = []
     for operation in ("delivery/acquire", "delivery/transfer", "bash/run"):
@@ -105,7 +106,7 @@ def plan_catalogs(directory, version):
     return {
         "tests.json": {"schema_version": 1, "entries": entries},
         "platforms.json": {"schema_version": 1, "entries": [{
-            "id": "kvm-alpine", "provider": provider, "agent": agent,
+            "id": "kvm-alpine", "provider": provider, "agent": agent, "engine": engine,
             "capabilities": ["delivery.acquire/v1", "delivery.transfer/v1", "module.native-args-context/v1"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
         }]},

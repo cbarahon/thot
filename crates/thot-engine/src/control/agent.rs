@@ -1,0 +1,539 @@
+use super::*;
+use crate::sandbox_repository::on_demand::{RunWriter, State};
+use std::{
+    os::{
+        fd::AsRawFd,
+        unix::{fs::OpenOptionsExt, net::UnixListener, process::CommandExt},
+    },
+    process::{Child, Command as Process, Stdio},
+    time::{Duration, Instant},
+};
+
+pub fn paths() -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .ok_or("XDG_RUNTIME_DIR is required")?
+        .join("thot");
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is required")?;
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"))
+        .join("thot");
+    Ok((runtime, state, home.join(".cache/thot")))
+}
+
+pub fn supervisor_settings() -> Result<(u32, u64)> {
+    let install = thot_core::on_demand::Installation::installed();
+    let mut retries = 5;
+    let mut timeout = 300;
+    for (root, file, schema) in [
+        (Some(install.system), "system.yaml", "system"),
+        (install.user, "config.yaml", "user"),
+    ] {
+        if let Some(root) = root {
+            let doc = thot_core::on_demand::Document::load(&root, &root.join(file), schema, true)?;
+            if let Some(settings) = doc.value.get("supervisor") {
+                thot_core::on_demand::keys(
+                    settings,
+                    "supervisor",
+                    &["restart_attempts", "authorization_timeout_seconds"],
+                )?;
+                if let Some(value) = settings.get("restart_attempts") {
+                    retries = value
+                        .as_u64()
+                        .filter(|value| *value <= 20)
+                        .ok_or("supervisor.restart_attempts must be 0..=20")?
+                        as u32;
+                }
+                if let Some(value) = settings.get("authorization_timeout_seconds") {
+                    timeout = value
+                        .as_u64()
+                        .filter(|value| (1..=86400).contains(value))
+                        .ok_or("supervisor.authorization_timeout_seconds must be 1..=86400")?;
+                }
+            }
+        }
+    }
+    Ok((retries, timeout))
+}
+fn systemctl(args: &[&str]) -> Result<()> {
+    let output = Process::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "systemctl --user {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
+pub fn launch(selection: Launch) -> Result<Active> {
+    let (runtime, _, _) = paths()?;
+    private_directory(&runtime)?;
+    let guard = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(runtime.join("launch.lock"))
+        .map_err(|error| error.to_string())?;
+    guard.lock().map_err(|error| error.to_string())?;
+    let (retries, _) = supervisor_settings()?;
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config"));
+    let dropin = config.join("systemd/user/thot-local-agent.service.d");
+    private_directory(&dropin)?;
+    fs::write(
+        dropin.join("supervisor.conf"),
+        format!(
+            "[Unit]\nStartLimitIntervalSec=infinity\nStartLimitBurst={}\n",
+            retries + 1
+        ),
+    )
+    .map_err(|error| error.to_string())?;
+    systemctl(&["daemon-reload"])?;
+    let (_, state, _) = paths()?;
+    let recovering = pointer(&state).exists();
+    let mut restarted_after_recovery = false;
+    if !pointer(&state).exists()
+        && Process::new("systemctl")
+            .args(["--user", "is-failed", "--quiet", "thot-local-agent.service"])
+            .status()
+            .map_err(|error| error.to_string())?
+            .success()
+    {
+        systemctl(&["reset-failed", "thot-local-agent.service"])?;
+    }
+    systemctl(&["enable", "--now", "thot-local-agent.service"])?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match rpc(&runtime, &Command::Launch(selection.clone())) {
+            Ok(value) => return serde_json::from_value(value).map_err(|error| error.to_string()),
+            Err(error) if error.starts_with("agent transport:") && Instant::now() < deadline => {
+                if recovering && !restarted_after_recovery && !pointer(&state).exists() {
+                    systemctl(&["enable", "--now", "thot-local-agent.service"])?;
+                    restarted_after_recovery = true;
+                }
+                std::thread::sleep(Duration::from_millis(100))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// REST requests use a separate thread so synchronous CLI inspection also works
+/// when called from the CLI's async command dispatcher.
+pub fn request(
+    active: &Active,
+    method: &str,
+    route: &str,
+    body: Option<Value>,
+) -> Result<ControlStatus> {
+    let active = active.clone();
+    let method = method.to_owned();
+    let route = route.to_owned();
+    std::thread::spawn(move || {
+        let (runtime, _, _) = paths()?;
+        let token: String = read(&runtime.join("token.json"))?;
+        let endpoint = active
+            .endpoint
+            .as_ref()
+            .ok_or("engine endpoint is starting")?;
+        if !endpoint.starts_with("http://127.0.0.1:") {
+            return Err("invalid engine endpoint".into());
+        }
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|error| error.to_string())?;
+        let method =
+            reqwest::Method::from_bytes(method.as_bytes()).map_err(|error| error.to_string())?;
+        let mut request = client
+            .request(method, format!("{endpoint}{route}"))
+            .bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("engine control returned {}", response.status()));
+        }
+        if route != "/v1/status" {
+            return Ok(ControlStatus {
+                version: 1,
+                run_id: active.run_id,
+                project: active.project,
+                state: State::Starting,
+                progress: 0,
+                warnings: vec![],
+                error: None,
+                digest: None,
+            });
+        }
+        let status: ControlStatus = response.json().map_err(|error| error.to_string())?;
+        if status.version != 1 || status.run_id != active.run_id || status.project != active.project
+        {
+            return Err("engine identity mismatch".into());
+        }
+        Ok(status)
+    })
+    .join()
+    .map_err(|_| "control client failed".to_owned())?
+}
+
+struct Owned {
+    metadata: Active,
+    writer: RunWriter,
+    child: Option<Child>,
+    _lock: Option<File>,
+    spawned_at: Option<Instant>,
+}
+fn account_lock(runtime: &Path) -> Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(runtime.join("run.lock"))
+        .map_err(|error| error.to_string())
+}
+fn pointer(state: &Path) -> PathBuf {
+    state.join("active.json")
+}
+fn save(runtime: &Path, state: &Path, active: &Active) -> Result<()> {
+    durable(&runtime.join("active.json"), active)?;
+    durable(&pointer(state), active)
+}
+
+fn recover(runtime: &Path, state: &Path, cache: &Path) -> Result<Option<Owned>> {
+    let lock = account_lock(runtime)?;
+    let held = lock.try_lock().is_err();
+    let path = pointer(state);
+    if !path.exists() {
+        if held {
+            return Err("account lock is held without recoverable engine identity".into());
+        }
+        for name in ["active.json", "token.json", "endpoint.json"] {
+            let _ = fs::remove_file(runtime.join(name));
+        }
+        return Ok(None);
+    }
+    let mut metadata: Active = read(&path)?;
+    if metadata.version != 1 {
+        return Err("unsupported recovery metadata version".into());
+    }
+    let mut writer = RunWriter::reopen(&metadata.run, cache, runtime)?;
+    if held {
+        if metadata.boot_id != boot_id()?
+            || start_identity(metadata.pid)? != metadata.start_identity
+        {
+            return Err("held account lock does not match the recorded engine identity".into());
+        }
+        if metadata.endpoint.is_none() {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Ok(value) = read::<Value>(&runtime.join("endpoint.json"))
+                    && value["run_id"].as_str() == Some(&metadata.run_id)
+                    && let Some(endpoint) = value["endpoint"].as_str()
+                {
+                    metadata.endpoint = Some(endpoint.into());
+                    save(runtime, state, &metadata)?;
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("engine startup endpoint recovery timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let status = request(&metadata, "GET", "/v1/status", None)?;
+        if status.run_id != metadata.run_id {
+            return Err("engine reattachment identity mismatch".into());
+        }
+        return Ok(Some(Owned {
+            metadata,
+            writer,
+            child: None,
+            _lock: None,
+            spawned_at: None,
+        }));
+    }
+    // A free lock invalidates stale live-process metadata. Step 4 has created no VM resources.
+    if !writer.status().state.terminal() {
+        let manifest: serde_yaml::Value = serde_yaml::from_reader(
+            File::open(metadata.run.join("runtime/ownership.yaml"))
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        if !manifest["resources"]
+            .as_sequence()
+            .is_some_and(Vec::is_empty)
+        {
+            return Err("unfinished run owns resources requiring recovery reconciliation".into());
+        }
+        writer.transition(State::Failed,Some("engine was lost before provider dispatch; no owned resources require reconciliation".into()))?;
+    }
+    cleanup(runtime, state)?;
+    Ok(None)
+}
+fn cleanup(runtime: &Path, state: &Path) -> Result<()> {
+    systemctl(&["disable", "thot-local-agent.service"])?;
+    for path in [
+        runtime.join("endpoint.json"),
+        runtime.join("token.json"),
+        runtime.join("active.json"),
+        pointer(state),
+    ] {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    File::open(runtime)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    File::open(state)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| error.to_string())
+}
+
+fn verify_engine(engine: &Path) -> Result<()> {
+    let installation = thot_core::on_demand::Installation::installed();
+    let catalog =
+        thot_core::sandbox_contracts::planning::InstallationCatalog::load(&installation.catalog)?;
+    let platform = catalog
+        .platforms
+        .get("kvm-alpine")
+        .ok_or("installed Alpine platform missing")?;
+    thot_core::sandbox_contracts::planning::verify_binary(
+        engine.parent().ok_or("engine directory missing")?,
+        &platform.engine,
+    )?;
+    Ok(())
+}
+
+pub fn agent_main(engine: &Path) -> Result<()> {
+    let (_, timeout) = supervisor_settings()?;
+    let (runtime, state, cache) = paths()?;
+    for dir in [&runtime, &state, &cache] {
+        private_directory(dir)?;
+    }
+    crate::sandbox_repository::on_demand::preflight(&state, false)?;
+    let agent_lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(runtime.join("agent.lock"))
+        .map_err(|error| error.to_string())?;
+    agent_lock
+        .try_lock()
+        .map_err(|_| "a local agent is already active")?;
+    let had_pointer = pointer(&state).exists();
+    let mut owned = recover(&runtime, &state, &cache)?;
+    if had_pointer && owned.is_none() {
+        return Ok(());
+    }
+    let socket = runtime.join("agent.sock");
+    if socket.exists() {
+        fs::remove_file(&socket).map_err(|error| error.to_string())?;
+    }
+    let listener = UnixListener::bind(&socket).map_err(|error| error.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    loop {
+        if let Some(current) = &mut owned {
+            if current.metadata.endpoint.is_none()
+                && current
+                    .spawned_at
+                    .is_some_and(|start| start.elapsed() > Duration::from_secs(30))
+            {
+                if let Some(child) = &mut current.child {
+                    let _ = child.kill();
+                }
+                current
+                    .writer
+                    .transition(State::Failed, Some("engine startup timed out".into()))?;
+            }
+            let exited = if let Some(child) = &mut current.child {
+                child
+                    .try_wait()
+                    .map_err(|error| error.to_string())?
+                    .is_some()
+            } else {
+                start_identity(current.metadata.pid).ok().as_deref()
+                    != Some(&current.metadata.start_identity)
+            };
+            if exited {
+                if !current.writer.status().state.terminal() {
+                    current.writer.transition(
+                        State::Failed,
+                        Some("engine exited before durable completion".into()),
+                    )?;
+                }
+                cleanup(&runtime, &state)?;
+                fs::remove_file(&socket).map_err(|error| error.to_string())?;
+                return Ok(());
+            }
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .map_err(|error| error.to_string())?;
+                let result = (|| {
+                    let command: Command =
+                        serde_json::from_reader(&mut stream).map_err(|error| error.to_string())?;
+                    if let Command::Launch(selection) = command {
+                        if let Some(current) = &owned {
+                            return Err(format!(
+                                "run {} for {} is active; use thot status, thot cancel or wait",
+                                current.metadata.run_id,
+                                current.metadata.project.display()
+                            ));
+                        }
+                        let lock = account_lock(&runtime)?;
+                        lock.try_lock().map_err(|_|"an engine holds the account lock; inspect the active run before launching")?;
+                        let project = selection
+                            .project
+                            .canonicalize()
+                            .map_err(|error| error.to_string())?;
+                        let mut writer = RunWriter::begin(
+                            &project,
+                            &cache,
+                            &runtime,
+                            selection.group.as_deref(),
+                        )?;
+                        if let Err(error) = verify_engine(engine) {
+                            writer.transition(State::Failed, Some(error.clone()))?;
+                            cleanup(&runtime, &state)?;
+                            return Err(format!(
+                                "run {} at {}: {error}",
+                                writer.status().run_id,
+                                writer.path().display()
+                            ));
+                        }
+                        let token = token()?;
+                        durable(&runtime.join("token.json"), &token)?;
+                        let mut process = Process::new(engine);
+                        process
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::inherit());
+                        let descriptor = lock.as_raw_fd();
+                        unsafe {
+                            process.pre_exec(move || {
+                                if libc::dup2(descriptor, 3) < 0
+                                    || libc::fcntl(3, libc::F_SETFD, 0) < 0
+                                {
+                                    return Err(std::io::Error::last_os_error());
+                                }
+                                Ok(())
+                            });
+                        }
+                        let mut child = match process.spawn() {
+                            Ok(child) => child,
+                            Err(error) => {
+                                writer.transition(
+                                    State::Failed,
+                                    Some(format!("cannot start engine: {error}")),
+                                )?;
+                                cleanup(&runtime, &state)?;
+                                return Err(format!("cannot start engine: {error}"));
+                            }
+                        };
+                        let metadata = Active {
+                            version: 1,
+                            run: writer.path().into(),
+                            project,
+                            run_id: writer.status().run_id.clone(),
+                            pid: child.id(),
+                            start_identity: start_identity(child.id())?,
+                            boot_id: boot_id()?,
+                            endpoint: None,
+                        };
+                        save(&runtime, &state, &metadata)?;
+                        let bootstrap = Bootstrap {
+                            active: metadata.clone(),
+                            group: selection.group,
+                            token,
+                            authorization_timeout_seconds: timeout,
+                        };
+                        serde_json::to_writer(
+                            child.stdin.take().ok_or("engine input missing")?,
+                            &bootstrap,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        owned = Some(Owned {
+                            metadata: metadata.clone(),
+                            writer,
+                            child: Some(child),
+                            _lock: Some(lock),
+                            spawned_at: Some(Instant::now()),
+                        });
+                        return serde_json::to_value(metadata).map_err(|error| error.to_string());
+                    }
+                    let current = owned.as_mut().ok_or("no active run")?;
+                    match command {
+                        Command::Ready { run_id, endpoint }
+                            if run_id == current.metadata.run_id =>
+                        {
+                            if !endpoint.starts_with("http://127.0.0.1:") {
+                                return Err("engine endpoint must be loopback".into());
+                            }
+                            current.metadata.endpoint = Some(endpoint);
+                            save(&runtime, &state, &current.metadata)?;
+                        }
+                        Command::State {
+                            run_id,
+                            state,
+                            error,
+                        } if run_id == current.metadata.run_id => {
+                            if current.writer.status().state != state {
+                                current.writer.transition(state, error)?;
+                            }
+                        }
+                        Command::Freeze { run_id, plan } if run_id == current.metadata.run_id => {
+                            current.writer.freeze_value(
+                                serde_yaml::to_value(plan).map_err(|error| error.to_string())?,
+                            )?;
+                        }
+                        Command::Approval { run_id, approval }
+                            if run_id == current.metadata.run_id =>
+                        {
+                            current.writer.record_approval(&approval)?;
+                        }
+                        _ => return Err("command does not match the active run".into()),
+                    }
+                    Ok(serde_json::json!({"acknowledged":true}))
+                })();
+                let response =
+                    result.unwrap_or_else(|error: String| serde_json::json!({"error":error}));
+                let _ = serde_json::to_writer(&mut stream, &response);
+                if owned.is_none() && response.get("error").is_some() {
+                    cleanup(&runtime, &state)?;
+                    let _ = fs::remove_file(&socket);
+                    return Ok(());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(25))
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
