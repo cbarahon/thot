@@ -333,19 +333,6 @@ fn html_escape(input: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-pub(crate) fn find_agent() -> Option<PathBuf> {
-    let current_exe = std::env::current_exe().ok()?;
-    let adjacent = current_exe.parent()?.join("thot-alpine-agent");
-    if adjacent.is_file() {
-        return Some(adjacent);
-    }
-    std::env::var_os("PATH")?
-        .to_string_lossy()
-        .split(':')
-        .map(|directory| PathBuf::from(directory).join("thot-alpine-agent"))
-        .find(|path| path.is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

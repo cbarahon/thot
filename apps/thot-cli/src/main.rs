@@ -77,32 +77,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     // Intake uses blocking HTTP. Build the async runtime only for API commands.
     match options.command.as_slice() {
-        [cmd, ..] if cmd == "validate" && options.command.len() <= 2 => {
-            let project = options
-                .command
-                .get(1)
-                .map_or_else(|| PathBuf::from("."), PathBuf::from);
-            jobs::validate_project(&project, false)?;
-            Ok(())
-        }
-        [cmd, sub, project, flag] if cmd == "config" && sub == "show" && flag == "--effective" => {
-            jobs::validate_project(Path::new(project), true)?;
-            Ok(())
-        }
-        [cmd, sub, flag] if cmd == "config" && sub == "show" && flag == "--effective" => {
-            jobs::validate_project(Path::new("."), true)?;
-            Ok(())
-        }
-        [cmd, project, id, agent, result_run_id, extra @ ..]
-            if cmd == "__sandbox-worker" && extra.len() <= 1 =>
-        {
-            jobs::worker(
-                Path::new(project),
-                id.parse()?,
-                Path::new(agent),
-                result_run_id,
-                extra.first().map(String::as_str),
-            )
+        [cmd, args @ ..] if cmd == "validate" => jobs::validate_project(args, false),
+        [cmd, sub, args @ ..] if cmd == "config" && sub == "show" => {
+            let args = args
+                .iter()
+                .position(|arg| arg == "--effective")
+                .map(|index| [&args[..index], &args[index + 1..]].concat())
+                .ok_or("usage: thot config show --effective [PROJECT] [--group ID]")?;
+            jobs::validate_project(&args, true)
         }
         [cmd, args @ ..] if cmd == "assignments" && jobs::is_sandbox(Path::new("."))? => {
             assignment_commands::handle_sandbox(args)
@@ -763,7 +745,9 @@ Daemon run management
   thot clean | prune | reset
 
 Advanced options
-  thot run [PROJECT] [--deliveries DIR] [--agent PATH]
+  thot validate [PROJECT] [--group ID]
+  thot config show --effective [PROJECT] [--group ID]
+  thot run [PROJECT] [--group ID] [--plan]
   thot [--host HOST] [--port PORT] COMMAND
   thot sandbox report RUN_DIR [--view instructor|student|export] [--json|--csv|--html FILE]
 "#

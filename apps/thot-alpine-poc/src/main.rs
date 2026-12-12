@@ -86,12 +86,6 @@ fn new_result_run_id(project: &Path) -> Result<String, String> {
     Ok(candidate)
 }
 
-pub fn run_project(
-    project_path: &std::path::Path,
-    agent_path: &std::path::Path,
-) -> Result<(), String> {
-    run_with_id(project_path, agent_path, uuid::Uuid::new_v4(), None)
-}
 pub fn run_with_id(
     project_path: &std::path::Path,
     agent_path: &std::path::Path,

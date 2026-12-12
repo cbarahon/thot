@@ -10,6 +10,7 @@ pub mod evaluation;
 pub mod maintenance;
 pub mod maintenance_plan;
 pub mod maintenance_vms;
+pub mod planning;
 pub mod project_archive;
 pub mod project_config;
 pub mod project_context;

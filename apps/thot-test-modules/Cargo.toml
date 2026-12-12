@@ -63,3 +63,7 @@ ssh2.workspace = true
 [[bin]]
 name = "thot-test-virtualbox"
 path = "src/virtualbox.rs"
+
+[[bin]]
+name = "thot-test-bash"
+path = "src/bash.rs"

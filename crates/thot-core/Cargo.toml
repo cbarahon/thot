@@ -17,3 +17,6 @@ serde_json_path.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[dependencies.unsafe-libyaml]
+version = "0.2"

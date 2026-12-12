@@ -107,8 +107,7 @@ fn render(report: Report, format: Format, response: &Value) -> Result<(), Box<dy
 }
 
 fn local_test_stats(project: &Path, run_id: &str) -> Result<Value, Box<dyn Error>> {
-    let run_id = jobs::result_run_id(project, run_id).unwrap_or_else(|| run_id.to_owned());
-    let reports_dir = project.join("results").join(&run_id);
+    let reports_dir = project.join("results").join(run_id);
     let reports = fs::read_dir(&reports_dir)?
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))

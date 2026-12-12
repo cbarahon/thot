@@ -9,9 +9,9 @@ The 24 IDs cover the first use case only. Each ID maps to the work and acceptanc
 | F01 | Local roster and originals | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Five instance files already match ADR 0015, resolution awaits validation |
 | F02 | Assessment bindings | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Six intended criteria, miswired checks and escaped regex |
 | F03 | Submission outcomes | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Duplicate 01 and 04, no verified grade matrix |
-| C01 | V1 discovery and resolver | Missing | 2026-12-12 | — | — | — | Instance-relative source defaults missing |
-| C02 | Release catalogs and profiles | Partial | — | 2026-12-12 | — | — | Native catalogue generator exists, required entries absent |
-| C03 | Frozen compiler | Partial | — | 2026-12-12 | — | — | Freeze group and nested locators, enforce logical IDs |
+| C01 | V1 discovery and resolver | Validated | 2026-12-12 | — | 2026-12-12 | 2026-12-12 | Instance-relative source defaults missing |
+| C02 | Release catalogs and profiles | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Native catalogue generator exists, required entries absent |
+| C03 | Frozen compiler | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Freeze group and nested locators, enforce logical IDs |
 | R01 | Run storage and preflight | Partial | — | 2026-12-12 | — | — | Atomic helpers and old result directories |
 | R02 | Evidence and checkpoints | Partial | — | 2026-12-12 | — | — | Student persistence needs separate raw streams and v1 commits |
 | L01 | CLI launch and inspection | Partial | — | 2026-12-12 | — | — | jobs.rs directly invokes a worker |
@@ -44,3 +44,7 @@ For every transition set Current and the corresponding latest date in YYYY-MM-DD
 | 2026-12-12 | F01–F03 | Partial | Validated | See the commit that adds this entry. On `thot-ondemand.lan`, a disposable Alpine KVM guest verified five input identities and produced 15 observations. The six checks yielded grades of 10, 9, 5, 8 and 0. [Guest evidence](grading-contract-evidence.md). Thot run IDs apply at step 8. |
 
 Workspace testing remains blocked. `make test` stops because the legacy Alpine test target includes the missing `docs/planning/20261206_complete_multiboot_usecase.md`. A retry excluding that target exposed CLI job API compile errors. A further reduced run encountered test-module dependency errors and exhausted local build space.
+
+| 2026-12-12 | C01–C03 | Partial or Missing | Validated | See the commit adding this entry and [step 2 evidence](immutable-plan-evidence.md). Six compiler tests and the installed CLI on `thot-ondemand.lan` validate discovery, composition, contracts, frozen assignments and deterministic offline/startup plans. |
+
+The CLI now compiles v1 projects through the engine planner. `thot run --plan` exercises the startup compiler and prints the frozen plan. Dispatch requires the supervisor introduced by step 4. The retired CLI worker and standalone POC launcher have been removed from that entry path. Provider extraction and retirement of daemon dependencies remain assigned to P01 and X02.

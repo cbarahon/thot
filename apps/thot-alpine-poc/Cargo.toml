@@ -9,10 +9,6 @@ autobins = false
 name = "thot_kvm_alpine"
 path = "src/main.rs"
 
-[[bin]]
-name = "thot-alpine-poc"
-path = "src/bin.rs"
-
 [dependencies]
 dotenvy = "0.15"
 thot-core = { path = "../../crates/thot-core" }
@@ -28,5 +24,4 @@ chrono.workspace = true
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 tokio.workspace = true
-clap = { version = "4", features = ["derive"] }
 libc = "0.2"

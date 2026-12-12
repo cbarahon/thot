@@ -73,13 +73,55 @@ def distribution(directory, version):
     return {**manifests, "catalogue.json": catalogue}
 
 
+def plan_catalogs(directory, version):
+    def binary(package):
+        path = directory / package
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f"{package}: expected a regular executable")
+        return {"package": package, "build": version,
+                "sha256": hashlib.file_digest(path.open("rb"), "sha256").hexdigest()}
+
+    provider = binary("thot")
+    agent = binary("thot-alpine-agent")
+    bash = binary("thot-test-bash")
+    entries = []
+    for operation in ("delivery/acquire", "delivery/transfer", "bash/run"):
+        native = operation == "bash/run"
+        parameters = {
+            "script": {"kind": "file", "cardinality": "one", "required": True},
+            "args": {"kind": "text", "cardinality": "many", "required": True},
+        } if native else {
+            "delivery": {"kind": "delivery_id", "cardinality": "one", "required": True},
+        }
+        entries.append({
+            "id": operation, "implementation": "native" if native else "engine",
+            "platform": "kvm-alpine", "abi": 1,
+            "capability": "module.native-args-context/v1" if native else operation.replace("/", ".") + "/v1",
+            "binary": bash if native else provider, "parameters": parameters,
+            "outputs": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"} if native else
+                       ({"availability": "delivery"} if operation.endswith("acquire") else {"staged_file": "file"}),
+            "risks": [],
+        })
+    return {
+        "tests.json": {"schema_version": 1, "entries": entries},
+        "platforms.json": {"schema_version": 1, "entries": [{
+            "id": "kvm-alpine", "provider": provider, "agent": agent,
+            "capabilities": ["delivery.acquire/v1", "delivery.transfer/v1", "module.native-args-context/v1"],
+            "risks": [{"id": "student-network", "when": "student_network_allowed"}],
+        }]},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("version")
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
-    for name, expected in distribution(args.directory, args.version.removeprefix("v")).items():
+    version = args.version.removeprefix("v")
+    generated = distribution(args.directory, version)
+    generated.update(plan_catalogs(args.directory, version))
+    for name, expected in generated.items():
         path = args.directory / name
         if args.verify:
             if path.is_symlink() or json.loads(path.read_text()) != expected:

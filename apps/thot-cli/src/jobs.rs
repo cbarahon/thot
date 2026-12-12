@@ -1,44 +1,61 @@
-//! A local run owns its worker and operational log. Graded evidence stays in results/ID.
+//! On-demand planning and inspection of existing local jobs.
 use std::{
     error::Error,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 use uuid::Uuid;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 fn root(project: &Path) -> PathBuf {
     project.join("results/.jobs")
 }
-pub fn validate_project(project: &Path, show_effective: bool) -> Result<()> {
-    let project = project.canonicalize()?;
-    let (config, runtime) = thot_kvm_alpine::settings::load(&project)?;
-    thot_kvm_alpine::validate_builtins(&project, &config)?;
+pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
+    let (project, group, _) = selection(args, false)?;
+    let plan = thot_engine::planning::compile(
+        project.unwrap_or(Path::new(".")),
+        project.is_some(),
+        group,
+        &thot_core::on_demand::Installation::installed(),
+    )?;
     if show_effective {
-        println!("project:\n{}", serde_yaml::to_string(&config)?);
-        println!("runtime defaults:\n{}", serde_yaml::to_string(&runtime)?);
-        let plan = thot_kvm_alpine::effective_test_plan(&project, &config)?;
-        println!(
-            "effective test parameter plan:\n{}",
-            serde_yaml::to_string(&plan)?
-        );
+        print!("{}", serde_yaml::to_string(&plan)?);
     } else {
         println!(
-            "Project `{}` ({}) is valid: {} sandbox platform(s), {} evaluation test(s).",
-            config.name,
-            config.project_id,
-            config.sandbox_platforms.len(),
-            config
-                .sandbox_platforms
-                .iter()
-                .map(|platform| platform.tests.len())
-                .sum::<usize>()
+            "{} / {}: {} students, {} workflow nodes. Plan {}",
+            plan.project_name(),
+            plan.group(),
+            plan.student_count(),
+            plan.node_count(),
+            plan.digest(),
         );
     }
     Ok(())
 }
+
+fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option<&str>, bool)> {
+    let mut args = args.iter();
+    let (mut project, mut group, mut plan) = (None, None, false);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--project" if project.is_none() => {
+                project = Some(Path::new(args.next().ok_or("--project needs a directory")?));
+            }
+            "--group" if group.is_none() => {
+                group = Some(args.next().ok_or("--group needs an ID")?.as_str());
+            }
+            "--plan" if allow_plan && !plan => plan = true,
+            path if !path.starts_with('-') && project.is_none() => project = Some(Path::new(path)),
+            _ => {
+                return Err(
+                    format!("unsupported or repeated run selection argument {arg:?}").into(),
+                );
+            }
+        }
+    }
+    Ok((project, group, plan))
+}
+
 pub fn is_sandbox(project: &Path) -> Result<bool> {
     let path = project.join("configuration.thot.yaml");
     if !path.is_file() {
@@ -51,67 +68,6 @@ pub fn is_sandbox(project: &Path) -> Result<bool> {
             Some("thot.dev/v2" | "thot.dev/v3")
         ))
 }
-pub fn launch(project: &Path, agent: Option<PathBuf>, delivery: Option<&str>) -> Result<()> {
-    let project = project.canonicalize()?;
-    let (config, _) = thot_kvm_alpine::settings::load(&project)?;
-    let agent = agent
-        .or_else(crate::sandbox_commands::find_agent)
-        .ok_or("install thot-alpine-agent beside thot or specify --agent PATH")?
-        .canonicalize()?;
-    let id = Uuid::new_v4();
-    let jobs = root(&project);
-    fs::create_dir_all(&jobs)?;
-    let guard = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(jobs.join("launch.lock"))?;
-    guard.lock()?;
-    if let Ok(previous) = selected(&project, None)
-        && running(&jobs.join(previous.to_string()))?
-    {
-        return Err(format!("evaluation {previous} is already running; use thot status").into());
-    }
-    let dir = jobs.join(id.to_string());
-    fs::create_dir(&dir)?;
-    // fd 0 carries the lock across exec. A dead worker releases it even after SIGKILL.
-    let lock = File::create_new(dir.join("worker.lock"))?;
-    lock.lock()?;
-    let log = File::create_new(dir.join("worker.log"))?;
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg("__sandbox-worker")
-        .arg(&project)
-        .arg(id.to_string())
-        .arg(agent)
-        .stdin(lock)
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    if let Some(path) = delivery {
-        command.arg(std::path::absolute(path)?);
-    }
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
-    command.spawn()?;
-    let tmp = jobs.join(id.to_string() + ".latest");
-    fs::write(&tmp, id.to_string())?;
-    fs::rename(tmp, jobs.join("latest"))?;
-    println!(
-        "Started {} in the background\nRun {id}\nProject {}\nFrom the project folder: thot status   |   thot log   |   thot report",
-        config.name,
-        project.display()
-    );
-    Ok(())
-}
-
 pub fn has_local_run(project: &Path, id: &str) -> bool {
     Uuid::parse_str(id)
         .ok()
@@ -142,37 +98,6 @@ pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub fn worker(project: &Path, id: Uuid, agent: &Path, delivery: Option<&str>) -> Result<()> {
-    let dir = root(project).join(id.to_string());
-    let heartbeat = File::create_new(dir.join("worker.heartbeat"))?;
-    let (done, stop) = std::sync::mpsc::channel::<()>();
-    let result = std::thread::scope(move |scope| {
-        scope.spawn(move || {
-            while matches!(
-                stop.recv_timeout(std::time::Duration::from_secs(10)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            ) {
-                if heartbeat
-                    .set_modified(std::time::SystemTime::now())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        let result = thot_kvm_alpine::run_with_id(project, agent, id, delivery);
-        drop(done);
-        result
-    });
-    let state = match &result {
-        Ok(()) => "finished".to_owned(),
-        Err(error) if error == "evaluation cancelled by request" => "cancelled".to_owned(),
-        Err(error) => format!("failed: {error}"),
-    };
-    fs::write(dir.join("outcome.tmp"), &state)?;
-    fs::rename(dir.join("outcome.tmp"), dir.join("outcome"))?;
-    result.map_err(Into::into)
-}
 pub fn selected(project: &Path, id: Option<&str>) -> Result<Uuid> {
     let id = match id {
         Some(id) => id.to_owned(),
@@ -491,53 +416,22 @@ pub async fn run(args: &[String], settings: &crate::Settings) -> Result<()> {
         return crate::delivery_commands::handle(args, settings).await;
     }
     let args = args.strip_prefix(&["create".into()]).unwrap_or(args);
-    let mut args = args.iter();
-    let (mut project, mut agent, mut delivery) = (None, None, None);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--agent" => agent = Some(PathBuf::from(args.next().ok_or("--agent needs a path")?)),
-            "--deliveries" => {
-                delivery = Some(
-                    args.next()
-                        .ok_or("--deliveries needs a directory")?
-                        .as_str(),
-                )
-            }
-            "--project" if project.is_none() => {
-                project = Some(args.next().ok_or("--project needs a path")?.clone())
-            }
-            path if !path.starts_with('-') && project.is_none() => project = Some(path.into()),
-            _ => return Err("usage: thot run [PROJECT] [--deliveries DIR] [--agent PATH]".into()),
-        }
+    let (project, group, show_plan) = selection(args, true)?;
+    let plan = thot_engine::planning::prepare_run(
+        project.unwrap_or(Path::new(".")),
+        project.is_some(),
+        group,
+        &thot_core::on_demand::Installation::installed(),
+    )?;
+    if show_plan {
+        print!("{}", serde_yaml::to_string(&plan)?);
+        return Ok(());
     }
-    let project = match project {
-        Some(p) => p,
-        None => crate::delivery_commands::discover_project()?,
-    };
-    let path = Path::new(&project);
-    let path = if path
-        .file_name()
-        .is_some_and(|s| s == "configuration.thot.yaml" || s == "configuration.yaml")
-    {
-        path.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-    } else {
-        path
-    };
-    if is_sandbox(path)? {
-        return launch(path, agent, delivery);
-    }
-    if agent.is_some() {
-        return Err("--agent selects a KVM guest agent and requires a sandbox project".into());
-    }
-    let mut submit = vec!["create".into(), path.to_string_lossy().into_owned()];
-    if let Some(dir) = delivery {
-        submit.extend(["--deliveries".into(), dir.into()]);
-    }
-    crate::delivery_commands::handle(&submit, settings).await?;
-    println!("Follow this evaluation with thot status or thot log.");
-    Ok(())
+    Err(format!(
+        "plan {} compiled; on-demand dispatch requires the local engine supervisor",
+        plan.digest()
+    )
+    .into())
 }
 
 #[cfg(test)]

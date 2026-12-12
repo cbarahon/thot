@@ -80,7 +80,7 @@ awk -v asset="${ASSET}" '$2 == asset { print; count++ } END { if (count != 1) ex
 (cd "${temporary_dir}" && sha256sum --check --status asset-checksum) || fail "release archive checksum verification failed"
 
 tar -tzf "${temporary_dir}/${ASSET}" | awk '
-    $0 !~ /^(thot|thotd|thotd\.socket|thot-virtualbox-agent\.socket|sandbox-defaults.yaml|thotd\.service|thotd\.env\.example|thot-virtualbox-agent|thot-alpine-agent|thot-virtualbox-agent\.service|thot-virtualbox-agent\.config\.yaml\.example|thot-test-libvirt|thot-test-libvirt\.json|thot-test-stats|thot-test-stats\.json|thot-test-disk|thot-test-disk\.json|thot-test-network|thot-test-network\.json|thot-test-http|thot-test-http\.json|thot-test-rest|thot-test-rest\.json|thot-test-ssh|thot-test-ssh\.json|thot-test-virtualbox|thot-test-virtualbox\.json|thot-test-output-fixture|thot-test-output-fixture\.json|catalogue\.json|VERSION)$/ { bad=1 }
+    $0 !~ /^(thot|thotd|thotd\.socket|thot-virtualbox-agent\.socket|sandbox-defaults.yaml|thotd\.service|thotd\.env\.example|thot-virtualbox-agent|thot-alpine-agent|thot-virtualbox-agent\.service|thot-virtualbox-agent\.config\.yaml\.example|thot-test-libvirt|thot-test-libvirt\.json|thot-test-stats|thot-test-stats\.json|thot-test-disk|thot-test-disk\.json|thot-test-network|thot-test-network\.json|thot-test-http|thot-test-http\.json|thot-test-rest|thot-test-rest\.json|thot-test-ssh|thot-test-ssh\.json|thot-test-virtualbox|thot-test-virtualbox\.json|thot-test-output-fixture|thot-test-output-fixture\.json|catalogue\.json|tests\.json|platforms\.json|thot-test-bash|thot-test-bash\.json|defaults\.yaml|alpine\.yaml|VERSION)$/ { bad=1 }
     END { exit bad }
 ' || fail "release archive contains an unexpected path"
 tar -xzf "${temporary_dir}/${ASSET}" -C "${temporary_dir}"
@@ -161,6 +161,15 @@ chmod 0751 /etc/thot
 if [[ ! -e /etc/thot/sandbox-defaults.yaml ]]; then
     install -m 0644 "${temporary_dir}/sandbox-defaults.yaml" /etc/thot/sandbox-defaults.yaml
 fi
+install -d -m 0755 /etc/thot/platforms "${INSTALL_ROOT}/share/thot/plan-catalog"
+install -m 0644 "${temporary_dir}/defaults.yaml" /etc/thot/defaults.yaml
+install -m 0644 "${temporary_dir}/alpine.yaml" /etc/thot/platforms/alpine.yaml
+for item in thot thot-alpine-agent thot-test-bash; do
+    install -m 0755 "${temporary_dir}/${item}" "${INSTALL_ROOT}/share/thot/plan-catalog/${item}"
+done
+for item in tests.json platforms.json; do
+    install -m 0644 "${temporary_dir}/${item}" "${INSTALL_ROOT}/share/thot/plan-catalog/${item}"
+done
 systemctl daemon-reload
 for service in thotd thot-virtualbox-agent; do
     if systemctl is-enabled --quiet "${service}.socket"; then
