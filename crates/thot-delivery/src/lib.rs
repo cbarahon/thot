@@ -14,6 +14,7 @@ use std::{
 use thiserror::Error;
 use thot_core::sandbox_project::{DeliveryAgentConfig, DeliveryLimits};
 pub mod artifact_pool;
+pub mod confined;
 pub use artifact_pool::{
     ArtifactPool, InputLease, LocatorScheme, ResourceRef, SourceConfig, resolve_locator,
 };

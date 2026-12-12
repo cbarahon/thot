@@ -192,8 +192,9 @@ pub async fn engine_main(
     let (_, _, cache) = paths()?;
     let preflight_provider = provider.clone();
     let preflight_configuration = configuration.clone();
+    let preflight_cache = cache.clone();
     let checked = tokio::task::spawn_blocking(move || {
-        preflight_provider.preflight(&preflight_configuration, &cache)
+        preflight_provider.preflight(&preflight_configuration, &preflight_cache)
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -268,14 +269,38 @@ pub async fn engine_main(
         transition(&runtime, &server, State::Cancelled, None).await?;
     } else {
         transition(&runtime, &server, State::Running, None).await?;
-        // Provider assembly and dispatch land in steps 5 and 6.
-        transition(
-            &runtime,
-            &server,
-            State::Failed,
-            Some("the migrated workflow scheduler is not installed".into()),
-        )
-        .await?;
+        let running = Arc::new(crate::execution::Running {
+            cancel: Default::default(),
+            channel: Arc::new(std::sync::Mutex::new(None)),
+        });
+        let worker_running = running.clone();
+        let updates = server.clone();
+        let mut work = tokio::task::spawn_blocking(move || {
+            crate::execution::execute(
+                value,
+                provider,
+                configuration,
+                bootstrap.active,
+                runtime.clone(),
+                cache,
+                worker_running,
+                move |progress| {
+                    updates.status.blocking_lock().progress = progress;
+                },
+            )
+        });
+        let result = loop {
+            tokio::select! {
+                result=&mut work=>break result.map_err(|error|error.to_string())?,
+                action=actions.recv()=>{if action.is_some(){running.cancel();}}
+            }
+        };
+        let (runtime, _, _) = paths()?;
+        match result {
+            Ok(true) => transition(&runtime, &server, State::Completed, None).await?,
+            Ok(false) => transition(&runtime, &server, State::Cancelled, None).await?,
+            Err(error) => transition(&runtime, &server, State::Failed, Some(error)).await?,
+        }
     }
     let _ = stop.send(());
     let _ = service.await;

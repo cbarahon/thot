@@ -24,7 +24,23 @@ pub struct AttemptKey {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CaptureOptions {
+    pub stdout_bytes: usize,
+    pub stderr_bytes: usize,
+    pub timeout_ms: u64,
+    pub directory: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CaptureResult {
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub timed_out: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TestRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureOptions>,
     pub schema_version: u32,
     pub key: AttemptKey,
     pub operation: String,
@@ -117,17 +133,24 @@ impl TestRequest {
                 return Err("invalid ABI v2 output directory or declarations");
             }
         }
+        if let Some(capture) = &self.capture
+            && (self.operation != "bash/run"
+                || capture.stdout_bytes == 0
+                || capture.stderr_bytes == 0
+                || capture.stdout_bytes > 67108864
+                || capture.stderr_bytes > 67108864
+                || capture.timeout_ms == 0)
+        {
+            return Err("invalid binary capture options");
+        }
         let key = &self.key;
-        for value in [
-            &key.run_id,
-            &key.unit_id,
-            &key.platform_id,
-            &key.test_id,
-            &self.operation,
-        ] {
+        for value in [&key.run_id, &key.platform_id, &key.test_id, &self.operation] {
             if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
                 return Err("invalid native test identity");
             }
+        }
+        if key.unit_id.is_empty() || key.unit_id.len() > 256 || key.unit_id.contains('\0') {
+            return Err("invalid student identity");
         }
         if key.repetition == 0 || key.attempt == 0 {
             return Err("native test repetition and attempt must start at one");

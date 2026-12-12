@@ -519,6 +519,32 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                                 serde_yaml::to_value(plan).map_err(|error| error.to_string())?,
                             )?;
                         }
+                        Command::Node {
+                            run_id,
+                            student,
+                            test,
+                            progress,
+                        } if run_id == current.metadata.run_id => {
+                            current.writer.node(&student, &test, progress)?;
+                        }
+                        Command::Acquire {
+                            run_id,
+                            student,
+                            test,
+                            delivery,
+                            source,
+                            attempt,
+                            timeout_ms,
+                        } if run_id == current.metadata.run_id => {
+                            return current
+                                .writer
+                                .acquire(&student, &test, &delivery, &source, attempt, timeout_ms);
+                        }
+                        Command::Attempt { run_id, attempt }
+                            if run_id == current.metadata.run_id =>
+                        {
+                            current.writer.commit_attempt(attempt)?;
+                        }
                         Command::Resource { run_id, resource }
                             if run_id == current.metadata.run_id =>
                         {

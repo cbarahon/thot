@@ -1,0 +1,359 @@
+//! Exact local acquisition anchored to a held instance directory.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::OpenOptionsExt,
+    },
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Missing,
+    InvalidInput,
+    Inaccessible,
+    PlatformError,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Failure {
+    pub outcome: Outcome,
+    pub reason: String,
+}
+fn failure(error: std::io::Error) -> Failure {
+    let outcome = match error.raw_os_error() {
+        Some(libc::ENOENT) => Outcome::PlatformError,
+        Some(libc::EACCES | libc::EPERM) => Outcome::Inaccessible,
+        Some(libc::ELOOP | libc::ENOTDIR) => Outcome::InvalidInput,
+        _ => Outcome::PlatformError,
+    };
+    Failure {
+        outcome,
+        reason: error.to_string(),
+    }
+}
+pub fn acquire(
+    instance: &Path,
+    group: &str,
+    source: &str,
+    locator: &str,
+    destination: &Path,
+    max_bytes: u64,
+    timeout: Duration,
+) -> Result<(u64, String), Failure> {
+    let deadline = Instant::now() + timeout;
+    let invalid = |reason: &str| Failure {
+        outcome: Outcome::InvalidInput,
+        reason: reason.into(),
+    };
+    thot_core::on_demand::validate_local_path(source, "source").map_err(|error| invalid(&error))?;
+    let relative = locator
+        .strip_prefix("file:")
+        .ok_or_else(|| invalid("expected file locator"))?;
+    thot_core::on_demand::validate_local_path(relative, "locator")
+        .map_err(|error| invalid(&error))?;
+    if source != "deliveries" && !source.starts_with("deliveries/") {
+        return Err(invalid("source escapes instance deliveries"));
+    }
+    let mut directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(instance)
+        .map_err(|error| Failure {
+            outcome: Outcome::Inaccessible,
+            reason: error.to_string(),
+        })?;
+    thot_core::on_demand::validate_id(group, "group").map_err(|error| invalid(&error))?;
+    let combined = format!("instances/{group}/{source}/{relative}");
+    let parts: Vec<_> = combined.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        if Instant::now() >= deadline {
+            return Err(Failure {
+                outcome: Outcome::PlatformError,
+                reason: "acquisition timed out".into(),
+            });
+        }
+        let part = std::ffi::CString::new(*part).map_err(|_| invalid("NUL in locator"))?;
+        let flags = libc::O_RDONLY
+            | libc::O_CLOEXEC
+            | libc::O_NOFOLLOW
+            | libc::O_NONBLOCK
+            | if index + 1 == parts.len() {
+                0
+            } else {
+                libc::O_DIRECTORY
+            };
+        let fd = unsafe { libc::openat(directory.as_raw_fd(), part.as_ptr(), flags) };
+        if fd < 0 {
+            let cause = std::io::Error::last_os_error();
+            let absent = cause.raw_os_error() == Some(libc::ENOENT);
+            let mut error = failure(cause);
+            // Only confirmed absence below an accessible source means missing work.
+            if absent {
+                error.outcome = if index < 2 + source.split('/').count() {
+                    Outcome::Inaccessible
+                } else {
+                    Outcome::Missing
+                };
+            }
+            return Err(error);
+        }
+        directory = unsafe { File::from_raw_fd(fd) };
+    }
+    let metadata = directory.metadata().map_err(failure)?;
+    if !metadata.is_file() {
+        return Err(invalid("assigned delivery is not a regular file"));
+    }
+    if metadata.len() > max_bytes {
+        return Err(invalid("delivery exceeds max_bytes"));
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| invalid("missing staging directory"))?;
+    fs::create_dir_all(parent).map_err(failure)?;
+    let temporary = parent.join(format!(".partial-{}", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(failure)?;
+        let mut digest = Sha256::new();
+        let mut total = 0u64;
+        let mut buffer = [0; 65536];
+        loop {
+            if Instant::now() >= deadline {
+                return Err(Failure {
+                    outcome: Outcome::PlatformError,
+                    reason: "acquisition timed out".into(),
+                });
+            }
+            let count = directory.read(&mut buffer).map_err(failure)?;
+            if count == 0 {
+                break;
+            }
+            total = total.saturating_add(count as u64);
+            if total > max_bytes {
+                return Err(invalid("delivery exceeds max_bytes"));
+            }
+            output.write_all(&buffer[..count]).map_err(failure)?;
+            digest.update(&buffer[..count]);
+        }
+        let hash = format!("{:x}", digest.finalize());
+        use std::os::unix::fs::PermissionsExt;
+        output
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .and_then(|_| output.sync_all())
+            .map_err(failure)?;
+        let mut verification = Sha256::new();
+        std::io::copy(
+            &mut File::open(&temporary).map_err(failure)?,
+            &mut verification,
+        )
+        .map_err(failure)?;
+        if hash != format!("{:x}", verification.finalize()) {
+            return Err(invalid("staging digest mismatch"));
+        }
+        fs::rename(&temporary, destination)
+            .and_then(|_| File::open(parent)?.sync_all())
+            .map_err(failure)?;
+        Ok((total, hash))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+impl crate::LocalFilesystemAgent {
+    pub fn acquire_assignment(
+        &self,
+        group: &str,
+        source: &str,
+        locator: &str,
+        destination: &Path,
+        timeout: Duration,
+    ) -> Result<(u64, String), Failure> {
+        acquire(
+            &self.root,
+            group,
+            source,
+            locator,
+            destination,
+            self.limits.max_bytes,
+            timeout,
+        )
+    }
+}
+
+/// Browse exactly one directory. Returned locators remain relative to this source.
+/// Holding each ancestor descriptor prevents symlink traversal and tree inventories.
+pub fn browse(
+    project: &Path,
+    group: &str,
+    source: &str,
+    relative: Option<&str>,
+    max_entries: usize,
+) -> Result<Vec<BrowseEntry>, Failure> {
+    let invalid = |reason: &str| Failure {
+        outcome: Outcome::InvalidInput,
+        reason: reason.into(),
+    };
+    thot_core::on_demand::validate_id(group, "group").map_err(|e| invalid(&e))?;
+    thot_core::on_demand::validate_local_path(source, "source").map_err(|e| invalid(&e))?;
+    if source != "deliveries" && !source.starts_with("deliveries/") {
+        return Err(invalid("source escapes instance deliveries"));
+    }
+    if let Some(relative) = relative {
+        thot_core::on_demand::validate_local_path(relative, "directory")
+            .map_err(|e| invalid(&e))?;
+    }
+    let mut directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(project)
+        .map_err(failure)?;
+    let combined = format!(
+        "instances/{group}/{source}{}",
+        relative.map(|p| format!("/{p}")).unwrap_or_default()
+    );
+    for component in combined.split('/') {
+        let component =
+            std::ffi::CString::new(component).map_err(|_| invalid("NUL in directory"))?;
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                component.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_DIRECTORY,
+            )
+        };
+        if fd < 0 {
+            return Err(failure(std::io::Error::last_os_error()));
+        }
+        directory = unsafe { File::from_raw_fd(fd) };
+    }
+    let mut entries = Vec::new();
+    for entry in
+        fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd())).map_err(failure)?
+    {
+        if entries.len() >= max_entries {
+            return Err(invalid("directory exceeds entry limit"));
+        }
+        let entry = entry.map_err(failure)?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid("non-UTF-8 source name"))?;
+        let kind = entry.file_type().map_err(failure)?;
+        if !kind.is_file() && !kind.is_dir() {
+            return Err(invalid("source contains symlink or special file"));
+        }
+        entries.push(BrowseEntry {
+            locator: format!(
+                "file:{}{}",
+                relative.map(|p| format!("{p}/")).unwrap_or_default(),
+                name
+            ),
+            directory: kind.is_dir(),
+        });
+    }
+    entries.sort_by(|a, b| a.locator.cmp(&b.locator));
+    Ok(entries)
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BrowseEntry {
+    pub locator: String,
+    pub directory: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn root() -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("thot-confined-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("instances/demo/deliveries/a b/deep")).unwrap();
+        fs::write(
+            root.join("instances/demo/deliveries/a b/deep/script.sh"),
+            b"\xff\x00test",
+        )
+        .unwrap();
+        root
+    }
+    fn get(root: &Path, locator: &str) -> Result<(u64, String), Failure> {
+        acquire(
+            root,
+            "demo",
+            "deliveries",
+            locator,
+            &root.join("stage/input"),
+            100,
+            Duration::from_secs(2),
+        )
+    }
+    #[test]
+    fn exact_nested_assignment_is_binary_safe_and_browse_is_one_level() {
+        let root = root();
+        let result = get(&root, "file:a b/deep/script.sh").unwrap();
+        assert_eq!(result.0, 6);
+        assert_eq!(fs::read(root.join("stage/input")).unwrap(), b"\xff\x00test");
+        let entries = browse(&root, "demo", "deliveries", None, 10).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].directory);
+        assert_eq!(entries[0].locator, "file:a b");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn rejects_traversal_links_special_files_and_byte_overflow() {
+        let root = root();
+        assert!(matches!(
+            get(&root, "file:../secret").unwrap_err().outcome,
+            Outcome::InvalidInput
+        ));
+        std::os::unix::fs::symlink("a b", root.join("instances/demo/deliveries/link")).unwrap();
+        assert!(matches!(
+            get(&root, "file:link/deep/script.sh").unwrap_err().outcome,
+            Outcome::InvalidInput
+        ));
+        let fifo = root.join("instances/demo/deliveries/fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(matches!(
+            get(&root, "file:fifo").unwrap_err().outcome,
+            Outcome::InvalidInput
+        ));
+        assert!(
+            acquire(
+                &root,
+                "demo",
+                "deliveries",
+                "file:a b/deep/script.sh",
+                &root.join("stage/tiny"),
+                2,
+                Duration::from_secs(1)
+            )
+            .is_err()
+        );
+        assert!(!root.join("stage/tiny").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn source_unavailable_is_distinct_from_confirmed_missing_assignment() {
+        let root = root();
+        assert!(matches!(
+            get(&root, "file:absent").unwrap_err().outcome,
+            Outcome::Missing
+        ));
+        fs::remove_dir_all(root.join("instances/demo/deliveries")).unwrap();
+        assert!(matches!(
+            get(&root, "file:absent").unwrap_err().outcome,
+            Outcome::Inaccessible
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

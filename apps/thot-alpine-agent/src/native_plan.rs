@@ -320,6 +320,7 @@ mod tests {
         fs::write(&path, blob).unwrap();
         plan.seal(&digest).unwrap();
         let mut request = TestRequest {
+            capture: None,
             schema_version: native_test::VERSION,
             key: native_test::AttemptKey {
                 run_id: "run".into(),

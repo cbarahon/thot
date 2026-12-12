@@ -39,6 +39,26 @@ pub struct Active {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Command {
+    Node {
+        run_id: String,
+        student: String,
+        test: String,
+        progress: crate::sandbox_repository::on_demand::NodeProgress,
+    },
+    Acquire {
+        run_id: String,
+        student: String,
+        test: String,
+        delivery: String,
+        source: String,
+        attempt: u32,
+        timeout_ms: u64,
+    },
+    Attempt {
+        run_id: String,
+        attempt: crate::sandbox_repository::on_demand::AttemptCommit,
+    },
+
     Launch(Launch),
     Ready {
         run_id: String,
@@ -111,7 +131,11 @@ pub fn rpc(runtime: &Path, command: &Command) -> Result<Value> {
     let mut socket = UnixStream::connect(runtime.join("agent.sock"))
         .map_err(|error| format!("agent transport: {error}"))?;
     socket
-        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .set_read_timeout(Some(match command {
+            Command::Acquire { timeout_ms, .. } => std::time::Duration::from_millis(*timeout_ms)
+                .saturating_add(std::time::Duration::from_secs(5)),
+            _ => std::time::Duration::from_secs(30),
+        }))
         .map_err(|error| format!("agent transport: {error}"))?;
     serde_json::to_writer(&mut socket, command)
         .map_err(|error| format!("agent transport: {error}"))?;

@@ -1,0 +1,244 @@
+//! Fault injection across the scheduler, wire protocol and local-agent RPC boundary.
+use super::*;
+use std::{
+    io::Write,
+    os::unix::net::{UnixListener, UnixStream},
+};
+struct Provider {
+    root: PathBuf,
+    events: Arc<Mutex<Vec<String>>>,
+}
+struct Session {
+    socket: File,
+    peer: Option<std::thread::JoinHandle<()>>,
+    events: Arc<Mutex<Vec<String>>>,
+}
+impl Guest for Session {
+    fn channel(&mut self) -> &mut File {
+        &mut self.socket
+    }
+    fn capabilities(&self) -> &[PlatformCapability] {
+        &[]
+    }
+    fn negotiate_modules(
+        &mut self,
+        _: ModuleOffer,
+        _: &BTreeMap<String, Vec<u8>>,
+        _: Instant,
+    ) -> Result<()> {
+        panic!("no Bash node is eligible")
+    }
+    fn close(&mut self, _: &mut dyn Ownership) -> Result<()> {
+        unsafe {
+            libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR);
+        }
+        self.peer.take().unwrap().join().unwrap();
+        self.events.lock().unwrap().push("close".into());
+        Ok(())
+    }
+}
+impl SandboxProvider for Provider {
+    fn preflight(&self, _: &AlpineConfiguration, _: &Path) -> Result<()> {
+        Ok(())
+    }
+    fn prepare(&self, _: &AlpineConfiguration, _: &Path) -> Result<Baseline> {
+        self.events.lock().unwrap().push("prepare".into());
+        Ok(Baseline {
+            key: "baseline".into(),
+            disk: self.root.join("disk"),
+            lease: File::open("/dev/null").unwrap(),
+        })
+    }
+    fn create_student(
+        &self,
+        _: &AlpineConfiguration,
+        _: &Baseline,
+        request: &StudentEnvironment,
+        _: &mut dyn Ownership,
+    ) -> Result<Box<dyn Guest>> {
+        self.events.lock().unwrap().push("create".into());
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        let run_id = request.run_id.clone();
+        let student_id = request.student_id.clone();
+        let worker = std::thread::spawn(move || {
+            while let Ok(AgentRequest::AcquireDelivery {
+                task_id,
+                delivery,
+                source,
+            }) = read_frame(&mut peer)
+            {
+                write_frame(
+                    &mut peer,
+                    &AgentResponse::AcquisitionRequested {
+                        task_id,
+                        run_id: run_id.clone(),
+                        student_id: student_id.clone(),
+                        delivery,
+                        source,
+                    },
+                )
+                .unwrap();
+            }
+        });
+        Ok(Box::new(Session {
+            socket: File::from(std::os::fd::OwnedFd::from(socket)),
+            peer: Some(worker),
+            events: self.events.clone(),
+        }))
+    }
+}
+#[test]
+fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
+    let root = std::env::temp_dir().join(format!("thot-scheduler-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let listener = UnixListener::bind(root.join("agent.sock")).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let broker_events = events.clone();
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let committed = attempts.clone();
+    let broker = std::thread::spawn(move || {
+        for _ in 0..11 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let command: Command = serde_json::from_reader(&mut socket).unwrap();
+            let response = match command {
+                Command::Node { progress, .. } => {
+                    assert!(progress.eligible || progress.reason.is_some());
+                    broker_events.lock().unwrap().push("node".into());
+                    serde_json::json!({"acknowledged":true})
+                }
+                Command::Acquire { test, attempt, .. } => {
+                    if test == "acquire" && attempt == 1 {
+                        serde_json::json!({"available":false,"outcome":"platform_error","reason":"Input/output error"})
+                    } else if test == "acquire" {
+                        serde_json::json!({"available":true})
+                    } else {
+                        serde_json::json!({"available":false,"outcome":"missing","reason":"confirmed absence"})
+                    }
+                }
+                Command::Attempt { attempt, .. } => {
+                    committed
+                        .lock()
+                        .unwrap()
+                        .push((attempt.test, attempt.number, attempt.outcome));
+                    serde_json::json!({"acknowledged":true})
+                }
+                _ => panic!("unexpected broker command"),
+            };
+            socket
+                .write_all(serde_json::to_string(&response).unwrap().as_bytes())
+                .unwrap();
+        }
+    });
+    let node = |id: &str, requires: Value| serde_json::json!({"id":id,"operation":"delivery/acquire","requires":requires,"parameters":{"delivery":{"delivery_id":"script"}},"settings":{"retries":1,"timeout_seconds":2}});
+    let plan = serde_json::json!({"plan":{"settings":{"platform":{"student_timeout_seconds":20},"runtime":{"transfer_timeout_seconds":10}},"students":[{"student_id":"student","assignments":{"script":{"source":"submissions"}}}],"nodes":[node("acquire",serde_json::json!([])),node("independent",serde_json::json!([])),node("blocked",serde_json::json!([{"test":"independent"}]))]}});
+    let config = AlpineConfiguration {
+        image_url: String::new(),
+        image_sha512: String::new(),
+        release: String::new(),
+        cpus: 1,
+        memory_mib: 512,
+        disk_gib: 4,
+        packages: vec![],
+        agent: root.join("agent"),
+        agent_sha256: String::new(),
+        build: String::new(),
+        host_timeout_seconds: 10,
+        preparation_timeout_seconds: 10,
+        guest_boot_timeout_seconds: 10,
+        student_network: false,
+    };
+    let active = Active {
+        version: 1,
+        run: root.clone(),
+        project: root.clone(),
+        run_id: "run_test".into(),
+        pid: 0,
+        start_identity: String::new(),
+        boot_id: String::new(),
+        endpoint: None,
+    };
+    let running = Arc::new(Running {
+        cancel: Default::default(),
+        channel: Default::default(),
+    });
+    let provider = Arc::new(Provider {
+        root: root.clone(),
+        events: events.clone(),
+    });
+    assert!(
+        execute(
+            plan,
+            provider,
+            config,
+            active,
+            root.clone(),
+            root.clone(),
+            running,
+            |_| {}
+        )
+        .unwrap()
+    );
+    broker.join().unwrap();
+    assert_eq!(
+        *attempts.lock().unwrap(),
+        vec![
+            ("acquire".into(), 1, "platform_error".into()),
+            ("acquire".into(), 2, "completed".into()),
+            ("independent".into(), 1, "missing".into()),
+            ("blocked".into(), 1, "blocked".into())
+        ]
+    );
+    let events = events.lock().unwrap();
+    assert_eq!(&events[..3], &["node", "prepare", "create"]);
+    assert_eq!(events.iter().filter(|event| *event == "prepare").count(), 1);
+    assert_eq!(events.last().unwrap(), "close");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn timeout_capture_is_retained_with_a_bounded_collection_window() {
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let worker = std::thread::spawn(move || {
+        for stderr in [false, true] {
+            assert!(
+                matches!(read_frame::<_,AgentRequest>(&mut peer).unwrap(),AgentRequest::ReadCapture{stderr:requested,..} if requested==stderr)
+            );
+            write_frame(
+                &mut peer,
+                &AgentResponse::CaptureChunk {
+                    bytes: if stderr { vec![] } else { vec![255] },
+                    complete: true,
+                },
+            )
+            .unwrap();
+        }
+    });
+    let mut guest = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(socket)),
+        peer: Some(worker),
+        events: Default::default(),
+    };
+    let capture = CaptureReference {
+        id: "opaque".into(),
+        stdout_bytes: 1,
+        stderr_bytes: 0,
+        stdout_sha256: format!("{:x}", Sha256::digest([255])),
+        stderr_sha256: format!("{:x}", Sha256::digest([])),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    let deadline = Instant::now() - Duration::from_millis(10);
+    assert!(pull_capture(&mut guest, &capture, false, deadline).is_err());
+    let collection = collection_deadline(deadline);
+    assert!(collection > Instant::now() && collection <= Instant::now() + Duration::from_secs(2));
+    assert_eq!(
+        pull_capture(&mut guest, &capture, false, collection).unwrap(),
+        [255]
+    );
+    assert!(
+        pull_capture(&mut guest, &capture, true, collection)
+            .unwrap()
+            .is_empty()
+    );
+    guest.peer.take().unwrap().join().unwrap();
+}

@@ -17,11 +17,23 @@ pub enum ExecutionStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentRequest {
+    AcquireDelivery {
+        task_id: String,
+        delivery: String,
+        source: String,
+    },
+    ReadCapture {
+        capture_id: String,
+        stderr: bool,
+        offset: u64,
+    },
     Handshake(HandshakeRequest),
     PrepareExchange(ExchangeDescriptor),
     StageFileChunk(StageFileChunkRequest),
     OfferModules(ModuleOffer),
-    SealModules { plan_sha256: String },
+    SealModules {
+        plan_sha256: String,
+    },
     InstallPackage(InstallPackageRequest),
     ExecuteTask(ExecuteTaskRequest),
     ExecuteTaskWithProgress(ExecuteTaskRequest),
@@ -31,6 +43,17 @@ pub enum AgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentResponse {
+    AcquisitionRequested {
+        task_id: String,
+        run_id: String,
+        student_id: String,
+        delivery: String,
+        source: String,
+    },
+    CaptureChunk {
+        bytes: Vec<u8>,
+        complete: bool,
+    },
     Handshake(HandshakeResponse),
     ExchangeReady(ExchangeReadyResponse),
     ModuleNeed {
@@ -229,7 +252,19 @@ pub struct InstallPackageResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureReference {
+    pub id: String,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+    pub stdout_sha256: String,
+    pub stderr_sha256: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecuteTaskResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureReference>,
     pub task_id: String,
     pub run_id: String,
     pub student_unit_id: String,

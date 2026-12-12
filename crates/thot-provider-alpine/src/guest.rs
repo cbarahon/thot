@@ -368,7 +368,11 @@ pub(super) fn create(
             .and_then(|node| node.attribute("address"))
             .and_then(|cid| cid.parse::<u32>().ok())
             .ok_or("guest has no assigned VSOCK CID")?;
-        let (mut stream, peer) = vsock::accept_vsock(&listener, config.guest_boot_timeout_seconds)?;
+        let (mut stream, peer) = vsock::accept_vsock(
+            &listener,
+            config.guest_boot_timeout_seconds,
+            &request.cancel,
+        )?;
         if peer != cid {
             return Err("guest VSOCK peer does not match the owned domain".into());
         }
@@ -396,6 +400,8 @@ pub(super) fn create(
                     && response.native_target.as_deref() == Some(ALPINE_NATIVE_TARGET) =>
             {
                 for required in [
+                    "observation.raw-files",
+                    "delivery.request",
                     "task.progress",
                     "files.stage",
                     "files.sha256",

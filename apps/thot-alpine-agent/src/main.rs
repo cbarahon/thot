@@ -5,6 +5,7 @@ use thot_core::sandbox_protocol::{
     AgentRequest, AgentResponse, HandshakeResponse, read_frame, write_frame,
 };
 
+mod capture;
 mod executor;
 mod native_plan;
 mod virtiofs;
@@ -73,6 +74,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let v3 = negotiated.is_some_and(|version| version >= ALPINE_PROTOCOL_VERSION);
         let response = match request {
+            AgentRequest::AcquireDelivery {
+                task_id,
+                delivery,
+                source,
+            } => AgentResponse::AcquisitionRequested {
+                task_id,
+                delivery,
+                source,
+                run_id: run_id.clone(),
+                student_id: unit_id.clone(),
+            },
+            AgentRequest::ReadCapture {
+                capture_id,
+                stderr,
+                offset,
+            } => capture::read(&capture_id, stderr, offset)?,
+
             AgentRequest::Handshake(handshake) => {
                 if negotiated.is_some()
                     || !matches!(

@@ -41,6 +41,7 @@ fn main() -> Result<(), String> {
     let mut ownership = Journal(run.join("ownership.jsonl"));
     for (index, student) in ["student-A", "student-B"].iter().enumerate() {
         let request = StudentEnvironment {
+            cancel: Default::default(),
             run_id: run.file_name().unwrap().to_str().unwrap().into(),
             student_id: (*student).into(),
             runtime: run.join("runtime"),
@@ -156,17 +157,13 @@ fn native_probe(
     };
     let deadline = Instant::now() + Duration::from_secs(60);
     guest.negotiate_modules(offer, &BTreeMap::from([(digest.clone(), bytes)]), deadline)?;
-    let script = b"printf 'native-sdk\\n'\n";
-    let script_digest = format!("{:x}", Sha256::digest(script));
-    thot_provider_alpine::transfer::stage_stream(
-        guest.channel(),
-        script.as_slice(),
-        "/work/.thot/provider-probe.sh",
-        script.len() as u64,
-        &script_digest,
-        deadline,
-    )?;
-    let request = TestRequest {
+    let mut request = TestRequest {
+        capture: Some(thot_core::native_test::CaptureOptions {
+            stdout_bytes: 16384,
+            stderr_bytes: 16384,
+            timeout_ms: 30000,
+            directory: None,
+        }),
         schema_version: 1,
         key: AttemptKey {
             run_id: environment.run_id.clone(),
@@ -185,7 +182,7 @@ fn native_probe(
         output_dir: None,
         output_specs: vec![],
     };
-    let task = ExecuteTaskRequest {
+    let mut task = ExecuteTaskRequest {
         task_id: "native-probe".into(),
         run_id: environment.run_id.clone(),
         student_unit_id: environment.student_id.clone(),
@@ -211,15 +208,140 @@ fn native_probe(
             capabilities,
         }),
     };
-    write_frame(guest.channel(), &AgentRequest::ExecuteTask(task))
-        .map_err(|error| error.to_string())?;
-    match read_frame::<_, AgentResponse>(guest.channel()).map_err(|error| error.to_string())? {
-        AgentResponse::ExecuteTaskResult(result)
-            if result.exit_code == Some(0) && result.stdout == "native-sdk\n" =>
-        {
-            println!("native SDK module verified for {}", environment.student_id);
-            Ok(())
-        }
-        response => Err(format!("native SDK probe failed: {response:?}")),
+
+    struct Probe {
+        name: &'static str,
+        script: &'static [u8],
+        args: Vec<&'static str>,
+        exit: Option<i32>,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        truncated: bool,
+        timed_out: bool,
     }
+    let cases = [
+        Probe {
+            name: "literal-75",
+            script: b"printf '%s' \"$1\"; exit 75",
+            args: vec!["space ; $(touch forbidden) '"],
+            exit: Some(75),
+            stdout: b"space ; $(touch forbidden) '".to_vec(),
+            stderr: vec![],
+            truncated: false,
+            timed_out: false,
+        },
+        Probe {
+            name: "status-99",
+            script: b"printf 'failure' >&2; exit 99",
+            args: vec![],
+            exit: Some(99),
+            stdout: vec![],
+            stderr: b"failure".to_vec(),
+            truncated: false,
+            timed_out: false,
+        },
+        Probe {
+            name: "binary-limits",
+            script: br"(for ((i=0;i<20000;i++)); do printf '\377'; done) &
+for ((i=0;i<20000;i++)); do printf '\376' >&2; done
+wait",
+            args: vec![],
+            exit: Some(0),
+            stdout: vec![255; 16384],
+            stderr: vec![254; 16384],
+            truncated: true,
+            timed_out: false,
+        },
+        Probe {
+            name: "timeout",
+            script: b"printf start; sleep 60 & wait",
+            args: vec![],
+            exit: None,
+            stdout: b"start".to_vec(),
+            stderr: vec![],
+            truncated: false,
+            timed_out: true,
+        },
+    ];
+    for (
+        index,
+        Probe {
+            name,
+            script,
+            args,
+            exit,
+            stdout,
+            stderr,
+            truncated,
+            timed_out,
+        },
+    ) in cases.into_iter().enumerate()
+    {
+        let destination = format!("/work/.thot/probe-{index}.sh");
+        thot_core::sandbox_transfer::stage_stream(
+            guest.channel(),
+            script,
+            &destination,
+            script.len() as u64,
+            &format!("{:x}", Sha256::digest(script)),
+            Instant::now() + Duration::from_secs(30),
+        )?;
+        request.key.attempt = index as u32 + 1;
+        request.parameters = serde_json::json!({"script":destination,"args":args})
+            .as_object()
+            .unwrap()
+            .clone();
+        request.capture.as_mut().unwrap().timeout_ms = if timed_out { 100 } else { 30000 };
+        task.argv = vec![serde_json::to_string(&request).unwrap()];
+        write_frame(guest.channel(), &AgentRequest::ExecuteTask(task.clone()))
+            .map_err(|error| error.to_string())?;
+        let AgentResponse::ExecuteTaskResult(result) =
+            read_frame::<_, AgentResponse>(guest.channel()).map_err(|error| error.to_string())?
+        else {
+            return Err("unexpected capture probe response".into());
+        };
+        let capture = result.capture.ok_or("probe has no binary capture")?;
+        if result.platform_error
+            || result.exit_code != exit
+            || result.timed_out != timed_out
+            || capture.stdout_truncated != truncated
+            || capture.stderr_truncated != truncated
+        {
+            return Err(format!("capture probe {name} has wrong status"));
+        }
+        for (is_stderr, expected) in [(false, stdout), (true, stderr)] {
+            let mut actual = Vec::new();
+            loop {
+                write_frame(
+                    guest.channel(),
+                    &AgentRequest::ReadCapture {
+                        capture_id: capture.id.clone(),
+                        stderr: is_stderr,
+                        offset: actual.len() as u64,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                let AgentResponse::CaptureChunk { bytes, complete } =
+                    read_frame::<_, AgentResponse>(guest.channel())
+                        .map_err(|error| error.to_string())?
+                else {
+                    return Err("invalid capture chunk".into());
+                };
+                actual.extend(bytes);
+                if complete {
+                    break;
+                }
+            }
+            let hash = if is_stderr {
+                &capture.stderr_sha256
+            } else {
+                &capture.stdout_sha256
+            };
+            if actual != expected || format!("{:x}", Sha256::digest(&actual)) != *hash {
+                return Err(format!("capture probe {name} bytes differ"));
+            }
+        }
+        println!("{}: {name} verified", environment.student_id);
+    }
+    Ok(())
 }

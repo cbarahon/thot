@@ -26,7 +26,7 @@ use tokio::{
 const MODULE_INFRASTRUCTURE_EXIT_CODE: i32 = 75;
 
 pub async fn execute_task(
-    task: ExecuteTaskRequest,
+    mut task: ExecuteTaskRequest,
 ) -> Result<ExecuteTaskResult, Box<dyn std::error::Error>> {
     if task.task_id.is_empty()
         || task.run_id.is_empty()
@@ -52,6 +52,8 @@ pub async fn execute_task(
             .any(|cap| cap.id == native_test::CAPABILITY && cap.version >= 1)
     });
     let mut declared_outputs = None;
+    let mut raw_capture = None;
+    let mut capture_options = None;
     let (args, input) = if native {
         let [json] = task.argv.as_slice() else {
             return Ok(early_result(
@@ -60,7 +62,7 @@ pub async fn execute_task(
                 "expected one native request",
             ));
         };
-        let request = match serde_json::from_str::<native_test::TestRequest>(json) {
+        let mut request = match serde_json::from_str::<native_test::TestRequest>(json) {
             Ok(request)
                 if json.len() <= native_test::MAX_REQUEST_BYTES
                     && request.validate().is_ok()
@@ -78,6 +80,28 @@ pub async fn execute_task(
                 ));
             }
         };
+        if request.operation == "bash/run" {
+            let options = request
+                .capture
+                .as_mut()
+                .ok_or("Bash request has no raw capture settings")?;
+            if options.stdout_bytes > task.stdout_limit
+                || options.stderr_bytes > task.stderr_limit
+                || options.timeout_ms == 0
+            {
+                return Err("invalid raw capture limits".into());
+            }
+            let (id, directory) = crate::capture::prepare()?;
+            let working = std::path::Path::new("/work/student").join(&id);
+            fs::create_dir_all(&working)?;
+            let name = std::ffi::CString::new(working.as_os_str().as_encoded_bytes())?;
+            if unsafe { libc::chown(name.as_ptr(), 1001, 1001) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            task.working_dir = working;
+            options.directory = Some(directory);
+            capture_options = Some((id, options.clone()));
+        }
         if request.schema_version == native_test::OUTPUT_ABI_VERSION {
             if !task.module.as_ref().is_some_and(|module| {
                 module.capabilities.iter().any(|capability| {
@@ -282,7 +306,20 @@ pub async fn execute_task(
                 execution = ExecutionStatus::Completed;
                 exit_code = Some(observation.exit_code);
                 stdout = observation.stdout;
+                if let Some((id, options)) = &capture_options {
+                    let captured: native_test::CaptureResult = serde_json::from_str(&stdout)?;
+                    let capture_timed_out = captured.timed_out;
+                    raw_capture = Some(crate::capture::seal(id, options, captured)?);
+                    stdout.clear();
+                    if capture_timed_out {
+                        execution = ExecutionStatus::TimedOut;
+                        exit_code = None;
+                    }
+                }
                 diagnostic = std::mem::replace(&mut stderr, observation.stderr);
+                if execution == ExecutionStatus::TimedOut {
+                    diagnostic = "Bash deadline exceeded".into();
+                }
                 output_manifest = manifest;
                 if let Some((directory, specs)) = &declared_outputs
                     && verify_output_manifest(Path::new(directory), specs, output_manifest.as_ref())
@@ -324,6 +361,7 @@ pub async fn execute_task(
         truncated |= cap_text(&mut diagnostic, 8 * 1024);
     }
     Ok(ExecuteTaskResult {
+        capture: raw_capture,
         task_id: task.task_id,
         run_id: task.run_id,
         student_unit_id: task.student_unit_id,
@@ -334,7 +372,7 @@ pub async fn execute_task(
         diagnostics: diagnostic,
         elapsed_ms: started.elapsed().as_millis(),
         status: execution,
-        timed_out,
+        timed_out: timed_out || execution == ExecutionStatus::TimedOut,
         resource_exceeded: false,
         platform_error: execution == ExecutionStatus::PlatformError,
         cancelled: false,
@@ -600,6 +638,7 @@ fn early_result(
     diagnostic: &str,
 ) -> ExecuteTaskResult {
     ExecuteTaskResult {
+        capture: None,
         task_id: task.task_id.clone(),
         run_id: task.run_id.clone(),
         student_unit_id: task.student_unit_id.clone(),
@@ -632,6 +671,14 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         },
         PlatformCapability {
             id: "module.linux-x86_64-elf".into(),
+            version: 1,
+        },
+        PlatformCapability {
+            id: "observation.raw-files".into(),
+            version: 1,
+        },
+        PlatformCapability {
+            id: "delivery.request".into(),
             version: 1,
         },
         PlatformCapability {
@@ -902,6 +949,13 @@ impl StageStore {
     }
 
     pub fn stage(&mut self, chunk: StageFileChunkRequest) -> io::Result<StageFileChunkResult> {
+        self.stage_at(chunk, Path::new("/work"))
+    }
+    fn stage_at(
+        &mut self,
+        chunk: StageFileChunkRequest,
+        root: &Path,
+    ) -> io::Result<StageFileChunkResult> {
         const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
         const MAX_CHUNK_BYTES: usize = 256 * 1024;
         if chunk.task_id.is_empty()
@@ -916,7 +970,7 @@ impl StageStore {
                 "invalid file chunk limits or digest",
             ));
         }
-        let root = fs::canonicalize("/work")?;
+        let root = fs::canonicalize(root)?;
         let relative = chunk.file_path.strip_prefix("/work/").ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "file path must be below /work")
         })?;
@@ -1036,6 +1090,14 @@ impl StageStore {
             complete: true,
             sha256: Some(digest),
         })
+    }
+}
+
+impl Drop for StageStore {
+    fn drop(&mut self) {
+        for transfer in self.files.values() {
+            let _ = fs::remove_file(&transfer.temporary);
+        }
     }
 }
 
@@ -1174,6 +1236,43 @@ mod tests {
     use thot_core::sandbox_contracts::PlatformCapability;
     use tokio::io::BufReader;
 
+    #[test]
+    fn interrupted_and_wrong_digest_transfers_never_publish_input() {
+        let root = tempfile::tempdir().unwrap();
+        let chunk = StageFileChunkRequest {
+            task_id: "transfer-1".into(),
+            file_path: "/work/script.sh".into(),
+            total_size: 6,
+            expected_sha256: format!("{:x}", Sha256::digest(b"abcdef")),
+            chunk_index: 0,
+            final_chunk: false,
+            bytes: b"abc".to_vec(),
+        };
+        let mut store = StageStore::new();
+        assert!(!store.stage_at(chunk.clone(), root.path()).unwrap().complete);
+        assert!(!root.path().join("script.sh").exists());
+        drop(store);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        let mut store = StageStore::new();
+        let mut wrong = chunk.clone();
+        wrong.final_chunk = true;
+        wrong.bytes = b"WRONG!".to_vec();
+        assert!(store.stage_at(wrong, root.path()).is_err());
+        assert!(!root.path().join("script.sh").exists());
+        let mut complete = chunk;
+        complete.final_chunk = true;
+        complete.bytes = b"abcdef".to_vec();
+        assert!(store.stage_at(complete, root.path()).unwrap().complete);
+        assert_eq!(fs::read(root.path().join("script.sh")).unwrap(), b"abcdef");
+        assert_eq!(
+            fs::metadata(root.path().join("script.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o444
+        );
+    }
     #[test]
     fn native_outputs_are_readable_by_the_host_collector() {
         use std::os::unix::fs::PermissionsExt;

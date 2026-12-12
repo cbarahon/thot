@@ -119,7 +119,15 @@ pub struct Availability {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeProgress {
+    pub attempt: u32,
+    pub eligible: bool,
+    pub reason: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Expedient {
+    #[serde(default)]
+    pub nodes: BTreeMap<String, NodeProgress>,
     pub schema_version: String,
     pub student_id: String,
     pub assignment: serde_yaml::Value,
@@ -129,6 +137,7 @@ pub struct Expedient {
 }
 
 /// Engine-owned command. Raw streams stay byte-exact and outside YAML summaries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttemptCommit {
     pub student: String,
     pub test: String,
@@ -316,6 +325,7 @@ impl RunWriter {
             self.yaml(
                 &format!("{}.yaml", encode_id(id)),
                 &Expedient {
+                    nodes: BTreeMap::new(),
                     schema_version: "thot.expedient/v1".into(),
                     student_id: id.into(),
                     assignment: student["assignments"].clone(),
@@ -329,6 +339,165 @@ impl RunWriter {
         self.status.group = source["group"].as_str().map(str::to_owned);
         self.persist_status()?;
         Ok(self.ack())
+    }
+
+    pub fn node(
+        &mut self,
+        student: &str,
+        test: &str,
+        progress: NodeProgress,
+    ) -> Result<Acknowledgment> {
+        if self.status.state != State::Running {
+            return Err("node dispatch requires running state".into());
+        }
+        let plan: serde_json::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+        if !plan["plan"]["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["id"].as_str() == Some(test)))
+        {
+            return Err("unknown frozen workflow node".into());
+        }
+        let file = format!("{}.yaml", encode_id(student));
+        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        expedient.nodes.insert(test.into(), progress);
+        self.yaml(&file, &expedient)?;
+        Ok(self.ack())
+    }
+    #[allow(clippy::too_many_arguments)] // Explicit IDs are checked against the frozen assignment.
+    pub fn acquire(
+        &mut self,
+        student: &str,
+        test: &str,
+        delivery: &str,
+        source: &str,
+        attempt: u32,
+        timeout_ms: u64,
+    ) -> Result<serde_json::Value> {
+        use thot_delivery::confined::{Failure, Outcome};
+        let plan: serde_json::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+        let plan = &plan["plan"];
+        let expedient: Expedient =
+            read_yaml(&self.path.join(format!("{}.yaml", encode_id(student))))?;
+        let node = plan["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["id"].as_str() == Some(test)))
+            .ok_or("unknown acquisition node")?;
+        if self.status.state != State::Running
+            || node["operation"] != "delivery/acquire"
+            || node["parameters"]["delivery"]["delivery_id"].as_str() != Some(delivery)
+            || !expedient
+                .nodes
+                .get(test)
+                .is_some_and(|node| node.eligible && node.attempt == attempt)
+        {
+            return Err("acquisition does not match the active frozen node".into());
+        }
+        let assignment = &expedient.assignment[delivery];
+        if assignment["source"].as_str() != Some(source) {
+            return Err("acquisition source identity mismatch".into());
+        }
+        let locator = assignment["locator"]
+            .as_str()
+            .ok_or("assignment locator missing")?;
+        let group = plan["group"].as_str().ok_or("frozen group missing")?;
+        let source_directory = assignment["source_directory"]
+            .as_str()
+            .ok_or("frozen source directory missing")?;
+        let limits = &plan["settings"]["delivery"];
+        let path = self
+            .path
+            .join("runtime/staging")
+            .join(encode_id(student))
+            .join(encode_id(delivery))
+            .join(format!("attempt-{attempt}"));
+        let timeout = node["settings"]["timeout_seconds"]
+            .as_u64()
+            .ok_or("node timeout missing")?;
+        if timeout_ms == 0 || timeout_ms > timeout.saturating_mul(1000) {
+            return Err("acquisition deadline exceeds frozen node limit".into());
+        }
+        if let Some(record) = expedient
+            .availability
+            .get(delivery)
+            .filter(|record| record.attempt == attempt)
+        {
+            if record.group != group || record.source != source || record.locator != locator {
+                return Err("retained acquisition identity mismatch".into());
+            }
+            if record.available {
+                let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+                let hash = format!("{:x}", Sha256::digest(&bytes));
+                if record.sha256.as_deref() != Some(&hash) {
+                    return Err("retained acquisition digest mismatch".into());
+                }
+                return Ok(
+                    serde_json::json!({"available":true,"bytes":bytes.len(),"sha256":hash,"path":path}),
+                );
+            }
+            let (outcome, reason) = record
+                .reason
+                .as_deref()
+                .unwrap_or("platform_error: acquisition failed")
+                .split_once(": ")
+                .unwrap_or(("platform_error", "acquisition failed"));
+            return Ok(serde_json::json!({"available":false,"outcome":outcome,"reason":reason}));
+        }
+        let local = thot_delivery::LocalFilesystemAgent::with_limits(
+            &self.status.project,
+            ".",
+            &thot_core::sandbox_project::DeliveryLimits {
+                max_bytes: limits["max_bytes"]
+                    .as_u64()
+                    .ok_or("delivery max_bytes missing")?,
+                max_files: limits["max_files"]
+                    .as_u64()
+                    .ok_or("delivery max_files missing")? as usize,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        let result = local.acquire_assignment(
+            group,
+            source_directory,
+            locator,
+            &path,
+            std::time::Duration::from_millis(timeout_ms),
+        );
+        let (available, digest, reason, response) = match result {
+            Ok((bytes, hash)) => (
+                true,
+                Some(hash.clone()),
+                None,
+                serde_json::json!({"available":true,"bytes":bytes,"sha256":hash,"path":path}),
+            ),
+            Err(Failure { outcome, reason }) => {
+                let kind = match outcome {
+                    Outcome::Missing => "missing",
+                    Outcome::InvalidInput => "invalid_input",
+                    Outcome::Inaccessible => "inaccessible",
+                    Outcome::PlatformError => "platform_error",
+                };
+                (
+                    false,
+                    None,
+                    Some(format!("{kind}: {reason}")),
+                    serde_json::json!({"available":false,"outcome":kind,"reason":reason}),
+                )
+            }
+        };
+        self.record_availability(
+            student,
+            delivery,
+            Availability {
+                group: group.into(),
+                source: source.into(),
+                locator: locator.into(),
+                attempt,
+                available,
+                sha256: digest,
+                reason,
+            },
+        )?;
+        Ok(response)
     }
 
     pub fn record_resource(
@@ -832,6 +1001,7 @@ mod tests {
             .yaml(
                 &format!("{}.yaml", encode_id(&commit().student)),
                 &Expedient {
+                    nodes: BTreeMap::new(),
                     schema_version: "thot.expedient/v1".into(),
                     student_id: commit().student,
                     assignment: serde_yaml::Value::Null,
@@ -842,6 +1012,73 @@ mod tests {
             )
             .unwrap();
         writer.transition(State::Running, None).unwrap();
+    }
+    #[test]
+    fn acquisition_matches_active_frozen_identity_and_replays_retained_bytes() {
+        let fixture = Fixture::new();
+        let mut writer = fixture.writer();
+        running(&mut writer);
+        fs::create_dir_all(fixture.0.join("instances/demo/deliveries/nested path")).unwrap();
+        let original = fixture
+            .0
+            .join("instances/demo/deliveries/nested path/script.sh");
+        fs::write(&original, b"first").unwrap();
+        writer.yaml("snapshots/effective-plan.yaml",&serde_json::json!({"plan":{
+            "group":"demo","nodes":[{"id":"acquire-script","operation":"delivery/acquire","parameters":{"delivery":{"delivery_id":"script"}},"settings":{"timeout_seconds":2}}],
+            "settings":{"delivery":{"max_bytes":100,"max_files":1}}
+        }})).unwrap();
+        let student = commit().student;
+        let name = format!("{}.yaml", encode_id(&student));
+        let mut expedient: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        expedient.assignment=serde_yaml::to_value(serde_json::json!({"script":{"source":"submissions","source_directory":"deliveries","locator":"file:nested path/script.sh"}})).unwrap();
+        writer.yaml(&name, &expedient).unwrap();
+        assert!(
+            writer
+                .acquire(&student, "acquire-script", "script", "submissions", 1, 1000)
+                .is_err()
+        );
+        writer
+            .node(
+                &student,
+                "acquire-script",
+                NodeProgress {
+                    attempt: 1,
+                    eligible: true,
+                    reason: None,
+                },
+            )
+            .unwrap();
+        for (delivery, source, attempt) in [
+            ("other", "submissions", 1),
+            ("script", "wrong", 1),
+            ("script", "submissions", 2),
+        ] {
+            assert!(
+                writer
+                    .acquire(&student, "acquire-script", delivery, source, attempt, 1000)
+                    .is_err()
+            );
+        }
+        assert!(
+            writer
+                .acquire(&student, "acquire-script", "script", "submissions", 1, 3000)
+                .is_err()
+        );
+        let result = writer
+            .acquire(&student, "acquire-script", "script", "submissions", 1, 1000)
+            .unwrap();
+        assert_eq!(result["available"], true);
+        fs::write(original, b"replacement").unwrap();
+        assert_eq!(
+            writer
+                .acquire(&student, "acquire-script", "script", "submissions", 1, 1000)
+                .unwrap(),
+            result
+        );
+        assert_eq!(
+            fs::read(result["path"].as_str().unwrap()).unwrap(),
+            b"first"
+        );
     }
     #[test]
     fn identifiers_round_trip_and_cannot_collide_with_run_metadata() {

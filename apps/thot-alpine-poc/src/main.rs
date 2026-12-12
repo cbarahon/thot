@@ -1258,6 +1258,7 @@ fn execute_project(
                     ));
                 }
                 let request = thot_core::native_test::TestRequest {
+                    capture: None,
                     schema_version: if output_specs.is_empty() {
                         thot_core::native_test::VERSION
                     } else {

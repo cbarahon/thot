@@ -57,6 +57,8 @@ pub struct Baseline {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudentEnvironment {
+    #[serde(skip)]
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub run_id: String,
     pub student_id: String,
     pub runtime: PathBuf,

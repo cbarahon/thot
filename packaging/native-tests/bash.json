@@ -1,12 +1,24 @@
 {
   "module_id": "thot-test-bash",
   "package": "thot-test-bash",
-  "capabilities": [],
-  "operations": {"bash/run": "script"},
+  "capabilities": [
+    "observation.raw-files"
+  ],
+  "operations": {
+    "bash/run": "script"
+  },
   "parameter_specs": {
     "bash/run": {
-      "script": {"kind": "file", "required": true, "cardinality": "one"},
-      "args": {"kind": "text", "required": true, "cardinality": "many"}
+      "script": {
+        "kind": "file",
+        "required": true,
+        "cardinality": "one"
+      },
+      "args": {
+        "kind": "text",
+        "required": true,
+        "cardinality": "many"
+      }
     }
   }
 }

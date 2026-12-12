@@ -60,10 +60,14 @@ pub(super) fn socket_deadline(socket: &fs::File, seconds: u32) -> Result<(), Str
 pub(super) fn accept_vsock(
     listener: &std::fs::File,
     timeout_seconds: u32,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(std::fs::File, u32), String> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_seconds));
     loop {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("guest startup cancelled".into());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(format!(
@@ -75,12 +79,10 @@ pub(super) fn accept_vsock(
             events: libc::POLLIN,
             revents: 0,
         };
-        let millis = remaining.as_millis().min(i32::MAX as u128).max(1) as i32;
+        let millis = remaining.as_millis().clamp(1, 1000) as i32;
         let ready = unsafe { libc::poll(&mut poll_fd, 1, millis) };
         if ready == 0 {
-            return Err(format!(
-                "guest agent did not connect over VSOCK within {timeout_seconds} seconds"
-            ));
+            continue;
         }
         if ready < 0 {
             let error = std::io::Error::last_os_error();
