@@ -1,5 +1,7 @@
 # Deliverable intake agents
 
+> **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
+
 This guide covers intake in the existing sandbox and daemon workflows. For the target staging and release contract, see [ADR 0011](../decisions/0011-deliverable-lifecycle-as-workflow-tests.md).
 
 Thot reads student work through a read-only delivery agent. The agent separates the location of submissions from evaluation configuration, so the sandbox runner and grading workflow use the same `list` and `get` contract regardless of where files are stored.

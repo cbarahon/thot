@@ -1,5 +1,7 @@
 # Creating a project
 
+> **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
+
 The target project is a self-contained directory with reusable assessment definition, group instances, read-only original deliveries, and immutable run history. This page documents the concrete `thot.dev/v4` sandbox project format used by the example; it is an implementation-oriented guide, not the canonical target layout. Keep credentials outside project files.
 
 Thot prepares a sandbox, executes tests for each student, records their results and evaluates checks and a rubric. A test refers to an installed operation or a project operation; its parameters are specific to that operation. Tests can depend on earlier tests. The sandbox is an execution environment, not the student's own VM: for example, an OVA can be imported into libvirt inside the sandbox.

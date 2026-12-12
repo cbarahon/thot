@@ -1,6 +1,8 @@
 # Development and Operations Guide
 
-This guide documents concrete development and operational procedures for the available tools. Its installation commands, schemas, and service setup are implementation-specific and are not the target architecture. For target behavior, see [architecture](architecture.md), [requirements](requirements.md), and [open architecture questions](architecture-questions.md); migration analysis is tracked separately in [migration plan](migration-plan.md).
+> **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
+
+This guide documents concrete development and operational procedures for the available tools. Its installation commands, schemas, and service setup are implementation-specific and are not the target architecture. For target behavior, see [architecture](architecture.md), [requirements](requirements.md), and [open architecture questions](architecture-questions.md); migration analysis is tracked separately in [migration plan](on-demand-architecture-migration/migration-plan.md).
 
 ---
 

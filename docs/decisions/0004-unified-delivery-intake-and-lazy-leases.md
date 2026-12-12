@@ -2,7 +2,7 @@
 
 ## Status Note
 
-This ADR describes the currently implemented `crates/thot-delivery` intake contract. Under the target on-demand architecture (see [ADR 0011](0011-deliverable-lifecycle-as-workflow-tests.md) and the [Migration Plan](../migration-plan.md)), deliverable acquisition and release will evolve from a separate delivery-agent subsystem into explicit workflow tests integrated into the engine's dependency graph.
+This ADR describes the currently implemented `crates/thot-delivery` intake contract. Under the target on-demand architecture (see [ADR 0011](0011-deliverable-lifecycle-as-workflow-tests.md) and the [Migration Plan](../on-demand-architecture-migration/migration-plan.md)), deliverable acquisition and release will evolve from a separate delivery-agent subsystem into explicit workflow tests integrated into the engine's dependency graph.
 
 ## Context
 

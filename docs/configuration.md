@@ -152,7 +152,7 @@ settings:
 
 ### Group instance
 
-`instances/autumn/instance.yaml` binds a reusable logical input to each student's source. The professor places one file at `deliveries/one.txt`. The second assignment intentionally references an absent file so the missing-work rule can be checked.
+`instances/autumn/instance.yaml` binds a reusable logical input to each student's source. The professor places one file at `instances/autumn/deliveries/001/answer.txt`. The second assignment intentionally references an absent file so the missing-work rule can be checked.
 
 ```yaml
 schema_version: thot.instance/v1
@@ -162,17 +162,17 @@ settings:
   platform:
     resources: {memory_mib: 1024}
 sources:
-  inbox: {kind: local, path: deliveries}
+  inbox: {kind: local}
 students:
   - {student_id: "001", name: Example One}
   - {student_id: "002", name: Example Two}
 assignments:
   - student_id: "001"
     resources:
-      answer: {source: inbox, locator: "file:one.txt"}
+      answer: {source: inbox, locator: "file:001/answer.txt"}
   - student_id: "002"
     resources:
-      answer: {source: inbox, locator: "file:two.txt"}
+      answer: {source: inbox, locator: "file:002/answer.txt"}
 ```
 
 | Section | Properties and purpose |
@@ -361,8 +361,8 @@ A roster may be empty during authoring. Require at least one student to run. Res
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
-| `sources.<id>.kind` | R per source | `local` or `gdrive` for direct-child inventory and acquisition |
-| `sources.<id>.path` | O `deliveries` for local only | Project-relative directory within `deliveries/`, read-only to automated workflows |
+| `sources.<id>.kind` | R per source | `local` for a directory tree or `gdrive` for a Drive folder |
+| `sources.<id>.path` | O `deliveries` for local only | Directory relative to the selected instance, either `deliveries` or a subdirectory such as `deliveries/moodle` |
 | `sources.<id>.folder_url` | C Drive only | HTTPS Drive folder URL. Use the user's separately authorized account |
 | `students[].student_id` | R | Unique student ID string, used to join assignments |
 | `students[].name` | O student ID | Display label |
@@ -372,8 +372,22 @@ A roster may be empty during authoring. Require at least one student to run. Res
 | `assignments[].student_ids` | C | Nonempty unique list of roster IDs for a shared assignment. Each student belongs to at most one assignment |
 | `assignments[].resources` | R | Nonempty mapping from declared logical delivery ID to one source reference |
 | `resources.<id>.source` | R | ID from this instance's sources |
-| `resources.<id>.locator` | R | `file:<direct-child-name>` or `gdrive:<provider-id>` matching source kind. Reject traversal, ambiguous names and arbitrary URLs |
+| `resources.<id>.locator` | R | `file:<relative-path>` or `gdrive:<provider-id>` matching source kind. Reject traversal, ambiguous names and arbitrary URLs |
 | `resources.<id>.name` | O inventory name when resolved | Display label. If supplied, check consistency with locator before acquisition |
+
+**Local resolution.** Resolve the source path from `instances/<group-id>/` regardless of the working directory or include location. Resolve the part after `file:` from that source. For example, with `path: deliveries/moodle`, `file:team A/src/divide.sh` selects `instances/autumn/deliveries/moodle/team A/src/divide.sh` in autumn. Never search another instance or the project root. Drive IDs remain opaque.
+
+Use literal UTF-8 names separated by `/` at arbitrary depth, including spaces and Unicode. Reject absolute or drive-qualified paths, backslashes, empty components, `.`, `..`, NUL and symbolic links in any component. Apply confinement to both source and locator, including directory contents during acquisition. Validate syntax when compiling and enforce confinement again while opening files. Preserve the full relative path. A basename alone cannot disambiguate submissions.
+
+Inventory lists one directory at a time with complete source-relative locators. Exact acquisition requires no recursive inventory. A directory assignment covers its tree within the configured limits. A file assignment grants no access to siblings. Several resources can use one source, for example:
+
+```yaml
+resources:
+  script: {source: inbox, locator: "file:student-01/divide.sh"}
+  report: {source: inbox, locator: "file:student-01/docs/report.pdf"}
+```
+
+**Assessment boundary.** Only the instance stores source mappings. The assessment declares logical IDs and kinds, uses literal IDs in lifecycle parameters and binds inputs through `{delivery: script}`. Reject physical submission paths, locators and selectors used to bypass delivery bindings. Availability requires a verified acquisition for this run, student and delivery. Keep read-only originals outside staging and evidence. See [ADR 0015](decisions/0015-instance-deliveries.md).
 
 An absent assignment can represent a missing submission. An unknown source or resource key is a configuration error. A failed inventory request is an operational problem. Preserve source, locator, acquisition attempt and digest separately. Avoid publishing private locators in student views. For Drive, a minimal source is `inbox: {kind: gdrive, folder_url: "https://drive.google.com/drive/folders/EXAMPLE"}` with a resource such as `answer: {source: inbox, locator: "gdrive:EXAMPLE_FILE_ID"}`. See [Drive setup](guides/delivery-agents.md#google-drive-professor-setup).
 
@@ -509,7 +523,10 @@ Use a single resolver for validation, effective configuration inspection, run pl
 | Replace preparation packages with `[]` in the assessment | Effective preparation list is empty. Image template packages are separate |
 | Request 8 CPUs on the example host | Reject the assessment field and report the host ceiling of 4 |
 | Include a cycle, duplicate a key or misspell a property | Identify the file and offending path before guest allocation |
-| Remove the second file or deny access to the first | Distinct missing and operational outcomes with the agreed grade reasons |
+| Assign the same basename under two folders and repeat the paths in another group | Each acquisition uses the selected group and full assigned path |
+| Attempt traversal, a symlinked parent or a physical script binding | Reject without reading unassigned content |
+| Release staging after acquisition | Original files and recorded evidence survive |
+| Leave the second file absent or deny access to the first | Distinct missing and operational outcomes with the agreed grade reasons |
 | Change the assessment after starting | The active plan and stored results retain the original configuration |
 | Rename an earlier test without updating references | Reject dangling prerequisites, bindings and check inputs together |
 

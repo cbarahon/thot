@@ -1,6 +1,6 @@
 # Thot Architecture
 
-This document describes Thot's target on-demand architecture. Migration is in progress; the [Migration Plan](migration-plan.md) records implementation gaps and current qualification status. The architecture keeps the project directory authoritative and treats execution environments as disposable resources.
+This document describes Thot's target on-demand architecture. Migration is in progress; the [Migration Plan](on-demand-architecture-migration/migration-plan.md) records implementation gaps and current qualification status. The architecture keeps the project directory authoritative and treats execution environments as disposable resources.
 
 ## 1. Design principles
 
@@ -16,15 +16,17 @@ This document describes Thot's target on-demand architecture. Migration is in pr
 
 See the [proposed configuration architecture](configuration.md) for YAML file ownership, resolution order and the worked assessment.
 
-The project layout has four durable concerns: `definition/`, `instances/`, original read-only `deliveries/`, and `runs/<run-id>/`. Run files are read-only to ordinary consumers during assessment; the local agent temporarily opens its own files for updates and restores read-only access. Manual edits during execution are unsupported and can cause unpredictable results; Thot cannot prevent the owner from editing them. Run resources/manifests live under `runs/<run-id>/runtime/`; shared immutable assets use `~/.cache/thot/` with explicit cleanup and active-run protection. User-authored YAML may compose files with a top-level `include:` list of `{path: ...}` entries. Paths resolve relative to the including file, remain inside the project, and reject cycles; includes merge in listed depth-first order, then the including file, with recursive map merge and whole-value list/scalar replacement.
+The project shares `definition/` across groups and stores history in `runs/<run-id>/`. Each group owns its roster and assignments in `instances/<group-id>/instance.yaml` and its read-only originals in `instances/<group-id>/deliveries/`. Local assignments map logical delivery IDs to source-relative paths of arbitrary depth. Assessments use only the IDs. See [ADR 0015](decisions/0015-instance-deliveries.md).
 
-Acquisition, validation, and release are workflow tests. By default, an acquisition test in a sandbox delegates credentialed downloading to the host-side Thot local agent through the engine; credentials remain on the host. A platform with folder sharing exposes the acquired file in per-student staging through a read-only share. Otherwise, a transfer test stages it in the sandbox. A platform may explicitly enable credential transfer for specific guest-side acquisition tests, subject to preflight risk authorization. Originals in `deliveries/` are never altered. Run records distinguish expected, available, missing, failed acquisition, invalid, and released submissions. Release may remove staged copies after dependents finish.
+Run files are read-only to ordinary consumers during assessment; the local agent temporarily opens its own files for updates and restores read-only access. Manual edits during execution are unsupported and can cause unpredictable results; Thot cannot prevent the owner from editing them. Run resources/manifests live under `runs/<run-id>/runtime/`; shared immutable assets use `~/.cache/thot/` with explicit cleanup and active-run protection. User-authored YAML may compose files with a top-level `include:` list of `{path: ...}` entries. Paths resolve relative to the including file, remain inside the project, and reject cycles; includes merge in listed depth-first order, then the including file, with recursive map merge and whole-value list/scalar replacement.
+
+Acquisition, validation, and release are workflow tests. By default, an acquisition test in a sandbox delegates credentialed downloading to the host-side Thot local agent through the engine; credentials remain on the host. A platform with folder sharing exposes the acquired file in per-student staging through a read-only share. Otherwise, a transfer test stages it in the sandbox. A platform may explicitly enable credential transfer for specific guest-side acquisition tests, subject to preflight risk authorization. Originals in `instances/<group-id>/deliveries/` are never altered. Run records distinguish expected, available, missing, failed acquisition, invalid, and released submissions. Release may remove staged copies after dependents finish.
 
 ```mermaid
 flowchart LR
   DEF["definition/\nReusable tests and evaluation"] --> SNAP["Run snapshot"]
-  INST["instances/\nRoster and assignments"] --> SNAP
-  DEL["deliveries/\nRead-only originals"] --> ACQ["Acquisition test"]
+  INST["instances/<group-id>/\nRoster and assignments"] --> SNAP
+  INST --> DEL["instances/<group-id>/deliveries/\nRead-only originals"] --> ACQ["Acquisition test"]
   SNAP --> RUN["runs/<run-id>/\nEvidence and results"]
   ACQ --> STAGE["Sandbox or transient staging"]
   STAGE --> TEST["Tests gather observations"]
@@ -70,7 +72,7 @@ Only one assessment run is supported at a time per professor account on a host. 
 
 A platform provider manages lifecycle operations for a sandbox. The platform agent runs inside that disposable environment and executes configured preparation and test operations. Engine-agent communication uses an authenticated channel (currently VSOCK for supported guests); payloads and outputs are bounded and transferred with integrity checks. The host-side launcher/provider boundary is distinct from the in-sandbox agent. The target currently has no privileged escalation path: components run as the professor or inside sandboxes. If a concrete need arises, define the helper boundary in a new decision before implementation. For local component control, keep REST loopback-only and authenticate requests with a per-run random bearer token in a mode-`0600` file inside a mode-`0700` user runtime directory. The agent passes the token to the engine through a private inherited channel; same-user CLI/Web backends send it in an Authorization header. This relies on the professor account boundary, not per-process identity. A Web frontend should keep the token on its local backend and not expose it to browser code.
 
-Current code includes `thot-cli`, `thot-engine`, `thot-delivery`, KVM platform code, `thotd`, and the VirtualBox agent. These are not all equivalent target components: notably, legacy daemon/VirtualBox paths retain their existing trust and deployment constraints. See [Migration Plan](migration-plan.md).
+Current code includes `thot-cli`, `thot-engine`, `thot-delivery`, KVM platform code, `thotd`, and the VirtualBox agent. These are not all equivalent target components: notably, legacy daemon/VirtualBox paths retain their existing trust and deployment constraints. See [Migration Plan](on-demand-architecture-migration/migration-plan.md).
 
 ### Tests and modules
 

@@ -1,5 +1,7 @@
 # Professor guide
 
+> **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
+
 ## Install
 
 On x86-64 Debian with systemd, hardware virtualization and administrative

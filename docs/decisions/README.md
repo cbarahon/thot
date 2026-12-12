@@ -18,3 +18,4 @@ This directory contains Architecture Decision Records (ADRs). Some describe futu
 | [0012](0012-project-local-runtime-and-shared-caches.md) | Project-local runtime storage and shared user caches | Target Architecture |
 | [0013](0013-acquisition-boundary-and-risk-authorization.md) | Host-brokered acquisition and preflight risk authorization | Target Architecture |
 | [0014](0014-detached-run-supervision-and-recovery.md) | Detached run supervision and recovery | Target Architecture |
+| [0015](0015-instance-deliveries.md) | Instance-owned local deliveries | Target Architecture |

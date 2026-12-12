@@ -35,10 +35,10 @@ User-authored configuration is YAML. A configuration may use an `include` proper
 
 | Concept | Target On-Demand Structure | Key Responsibilities & Invariants |
 | --- | --- | --- |
-| **Project** | Project metadata plus `definition/`, `instances/`, `deliveries/`, and `runs/` | Authoritative source of truth and primary boundary for backup, portability, and cleanup. |
+| **Project** | Project metadata plus `definition/`, `instances/`, and `runs/` | Authoritative source of truth and primary boundary for backup, portability, and cleanup. |
 | **Assessment Definition** | `definition/` | Reusable specification of what is assessed and how, independent of specific students. It contains `assessment.yaml` and any included configuration or external test programs. |
 | **Assessment Instance** | `instances/<group>/` | Group-specific roster, assignments, and logical delivery references; multiple instances can reuse one definition. |
-| **Deliveries** | `deliveries/` and run-scoped staging | Professor-provided originals are read-only. Acquired copies are staged under run-scoped transient storage or in the sandbox; cleanup never removes originals. |
+| **Deliveries** | `instances/<group-id>/deliveries/` | Professor-provided originals are read-only. Acquired copies are staged under run-scoped transient storage or in the sandbox; cleanup never removes originals. |
 | **Assessment Run** | `runs/<run-id>/` | Historical record with frozen definition and instance, input identities/digests, expedients, observations, evaluation, reports, and runtime manifests. |
 | **Student Expedient** | `runs/<run-id>/<safe-student-id>.yaml` plus `<safe-student-id>/<safe-test-id>/` artifact directories | Per-student identity, assignment, delivery state, test history, observations, evidence, evaluation, and diagnostics. The YAML expedient is the concise human-readable summary, including processed views and references. Raw streams and generated files remain separate artifacts. Stream limits can truncate captured bytes. The YAML summary has no file size cap. |
 
@@ -53,8 +53,8 @@ The domain model explicitly distinguishes **project-specific runtime artifacts**
 ### 1.3. Roster, Assignment, and Delivery Concepts
 
 - **Student**: Identified by a stable `student_id`, with name, email, and optional properties. External roster identifiers may be retained as source metadata. If an identifier is used in a filename, it must be encoded safely and reversibly; raw identifiers must not permit path traversal or invalid filenames.
-- **Assignment**: Maps a `student_id` (or shared `student_ids` group) to expected submissions via `deliverable` / `deliverables` (with optional `deliverable_id` for Drive disambiguation) or named `resources` maps (`resources: { ova: { name: "...", locator: "gdrive:..." } }`).
-- **Delivery Identity & Provenance**: Records student/assignment ID, logical delivery ID, source and source locator (`file:<name>`, `gdrive:<id>`), filename, byte size, timestamps, and SHA-256 content digest. The professor remains responsible for preserving original source submissions if future re-execution is required. Run context supports explaining/comparing outcomes, not guaranteeing reproducibility.
+- **Assignment** maps a student or shared group to resources keyed by logical delivery ID. Only the instance binds each ID to a source and locator. Local paths may have arbitrary depth under that source. See [ADR 0015](decisions/0015-instance-deliveries.md).
+- **Delivery Identity & Provenance**: Records group ID, student/assignment ID, logical delivery ID, source and source locator (`file:<relative-path>`, `gdrive:<id>`), filename, byte size, timestamps, and SHA-256 content digest. The professor remains responsible for preserving original source submissions if future re-execution is required. Run context supports explaining/comparing outcomes, not guaranteeing reproducibility.
 
 ## 2. Execution and Sandbox Concepts
 
@@ -68,13 +68,13 @@ The domain model explicitly distinguishes **project-specific runtime artifacts**
 ### 2.2. Tests, Acquisition/Release Operations, and Observations
 
 - **Test (`tests[]`)**: Executable program (native module in `catalogue.json`, instructor `extern/*` script/binary, or shell/Python executable) that collects factual observations without deciding academic correctness.
-- **Acquisition & Release Tests**: In the target on-demand architecture, acquisition, validation, and release are workflow operations represented in the dependency graph. Acquisition tests normally run in the sandbox but delegate credentialed downloads to the host-side Thot local agent through the engine. Acquired working copies use run-scoped transient storage, never the originals in `deliveries/`; a platform that needs folder sharing receives a run-scoped share that is read-only from the guest; otherwise an explicit transfer test stages the file in the guest. Availability belongs to the run, student and assigned delivery. Record retries separately. Acquired host copies remain until a configured release test or explicit run cleanup. Sandbox-side credential use is an opt-in capability requiring per-run approval for a private cached template whose clones inherit the raw token.
+- **Acquisition & Release Tests**: In the target on-demand architecture, acquisition, validation, and release are workflow operations represented in the dependency graph. Acquisition tests normally run in the sandbox but delegate credentialed downloads to the host-side Thot local agent through the engine. Acquired working copies use run-scoped transient storage, never the originals in the instance’s `deliveries/`; a platform that needs folder sharing receives a run-scoped share that is read-only from the guest; otherwise an explicit transfer test stages the file in the guest. Availability belongs to the run, student and assigned delivery. Record retries separately. Acquired host copies remain until a configured release test or explicit run cleanup. Sandbox-side credential use is an opt-in capability requiring per-run approval for a private cached template whose clones inherit the raw token.
 - **Risk Preflight**: Before assessment execution, the engine validates the resolved run plan and uses test/platform catalog metadata to detect risky operations. The professor must authorize these operations interactively or pre-authorize them through a launch option before the run becomes unattended. Initially, local-platform execution and sandbox-side credential use/transfer require authorization.
 - **Observation**: Neutral test output consisting of `exit_code`, bounded `stdout`, bounded `stderr`, timing, diagnostics, and generated artifacts (screenshots, diagrams, structured data, documents).
 
 ### 2.3. Requirements, Filters, and Parameter Bindings
 
-- **Test Requirements (`requires`)**: Prerequisites referencing earlier test IDs, `{test: ID, JSONPath: expr}` predicates, or (in the target model) deliverable availability in `deliveries/`. Execution requirements determine *whether a test can run*; assessment checks determine *whether a criterion passed*—they must not be conflated.
+- **Test Requirements (`requires`)**: Prerequisites referencing earlier test IDs, `{test: ID, JSONPath: expr}` predicates, or verified availability of a logical delivery for this run and student. Execution requirements determine *whether a test can run*; assessment checks determine *whether a criterion passed*—they must not be conflated.
 
 - **Parameter Specification & Binding (`thot.dev/v4`)**:
   - `ParameterSpec`: `kind` (`any`, `text`, `url`, `account`, `file`, `directory`, `query`, `integer`, `boolean`), `cardinality` (`one`/`many`), `required`, `default`, `max_bytes`.
