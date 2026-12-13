@@ -222,3 +222,62 @@ Focused checks parsed all three v1 YAML files, asserted the eleven ordered nodes
 | 2026-12-13 | O13–O14 | Partial / Partial | Partial / Partial | Ports and enables native libvirt boot capture with cold-attempt cleanup, bounded frame/OCR processing, safe visible-menu ordinal selection, YAML observations and SDK-declared output manifests. The module test suite passes menu detection, unavailable ordinal, key sequence, OCR language, frame crop and capture-bound checks. O13 still lacks active package/catalog dispatch, engine artifact retrieval and durable artifact references, plus a real disposable KVM boot. O14 has not advanced: JSONPath/review evaluation and persistent review reporting remain outstanding. No test-host guest was launched. |
 | 2026-12-13 | O15 | Partial | Partial | Recovery now plans to replay a committed `libvirt/import_ova` node when any unfinished descendant requires its guest-local workspace; execution uses this plan while retaining committed observations and verified staged acquisition bytes. Two unit tests cover replay versus reuse. Other recovery requirements remain open: disk identity comparison, imported workspace/resource journaling, live-engine/reboot reconciliation fault matrix, cancellation cleanup evidence, and release recovery. Distribution allowlists and catalogs do not yet ship the OVA binaries, and no release smoke test or clean ordinary-account install was run. |
 | 2026-12-13 | O16 | Missing | Missing | No integrated OVA workflow, live Drive run, real guest/capture trial, Alpine regression, capacity/isolation measurements, crash-point matrix, or release acceptance run was performed. Existing workspace tests do not establish this qualification. |
+
+### Ordered pending work checklist
+
+Use this checklist as the active handoff for completing the migration. Keep the order: each item either unlocks or provides evidence for the next. Check an action only after its evidence exists, then update the O-ID status and append a dated history entry using the [transition rules](#updating-the-record). “Implemented” means code is present; it does not mean the runtime gate passed.
+
+#### 1. Finish provider and plan support (O03–O06)
+
+O03 configuration and planning and O04 provider selection have substantial implementation, but the example cannot yet compile to an executable plan: the installed catalog does not expose its native OVA operations, and only the delivery/Bash path is active. O05 has a Debian provider and preparation path, while cold/warm build and sanitation evidence and a durable preparation guest journal are incomplete. O06 has provider guest lifecycle code, but an actual disposable Debian guest and nested workloads have not been qualified.
+
+- [ ] **O03 — Example contract:** run validation and effective-configuration rendering against the actual OVA example; compare offline validation and run-plan digests; add acceptance/rejection cases for its Debian profile, resources, denied guest networking, read-only sharing, script pins, and provider-specific operation declarations. Keep `from_result` selectors blocked until O10 resolves them; do not make a syntactically accepted plan dispatch unresolved values.
+- [ ] **O03 — Catalog readiness:** define the frozen ABI, parameter, capability, binary/build, and output contracts for each example operation as its implementation lands. Verify the catalog rejects duplicate IDs, wrong hashes/builds, incompatible providers, missing required capabilities, and unqualified operations before allocating a guest. Add only operations that have executable implementations and tests.
+- [ ] **O04 — Registry boundary:** prove `kvm-alpine` and `kvm-debian` each resolve to the intended provider and configuration, and that mismatched or unavailable providers fail before lifecycle calls. Verify resume and cleanup select the provider from the verified frozen plan. Preserve the existing Bash regression cases.
+- [ ] **O05 — Cold baseline:** on the test host, build the pinned Debian template from an empty cache; exercise bounded package setup and the built-in preparation script followed by the example smoke script. Record image and package versions, kernel command line, script outcomes, diagnostics, elapsed time, and resource use. Confirm mirror-only access fails closed if it cannot be enforced.
+- [ ] **O05 — Warm baseline and sanitation:** repeat using the published cache entry; prove cache identity changes with image, packages, scripts, agent, or settings and that corrupt entries are rejected. Inspect the published template for per-boot identity, credentials, temporary files, and preparation state; verify clean shutdown and atomic publication.
+- [ ] **O05 — Durable preparation ownership:** journal the temporary preparation guest and resources before creation, then test interruption and reconciliation at create, customize, shutdown, and cache-publication boundaries. Do not remove uncertain or foreign resources.
+- [ ] **O06 — Host preflight and disposable guest:** record Linux/kernel, CPU virtualization and nested VMX/SVM, `/dev/kvm`, user-session libvirt, QEMU, OVMF, VSOCK, virtiofsd, memory, and free storage. As the ordinary test account, create and destroy a Debian clone; verify transient ownership paths, authenticated VSOCK identity/capabilities, cancellation, and cleanup. No host system libvirt or software-emulation fallback.
+- [ ] **O06 — Nested workload:** inside that Debian guest, run bounded nested-libvirt smoke tests with BIOS and EFI, verify OVMF and tool versions, deny student network access, and run the disk-inspection preparation smoke. Capture run IDs and logs, and verify no guest, overlay, socket, share, or cache lease remains afterward.
+
+**O03–O06 exit gate:** validation and run-plan resolve the same frozen configuration; provider mismatches allocate no guest; cold and warm Debian preparation pass sanitation and ownership recovery; the disposable guest passes authenticated session, cleanup, and BIOS/EFI nested workloads. The supplied test environment is available for these actions; a real assigned Drive file is not needed for this gate.
+
+#### 2. Qualify acquisition and input sharing (O07–O08)
+
+- [ ] Run Drive authorization, token expiry/denial, wrong-folder and wrong-assignment checks with the authorized test account; test cancellation, interruption, oversized streams, changed revisions, and digest mismatch. Keep credentials and real file IDs out of the repository.
+- [ ] On a Debian guest, verify large-file read-only access, digest identity, write denial, sibling-student isolation, detach failure handling, and release replay. Confirm release removes only that run/student/attempt copy and never runs after cancellation while consumers remain active.
+
+#### 3. Implement native dispatch and result bindings (O09–O10)
+
+- [ ] Replace the Bash-only engine branch with digest-verified operation negotiation/dispatch for all selected packages; bind each request to run, student, clone, node, and attempt. Test two packages, multiple operations per package, tampered binaries, bad ABI, binary output, timeout, and transport loss.
+- [ ] Compile and resolve `from_result` selectors only from verified committed earlier observations. Cover unique, missing, ambiguous, malformed, truncated, wrong-platform, forward/cyclic, optional-skip, and mismatched-pair cases. Ensure unresolved values never reach a guest module.
+
+#### 4. Integrate and qualify OVA import and inspection (O11–O12)
+
+- [ ] Register and ship the importer, inventory, Linux, and Windows operations in the provider-specific catalog; bind only the verified staged OVA handle and frozen network policy. Ensure import creates owned, ordered disk records and teardown runs after dependent work or failure.
+- [ ] Test real dual-root and multi-disk fixtures, BIOS/EFI, malformed archives, unsafe paths/backing references, missing tools, resource ceilings, and denied networking. Compare manual partition facts plus input and immutable base-disk digests before/after inspection; test partial-import cleanup and recovery.
+
+#### 5. Persist capture evidence and evaluate/report it (O13–O14)
+
+- [ ] Implement authenticated, bounded artifact retrieval keyed by attempt and declared role; reject missing required, undeclared, linked, duplicate, corrupt, or oversized outputs. Commit artifact bytes and references durably before acknowledging an attempt; fault-test incomplete publication and replay.
+- [ ] Add JSONPath evaluation and explicit instructor-review records/reporting while preserving pending, missing, skipped, timeout, invalid-input, and infrastructure causes. Test the six worksheet reviews, GPT check, weighted arithmetic, private evidence paths, and report stability after services and project files change.
+- [ ] On an owned disposable guest, perform three independent cold captures; verify visible-menu selection is safe, unavailable ordinals send no keys, partial evidence survives, and all attempt resources are cleaned up.
+
+#### 6. Complete recovery behavior (O15)
+
+- [ ] Compare reconstructed import disk IDs, order, capacity, and source digest with committed inventory before reusing dependent evidence; mismatches must leave dependent work pending as infrastructure failure.
+- [ ] Journal reconstruction separately from logical assessments. Inject process loss at download, import, probe, capture, artifact commit, and release; test live-engine reattachment, reboot, exhausted retries, changed source, cancellation, stale/foreign ownership, and cleanup-only recovery without booting another guest.
+- [ ] Verify release intent is replayable and idempotent; after release, evaluation/reporting must use committed evidence only. Preserve history, original inputs, committed artifacts, and unreleased staging on cancellation or uncertain cleanup.
+
+#### 7. Finish distribution and retire migrated duplicates
+
+- [ ] Extend packaging, release workflow, installer, removal lists, checksums, and smoke tests with exact allowlists for the qualified Debian provider, CLI/engine, user unit, static shared agent, three native executables/manifests, generated catalogs, defaults, profiles, built-in scripts, and Drive support. Verify release checksums and installed binary/catalog hashes before use; test install, upgrade, and uninstall as an ordinary account.
+- [ ] Extract required routines/tests first, then remove superseded `retired/` implementations and obsolete product/CI references. Keep the negative retired-path rejection test; do not reintroduce legacy targets or fallbacks to make tests pass.
+- [ ] Update deployment, CLI, example, operations, instructor, project-authoring, delivery, Drive, module-authoring, and OVA guides to commands and limits demonstrated by qualification. Remove stale host setup, pre-import, legacy assignment, automatic lifecycle marks, `results/`, and `log --follow` instructions while preserving historical ADRs and Bash evidence.
+
+#### 8. Run release acceptance (O16)
+
+- [ ] Add integrated engine graph and installed-CLI tests, run `make fmt`, `make lint`, `make test`, `make build`, locked static guest-agent/module builds, catalog generation plus `--verify`, tamper rejection, and clean installation checks.
+- [ ] On the authorized nested-KVM host, run the full workflow with live Drive and the real dual-boot OVA, cold and warm. Verify eleven nodes per student, one acquisition/import on a normal run, disk facts, three independent captures, six reviews, grades/pending states, teardown/release, and offline report inspection.
+- [ ] Run triple-boot and local-source cases, two-student same-basename isolation, failure separation, 25 GiB limit and one-byte-over test, disk/RAM/evidence capacity, network/token isolation, every recovery fault, and the Alpine regression.
+- [ ] Write sanitized `ova-qualification-evidence.md` and `ova-qualification-results.json` with revision, installed hashes, host/image/tool versions, run IDs, counts, timing, resource peaks, and cleanup audit. Keep student identifiers, Drive links, submissions, screenshots, and credentials private; retain open status for every untested branch.
