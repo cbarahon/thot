@@ -183,8 +183,24 @@ Record sanitized results in new `ova-qualification-evidence.md` and `ova-qualifi
 
 ### Case 2 history
 
-Sprint 1 establishes the v1 project, group instance, eleven-node workflow, and provisional evidence mapping in the example. The synthetic Drive IDs remain placeholders; no real OVA or PDF was supplied, so this is a contract review and not runtime qualification. O01 and O02 remain Partial until reviewed mappings and dual/triple, missing, and malformed fixtures pass their gates.
+Sprint 1 establishes the v1 project, group instance, eleven-node workflow, and provisional evidence mapping in the example. Drive folder and file IDs remain placeholders. O01 and O02 have a reviewed contract and focused static checks; they are Implemented, not runtime-qualified.
+
+On 2026-12-13, read-only inspection on `thot-poc-test.lan` confirmed that the extracted VMDK matches its OVA manifest digest and that the source archive hash remained unchanged after inspection. The single 60 GiB virtual disk is GPT and contains a 500 MiB FAT ESP (`sda1`, FAT32), 20 GiB Arch root (`sda2`, ext4), 16 MiB Microsoft reserved partition (`sda3`), approximately 24.5 GiB Windows system partition (`sda4`, NTFS), and approximately 15 GiB shared `DADES` partition (`sda5`, exFAT). The ESP contains GRUB and Microsoft boot files; Arch `fstab` mounts the ESP at `/boot` and `DADES` at `/mnt/DADES`. Read-only root inspection identifies Arch on `sda2`; Windows system-file markers are present on `sda4`. The OVF requests UEFI, one vCPU, 4096 MiB RAM, and one NAT adapter. The example therefore records the requested/effective RAM difference (4096/2048 MiB) and explicitly denies student networking. This confirms disk facts and the intended binding targets; it does not demonstrate OS boot, a Windows probe result, menu order, or a grade.
+
+The contract review covers these expected cases:
+
+| Case | Expected workflow and evaluation |
+| --- | --- |
+| Observed dual boot | Unique Arch and installed-Windows partition rows bind their disk ID and one-based partition number; GPT is evaluated from decoded inventory; layout, fstab, menu, boot, and PDF items await instructor review. |
+| Triple boot | A unique Alpine row dispatches the optional root probe. With no Alpine row, only that probe skips; all three captures remain independent and the challenge stays outside the base rubric. |
+| Missing assignment or confirmed absence | Record missing availability, do not dispatch import or dependent work, and keep the final grade null under the configured policy. Never fall back to the local original after Drive failure. |
+| Malformed OVA | Record invalid student input from import, do not run import-dependent probes/captures, preserve teardown obligations for any partial owned resource, and release verified staging after consumers finish. |
+| Malformed or truncated inventory | Do not treat decoding failure as a negative GPT result or optional Alpine absence. Keep dependent partition probes and affected evaluation pending; continue independent captures and cleanup. |
+| Ambiguous or mismatched partition pair | Leave the affected probe unresolved and do not dispatch it. `on_missing: skip` applies only to a valid zero-match Alpine selector, not ambiguity or malformed data. |
+
+Focused checks parsed all three v1 YAML files, asserted the eleven ordered nodes, three capture attempts, ten rubric points, configured caps, and unchanged Catalan statement, and verified the preparation script syntax and SHA-256 pin. The installed host CLI is legacy `0.1.76`; this branch has no Debian provider/profile/catalog yet. No Thot assessment, guest boot, live Drive, triple-boot fixture, missing-submission run, or malformed-input run was claimed. Those runtime cases remain qualification work for later sprints.
 
 | Date | ID | From | To | Revision and evidence |
 | --- | --- | --- | --- | --- |
-| 2026-12-13 | O01–O16 | Unassessed | Per sprint table | Static review of `951c2a0`, example, active workspace, retired sources and earlier qualification evidence. Planning only. No Debian implementation or validation claimed. |
+| 2026-12-13 | O01–O16 | Unassessed | Per sprint table | Static baseline review of `951c2a0`, example, active workspace, retired sources and earlier qualification evidence. Planning only. |
+| 2026-12-13 | O01–O02 | Partial | Implemented | Commit `eb84620` plus the current contract-review record. V1 example, reviewed real dual-boot disk facts, expected-case matrix, YAML/script/digest checks. No runtime qualification claim. |
