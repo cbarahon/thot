@@ -228,6 +228,7 @@ Focused checks parsed all three v1 YAML files, asserted the eleven ordered nodes
 | 2026-12-13 | O15 | Partial | Partial | Recovery now compares rebuilt import source SHA-256 and ordered disk IDs/capacities against both the prior import and committed inventory before allowing descendants to reuse evidence. On mismatch, dependent nodes are recorded blocked, unrelated nodes continue, and the destroy node remains eligible. Unit tests cover matching identities and source/order/capacity mismatches; no process-loss guest run has yet exercised this path. |
 | 2026-12-13 | O04 | Partial | Partial | The provider registry now validates configuration before every lifecycle dispatch and rejects ownership records tagged for a different provider before reconciliation. Unit tests prove Debian/Alpine lookup, unsupported-provider rejection, mismatched provider settings rejected before preflight, and cross-provider resource reconciliation rejected. Resume and cleanup still need explicit frozen-plan dispatch tests and real provider lifecycle qualification. |
 | 2026-12-13 | O04, O15 | Partial / Partial | Partial / Partial | Cleanup now uses registry dispatch with configuration parsed from the digest-verified frozen plan. Recovery rejects owned resources whose provider tag differs from that plan before provider calls; tests cover this boundary and existing frozen-plan digest rejection. Release replay now has a fault-style test for a crash after staging unlink but before the final receipt update; retry marks only that receipt released without touching the original. Real guest cleanup/restart, release cancellation, and post-release evidence-only inspection remain open. |
+| 2026-12-13 | O07 | Partial | Partial | Mocked Drive downloads now cover response bytes exceeding declared/configured limits and streams ending before declared size. Each case verifies no published destination or temporary partial remains. Live token expiry/denial, cancellation, provider revision changes, and real-account failure cases remain untested. |
 
 ### Ordered pending work checklist
 
@@ -254,7 +255,8 @@ Plan compilation and installed-catalog acceptance succeed on `thot-poc-test.lan`
 #### 2. Qualify acquisition and input sharing (O07–O08)
 
 - [x] Confirm Drive authorization, list the configured assignment folder, download the assigned OVA, and compare the downloaded bytes with the local fixture digest on `thot-poc-test.lan`; remove the temporary verification copy. Keep credentials and real file IDs out of the repository.
-- [ ] Test token expiry/denial, wrong-folder and wrong-assignment cases, cancellation, interruption, oversized streams, changed revisions, and digest mismatch with the authorized test account.
+- [x] Mock authorization denial, wrong direct parent, assigned-name mismatch, response overflow, configured-size overflow, and an early-terminated stream; verify classified failures and that neither the destination nor partial staging file is retained.
+- [ ] Test token expiry, cancellation and interruption, changed revisions, and digest mismatch against live Drive behavior using the authorized test account.
 - [ ] On a Debian guest, verify large-file read-only access, digest identity, write denial, sibling-student isolation, detach failure handling, and release replay. Confirm release removes only that run/student/attempt copy and never runs after cancellation while consumers remain active.
 
 #### 3. Implement native dispatch and result bindings (O09–O10)

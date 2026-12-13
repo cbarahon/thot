@@ -73,7 +73,7 @@ pub struct Receipt {
 }
 
 /// Classified failure from Drive authorization, metadata, or file acquisition.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureKind {
     /// An assigned ID is absent from the authorized folder.
@@ -969,6 +969,57 @@ mod tests {
         })
     }
 
+    /// Attempt a mocked Drive download with a declared size and streamed body.
+    ///
+    /// # Parameters
+    /// - `declared_size`: byte count returned by Drive metadata.
+    /// - `body`: bytes returned by the mock media endpoint.
+    /// - `max_bytes`: configured intake ceiling for the download.
+    ///
+    /// # Returns
+    /// The classified result and temporary parent directory for cleanup assertions.
+    fn mocked_download(
+        declared_size: usize,
+        body: &str,
+        max_bytes: u64,
+    ) -> (Result<Receipt, Failure>, PathBuf) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let metadata = serde_json::json!({"id":"FILE1","name":"sample.ova","size":declared_size.to_string(),"mimeType":"application/octet-stream","parents":["FOLDER"],"version":"1","headRevisionId":"rev-1"});
+        let server = serve(
+            listener,
+            vec![
+                (200, serde_json::json!({"files":[metadata]}).to_string()),
+                (200, body.to_owned()),
+            ],
+        );
+        let folder = DriveFolder {
+            id: "FOLDER".into(),
+            url: "https://drive.google.com/drive/folders/FOLDER".into(),
+        };
+        let assignment = AssignedDriveFile {
+            id: "FILE1".into(),
+            name: Some("sample.ova".into()),
+        };
+        let temporary = std::env::temp_dir().join(format!("thot-drive-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&temporary).unwrap();
+        let destination = temporary.join("staged");
+        let result = download(
+            &folder,
+            &assignment,
+            &destination,
+            &thot_core::DeliveryLimits {
+                max_bytes,
+                max_files: 1,
+            },
+            Instant::now() + Duration::from_secs(5),
+            &AtomicBool::new(false),
+            &mut mock_auth(Url::parse(&format!("http://{address}/drive/v3/")).unwrap()),
+        );
+        server.join().unwrap();
+        (result, temporary)
+    }
+
     /// Accept only canonical HTTPS Drive folder URLs with opaque folder IDs.
     ///
     /// # Parameters
@@ -1097,6 +1148,26 @@ mod tests {
             server.join().unwrap();
             assert!(result.is_err());
             assert!(!temporary.join("staged").exists());
+            fs::remove_dir_all(temporary).unwrap();
+        }
+    }
+
+    /// Remove partial staging when a response exceeds its metadata or ends before the declared size.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn mocked_drive_stream_failures_leave_no_published_or_partial_file() {
+        for (declared_size, body, limit, expected_kind) in [
+            (4, "oversize", 32, FailureKind::InvalidInput),
+            (8, "short", 32, FailureKind::Operational),
+            (4, "payload!", 4, FailureKind::InvalidInput),
+        ] {
+            let (result, temporary) = mocked_download(declared_size, body, limit);
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, expected_kind);
+            assert!(!temporary.join("staged").exists());
+            assert_eq!(fs::read_dir(&temporary).unwrap().count(), 0);
             fs::remove_dir_all(temporary).unwrap();
         }
     }
