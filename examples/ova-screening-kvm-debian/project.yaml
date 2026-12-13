@@ -1,0 +1,5 @@
+# Thot project identity and shared defaults for the OVA screening activity.
+# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-13.
+schema_version: thot.project/v1
+project_id: ova-screening-archlinux-dualboot-libvirt
+name: Arch Linux dualboot OVA libvirt screening

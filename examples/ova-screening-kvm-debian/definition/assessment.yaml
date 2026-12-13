@@ -1,0 +1,180 @@
+# Ordered OVA screening workflow and evidence evaluation for Thot's on-demand engine.
+# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-13.
+schema_version: thot.assessment/v1
+name: Arch Linux dualboot OVA libvirt screening
+settings:
+  delivery:
+    max_bytes: 26843545600
+  runtime:
+    transfer_timeout_seconds: 3600
+deliveries:
+  ova: {kind: file}
+platforms:
+  - id: ova-screening
+    profile: debian-libvirt
+    platform:
+      resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}
+      preparation:
+        timeout_seconds: 1800
+        packages:
+          - bash
+          - ca-certificates
+          - cloud-init
+          - dbus
+          - fonts-dejavu-core
+          - guestfish
+          - guestfs-tools
+          - iproute2
+          - kmod
+          - libguestfs-tools
+          - libguestfs-xfs
+          - libhivex-bin
+          - libvirt-clients
+          - libvirt-daemon-system
+          - ovmf
+          - polkitd
+          - python3
+          - python3-pil
+          - qemu-system-x86
+          - qemu-utils
+          - tesseract-ocr
+          - tesseract-ocr-cat
+          - tesseract-ocr-eng
+          - tesseract-ocr-spa
+          - virtinst
+        scripts:
+          - path: builtin/debian-libvirt.sh
+            sha256: 7d05984aad8a43ebb0d0257e26b41dd38a5e007469477e4af497c2183c986dc5
+            timeout_seconds: 180
+          - path: definition/extern/preparation/prepare-disk-inspection.sh
+            sha256: 9a51104f7408fc294381866ba64f472ebf1b269081adca05ca13441590d06e7e
+            timeout_seconds: 600
+      network: {student_tests: deny}
+      input_mode: share
+    student_timeout_seconds: 18000
+    test: {timeout_seconds: 900, stdout_bytes: 1048576, stderr_bytes: 65536}
+    tests:
+      - id: acquire-ova
+        test: delivery/acquire
+        parameters: {delivery: ova}
+        timeout_seconds: 3600
+      - id: import
+        test: libvirt/import_ova
+        requires: [{delivery: ova}]
+        parameters:
+          ova: {delivery: ova}
+          name: student-multiboot
+          max_vcpus: 2
+          max_memory_mib: 2048
+        timeout_seconds: 3600
+      - id: inventory
+        test: ova/inspect_disks
+        requires: [import]
+        parameters: {imported_vm: student-multiboot}
+        timeout_seconds: 900
+      - id: arch-root
+        test: libguestfs/linux_rootfs_info
+        requires: [inventory]
+        parameters:
+          imported_vm: student-multiboot
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'}
+        timeout_seconds: 900
+      - id: windows-system
+        test: libguestfs/windows_system_info
+        requires: [inventory]
+        parameters:
+          imported_vm: student-multiboot
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id'}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number'}
+        timeout_seconds: 900
+      - id: alpine-root
+        test: libguestfs/linux_rootfs_info
+        requires: [inventory]
+        parameters:
+          imported_vm: student-multiboot
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id', on_missing: skip}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
+        timeout_seconds: 900
+      - id: capture-first
+        test: libvirt/boot_capture
+        requires: [import]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 1, time_to_capture_ms: 90000}
+        timeout_seconds: 240
+      - id: capture-second
+        test: libvirt/boot_capture
+        requires: [import]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 2, time_to_capture_ms: 90000}
+        timeout_seconds: 240
+      - id: capture-third
+        test: libvirt/boot_capture
+        requires: [import]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 3, time_to_capture_ms: 90000}
+        timeout_seconds: 240
+      - id: destroy
+        test: libvirt/destroy_vm
+        requires: [import]
+        parameters: {name: student-multiboot}
+      - id: release-ova
+        test: delivery/release
+        requires: [{delivery: ova}]
+        parameters: {delivery: ova}
+checks:
+  gpt_present:
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.observation.disks[?(@.partition_scheme == "gpt")]'
+  layout_and_fstab:
+    tests: [inventory, arch-root, windows-system, import]
+    operation: review
+    parameters:
+      prompt: Review disk size, UEFI, shared FAT32 ESP, Arch root and fstab, installed Windows, and DADES size and filesystem.
+  grub_menu:
+    tests: [capture-first, capture-second]
+    operation: review
+    parameters:
+      prompt: Inspect the first two independent boot captures and identify the GRUB menu entries.
+  arch_boot:
+    tests: [capture-first, capture-second]
+    operation: review
+    parameters:
+      prompt: Identify evidence that Arch Linux booted from the first two independent captures.
+  windows_boot:
+    tests: [capture-first, capture-second]
+    operation: review
+    parameters:
+      prompt: Identify evidence that Windows booted from the first two independent captures.
+  pdf_review:
+    tests: []
+    operation: review
+    parameters:
+      prompt: Review the private PDF worksheet for BIOS/UEFI, MBR/GPT, installation and resizing, screenshots, administration, updates, drivers, rolling release, justifications, color coding and troubleshooting.
+  alpine_challenge:
+    tests: [alpine-root, capture-first, capture-second, capture-third]
+    operation: review
+    parameters:
+      prompt: "Optional challenge: review Alpine root, shared ESP use and regenerated GRUB evidence. This item is excluded from the base grade."
+rubrics:
+  screening:
+    calculation: weighted_sum
+    scale: 10
+    criteria:
+      - {input: gpt_present, weight: 1}
+      - {input: layout_and_fstab, weight: 2}
+      - {input: grub_menu, weight: 1}
+      - {input: arch_boot, weight: 2}
+      - {input: windows_boot, weight: 2}
+      - {input: pdf_review, weight: 2}
+grades:
+  final:
+    rubrics: [screening]
+    scale: 10
+    not_delivered_mark: null

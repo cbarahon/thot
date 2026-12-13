@@ -183,6 +183,8 @@ Record sanitized results in new `ova-qualification-evidence.md` and `ova-qualifi
 
 ### Case 2 history
 
+Sprint 1 establishes the v1 project, group instance, eleven-node workflow, and provisional evidence mapping in the example. The synthetic Drive IDs remain placeholders; no real OVA or PDF was supplied, so this is a contract review and not runtime qualification. O01 and O02 remain Partial until reviewed mappings and dual/triple, missing, and malformed fixtures pass their gates.
+
 | Date | ID | From | To | Revision and evidence |
 | --- | --- | --- | --- | --- |
 | 2026-12-13 | O01–O16 | Unassessed | Per sprint table | Static review of `951c2a0`, example, active workspace, retired sources and earlier qualification evidence. Planning only. No Debian implementation or validation claimed. |

@@ -1,6 +1,10 @@
 #!/bin/sh
+# Purpose: Prepare the Debian screening guest for disk inspection in Thot.
+# Author: Carlos; created 2026-12-07; last edited 2026-12-13.
 set -eu
 
+# Report a preparation error and terminate with a failure status.
+# Parameters: one or more words describing the failure.
 fail() {
   echo "Debian disk-inspection preparation: $*" >&2
   exit 1
@@ -23,6 +27,8 @@ done
 
 scratch=$(mktemp -d)
 test_user=thot-check-$$
+# Remove the temporary smoke-test account and its private scratch directory.
+# Parameters: none; uses the test_user and scratch variables from the caller.
 cleanup() {
   userdel "$test_user" >/dev/null 2>&1 || true
   rm -rf "$scratch"
