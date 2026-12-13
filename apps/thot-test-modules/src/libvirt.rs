@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[path = "libvirt/boot.rs"]
+mod boot;
 #[path = "ova.rs"]
 mod ova;
 use ova::{
@@ -149,6 +151,9 @@ fn run(
             stdout: String::new(),
             stderr: "required OVA was not supplied".into(),
         });
+    }
+    if req.operation == "libvirt/boot_capture" {
+        return boot::run(parameters(req)?, req, ctx);
     }
     let result = match req.operation.as_str() {
         "libvirt/import_ova" => import(parameters(req)?, &req.operation, ctx),
@@ -406,6 +411,7 @@ fn lifecycle(params: Vm, action: &str) -> Result<Value> {
             json!({"status":"stopped","shutdown_method":method})
         }
         "libvirt/destroy_vm" => {
+            boot::reap_attempts(&dir)?;
             if !off(&state()?) {
                 virsh(&["destroy", &uuid], 30)?;
             }

@@ -18,6 +18,7 @@ thot-core={path="../../crates/thot-core"}
 thot-test-sdk={path="../../crates/thot-test-sdk"}
 serde_json.workspace=true
 serde.workspace=true
+serde_yaml.workspace=true
 sha2.workspace=true
 libc="0.2"
 tar="0.4"
@@ -25,3 +26,4 @@ flate2="1"
 roxmltree="0.21"
 sha1="0.10"
 tempfile="3"
+image={version="0.25",default-features=false,features=["jpeg","png"]}
