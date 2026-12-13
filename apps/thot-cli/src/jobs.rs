@@ -1,10 +1,16 @@
-//! On-demand planning and durable run inspection.
+//! Purpose: Plan, launch, inspect, and supervise v1 on-demand runs from the Thot CLI.
+//! Author: Carlos; created 2026-10-22; last edited 2026-12-13.
 use std::{error::Error, fs, path::Path};
 use thot_engine::{
     control::{self, Active, Authorization, Launch},
     sandbox_repository::on_demand::{self as repository, State},
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+/// Compile and report either a selected v1 project plan or its effective YAML.
+///
+/// # Parameters
+/// - `args`: optional project path and group selector.
+/// - `show_effective`: print the compiled plan when true, otherwise print a summary.
 pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
     let (project, group, _) = selection(args, false)?;
     let plan = thot_engine::planning::compile(
@@ -28,6 +34,11 @@ pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
     Ok(())
 }
 
+/// Parse project, group, and optional planning flags from command arguments.
+///
+/// # Parameters
+/// - `args`: CLI argument slice to parse.
+/// - `allow_plan`: permit one `--plan` flag when true.
 fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option<&str>, bool)> {
     let mut args = args.iter();
     let (mut project, mut group, mut plan) = (None, None, false);
@@ -51,6 +62,11 @@ fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option
     Ok((project, group, plan))
 }
 
+/// Request cancellation from the selected run's active local engine.
+///
+/// # Parameters
+/// - `project`: selected v1 project root.
+/// - `id`: optional run ID, defaulting to the current run.
 pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     let active = active_for(&path)?;
@@ -58,6 +74,10 @@ pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
     println!("Cancellation requested for {}", active.run_id);
     Ok(())
 }
+/// Load active engine metadata only when it owns the selected run path.
+///
+/// # Parameters
+/// - `path`: selected run directory.
 fn active_for(path: &Path) -> Result<Active> {
     let (runtime, _, _) = control::paths()?;
     let active: Active = serde_json::from_slice(&fs::read(runtime.join("active.json"))?)?;
@@ -66,6 +86,10 @@ fn active_for(path: &Path) -> Result<Active> {
     }
     Ok(active)
 }
+/// Approve or refuse the active run's exact frozen risk set.
+///
+/// # Parameters
+/// - `approve`: approve risks when true, refuse the pending run otherwise.
 pub fn authorize(approve: bool) -> Result<()> {
     let root = thot_core::on_demand::discover(Path::new("."), false)?;
     let path = repository::select(&root, None)?;
@@ -86,7 +110,14 @@ pub fn authorize(approve: bool) -> Result<()> {
     )?;
     Ok(())
 }
-pub fn inspect(project: &Path, id: Option<&str>, _: bool, _: bool) -> Result<()> {
+/// Print live status when available or the durable terminal status from disk.
+///
+/// # Parameters
+/// - `project`: selected v1 project root.
+/// - `id`: optional run ID, defaulting to the selected run.
+/// - `_verbose`: reserved compatibility flag; currently unused.
+/// - `_follow`: reserved compatibility flag; use `watch` instead.
+pub fn inspect(project: &Path, id: Option<&str>, _verbose: bool, _follow: bool) -> Result<()> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     let status = repository::read_status(&path)?;
     if !status.state.terminal()
@@ -99,6 +130,11 @@ pub fn inspect(project: &Path, id: Option<&str>, _: bool, _: bool) -> Result<()>
     print!("{}", serde_yaml::to_string(&status)?);
     Ok(())
 }
+/// Poll and print a selected run until its durable state becomes terminal.
+///
+/// # Parameters
+/// - `project`: selected v1 project root.
+/// - `id`: optional run ID, defaulting to the selected run.
 pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     loop {
@@ -110,6 +146,10 @@ pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
+/// Plan a selected v1 project, verify host authorization, and launch its detached engine.
+///
+/// # Parameters
+/// - `args`: arguments following `thot run`, including optional project, group, and plan flag.
 pub fn run(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|arg| arg == "cancel") {
         return request_cancel(Path::new("."), args.get(1).map(String::as_str));
@@ -133,6 +173,16 @@ pub fn run(args: &[String]) -> Result<()> {
         let plan = thot_engine::planning::prepare_run(start, project.is_some(), group, &install)?;
         print!("{}", serde_yaml::to_string(&plan)?);
         return Ok(());
+    }
+    let plan = thot_engine::planning::prepare_run(start, project.is_some(), group, &install)?;
+    let frozen: serde_json::Value = serde_json::to_value(plan)?;
+    let needs_drive = frozen["plan"]["sources"]
+        .as_object()
+        .is_some_and(|sources| sources.values().any(|source| source["kind"] == "drive"));
+    if needs_drive {
+        thot_delivery::drive::HostAuth::load(true)
+            .and_then(|mut auth| auth.ensure_authorized())
+            .map_err(|error| error.reason)?;
     }
     let root = thot_core::on_demand::discover(start, project.is_some())?;
     let active = control::launch(Launch {

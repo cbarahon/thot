@@ -193,6 +193,13 @@ impl InstallationCatalog {
                     &[("delivery", ParameterKind::DeliveryId, Cardinality::One)],
                     &[("staged_file", "file")],
                 ),
+                "delivery/release" => (
+                    "engine",
+                    "delivery.release/v1",
+                    "thot",
+                    &[("delivery", ParameterKind::DeliveryId, Cardinality::One)],
+                    &[("released", "delivery")],
+                ),
                 "bash/run" => (
                     "native",
                     "module.native-args-context/v1",

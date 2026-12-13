@@ -29,6 +29,27 @@ impl Guest for Session {
     ) -> Result<()> {
         panic!("no Bash node is eligible")
     }
+    /// Reject share operations because this scheduler fixture exercises Bash only.
+    ///
+    /// # Parameters
+    /// - `self`: fake session used by the scheduler test.
+    /// - `_input`: unused input fixture.
+    /// - `_deadline`: unused operation deadline.
+    fn publish_input(
+        &mut self,
+        _input: &thot_core::sandbox_contracts::provider::VerifiedInput,
+        _deadline: Instant,
+    ) -> Result<thot_core::sandbox_contracts::provider::GuestInput> {
+        Err("share operation is not expected in this fixture".into())
+    }
+    /// Reject share detach because this scheduler fixture has no share export.
+    ///
+    /// # Parameters
+    /// - `self`: fake session used by the scheduler test.
+    /// - `_deadline`: unused operation deadline.
+    fn detach_inputs(&mut self, _deadline: Instant) -> Result<()> {
+        Ok(())
+    }
     fn close(&mut self, _: &mut dyn Ownership) -> Result<()> {
         unsafe {
             libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR);

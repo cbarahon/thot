@@ -39,11 +39,6 @@ impl SandboxProvider for DebianProvider {
                 "the Debian cloud baseline currently supports BIOS outer guests only".into(),
             );
         }
-        if config.input_mode != "transfer" || config.allow_sharing {
-            return Err(
-                "Debian read-only sharing is not available until the sharing sprint".into(),
-            );
-        }
         if config.student_network
             || config.network_default != "disconnected"
             || !config.network_mappings.is_empty()

@@ -9,6 +9,32 @@ use thot_core::sandbox_contracts::provider::{
 };
 use thot_core::{sandbox_contracts::PlatformCapability, sandbox_protocol::*};
 
+/// Hash one file in bounded chunks while honoring the share publication deadline.
+///
+/// # Parameters
+/// - `path`: staged file whose exact bytes are hashed.
+/// - `deadline`: absolute deadline checked between reads.
+fn hash_until(path: &Path, deadline: std::time::Instant) -> Result<String, String> {
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let mut file = options.open(path).map_err(|error| error.to_string())?;
+    let mut digest = sha2::Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return Err("input publication exceeded its deadline".into());
+        }
+        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 struct Environment {
     config: ProviderConfiguration,
     resource: OwnedResource,
@@ -16,6 +42,7 @@ struct Environment {
     capabilities: Vec<PlatformCapability>,
     _lease: File,
     lease_record: PathBuf,
+    share_directory: Option<PathBuf>,
     closed: bool,
 }
 impl Environment {
@@ -49,7 +76,25 @@ impl Environment {
         let seed = document.descendants().any(|node| {
             node.has_tag_name("source") && node.attribute("file") == self.resource.seed.to_str()
         });
-        if !named || !disk || !seed {
+        let share = match (&self.share_directory, &self.resource.share_identity) {
+            (Some(path), Some(tag)) => document.descendants().any(|node| {
+                node.has_tag_name("filesystem")
+                    && node.descendants().any(|child| {
+                        child.has_tag_name("source") && child.attribute("dir") == path.to_str()
+                    })
+                    && node.descendants().any(|child| {
+                        child.has_tag_name("target") && child.attribute("dir") == Some(tag)
+                    })
+                    && node
+                        .descendants()
+                        .any(|child| child.has_tag_name("readonly"))
+            }),
+            (None, None) => !document
+                .descendants()
+                .any(|node| node.has_tag_name("filesystem")),
+            _ => false,
+        };
+        if !named || !disk || !seed || !share {
             return Err("owned guest identity or overlay changed; resources preserved".into());
         }
         Ok(true)
@@ -98,6 +143,180 @@ impl Guest for Environment {
         }
         crate::transfer::negotiate_modules(self.channel(), offer, blobs, deadline)
     }
+    /// Publish an immutable verified delivery into the private export and verify guest acknowledgment.
+    ///
+    /// # Parameters
+    /// - `self`: live guest connection and per-student export directory.
+    /// - `input`: host-verified staging copy and frozen delivery identity.
+    /// - `deadline`: absolute VSOCK request deadline.
+    fn publish_input(
+        &mut self,
+        input: &thot_core::sandbox_contracts::provider::VerifiedInput,
+        deadline: std::time::Instant,
+    ) -> Result<thot_core::sandbox_contracts::provider::GuestInput, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = self
+            .share_directory
+            .as_ref()
+            .ok_or("read-only input sharing is disabled")?;
+        let staged = fs::symlink_metadata(&input.staged_path).map_err(|error| error.to_string())?;
+        if staged.file_type().is_symlink()
+            || !staged.is_file()
+            || staged.permissions().mode() & 0o222 != 0
+            || staged.len() != input.bytes
+            || hash_until(&input.staged_path, deadline)? != input.sha256
+        {
+            return Err("host staging input changed before publication".into());
+        }
+        let filename = format!(
+            "delivery-{}",
+            input
+                .delivery_id
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let published = directory.join(&filename);
+        if fs::symlink_metadata(&published).is_err() {
+            if fs::hard_link(&input.staged_path, &published).is_err() {
+                let mut source =
+                    File::open(&input.staged_path).map_err(|error| error.to_string())?;
+                let mut target = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o400)
+                    .open(&published)
+                    .map_err(|error| error.to_string())?;
+                let mut copied = 0u64;
+                let mut buffer = [0u8; 64 * 1024];
+                loop {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = fs::remove_file(&published);
+                        return Err("read-only export copy exceeded its deadline".into());
+                    }
+                    let count = source
+                        .read(&mut buffer)
+                        .map_err(|error| error.to_string())?;
+                    if count == 0 {
+                        break;
+                    }
+                    copied = copied.saturating_add(count as u64);
+                    if copied > input.bytes {
+                        let _ = fs::remove_file(&published);
+                        return Err("read-only export copy exceeded the verified byte count".into());
+                    }
+                    target
+                        .write_all(&buffer[..count])
+                        .map_err(|error| error.to_string())?;
+                }
+                if copied != input.bytes {
+                    let _ = fs::remove_file(&published);
+                    return Err("read-only export copy was truncated".into());
+                }
+                target.sync_all().map_err(|error| error.to_string())?;
+                if hash_until(&published, deadline)? != input.sha256 {
+                    let _ = fs::remove_file(&published);
+                    return Err("read-only export copy digest mismatch".into());
+                }
+            }
+        } else {
+            let metadata = fs::symlink_metadata(&published).map_err(|error| error.to_string())?;
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.permissions().mode() & 0o222 != 0
+                || metadata.len() != input.bytes
+                || hash_until(&published, deadline)? != input.sha256
+            {
+                return Err("existing read-only publication conflicts with verified input".into());
+            }
+        }
+        fs::set_permissions(&published, fs::Permissions::from_mode(0o400))
+            .map_err(|error| error.to_string())?;
+        File::open(directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| error.to_string())?;
+        let tag = self
+            .resource
+            .share_identity
+            .as_ref()
+            .ok_or("read-only share tag missing")?
+            .clone();
+        let run_id = self.resource.run_id.clone();
+        let student_id = self.resource.student_id.clone();
+        vsock::socket_deadline(
+            self.channel(),
+            deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs()
+                .max(1)
+                .min(u64::from(u32::MAX)) as u32,
+        )?;
+        write_frame(
+            self.channel(),
+            &AgentRequest::PublishInput(PublishInputDescriptor {
+                run_id: run_id.clone(),
+                student_unit_id: student_id.clone(),
+                tag,
+                filename,
+                sha256: input.sha256.clone(),
+            }),
+        )
+        .map_err(|error| error.to_string())?;
+        match read_frame::<_, AgentResponse>(self.channel()).map_err(|error| error.to_string())? {
+            AgentResponse::InputMounted(response)
+                if response.run_id == run_id
+                    && response.student_unit_id == student_id
+                    && response.sha256 == input.sha256
+                    && response.read_only =>
+            {
+                Ok(thot_core::sandbox_contracts::provider::GuestInput {
+                    path: response.path,
+                    sha256: response.sha256,
+                })
+            }
+            AgentResponse::ProtocolError(error) => Err(error.error_message),
+            _ => Err("guest input publication acknowledgment mismatch".into()),
+        }
+    }
+    /// Detach the guest mount before host staging release.
+    ///
+    /// # Parameters
+    /// - `self`: active guest session.
+    /// - `deadline`: absolute VSOCK request deadline.
+    fn detach_inputs(&mut self, deadline: std::time::Instant) -> Result<(), String> {
+        if self.share_directory.is_none() {
+            return Ok(());
+        }
+        let run_id = self.resource.run_id.clone();
+        let student_id = self.resource.student_id.clone();
+        vsock::socket_deadline(
+            self.channel(),
+            deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs()
+                .max(1)
+                .min(u64::from(u32::MAX)) as u32,
+        )?;
+        write_frame(
+            self.channel(),
+            &AgentRequest::DetachInputs {
+                run_id: run_id.clone(),
+                student_unit_id: student_id.clone(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        match read_frame::<_, AgentResponse>(self.channel()).map_err(|error| error.to_string())? {
+            AgentResponse::InputsDetached {
+                run_id,
+                student_unit_id,
+            } if run_id == self.resource.run_id && student_unit_id == self.resource.student_id => {
+                Ok(())
+            }
+            AgentResponse::ProtocolError(error) => Err(error.error_message),
+            _ => Err("guest input detach acknowledgment mismatch".into()),
+        }
+    }
     /// Shut down and remove only resources still matching the ownership record.
     ///
     /// # Parameters
@@ -141,6 +360,14 @@ impl Guest for Environment {
                 }
             }
             self.stream.take();
+            if let Some(share) = &self.share_directory {
+                match fs::remove_dir_all(share) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+                sync(share.parent().ok_or("missing share parent")?)?;
+            }
             let directory = self
                 .resource
                 .overlay
@@ -250,6 +477,8 @@ pub fn create(
     check_space(&runtime, u64::from(config.disk_gib) * 1024 * 1024 * 1024)?;
     let uuid = uuid::Uuid::new_v4().to_string();
     let directory = runtime.join("overlays").join(&uuid);
+    let share_directory =
+        (config.input_mode == "share").then(|| runtime.join("shares").join(&uuid));
     let domain = format!("thot-{}", uuid);
     let leases = baseline
         .disk
@@ -272,7 +501,7 @@ pub fn create(
         project_id: request.project_id.clone(),
         platform_id: request.platform_id.clone(),
         provider: Some(config.kind),
-        share_identity: None,
+        share_identity: share_directory.as_ref().map(|_| uuid.clone()),
         student_id: request.student_id.clone(),
         domain: domain.clone(),
         uuid: uuid.clone(),
@@ -298,12 +527,21 @@ pub fn create(
             .try_clone()
             .map_err(|error| error.to_string())?,
         lease_record,
+        share_directory: share_directory.clone(),
         closed: false,
     };
     let result = (|| {
         fs::create_dir_all(runtime.join("overlays")).map_err(|error| error.to_string())?;
         sync(&runtime)?;
         fs::create_dir(&directory).map_err(|error| error.to_string())?;
+        if let Some(share) = &share_directory {
+            fs::create_dir_all(share.parent().ok_or("share path has no parent")?)
+                .map_err(|error| error.to_string())?;
+            fs::create_dir(share).map_err(|error| error.to_string())?;
+            fs::set_permissions(share, fs::Permissions::from_mode(0o700))
+                .map_err(|error| error.to_string())?;
+            sync(share.parent().unwrap())?;
+        }
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
         sync(directory.parent().unwrap())?;
@@ -417,40 +655,55 @@ pub fn create(
         sync(&directory)?;
         let disk = format!("{},format=qcow2", guest.resource.overlay.display());
         let seed = format!("{},device=cdrom", guest.resource.seed.display());
-        run(
-            config,
-            "virt-install",
-            &[
-                "--connect",
-                "qemu:///session",
-                "--name",
-                &domain,
-                "--uuid",
-                &uuid,
-                "--import",
-                "--osinfo",
-                "generic",
-                "--memory",
-                &config.memory_mib.to_string(),
-                "--vcpus",
-                &config.cpus.to_string(),
-                "--cpu",
-                "host-passthrough",
-                "--disk",
-                &disk,
-                "--disk",
-                &seed,
-                "--network",
-                "none",
-                "--vsock",
-                "cid.auto=yes",
-                "--graphics",
-                "none",
-                "--noautoconsole",
-                "--transient",
-                "--wait=0",
-            ],
-        )?;
+        let memory_backing = "source.type=memfd,access.mode=shared";
+        let filesystem = guest.share_directory.as_ref().map(|path| {
+            format!(
+                "source={},target={},driver.type=virtiofs,readonly=yes",
+                path.display(),
+                guest.resource.share_identity.as_deref().unwrap_or_default()
+            )
+        });
+        let memory = config.memory_mib.to_string();
+        let cpus = config.cpus.to_string();
+        let mut args = vec![
+            "--connect",
+            "qemu:///session",
+            "--name",
+            &domain,
+            "--uuid",
+            &uuid,
+            "--import",
+            "--osinfo",
+            "generic",
+            "--memory",
+            &memory,
+            "--vcpus",
+            &cpus,
+            "--cpu",
+            "host-passthrough",
+            "--disk",
+            &disk,
+            "--disk",
+            &seed,
+            "--network",
+            "none",
+            "--vsock",
+            "cid.auto=yes",
+            "--graphics",
+            "none",
+            "--noautoconsole",
+            "--transient",
+            "--wait=0",
+        ];
+        if let Some(filesystem) = &filesystem {
+            args.extend([
+                "--memorybacking",
+                memory_backing,
+                "--filesystem",
+                filesystem,
+            ]);
+        }
+        run(config, "virt-install", &args)?;
         if !guest.verify_domain()? {
             return Err("guest domain did not appear".into());
         }
@@ -522,6 +775,13 @@ pub fn create(
                         return Err(format!("guest lacks required capability {required}@1"));
                     }
                 }
+                if config.input_mode == "share"
+                    && !response.capabilities.iter().any(|capability| {
+                        capability.id == "virtiofs.input" && capability.version == 1
+                    })
+                {
+                    return Err("guest agent lacks required capability virtiofs.input@1".into());
+                }
                 guest.capabilities = response.capabilities;
             }
             _ => return Err("guest authentication or ABI negotiation failed".into()),
@@ -560,6 +820,8 @@ pub fn reconcile(
     thot_core::sandbox_contracts::validate_sha256(&resource.cache_key)
         .map_err(|e| e.to_string())?;
     let directory = run_root.join("runtime/overlays").join(&resource.uuid);
+    let share_directory = run_root.join("runtime/shares").join(&resource.uuid);
+    let expected_share = (config.input_mode == "share").then(|| resource.uuid.clone());
     let provider_cache = match config.kind {
         thot_core::sandbox_contracts::ProviderKind::KvmAlpine => "alpine",
         thot_core::sandbox_contracts::ProviderKind::KvmDebian => "debian",
@@ -575,7 +837,7 @@ pub fn reconcile(
         .join(&resource.cache_key)
         .join(format!("{}.json", resource.uuid));
     if resource.provider != Some(config.kind)
-        || resource.share_identity.is_some()
+        || resource.share_identity != expected_share
         || uuid.to_string() != resource.uuid
         || resource.domain != format!("thot-{uuid}")
         || run_root.file_name().and_then(|n| n.to_str()) != Some(&resource.run_id)
@@ -615,6 +877,9 @@ pub fn reconcile(
     };
     check(&run_root, &resource.overlay)?;
     check(&run_root, &resource.seed)?;
+    if resource.share_identity.is_some() {
+        check(&run_root, &share_directory)?;
+    }
     check(&cache, &resource.baseline)?;
     check(&cache, &lease)?;
     if lease.exists() {
@@ -651,6 +916,10 @@ pub fn reconcile(
         capabilities: vec![],
         _lease: file,
         lease_record: lease,
+        share_directory: resource
+            .share_identity
+            .as_ref()
+            .map(|_| run_root.join("runtime/shares").join(&resource.uuid)),
         closed: true,
     };
     check(&cache, &baseline.parent().unwrap().join("lease"))?;
@@ -664,6 +933,26 @@ pub fn reconcile(
                     .contains(&entry.file_name().to_str().unwrap_or(""))
             {
                 return Err("unrecognized owned-directory member; resources preserved".into());
+            }
+        }
+    }
+    if resource.share_identity.is_some() && share_directory.exists() {
+        for entry in fs::read_dir(&share_directory).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+            let name = entry.file_name();
+            let name = name.to_str().unwrap_or_default();
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.permissions().mode() & 0o222 != 0
+                || !name.strip_prefix("delivery-").is_some_and(|id| {
+                    !id.is_empty()
+                        && id.len() % 2 == 0
+                        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                return Err("unrecognized owned share member; resources preserved".into());
             }
         }
     }

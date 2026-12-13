@@ -1339,6 +1339,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thot-core",
+ "thot-delivery",
  "thot-engine",
  "uuid",
 ]
@@ -1361,10 +1362,14 @@ dependencies = [
 name = "thot-delivery"
 version = "0.2.1"
 dependencies = [
+ "base64 0.22.1",
  "libc",
+ "reqwest",
  "serde",
+ "serde_json",
  "sha2",
  "thot-core",
+ "url",
  "uuid",
 ]
 

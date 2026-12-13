@@ -528,6 +528,21 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                                 .writer
                                 .acquire(&student, &test, &delivery, &source, attempt, timeout_ms);
                         }
+                        Command::Release {
+                            run_id,
+                            student,
+                            test,
+                            delivery,
+                            attempt,
+                            acquisition_attempt,
+                        } if run_id == current.metadata.run_id => {
+                            return current
+                                .writer
+                                .release(&student, &test, &delivery, attempt, acquisition_attempt)
+                                .and_then(|ack| {
+                                    serde_json::to_value(ack).map_err(|error| error.to_string())
+                                });
+                        }
                         Command::Unfinished {
                             run_id,
                             outcome,

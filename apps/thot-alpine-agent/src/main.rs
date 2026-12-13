@@ -5,6 +5,7 @@ use thot_core::sandbox_protocol::*;
 mod capture;
 mod executor;
 mod native_plan;
+mod virtiofs;
 mod vsock;
 #[tokio::main]
 /// Authenticate the host session and serve framed guest-agent requests.
@@ -72,6 +73,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 source,
                 run_id: run.clone(),
                 student_id: student.clone(),
+            },
+            AgentRequest::PublishInput(input) => match virtiofs::publish_input(input, run, student)
+            {
+                Ok(response) => AgentResponse::InputMounted(response),
+                Err(error) => protocol_error(&error),
+            },
+            AgentRequest::DetachInputs {
+                run_id,
+                student_unit_id,
+            } if run_id == *run && student_unit_id == *student => match virtiofs::detach_inputs() {
+                Ok(()) => AgentResponse::InputsDetached {
+                    run_id,
+                    student_unit_id,
+                },
+                Err(error) => protocol_error(&error),
             },
             AgentRequest::ReadCapture {
                 capture_id,

@@ -138,6 +138,28 @@ pub struct StudentEnvironment {
     pub student_id: String,
     pub runtime: PathBuf,
 }
+
+/// A host-verified delivery selected for read-only publication to a guest.
+#[derive(Debug, Clone)]
+pub struct VerifiedInput {
+    /// Path to the immutable verified host staging copy.
+    pub staged_path: PathBuf,
+    /// Logical delivery ID from the frozen assignment.
+    pub delivery_id: String,
+    /// SHA-256 verified by the host intake agent.
+    pub sha256: String,
+    /// Verified file length in bytes.
+    pub bytes: u64,
+}
+
+/// Opaque guest-local handle returned after digest-verified read-only mounting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuestInput {
+    /// Guest-local path usable by an approved native operation.
+    pub path: PathBuf,
+    /// Digest acknowledged by the guest agent.
+    pub sha256: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OwnedResource {
     pub run_id: String,
@@ -164,14 +186,51 @@ pub trait Ownership {
     fn commit(&mut self, resource: &OwnedResource) -> Result<(), String>;
 }
 pub trait Guest: Send {
+    /// Return the authenticated VSOCK protocol stream.
+    ///
+    /// # Parameters
+    /// - `self`: active guest session.
     fn channel(&mut self) -> &mut File;
+    /// Return platform capabilities authenticated during guest handshake.
+    ///
+    /// # Parameters
+    /// - `self`: active guest session.
     fn capabilities(&self) -> &[PlatformCapability];
+    /// Negotiate and transfer the approved native modules.
+    ///
+    /// # Parameters
+    /// - `self`: active guest session.
+    /// - `offer`: run and student scoped module offer.
+    /// - `blobs`: verified module bytes keyed by digest.
+    /// - `deadline`: absolute negotiation deadline.
     fn negotiate_modules(
         &mut self,
         offer: crate::sandbox_protocol::ModuleOffer,
         blobs: &std::collections::BTreeMap<String, Vec<u8>>,
         deadline: std::time::Instant,
     ) -> Result<(), String>;
+    /// Publish one verified delivery and wait for the guest's read-only digest acknowledgment.
+    ///
+    /// # Parameters
+    /// - `self`: active guest session and private per-student export.
+    /// - `input`: verified staged delivery and immutable identity.
+    /// - `deadline`: absolute publication deadline.
+    fn publish_input(
+        &mut self,
+        input: &VerifiedInput,
+        deadline: std::time::Instant,
+    ) -> Result<GuestInput, String>;
+    /// Detach the guest mount after all consumers complete and before host release.
+    ///
+    /// # Parameters
+    /// - `self`: active guest session.
+    /// - `deadline`: absolute detach deadline.
+    fn detach_inputs(&mut self, deadline: std::time::Instant) -> Result<(), String>;
+    /// Shut down and remove only resources still matching the ownership record.
+    ///
+    /// # Parameters
+    /// - `self`: active guest session.
+    /// - `ownership`: durable resource journal interface.
     fn close(&mut self, ownership: &mut dyn Ownership) -> Result<(), String>;
 }
 pub trait SandboxProvider: Send + Sync {

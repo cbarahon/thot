@@ -25,7 +25,7 @@ use thot_core::{
 };
 
 use evaluation::Evaluation;
-use inputs::{Delivery, Student};
+use inputs::{Delivery, Source, Student};
 use workflow::Node;
 
 #[derive(Debug, Serialize)]
@@ -80,7 +80,7 @@ struct Plan {
     operations: BTreeMap<String, Operation>,
     preparation_scripts: Vec<FrozenPreparationScript>,
     risks: BTreeSet<String>,
-    sources: BTreeMap<String, Value>,
+    sources: BTreeMap<String, Source>,
     students: Vec<Student>,
     deliveries: BTreeMap<String, Delivery>,
     nodes: Vec<Node>,
@@ -152,17 +152,7 @@ fn compile_resolved(
         format!("platforms[0].profile: provider {provider_id} is not installed or qualified")
     })?;
     let deliveries = inputs::deliveries(&source.assessment.value)?;
-    let students = inputs::students(&source, &deliveries)?;
-    let mut sources = BTreeMap::new();
-    if let Some(definitions) = source.instance.value["sources"].as_mapping() {
-        for (name, value) in definitions {
-            let mut value = value.clone();
-            if value.get("path").is_none() {
-                value["path"] = Value::from("deliveries");
-            }
-            sources.insert(name.as_str().unwrap().to_owned(), value);
-        }
-    }
+    let (students, sources) = inputs::students(&source, &deliveries)?;
 
     let operations_for_provider: BTreeMap<_, _> = catalog
         .operations

@@ -61,7 +61,12 @@ impl Fixture {
         }
         let binary = |package| json!({"package":package,"build":env!("CARGO_PKG_VERSION"),"sha256":format!("{:x}",Sha256::digest(b"test executable"))});
         let mut operations = Vec::new();
-        for name in ["delivery/acquire", "delivery/transfer", "bash/run"] {
+        for name in [
+            "delivery/acquire",
+            "delivery/transfer",
+            "delivery/release",
+            "bash/run",
+        ] {
             let native = name == "bash/run";
             let implementation = || {
                 json!({
@@ -84,7 +89,7 @@ impl Fixture {
                     "args":{"kind":"text","cardinality":"many","required":true}
                 })} else {json!({"delivery":{"kind":"delivery_id","cardinality":"one","required":true}})},
                 "outputs":if native {json!({"stdout":"bytes","stderr":"bytes","exit_code":"integer"})}
-                    else if name.ends_with("acquire") {json!({"availability":"delivery"})} else {json!({"staged_file":"file"})},
+                    else if name.ends_with("acquire") {json!({"availability":"delivery"})} else if name.ends_with("release") {json!({"released":"delivery"})} else {json!({"staged_file":"file"})},
                 "risks":[]
             }));
         }
@@ -95,9 +100,9 @@ impl Fixture {
         .unwrap();
         fs::write(install.catalog.join("platforms.json"), json!({"schema_version":1,"entries":[
             {"id":"kvm-alpine","provider":binary("thot"),"agent":binary("thot-alpine-agent"),"engine":binary("thot-engine"),
-             "capabilities":["delivery.acquire/v1","delivery.transfer/v1","module.native-args-context/v1"],"risks":[]},
+             "capabilities":["delivery.acquire/v1","delivery.release/v1","delivery.transfer/v1","module.native-args-context/v1"],"risks":[]},
             {"id":"kvm-debian","provider":binary("thot"),"agent":binary("thot-debian-agent"),"engine":binary("thot-engine"),
-             "capabilities":["delivery.acquire/v1","delivery.transfer/v1"],"risks":[]}
+             "capabilities":["delivery.acquire/v1","delivery.release/v1","delivery.transfer/v1","virtiofs.input/v1"],"risks":[]}
         ]}).to_string()).unwrap();
         Self { root, install }
     }
@@ -180,6 +185,39 @@ fn offline_and_startup_freeze_identical_plans_without_input_digests() {
     assert_eq!(offline.node_count(), 5);
     assert_eq!(offline.student_count(), 5);
     assert!(offline.plan.students.len() == 5);
+}
+
+/// Verify Drive source identity is typed and URL validation performs no provider request.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn drive_sources_freeze_canonically_and_reject_invalid_urls_offline() {
+    let fixture = Fixture::new();
+    let instance_path = fixture.root.join("instances/demo/instance.yaml");
+    let mut instance = fs::read_to_string(&instance_path).unwrap()
+        .replace("submissions: {kind: local}", "submissions: {kind: gdrive, folder_url: 'https://drive.google.com/drive/folders/FOLDER_123?usp=sharing'}");
+    for student in [
+        "student-01",
+        "student-02",
+        "student-03",
+        "student-04",
+        "student-05",
+    ] {
+        instance = instance.replace(&format!("file:{student}/divide.sh"), "gdrive:FILE_123");
+    }
+    fs::write(&instance_path, &instance).unwrap();
+    let compiled = fixture.compile().unwrap();
+    assert!(matches!(
+        &compiled.plan.sources["submissions"],
+        Source::Drive { folder_url } if folder_url == "https://drive.google.com/drive/folders/FOLDER_123"
+    ));
+    instance = instance.replace(
+        "https://drive.google.com/drive/folders/FOLDER_123?usp=sharing",
+        "https://drive.google.com.attacker.invalid/drive/folders/FOLDER_123",
+    );
+    fs::write(instance_path, instance).unwrap();
+    assert!(fixture.compile().unwrap_err().contains("folder URL"));
 }
 
 /// Verify that catalog resolution selects compatible binaries by provider and fails closed otherwise.

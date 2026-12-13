@@ -116,6 +116,11 @@ def plan_catalogs(directory, version):
             "capabilities": ["delivery.acquire/v1", "delivery.transfer/v1", "module.native-args-context/v1"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
         },
+        "kvm-debian": {
+            "agent": binary("thot-debian-agent"),
+            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "virtiofs.input/v1", "module.native-args-context/v1"],
+            "risks": [{"id": "student-network", "when": "student_network_allowed"}],
+        },
     }
     operations = {}
 
@@ -145,7 +150,8 @@ def plan_catalogs(directory, version):
     # Engine-owned delivery operations use the same release declarations and may
     # later gain provider implementations without duplicating their input contract.
     for operation, outputs in (("delivery/acquire", {"availability": "delivery"}),
-                               ("delivery/transfer", {"staged_file": "file"})):
+                               ("delivery/transfer", {"staged_file": "file"}),
+                               ("delivery/release", {"released": "delivery"})):
         implementations = {
             platform_id: {"implementation": "engine", "capability": operation.replace("/", ".") + "/v1",
                           "abi": 1, "binary": provider}

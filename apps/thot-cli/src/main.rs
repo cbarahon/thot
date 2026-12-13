@@ -1,5 +1,7 @@
 //! The on-demand CLI. Independent inspection never starts the supervisor.
 //! Author: Carlos; created 2026-10-22; last edited 2026-12-13.
+mod assignments;
+mod deliveries;
 mod jobs;
 mod on_demand_report;
 use std::{error::Error, path::Path};
@@ -22,6 +24,8 @@ fn main() -> Result<(), Box<dyn Error>> {
   [command,args @ ..] if command=="validate"=>jobs::validate_project(args,false)?,
   [command,show,effective,args @ ..] if command=="config" && show=="show" && effective=="--effective"=>jobs::validate_project(args,true)?,
   [command,args @ ..] if command=="report"=>on_demand_report::handle(cwd,args)?,
+  [command,args @ ..] if command=="deliveries"=>deliveries::handle(args).map_err(std::io::Error::other)?,
+  [command,args @ ..] if command=="assignments"=>assignments::handle(args).map_err(std::io::Error::other)?,
   [command,args @ ..] if command=="status" || command=="log"=>{
    let watch=args.iter().any(|a|a=="--watch");let ids=args.iter().filter(|a|a.as_str()!="--watch").collect::<Vec<_>>();
    if ids.len()>1 || ids.first().is_some_and(|s|s.starts_with('-')) {return Err("usage: thot status [RUN_ID] [--watch]".into());}
@@ -45,6 +49,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// This function does not accept parameters.
 fn help() {
     println!(
-        "Thot on-demand\n\n  thot validate [PROJECT] [--group ID]\n  thot run [PROJECT] [--group ID] [--plan]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [RUN_ID]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--group ID]\n\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
+        "Thot on-demand\n\n  thot validate [PROJECT] [--group ID]\n  thot run [PROJECT] [--group ID] [--plan]\n  thot deliveries list PROJECT GROUP SOURCE\n  thot deliveries get PROJECT GROUP SOURCE FILE_ID DESTINATION [NAME]\n  thot deliveries guess PROJECT GROUP SOURCE NAME\n  thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [RUN_ID]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--group ID]\n\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
     );
 }

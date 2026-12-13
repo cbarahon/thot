@@ -1,3 +1,6 @@
+//! Purpose: Validate logical deliveries, typed sources, roster rows, and frozen assignments.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
 use serde::Serialize;
@@ -7,6 +10,16 @@ use thot_core::on_demand::{
 };
 
 use super::id;
+
+/// A typed source frozen from the selected instance document.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Source {
+    /// Local original tree confined to the selected instance.
+    Local { path: String },
+    /// Drive folder selected by its canonical HTTPS URL.
+    Drive { folder_url: String },
+}
 
 #[derive(Debug, Serialize)]
 pub(super) struct Delivery {
@@ -24,10 +37,17 @@ pub(super) struct Student {
 #[derive(Debug, Serialize)]
 struct Assignment {
     source: String,
-    source_directory: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_directory: Option<String>,
     locator: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
+/// Validate and type the logical file deliveries declared by an assessment.
+///
+/// # Parameters
+/// - `assessment`: resolved assessment YAML mapping.
 pub(super) fn deliveries(assessment: &Value) -> Result<BTreeMap<String, Delivery>> {
     let empty = Mapping::new();
     let definitions = assessment
@@ -63,10 +83,15 @@ pub(super) fn deliveries(assessment: &Value) -> Result<BTreeMap<String, Delivery
     Ok(deliveries)
 }
 
+/// Validate roster assignments and return typed source and student snapshots.
+///
+/// # Parameters
+/// - `project`: selected v1 project and instance documents.
+/// - `deliveries`: validated logical delivery declarations.
 pub(super) fn students(
     project: &ResolvedProject,
     deliveries: &BTreeMap<String, Delivery>,
-) -> Result<Vec<Student>> {
+) -> Result<(Vec<Student>, BTreeMap<String, Source>)> {
     let instance = &project.instance.value;
     let instance_root = project.root.join("instances").join(&project.group);
     let empty = Mapping::new();
@@ -80,25 +105,50 @@ pub(super) fn students(
         let name = id(key, "sources")?;
         let field = format!("sources.{name}");
         keys(source, &field, &["kind", "path", "folder_url"])?;
-        if source["kind"].as_str() != Some("local") || source.get("folder_url").is_some() {
-            return Err(format!(
-                "{field}: only local sources with an optional path are supported"
-            ));
+        match source["kind"].as_str() {
+            Some("local") if source.get("folder_url").is_none() => {
+                let path_field = format!("{field}.path");
+                let relative = source
+                    .get("path")
+                    .map(|value| string(value, &path_field))
+                    .transpose()?
+                    .unwrap_or("deliveries");
+                validate_local_path(relative, &path_field)?;
+                if relative != "deliveries" && !relative.starts_with("deliveries/") {
+                    return Err(format!(
+                        "{path_field}: source must be inside this instance's deliveries directory"
+                    ));
+                }
+                check_existing(&instance_root, relative, true, &path_field)?;
+                sources.insert(
+                    name.to_owned(),
+                    Source::Local {
+                        path: relative.to_owned(),
+                    },
+                );
+            }
+            Some("gdrive") if source.get("path").is_none() => {
+                let folder_url = string(
+                    source.get("folder_url").ok_or_else(|| {
+                        format!("{field}.folder_url: required for a gdrive source")
+                    })?,
+                    &format!("{field}.folder_url"),
+                )?;
+                let folder = thot_delivery::drive::parse_folder_url(folder_url)
+                    .map_err(|error| format!("{field}.folder_url: {}", error.reason))?;
+                sources.insert(
+                    name.to_owned(),
+                    Source::Drive {
+                        folder_url: folder.url,
+                    },
+                );
+            }
+            _ => {
+                return Err(format!(
+                    "{field}: expected local with path or gdrive with folder_url"
+                ));
+            }
         }
-        let field = format!("{field}.path");
-        let relative = source
-            .get("path")
-            .map(|value| string(value, &field))
-            .transpose()?
-            .unwrap_or("deliveries");
-        validate_local_path(relative, &field)?;
-        if relative != "deliveries" && !relative.starts_with("deliveries/") {
-            return Err(format!(
-                "{field}: source must be inside this instance's deliveries directory"
-            ));
-        }
-        check_existing(&instance_root, relative, true, &field)?;
-        sources.insert(name, relative);
     }
 
     let roster = list(&instance["students"], "students")?;
@@ -189,41 +239,82 @@ pub(super) fn students(
                 return Err(format!("{field}: unknown logical delivery"));
             }
             keys(binding, &field, &["source", "locator", "name"])?;
-            if binding.get("name").is_some() {
+            let source = id(&binding["source"], &format!("{field}.source"))?;
+            let source_definition = &instance["sources"][source];
+            if source_definition.is_null() {
+                return Err(format!("{field}.source: unknown source {source:?}"));
+            }
+            let locator = string(&binding["locator"], &format!("{field}.locator"))?;
+            let source_directory = match sources.get(source) {
+                Some(Source::Local { path }) => Some(path.clone()),
+                Some(Source::Drive { .. }) => None,
+                None => return Err(format!("{field}.source: unknown source {source:?}")),
+            };
+            match source_definition["kind"].as_str() {
+                Some("local") => {
+                    let relative = locator.strip_prefix("file:").ok_or_else(|| {
+                        format!("{field}.locator: expected a file: locator for local source")
+                    })?;
+                    validate_local_path(relative, &format!("{field}.locator"))?;
+                    check_existing(
+                        &instance_root.join(
+                            source_directory
+                                .as_deref()
+                                .ok_or("local source path missing")?,
+                        ),
+                        relative,
+                        false,
+                        &format!("{field}.locator"),
+                    )?;
+                }
+                Some("gdrive") => {
+                    let file_id = locator
+                        .strip_prefix("gdrive:")
+                        .ok_or_else(|| format!("{field}.locator: expected a gdrive: file ID"))?;
+                    if file_id.is_empty()
+                        || file_id.len() > 256
+                        || !file_id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                    {
+                        return Err(format!("{field}.locator: invalid opaque Drive file ID"));
+                    }
+                }
+                _ => return Err(format!("{field}.source: unsupported source kind")),
+            }
+            let name = binding
+                .get("name")
+                .map(|value| string(value, &format!("{field}.name")))
+                .transpose()?
+                .map(str::to_owned);
+            if name.as_ref().is_some_and(|name| {
+                name.is_empty() || name.len() > 255 || name.contains(['/', '\0'])
+            }) {
                 return Err(format!(
-                    "{field}.name: custom delivery names are unsupported"
+                    "{field}.name: expected a display filename without path separators"
                 ));
             }
-            let source = id(&binding["source"], &format!("{field}.source"))?;
-            let source_directory = sources
-                .get(source)
-                .ok_or_else(|| format!("{field}.source: unknown source {source:?}"))?;
-            let locator = string(&binding["locator"], &format!("{field}.locator"))?;
-            let relative = locator
-                .strip_prefix("file:")
-                .ok_or_else(|| format!("{field}.locator: expected a file: locator"))?;
-            validate_local_path(relative, &format!("{field}.locator"))?;
-            check_existing(
-                &instance_root.join(source_directory),
-                relative,
-                false,
-                &format!("{field}.locator"),
-            )?;
             students[student].assignments.insert(
                 resource.to_owned(),
                 Assignment {
                     source: source.to_owned(),
-                    source_directory: (*source_directory).to_owned(),
+                    source_directory,
                     locator: locator.to_owned(),
+                    name,
                 },
             );
         }
     }
-    Ok(students)
+    Ok((students, sources))
 }
 
-// Missing paths are resolved as assignments, not evidence of absence. Acquisition
-// re-opens the components relative to the instance and verifies the staged bytes.
+/// Check existing source components without following links; absent assignments remain intake evidence.
+///
+/// # Parameters
+/// - `root`: selected group instance root.
+/// - `relative`: validated slash-separated relative path.
+/// - `last_is_dir`: require the final existing component to be a directory.
+/// - `field`: configuration field path used in diagnostics.
 fn check_existing(root: &Path, relative: &str, last_is_dir: bool, field: &str) -> Result<()> {
     let mut path = root.to_path_buf();
     let mut parts = relative.split('/').peekable();

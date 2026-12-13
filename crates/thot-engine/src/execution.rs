@@ -279,7 +279,7 @@ pub fn execute(
                                             );
                                         }
                                     }
-                                    let result = if let Some(retained) =
+                                    let mut result = if let Some(retained) =
                                         available.get(delivery).filter(|v| {
                                             v["available"] == true
                                                 && previous.is_some_and(|student| {
@@ -308,6 +308,37 @@ pub fn execute(
                                             },
                                         )?
                                     };
+                                    if result["available"] == true
+                                        && configuration.input_mode == "share"
+                                    {
+                                        let staged_path = PathBuf::from(
+                                            result["path"]
+                                                .as_str()
+                                                .ok_or("host staging handle missing")?,
+                                        );
+                                        let input =
+                                            thot_core::sandbox_contracts::provider::VerifiedInput {
+                                                staged_path,
+                                                delivery_id: delivery.into(),
+                                                sha256: result["sha256"]
+                                                    .as_str()
+                                                    .ok_or("verified intake digest missing")?
+                                                    .into(),
+                                                bytes: result["bytes"]
+                                                    .as_u64()
+                                                    .ok_or("verified intake size missing")?,
+                                            };
+                                        let guest_input = session.publish_input(
+                                            &input,
+                                            deadline.min(
+                                                Instant::now()
+                                                    + Duration::from_secs(transfer_timeout),
+                                            ),
+                                        )?;
+                                        result["guest_path"] = serde_json::Value::String(
+                                            guest_input.path.to_string_lossy().into_owned(),
+                                        );
+                                    }
                                     observation.stdout = serde_json::to_vec(&result)
                                         .map_err(|error| error.to_string())?;
                                     if result["available"] != true {
@@ -339,6 +370,33 @@ pub fn execute(
                                         transfer_timeout,
                                     )?;
                                     transferred.insert(delivery.into(), destination);
+                                }
+                                "delivery/release" => {
+                                    let delivery = node["parameters"]["delivery"]["delivery_id"]
+                                        .as_str()
+                                        .ok_or("logical delivery missing")?;
+                                    let acquired =
+                                        available.get(delivery).ok_or("delivery unavailable")?;
+                                    let acquisition_attempt = acquired["attempt"]
+                                        .as_u64()
+                                        .ok_or("acquisition attempt missing")?
+                                        as u32;
+                                    if let Some(mut final_guest) = guest.take() {
+                                        final_guest.detach_inputs(deadline)?;
+                                        final_guest.close(&mut ownership)?;
+                                    }
+                                    *running.channel.lock().unwrap() = None;
+                                    control::durable_rpc(
+                                        &runtime,
+                                        &Command::Release {
+                                            run_id: active.run_id.clone(),
+                                            student: id.into(),
+                                            test: test.into(),
+                                            delivery: delivery.into(),
+                                            attempt,
+                                            acquisition_attempt,
+                                        },
+                                    )?;
                                 }
                                 "bash/run" => {
                                     let delivery = node["parameters"]["script"]["file_delivery"]

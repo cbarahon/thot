@@ -1,3 +1,6 @@
+//! Purpose: Define framed host-to-guest protocol messages for authenticated Thot sessions.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use crate::{native_test::OutputManifest, sandbox_contracts::PlatformCapability};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,11 @@ pub enum AgentRequest {
     },
     Handshake(HandshakeRequest),
     PrepareExchange(ExchangeDescriptor),
+    PublishInput(PublishInputDescriptor),
+    DetachInputs {
+        run_id: String,
+        student_unit_id: String,
+    },
     StageFileChunk(StageFileChunkRequest),
     OfferModules(ModuleOffer),
     SealModules {
@@ -56,6 +64,11 @@ pub enum AgentResponse {
     },
     Handshake(HandshakeResponse),
     ExchangeReady(ExchangeReadyResponse),
+    InputMounted(InputMountedResponse),
+    InputsDetached {
+        run_id: String,
+        student_unit_id: String,
+    },
     ModuleNeed {
         plan_sha256: String,
         missing: Vec<String>,
@@ -89,6 +102,38 @@ pub struct ExchangeDescriptor {
     pub input_manifest_sha256: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_projections: Vec<InputProjection>,
+}
+
+/// Authenticated request to mount and verify the fixed read-only input export.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PublishInputDescriptor {
+    /// Run identity authenticated by the VSOCK handshake.
+    pub run_id: String,
+    /// Student unit identity authenticated by the VSOCK handshake.
+    pub student_unit_id: String,
+    /// Opaque virtiofs tag configured on the disposable guest.
+    pub tag: String,
+    /// Safe filename inside the fixed guest mount.
+    pub filename: String,
+    /// SHA-256 expected for the published file.
+    pub sha256: String,
+}
+
+/// Guest acknowledgment after a read-only mount and content digest check.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InputMountedResponse {
+    /// Run identity from the request.
+    pub run_id: String,
+    /// Student unit identity from the request.
+    pub student_unit_id: String,
+    /// Verified file digest.
+    pub sha256: String,
+    /// Opaque guest-local path returned to native modules.
+    pub path: PathBuf,
+    /// Confirms guest mount flags forbid writes.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,4 +1,6 @@
 //! User-scoped engine supervision and authenticated control protocol.
+//! Purpose: Carry durable engine commands between the local agent and the active run writer.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 mod agent;
 mod engine;
 pub use agent::{agent_main, launch, paths, request, supervisor_settings};
@@ -62,6 +64,14 @@ pub enum Command {
         source: String,
         attempt: u32,
         timeout_ms: u64,
+    },
+    Release {
+        run_id: String,
+        student: String,
+        test: String,
+        delivery: String,
+        attempt: u32,
+        acquisition_attempt: u32,
     },
     Attempt {
         run_id: String,
@@ -140,6 +150,11 @@ pub struct Bootstrap {
     pub authorization_timeout_seconds: u64,
 }
 
+/// Send one bounded command to the run's private local-agent socket and decode its response.
+///
+/// # Parameters
+/// - `runtime`: owning run runtime directory containing `agent.sock`.
+/// - `command`: typed operation sent to the active local agent.
 pub fn rpc(runtime: &Path, command: &Command) -> Result<Value> {
     let mut socket = UnixStream::connect(runtime.join("agent.sock"))
         .map_err(|error| format!("agent transport: {error}"))?;
@@ -147,6 +162,7 @@ pub fn rpc(runtime: &Path, command: &Command) -> Result<Value> {
         .set_read_timeout(Some(match command {
             Command::Acquire { timeout_ms, .. } => std::time::Duration::from_millis(*timeout_ms)
                 .saturating_add(std::time::Duration::from_secs(5)),
+            Command::Release { .. } => std::time::Duration::from_secs(30),
             _ => std::time::Duration::from_secs(30),
         }))
         .map_err(|error| format!("agent transport: {error}"))?;

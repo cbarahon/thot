@@ -116,6 +116,33 @@ pub struct Availability {
     pub attempt: u32,
     pub available: bool,
     pub sha256: Option<String>,
+    /// Assigned provider ID and immutable provider metadata, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// Provider creation timestamp, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// Provider modification timestamp, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<String>,
+    /// Provider MIME type, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    /// Provider-side checksum and algorithm, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_checksum: Option<String>,
+    /// Whether the verified run-local staging copy was removed successfully.
+    #[serde(default)]
+    pub released: bool,
+    /// Cleanup diagnostic retained with provenance when release fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_error: Option<String>,
     pub reason: Option<String>,
 }
 
@@ -366,6 +393,15 @@ impl RunWriter {
         self.yaml(&file, &expedient)?;
         Ok(self.ack())
     }
+    /// Acquire or replay a delivery only for the active frozen workflow attempt.
+    ///
+    /// # Parameters
+    /// - `student`: student identity from the frozen roster.
+    /// - `test`: active `delivery/acquire` node ID.
+    /// - `delivery`: logical delivery ID from the node parameters.
+    /// - `source`: source ID from the frozen student assignment.
+    /// - `attempt`: current acquisition attempt number.
+    /// - `timeout_ms`: remaining node budget for this host operation.
     #[allow(clippy::too_many_arguments)] // Explicit IDs are checked against the frozen assignment.
     pub fn acquire(
         &mut self,
@@ -403,9 +439,10 @@ impl RunWriter {
             .as_str()
             .ok_or("assignment locator missing")?;
         let group = plan["group"].as_str().ok_or("frozen group missing")?;
-        let source_directory = assignment["source_directory"]
+        let source_config = &plan["sources"][source];
+        let source_kind = source_config["kind"]
             .as_str()
-            .ok_or("frozen source directory missing")?;
+            .ok_or("frozen source kind missing")?;
         let limits = &plan["settings"]["delivery"];
         let path = self
             .path
@@ -428,13 +465,18 @@ impl RunWriter {
                 return Err("retained acquisition identity mismatch".into());
             }
             if record.available {
-                let bytes = fs::read(&path).map_err(|error| error.to_string())?;
-                let hash = format!("{:x}", Sha256::digest(&bytes));
-                if record.sha256.as_deref() != Some(&hash) {
-                    return Err("retained acquisition digest mismatch".into());
-                }
+                let expected = thot_delivery::Receipt {
+                    bytes: record
+                        .bytes
+                        .ok_or("retained acquisition byte count missing")?,
+                    sha256: record
+                        .sha256
+                        .clone()
+                        .ok_or("retained acquisition digest missing")?,
+                };
+                thot_delivery::verify_staged(&path, &expected)?;
                 return Ok(
-                    serde_json::json!({"available":true,"bytes":bytes.len(),"sha256":hash,"path":path}),
+                    serde_json::json!({"available":true,"attempt":attempt,"bytes":expected.bytes,"sha256":expected.sha256,"path":path}),
                 );
             }
             let (outcome, reason) = record
@@ -445,47 +487,148 @@ impl RunWriter {
                 .unwrap_or(("platform_error", "acquisition failed"));
             return Ok(serde_json::json!({"available":false,"outcome":outcome,"reason":reason}));
         }
-        let local = thot_delivery::LocalFilesystemAgent::with_limits(
-            &self.status.project,
-            ".",
-            &thot_core::DeliveryLimits {
-                max_bytes: limits["max_bytes"]
-                    .as_u64()
-                    .ok_or("delivery max_bytes missing")?,
-                max_files: limits["max_files"]
-                    .as_u64()
-                    .ok_or("delivery max_files missing")? as usize,
-            },
-        )
-        .map_err(|error| error.to_string())?;
-        let result = local.acquire_assignment(
-            group,
-            source_directory,
-            locator,
-            &path,
-            std::time::Duration::from_millis(timeout_ms),
-        );
-        let (available, digest, reason, response) = match result {
-            Ok((bytes, hash)) => (
-                true,
-                Some(hash.clone()),
-                None,
-                serde_json::json!({"available":true,"bytes":bytes,"sha256":hash,"path":path}),
-            ),
-            Err(Failure { outcome, reason }) => {
-                let kind = match outcome {
-                    Outcome::Missing => "missing",
-                    Outcome::InvalidInput => "invalid_input",
-                    Outcome::Inaccessible => "inaccessible",
-                    Outcome::PlatformError => "platform_error",
-                };
-                (
-                    false,
-                    None,
-                    Some(format!("{kind}: {reason}")),
-                    serde_json::json!({"available":false,"outcome":kind,"reason":reason}),
+        let delivery_limits = thot_core::DeliveryLimits {
+            max_bytes: limits["max_bytes"]
+                .as_u64()
+                .ok_or("delivery max_bytes missing")?,
+            max_files: limits["max_files"]
+                .as_u64()
+                .ok_or("delivery max_files missing")? as usize,
+        };
+        let (
+            available,
+            digest,
+            byte_count,
+            provider_id,
+            display_name,
+            revision,
+            created_at,
+            modified_at,
+            mime_type,
+            source_checksum,
+            reason,
+            response,
+        ) = match source_kind {
+            "local" => {
+                let source_directory = assignment["source_directory"]
+                    .as_str()
+                    .ok_or("frozen local source directory missing")?;
+                let local = thot_delivery::LocalFilesystemAgent::with_limits(
+                    &self.status.project,
+                    ".",
+                    &delivery_limits,
                 )
+                .map_err(|error| error.to_string())?;
+                match local.acquire_assignment(
+                    group,
+                    source_directory,
+                    locator,
+                    &path,
+                    std::time::Duration::from_millis(timeout_ms),
+                ) {
+                    Ok((bytes, hash)) => (
+                        true,
+                        Some(hash.clone()),
+                        Some(bytes),
+                        None,
+                        assignment["name"].as_str().map(str::to_owned),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        serde_json::json!({"available":true,"attempt":attempt,"bytes":bytes,"sha256":hash,"path":path}),
+                    ),
+                    Err(Failure { outcome, reason }) => {
+                        let kind = match outcome {
+                            Outcome::Missing => "missing",
+                            Outcome::InvalidInput => "invalid_input",
+                            Outcome::Inaccessible => "inaccessible",
+                            Outcome::PlatformError => "platform_error",
+                        };
+                        (
+                            false,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(format!("{kind}: {reason}")),
+                            serde_json::json!({"available":false,"outcome":kind,"reason":reason}),
+                        )
+                    }
+                }
             }
+            "gdrive" => {
+                let folder_url = source_config["folder_url"]
+                    .as_str()
+                    .ok_or("frozen Drive folder URL missing")?;
+                let folder = thot_delivery::drive::parse_folder_url(folder_url)
+                    .map_err(|error| error.reason)?;
+                let file_id = locator
+                    .strip_prefix("gdrive:")
+                    .ok_or("frozen Drive locator is invalid")?;
+                let assigned = thot_delivery::drive::AssignedDriveFile {
+                    id: file_id.into(),
+                    name: assignment["name"].as_str().map(str::to_owned),
+                };
+                let mut auth =
+                    thot_delivery::drive::HostAuth::load(false).map_err(|error| error.reason)?;
+                match thot_delivery::drive::download(
+                    &folder,
+                    &assigned,
+                    &path,
+                    &delivery_limits,
+                    std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms),
+                    &std::sync::atomic::AtomicBool::new(false),
+                    &mut auth,
+                ) {
+                    Ok(receipt) => (
+                        true,
+                        Some(receipt.sha256.clone()),
+                        Some(receipt.bytes),
+                        Some(receipt.info.provider_id.clone()),
+                        Some(receipt.info.name.clone()),
+                        receipt.info.revision.clone(),
+                        receipt.info.created_at.clone(),
+                        receipt.info.modified_at.clone(),
+                        Some(receipt.info.mime_type.clone()),
+                        receipt.info.source_checksum.clone(),
+                        None,
+                        serde_json::json!({"available":true,"attempt":attempt,"bytes":receipt.bytes,"sha256":receipt.sha256,"path":path}),
+                    ),
+                    Err(error) => {
+                        let kind = match error.kind {
+                            thot_delivery::drive::FailureKind::Missing => "missing",
+                            thot_delivery::drive::FailureKind::InvalidInput => "invalid_input",
+                            thot_delivery::drive::FailureKind::Authorization => "authorization",
+                            thot_delivery::drive::FailureKind::Operational
+                            | thot_delivery::drive::FailureKind::Staging => "platform_error",
+                            thot_delivery::drive::FailureKind::TimedOut => "timed_out",
+                        };
+                        (
+                            false,
+                            None,
+                            None,
+                            Some(file_id.into()),
+                            assigned.name,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(format!("{kind}: {}", error.reason)),
+                            serde_json::json!({"available":false,"outcome":kind,"reason":error.reason}),
+                        )
+                    }
+                }
+            }
+            _ => return Err("unsupported frozen source kind".into()),
         };
         self.record_availability(
             student,
@@ -497,10 +640,123 @@ impl RunWriter {
                 attempt,
                 available,
                 sha256: digest,
+                provider_id,
+                name: display_name,
+                revision,
+                bytes: byte_count,
+                created_at,
+                modified_at,
+                mime_type,
+                source_checksum,
+                released: false,
+                release_error: None,
                 reason,
             },
         )?;
         Ok(response)
+    }
+
+    /// Remove one verified staging copy after its frozen workflow release node.
+    ///
+    /// # Parameters
+    /// - `student`: student identity whose frozen assignment is being released.
+    /// - `test`: release node ID whose current attempt is being dispatched.
+    /// - `delivery`: logical delivery ID from that assignment.
+    /// - `attempt`: current release node attempt.
+    /// - `acquisition_attempt`: acquisition attempt whose exact staging path is removed.
+    pub fn release(
+        &mut self,
+        student: &str,
+        test: &str,
+        delivery: &str,
+        attempt: u32,
+        acquisition_attempt: u32,
+    ) -> Result<Acknowledgment> {
+        if self.status.state != State::Running || attempt == 0 || acquisition_attempt == 0 {
+            return Err("release requires a running assessment and a positive attempt".into());
+        }
+        let plan: serde_json::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+        let release_node = plan["plan"]["nodes"]
+            .as_array()
+            .and_then(|nodes| {
+                nodes.iter().find(|node| {
+                    node["id"].as_str() == Some(test)
+                        && node["operation"] == "delivery/release"
+                        && node["parameters"]["delivery"]["delivery_id"].as_str() == Some(delivery)
+                })
+            })
+            .ok_or("release does not match a frozen release node")?;
+        let file = format!("{}.yaml", encode_id(student));
+        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        if !expedient
+            .nodes
+            .get(test)
+            .is_some_and(|node| node.eligible && node.attempt == attempt)
+        {
+            return Err("release node is not the active frozen workflow attempt".into());
+        }
+        let record = expedient
+            .availability
+            .get(delivery)
+            .cloned()
+            .ok_or("delivery has no acquisition receipt")?;
+        if expedient.student_id != student
+            || record.attempt != acquisition_attempt
+            || !record.available
+        {
+            return Err("release does not match an available frozen acquisition".into());
+        }
+        if record.released {
+            return Ok(self.ack());
+        }
+        let path = self
+            .path
+            .join("runtime/staging")
+            .join(encode_id(student))
+            .join(encode_id(delivery))
+            .join(format!("attempt-{acquisition_attempt}"));
+        let receipt = thot_delivery::Receipt {
+            bytes: record.bytes.ok_or("acquisition byte count missing")?,
+            sha256: record.sha256.clone().ok_or("acquisition digest missing")?,
+        };
+        if record.release_error.as_deref() == Some("release_pending") && !path.exists() {
+            let record = expedient.availability.get_mut(delivery).unwrap();
+            record.released = true;
+            record.release_error = None;
+            self.yaml(&file, &expedient)?;
+            return Ok(self.ack());
+        }
+        if let Err(error) = thot_delivery::verify_staged(&path, &receipt) {
+            expedient
+                .availability
+                .get_mut(delivery)
+                .unwrap()
+                .release_error = Some(error.to_string());
+            self.yaml(&file, &expedient)?;
+            return Err(format!("staging copy failed release verification: {error}"));
+        }
+        expedient
+            .availability
+            .get_mut(delivery)
+            .unwrap()
+            .release_error = Some("release_pending".into());
+        self.yaml(&file, &expedient)?;
+        if let Err(error) = fs::remove_file(&path) {
+            expedient
+                .availability
+                .get_mut(delivery)
+                .unwrap()
+                .release_error = Some(error.to_string());
+            self.yaml(&file, &expedient)?;
+            return Err(error.to_string());
+        }
+        sync(path.parent().ok_or("staging path has no parent")?)?;
+        let record = expedient.availability.get_mut(delivery).unwrap();
+        record.released = true;
+        record.release_error = None;
+        let _ = release_node;
+        self.yaml(&file, &expedient)?;
+        Ok(self.ack())
     }
 
     pub fn commit_evaluation(&self, evaluation: crate::grading::StudentEvaluation) -> Result<()> {
@@ -1203,7 +1459,8 @@ mod tests {
             .join("instances/demo/deliveries/nested path/script.sh");
         fs::write(&original, b"first").unwrap();
         writer.yaml("snapshots/effective-plan.yaml",&serde_json::json!({"plan":{
-            "group":"demo","nodes":[{"id":"acquire-script","operation":"delivery/acquire","parameters":{"delivery":{"delivery_id":"script"}},"settings":{"timeout_seconds":2}}],
+            "group":"demo","nodes":[{"id":"acquire-script","operation":"delivery/acquire","parameters":{"delivery":{"delivery_id":"script"}},"settings":{"timeout_seconds":2}},{"id":"release-script","operation":"delivery/release","parameters":{"delivery":{"delivery_id":"script"}},"settings":{"timeout_seconds":2}}],
+            "sources":{"submissions":{"kind":"local","path":"deliveries"}},
             "settings":{"delivery":{"max_bytes":100,"max_files":1}}
         }})).unwrap();
         let student = commit().student;
@@ -1258,6 +1515,36 @@ mod tests {
         assert_eq!(
             fs::read(result["path"].as_str().unwrap()).unwrap(),
             b"first"
+        );
+        writer
+            .node(
+                &student,
+                "release-script",
+                NodeProgress {
+                    started_at: None,
+                    attempt: 1,
+                    eligible: true,
+                    reason: None,
+                },
+            )
+            .unwrap();
+        writer
+            .release(&student, "release-script", "script", 1, 1)
+            .unwrap();
+        assert!(!Path::new(result["path"].as_str().unwrap()).exists());
+        let expedient: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        assert!(expedient.availability["script"].released);
+        writer
+            .release(&student, "release-script", "script", 1, 1)
+            .unwrap();
+        assert_eq!(
+            fs::read(
+                fixture
+                    .0
+                    .join("instances/demo/deliveries/nested path/script.sh")
+            )
+            .unwrap(),
+            b"replacement"
         );
     }
     #[test]

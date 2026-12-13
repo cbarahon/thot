@@ -78,6 +78,7 @@ pub(super) fn compile(
     .collect();
     let mut ids = BTreeSet::new();
     let mut acquired = BTreeSet::new();
+    let mut released = BTreeSet::new();
     let mut transfers = BTreeMap::new();
     let mut nodes = Vec::new();
     for (index, test) in sequence.iter().enumerate() {
@@ -150,6 +151,11 @@ pub(super) fn compile(
                 keys(item, &field, &["delivery"])?;
                 let delivery =
                     delivery(&item["delivery"], &format!("{field}.delivery"), deliveries)?;
+                if released.contains(delivery) {
+                    return Err(format!(
+                        "{field}.delivery: delivery {delivery:?} was already released"
+                    ));
+                }
                 if !acquired.contains(delivery) || !available.insert(delivery) {
                     return Err(format!(
                         "{field}.delivery: expected a distinct earlier acquisition for {delivery:?}"
@@ -163,6 +169,17 @@ pub(super) fn compile(
                 return Err(format!(
                     "{field}.{filter}: observation filters are unsupported"
                 ));
+            }
+        }
+        for binding in parameters.values() {
+            let delivery = match binding {
+                Binding::DeliveryId(delivery)
+                | Binding::FileDelivery(delivery)
+                | Binding::DirectoryDelivery(delivery) => Some(delivery.as_str()),
+                _ => None,
+            };
+            if delivery.is_some_and(|delivery| released.contains(delivery)) {
+                return Err(format!("{field}: a delivery binding is used after release"));
             }
         }
         match name {
@@ -188,6 +205,39 @@ pub(super) fn compile(
                 if transfers.insert(delivery.clone(), test_id).is_some() {
                     return Err(format!(
                         "{params_path}.delivery: duplicate transfer for {delivery:?}"
+                    ));
+                }
+            }
+            "delivery/release" => {
+                if index + 1 != sequence.len() {
+                    return Err(format!(
+                        "{field}: delivery release must be the final workflow node"
+                    ));
+                }
+                let Binding::DeliveryId(delivery) = &parameters["delivery"] else {
+                    unreachable!()
+                };
+                if !available.contains(delivery.as_str()) {
+                    return Err(format!(
+                        "{field}.requires: release requires earlier delivery availability for {delivery:?}"
+                    ));
+                }
+                let input_mode = settings.value["platform"]["input_mode"]
+                    .as_str()
+                    .unwrap_or("transfer");
+                if input_mode == "transfer" && !transfers.contains_key(delivery) {
+                    return Err(format!(
+                        "{field}: transfer mode must complete a transfer before release of {delivery:?}"
+                    ));
+                }
+                if input_mode == "share" && transfers.contains_key(delivery) {
+                    return Err(format!(
+                        "{field}: share mode cannot combine a transfer with release of {delivery:?}"
+                    ));
+                }
+                if !released.insert(delivery.clone()) {
+                    return Err(format!(
+                        "{params_path}.delivery: duplicate release for {delivery:?}"
                     ));
                 }
             }

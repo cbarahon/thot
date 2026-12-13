@@ -49,7 +49,6 @@ impl SandboxProvider for AlpineProvider {
         }
         if config.firmware != "bios"
             || config.input_mode != "transfer"
-            || config.allow_sharing
             || !config.network_mappings.is_empty()
             || config.network_default != "disconnected"
             || !config.preparation_scripts.is_empty()

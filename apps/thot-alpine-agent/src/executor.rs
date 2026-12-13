@@ -587,6 +587,7 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         "files.sha256",
         "delivery.request",
         "observation.raw-files",
+        "virtiofs.input",
     ]
     .into_iter()
     .map(|id| PlatformCapability {

@@ -1,4 +1,5 @@
-//! Exact local acquisition anchored to a held instance directory.
+//! Purpose: Confine local delivery intake to one instance and atomically stage immutable copies.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,6 +26,10 @@ pub struct Failure {
     pub outcome: Outcome,
     pub reason: String,
 }
+/// Classify a filesystem error without treating inaccessible paths as missing work.
+///
+/// # Parameters
+/// - `error`: operating-system error raised while opening or staging an assignment.
 fn failure(error: std::io::Error) -> Failure {
     let outcome = match error.raw_os_error() {
         Some(libc::ENOENT) => Outcome::PlatformError,
@@ -37,6 +42,16 @@ fn failure(error: std::io::Error) -> Failure {
         reason: error.to_string(),
     }
 }
+/// Acquire a confined local assignment into a read-only, digest-verified run copy.
+///
+/// # Parameters
+/// - `instance`: canonical instance root held as the traversal boundary.
+/// - `group`: selected instance ID.
+/// - `source`: validated local source directory below the instance deliveries root.
+/// - `locator`: `file:` locator relative to that source.
+/// - `destination`: run-scoped staged file path that must not already exist.
+/// - `max_bytes`: maximum accepted file size.
+/// - `timeout`: total acquisition budget.
 pub fn acquire(
     instance: &Path,
     group: &str,
@@ -160,8 +175,10 @@ pub fn acquire(
         if hash != format!("{:x}", verification.finalize()) {
             return Err(invalid("staging digest mismatch"));
         }
-        fs::rename(&temporary, destination)
-            .and_then(|_| File::open(parent)?.sync_all())
+        fs::hard_link(&temporary, destination).map_err(failure)?;
+        fs::remove_file(&temporary).map_err(failure)?;
+        File::open(parent)
+            .and_then(|directory| directory.sync_all())
             .map_err(failure)?;
         Ok((total, hash))
     })();
@@ -172,6 +189,15 @@ pub fn acquire(
 }
 
 impl crate::LocalFilesystemAgent {
+    /// Acquire one assignment using this agent's configured root and byte limit.
+    ///
+    /// # Parameters
+    /// - `self`: local agent bound to the project root and delivery limits.
+    /// - `group`: selected instance ID.
+    /// - `source`: validated local source path.
+    /// - `locator`: relative `file:` assignment locator.
+    /// - `destination`: exclusive run staging path.
+    /// - `timeout`: total acquisition budget.
     pub fn acquire_assignment(
         &self,
         group: &str,
@@ -194,6 +220,14 @@ impl crate::LocalFilesystemAgent {
 
 /// Browse exactly one directory. Returned locators remain relative to this source.
 /// Holding each ancestor descriptor prevents symlink traversal and tree inventories.
+/// List one local source directory without following links or descending into subdirectories.
+///
+/// # Parameters
+/// - `project`: canonical project directory.
+/// - `group`: selected instance ID.
+/// - `source`: local deliveries source path.
+/// - `relative`: optional source-relative directory to list.
+/// - `max_entries`: maximum number of returned entries.
 pub fn browse(
     project: &Path,
     group: &str,

@@ -147,7 +147,7 @@ pub fn reconcile(
 pub fn retained(run: &Path, student: &Expedient) -> Result<BTreeMap<String, Value>> {
     let mut values = BTreeMap::new();
     for (delivery, availability) in &student.availability {
-        if !availability.available {
+        if !availability.available || availability.released {
             continue;
         }
         let path = run
@@ -174,14 +174,26 @@ pub fn retained(run: &Path, student: &Expedient) -> Result<BTreeMap<String, Valu
                 return Err("symlink in retained input; originals will not be substituted".into());
             }
         }
-        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-        let hash = format!("{:x}", Sha256::digest(&bytes));
-        if availability.sha256.as_deref() != Some(&hash) {
-            return Err("retained input digest changed; originals will not be substituted".into());
-        }
+        let bytes = availability.bytes.unwrap_or(
+            fs::symlink_metadata(&path)
+                .map_err(|error| error.to_string())?
+                .len(),
+        );
+        let hash = availability
+            .sha256
+            .as_deref()
+            .ok_or("retained input digest is missing")?;
+        thot_delivery::verify_staged(
+            &path,
+            &thot_delivery::Receipt {
+                bytes,
+                sha256: hash.to_owned(),
+            },
+        )
+        .map_err(|error| format!("{error}; originals will not be substituted"))?;
         values.insert(
             delivery.clone(),
-            serde_json::json!({"available":true,"bytes":bytes.len(),"sha256":hash,"path":path}),
+            serde_json::json!({"available":true,"bytes":bytes,"sha256":hash,"path":path}),
         );
     }
     Ok(values)
