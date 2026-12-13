@@ -47,7 +47,7 @@ platforms:
             sha256: a2bccec78b67861a53563bc67c60e7749a70bfcb10b86837db8ea91d17700efd
             timeout_seconds: 180
           - path: definition/extern/preparation/prepare-disk-inspection.sh
-            sha256: 9a51104f7408fc294381866ba64f472ebf1b269081adca05ca13441590d06e7e
+            sha256: 8a8b46013a541d7bb73000bc527bc2f51fb480fcaad6bbaa6a902697ab19e69c
             timeout_seconds: 600
       network: {student_tests: deny}
       input_mode: share

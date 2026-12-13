@@ -2,6 +2,7 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
 use super::*;
+use base64::Engine;
 use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
 use std::path::PathBuf;
 use thot_core::sandbox_contracts::provider::{
@@ -412,7 +413,7 @@ impl Drop for Environment {
     }
 }
 
-/// Create a private Alpine guest clone and journal its ownership before launch.
+/// Create a private Alpine or Debian guest clone and journal it before launch.
 ///
 /// # Parameters
 /// - `config`: resolved provider configuration.
@@ -577,13 +578,11 @@ pub fn create(
             .and_then(|mut file| file.read_exact(&mut random))
             .map_err(|error| error.to_string())?;
         let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        use base64::Engine;
         let agent = fs::read(&config.agent).map_err(|error| error.to_string())?;
         if format!("{:x}", Sha256::digest(&agent)) != config.agent_sha256 {
-            return Err("guest agent changed before injection".into());
+            return Err("guest agent changed before session setup".into());
         }
         let mut files = vec![
-            serde_json::json!({"path":"/usr/local/bin/thot-agent","permissions":"0755","encoding":"b64","content":base64::engine::general_purpose::STANDARD.encode(agent)}),
             serde_json::json!({"path":"/etc/thot-agent-token","permissions":"0400","content":token}),
         ];
         let mut commands = vec![
@@ -599,12 +598,21 @@ pub fn create(
                 }));
                 commands.push(serde_json::json!([
                     "systemctl",
-                    "enable",
-                    "--now",
+                    "start",
+                    "--no-block",
                     "thot-agent.service"
                 ]));
+                // The baseline already enables this unit. It starts after
+                // cloud-final; cloud-init only queues the start after writing
+                // the per-run environment file, avoiding a blocking cycle.
             }
             thot_core::sandbox_contracts::ProviderKind::KvmAlpine => {
+                files.push(serde_json::json!({
+                    "path":"/usr/local/bin/thot-agent",
+                    "permissions":"0755",
+                    "encoding":"b64",
+                    "content":base64::engine::general_purpose::STANDARD.encode(agent)
+                }));
                 commands.push(serde_json::json!([
                     "/usr/local/bin/thot-agent",
                     "2",
@@ -618,6 +626,8 @@ pub fn create(
             _ => return Err("unsupported KVM provider kind".into()),
         }
         let user = serde_json::json!({
+            "network":{"config":"disabled"},
+            "groups":["thot-student"],
             "users":[{"name":"thot-student","uid":1001,"primary_group":"thot-student","shell":"/bin/bash","lock_passwd":true,"sudo":[]}],
             "write_files":files,
             "runcmd":commands
@@ -634,9 +644,13 @@ pub fn create(
         )?;
         write(
             &meta_path,
-            serde_json::json!({"instance-id":uuid,"local-hostname":domain})
-                .to_string()
-                .as_bytes(),
+            serde_json::json!({
+                "instance-id":uuid,
+                "local-hostname":domain,
+                "dsmode":"local"
+            })
+            .to_string()
+            .as_bytes(),
         )?;
         run(
             config,
@@ -794,14 +808,58 @@ pub fn create(
     match result {
         Ok(()) => Ok(Box::new(guest)),
         Err(error) => {
+            let diagnostic = if error.contains("did not connect over VSOCK") {
+                capture_cloud_init_output(&guest.config, &guest.resource).ok()
+            } else {
+                None
+            };
             if let Err(cleanup) = guest.close(ownership) {
                 return Err(format!(
                     "{error}; cleanup requires reconciliation: {cleanup}"
                 ));
             }
-            Err(error)
+            match diagnostic {
+                Some(diagnostic) if !diagnostic.is_empty() => Err(format!(
+                    "{error}; guest cloud-init output tail: {diagnostic}"
+                )),
+                _ => Err(error),
+            }
         }
     }
+}
+
+/// Stop an unresponsive owned guest and collect bounded cloud-init log tails.
+///
+/// This diagnostic is read after the domain is stopped and before normal ownership
+/// cleanup removes its overlay. The logs contain boot diagnostics, not the private
+/// VSOCK token written by `write_files`.
+///
+/// # Parameters
+/// - `config`: provider configuration used for bounded libvirt and guestfs commands.
+/// - `resource`: verified owned guest paths used to stop and inspect the failed boot.
+fn capture_cloud_init_output(
+    config: &ProviderConfiguration,
+    resource: &OwnedResource,
+) -> Result<String, String> {
+    run(
+        config,
+        "virsh",
+        &["-c", "qemu:///session", "destroy", &resource.uuid],
+    )?;
+    let overlay = resource
+        .overlay
+        .to_str()
+        .ok_or("guest overlay path is not UTF-8")?;
+    run(
+        config,
+        "sh",
+        &[
+            "-c",
+            "for log in /var/log/cloud-init.log /var/log/cloud-init-output.log; do printf '\\n--- %s ---\\n' \"$log\"; virt-cat -a \"$1\" \"$log\" 2>/dev/null | tail -c 4096; done",
+            "sh",
+            overlay,
+        ],
+    )
 }
 
 /// Validate lexical ownership, every existing ancestor and the independent lease identity

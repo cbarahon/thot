@@ -77,11 +77,13 @@ impl SandboxProvider for DebianProvider {
             "virt-resize",
             "virt-filesystems",
             "guestfish",
-            "cloud-localds",
             "timeout",
         ] {
             run(config, program, &["--version"])?;
         }
+        // `cloud-localds` has no version switch on Debian 13; its help output
+        // confirms the supported interface without treating that as a version.
+        run(config, "cloud-localds", &["--help"])?;
         run(config, "virsh", &["-c", "qemu:///session", "list", "--all"])?;
         let caps = run(config, "virsh", &["-c", "qemu:///session", "capabilities"])?;
         if !caps.contains("type='kvm'") && !caps.contains("type=\"kvm\"") {

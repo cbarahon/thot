@@ -1,17 +1,24 @@
 //! Purpose: Identify, download, verify, and lease immutable Debian KVM baselines.
 //! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
 
-use super::prepare::build_debian;
+use super::prepare::{build_debian, run_cancellable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
+    os::fd::AsRawFd,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     process::Command,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
 };
 use thot_core::sandbox_contracts::provider::*;
+
+/// Cache schema for Debian image customization behavior that changes baseline bytes.
+const BASELINE_BUILDER_REVISION: &str = "debian-baseline-v3";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -25,7 +32,27 @@ struct Manifest {
 /// # Parameters
 /// - `config`: effective provider settings from the approved run plan.
 pub fn key(config: &ProviderConfiguration) -> Result<String, String> {
-    let identity = serde_json::json!({"kind":config.kind,"provider":config.provider_settings,"url":config.image_url,"sha512":config.image_sha512,"release":config.release,"cpus":config.cpus,"memory_mib":config.memory_mib,"disk_gib":config.disk_gib,"packages":config.packages,"agent":config.agent_sha256,"build":config.build,"firmware":config.firmware,"network":config.network_default,"scripts":config.preparation_scripts});
+    let identity = serde_json::json!({
+        "builder": BASELINE_BUILDER_REVISION,
+        "kind": config.kind,
+        "provider": config.provider_settings,
+        "url": config.image_url,
+        "sha512": config.image_sha512,
+        "release": config.release,
+        "cpus": config.cpus,
+        "memory_mib": config.memory_mib,
+        "disk_gib": config.disk_gib,
+        "packages": config.packages,
+        "agent": config.agent_sha256,
+        "build": config.build,
+        "firmware": config.firmware,
+        "student_network": config.student_network,
+        "network_default": config.network_default,
+        "network_mappings": config.network_mappings,
+        "input_mode": config.input_mode,
+        "allow_sharing": config.allow_sharing,
+        "scripts": config.preparation_scripts,
+    });
     Ok(format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&identity).map_err(|e| e.to_string())?)
@@ -46,10 +73,19 @@ pub fn prepare(
     owner: &mut dyn Ownership,
 ) -> Result<Baseline, String> {
     config.validate()?;
+    let deadline =
+        Instant::now() + Duration::from_secs(u64::from(config.preparation_timeout_seconds));
+    if context.cancel.load(Ordering::SeqCst) {
+        return Err("Debian preparation cancelled before cache work".into());
+    }
     thot_provider_kvm::verify_agent(config)?;
     let root = cache.join("debian");
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    ensure_cache_directory(&root)?;
     fs::create_dir_all(root.join("locks")).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("leases")).map_err(|e| e.to_string())?;
+    ensure_cache_directory(&root.join("locks"))?;
+    ensure_cache_directory(&root.join("leases"))?;
     let key = key(config)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -57,32 +93,38 @@ pub fn prepare(
         .read(true)
         .write(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(root.join("locks").join(format!("{key}.lock")))
         .map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    lock_cache(&lock, deadline, &context.cancel)?;
     let target = root.join(&key);
-    if target.exists()
-        && let Err(problem) = verify(&target, &key)
-    {
-        let lease_path = target.join("lease");
-        let active = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&lease_path)
-            .and_then(|lease| {
-                lease
-                    .try_lock()
-                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                Ok(lease)
-            });
-        if active.is_err() {
-            return Err(format!(
-                "corrupt Debian cache {key} has active leases: {problem}"
-            ));
+    remove_stale_builds(&root, &key)?;
+    let mut verified = false;
+    if target.exists() {
+        match verify(&target, &key) {
+            Ok(()) => verified = true,
+            Err(problem) => {
+                let lease_path = target.join("lease");
+                let active = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&lease_path)
+                    .and_then(|lease| {
+                        lease
+                            .try_lock()
+                            .map_err(|error| std::io::Error::other(error.to_string()))?;
+                        Ok(lease)
+                    });
+                if active.is_err() {
+                    return Err(format!(
+                        "corrupt Debian cache {key} has active leases: {problem}"
+                    ));
+                }
+                drop(active);
+                let quarantine = root.join(format!("{key}.quarantine-{}", uuid::Uuid::new_v4()));
+                fs::rename(&target, quarantine).map_err(|error| error.to_string())?;
+            }
         }
-        drop(active);
-        let quarantine = root.join(format!("{key}.quarantine-{}", uuid::Uuid::new_v4()));
-        fs::rename(&target, quarantine).map_err(|error| error.to_string())?;
     }
     if !target.exists() {
         let build = root.join(format!(".build-{key}-{}", uuid::Uuid::new_v4()));
@@ -95,14 +137,21 @@ pub fn prepare(
                 &config.image_url,
                 &config.image_sha512,
                 &image,
+                deadline,
+                &context.cancel,
             )?;
             let enlarged = build.join("enlarged.qcow2");
-            let convert = Command::new("qemu-img")
+            let mut convert = Command::new("qemu-img");
+            convert
                 .args(["convert", "-O", "qcow2"])
                 .arg(&image)
-                .arg(&enlarged)
-                .output()
-                .map_err(|e| e.to_string())?;
+                .arg(&enlarged);
+            let convert = run_cancellable(
+                &mut convert,
+                deadline,
+                &context.cancel,
+                "Debian image conversion",
+            )?;
             if !convert.status.success() {
                 return Err(format!(
                     "qemu-img convert failed: {}",
@@ -110,12 +159,10 @@ pub fn prepare(
                 ));
             }
             let size = format!("{}G", config.disk_gib);
-            let grow = Command::new("qemu-img")
-                .args(["resize"])
-                .arg(&enlarged)
-                .arg(&size)
-                .output()
-                .map_err(|e| e.to_string())?;
+            let mut grow = Command::new("qemu-img");
+            grow.args(["resize"]).arg(&enlarged).arg(&size);
+            let grow =
+                run_cancellable(&mut grow, deadline, &context.cancel, "Debian image resize")?;
             if !grow.status.success() {
                 return Err(format!(
                     "qemu-img resize failed: {}",
@@ -123,12 +170,34 @@ pub fn prepare(
                 ));
             }
             let baseline = build.join("baseline.qcow2");
-            let resize = Command::new("virt-resize")
+            let mut create_output = Command::new("qemu-img");
+            create_output
+                .args(["create", "-f", "qcow2"])
+                .arg(&baseline)
+                .arg(&size);
+            let create_output = run_cancellable(
+                &mut create_output,
+                deadline,
+                &context.cancel,
+                "Debian baseline allocation",
+            )?;
+            if !create_output.status.success() {
+                return Err(format!(
+                    "qemu-img baseline allocation failed: {}",
+                    String::from_utf8_lossy(&create_output.stderr)
+                ));
+            }
+            let mut resize = Command::new("virt-resize");
+            resize
                 .args(["--expand", "/dev/sda1", "--output-format", "qcow2"])
                 .arg(&enlarged)
-                .arg(&baseline)
-                .output()
-                .map_err(|e| e.to_string())?;
+                .arg(&baseline);
+            let resize = run_cancellable(
+                &mut resize,
+                deadline,
+                &context.cancel,
+                "Debian partition resize",
+            )?;
             if !resize.status.success() {
                 return Err(format!(
                     "virt-resize failed: {}",
@@ -136,12 +205,15 @@ pub fn prepare(
                 ));
             }
             fs::remove_file(enlarged).map_err(|e| e.to_string())?;
-            let record = build_debian(config, &baseline, context, owner)?;
-            let info = Command::new("qemu-img")
-                .args(["info", "--output=json"])
-                .arg(&baseline)
-                .output()
-                .map_err(|e| e.to_string())?;
+            let record = build_debian(config, &baseline, context, owner, deadline)?;
+            let mut info = Command::new("qemu-img");
+            info.args(["info", "--output=json"]).arg(&baseline);
+            let info = run_cancellable(
+                &mut info,
+                deadline,
+                &context.cancel,
+                "Debian baseline verification",
+            )?;
             if !info.status.success() {
                 return Err("qemu-img could not verify Debian baseline".into());
             }
@@ -195,6 +267,9 @@ pub fn prepare(
                 .sync_all()
                 .map_err(|e| e.to_string())?;
             fs::rename(&build, &target).map_err(|e| e.to_string())?;
+            File::open(&root)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| error.to_string())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -202,7 +277,9 @@ pub fn prepare(
             return Err(error);
         }
     }
-    verify(&target, &key)?;
+    if !verified {
+        verify(&target, &key)?;
+    }
     let lease = OpenOptions::new()
         .read(true)
         .open(target.join("lease"))
@@ -213,6 +290,98 @@ pub fn prepare(
         disk: target.join("baseline.qcow2"),
         lease,
     })
+}
+
+/// Verify that the Debian cache root is an owned, private directory.
+///
+/// # Parameters
+/// - `root`: cache root containing immutable baselines and private build staging.
+fn ensure_cache_directory(root: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(root).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+    {
+        return Err(format!(
+            "unowned or unsafe Debian cache root {}; preserved",
+            root.display()
+        ));
+    }
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).map_err(|error| error.to_string())
+}
+
+/// Acquire a cache-key lock while respecting cancellation and the preparation deadline.
+///
+/// # Parameters
+/// - `file`: private lock file opened without following symlinks.
+/// - `deadline`: absolute preparation deadline.
+/// - `cancel`: run cancellation flag checked while waiting.
+fn lock_cache(
+    file: &File,
+    deadline: Instant,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Debian preparation cancelled while waiting for the cache lock".into());
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                "Debian preparation deadline expired while waiting for the cache lock".into(),
+            );
+        }
+        let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if status == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if !error
+            .raw_os_error()
+            .is_some_and(|code| code == libc::EWOULDBLOCK || code == libc::EAGAIN)
+        {
+            return Err(error.to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Remove only abandoned private build directories for the key protected by the held lock.
+///
+/// # Parameters
+/// - `root`: verified Debian cache root.
+/// - `key`: current cache key whose exclusive lock is held by the caller.
+fn remove_stale_builds(root: &Path, key: &str) -> Result<(), String> {
+    let prefix = format!(".build-{key}-");
+    for entry in fs::read_dir(root).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(id) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(format!(
+                "unrecognized Debian cache staging entry {}; preserved",
+                entry.path().display()
+            ));
+        }
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(format!(
+                "unsafe abandoned Debian cache staging {}; preserved",
+                entry.path().display()
+            ));
+        }
+        fs::remove_dir_all(entry.path()).map_err(|error| error.to_string())?;
+    }
+    File::open(root)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| error.to_string())
 }
 
 /// Verify manifest identity, file type, immutable mode, and content digests.
@@ -309,15 +478,62 @@ mod tests {
         }
     }
 
-    /// Ensure preparation inputs change the immutable baseline identity.
+    /// Ensure every frozen image, agent, network, sharing, and script input changes the cache key.
     #[test]
-    fn cache_key_changes_with_package_and_script_identity() {
+    fn cache_key_changes_with_frozen_provider_identity() {
         let original = config();
         let original_key = key(&original).unwrap();
-        let mut changed = config();
+        let assert_changed = |field: &str, changed: &ProviderConfiguration| {
+            assert_ne!(
+                original_key,
+                key(changed).unwrap(),
+                "{field} must affect cache identity"
+            );
+        };
+        let mut changed = original.clone();
+        changed.image_url.push_str(".changed");
+        assert_changed("image URL", &changed);
+        let mut changed = original.clone();
+        changed.image_sha512.replace_range(..1, "c");
+        assert_changed("image digest", &changed);
+        let mut changed = original.clone();
         changed.packages.push("libhivex-bin".into());
-        assert_ne!(original_key, key(&changed).unwrap());
-        changed = original;
+        assert_changed("package", &changed);
+        let mut changed = original.clone();
+        changed.agent_sha256.replace_range(..1, "c");
+        assert_changed("agent", &changed);
+        let mut changed = original.clone();
+        changed.build.push_str("-next");
+        assert_changed("provider build", &changed);
+        let mut changed = original.clone();
+        changed.student_network = true;
+        assert_changed("student network", &changed);
+        let mut changed = original.clone();
+        changed
+            .network_mappings
+            .insert("student-tests".into(), "denied".into());
+        assert_changed("network mappings", &changed);
+        let mut changed = original.clone();
+        changed.network_default.push_str("-changed");
+        assert_changed("network policy", &changed);
+        let mut changed = original.clone();
+        changed.firmware.push_str("-changed");
+        assert_changed("firmware", &changed);
+        let mut changed = original.clone();
+        changed.disk_gib += 1;
+        assert_changed("disk size", &changed);
+        let mut changed = original.clone();
+        changed.provider_settings = ProviderSettings::Debian {
+            nested_libvirt: false,
+        };
+        assert_changed("provider settings", &changed);
+        let mut changed = original.clone();
+        changed.input_mode.push_str("-changed");
+        assert_changed("input mode", &changed);
+        let mut changed = original.clone();
+        changed.allow_sharing = true;
+        assert_changed("sharing", &changed);
+        let mut changed = original;
         changed.preparation_scripts.push(FrozenPreparationScript {
             path: "setup.sh".into(),
             sha256: "c".repeat(64),
@@ -325,7 +541,7 @@ mod tests {
             bytes: b"#!/bin/sh\n".to_vec(),
             origin: "/project/setup.sh".into(),
         });
-        assert_ne!(original_key, key(&changed).unwrap());
+        assert_changed("preparation script", &changed);
     }
 
     /// Reject a cache entry whose manifest is absent or malformed.
@@ -333,5 +549,46 @@ mod tests {
     fn cache_verification_rejects_an_invalid_entry() {
         let directory = tempfile::tempdir().unwrap();
         assert!(verify(directory.path(), &"d".repeat(64)).is_err());
+    }
+
+    /// Remove only stale private build directories matching the locked cache key.
+    #[test]
+    fn stale_cache_cleanup_is_scoped_to_the_current_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let current_key = "a".repeat(64);
+        let stale = directory
+            .path()
+            .join(format!(".build-{current_key}-{}", uuid::Uuid::new_v4()));
+        let unrelated = directory.path().join(format!(
+            ".build-{}-{}",
+            "b".repeat(64),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&stale).unwrap();
+        fs::create_dir(&unrelated).unwrap();
+        remove_stale_builds(directory.path(), &current_key).unwrap();
+        assert!(!stale.exists());
+        assert!(unrelated.is_dir());
+    }
+
+    /// Preserve symlinked staging entries rather than traversing or deleting their targets.
+    #[test]
+    fn stale_cache_cleanup_preserves_symlinked_staging() {
+        let directory = tempfile::tempdir().unwrap();
+        let current_key = "c".repeat(64);
+        let target = directory.path().join("foreign");
+        fs::create_dir(&target).unwrap();
+        let stale = directory
+            .path()
+            .join(format!(".build-{current_key}-{}", uuid::Uuid::new_v4()));
+        std::os::unix::fs::symlink(&target, &stale).unwrap();
+        assert!(remove_stale_builds(directory.path(), &current_key).is_err());
+        assert!(target.is_dir());
+        assert!(
+            fs::symlink_metadata(stale)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 }

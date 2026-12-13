@@ -16,7 +16,6 @@ for command_name in guestfish virt-filesystems virt-inspector qemu-img tesseract
 done
 getent group libvirt >/dev/null 2>&1 || fail 'the Debian libvirt preparation did not create the libvirt group'
 getent group kvm >/dev/null 2>&1 || fail 'the Debian libvirt preparation did not create the kvm group'
-test -r /dev/kvm || fail 'nested KVM is unavailable in the Debian guest'
 test -r /usr/share/OVMF/OVMF_CODE_4M.fd || fail 'Debian OVMF code firmware is missing'
 test -r /usr/share/OVMF/OVMF_VARS_4M.fd || fail 'Debian OVMF variables firmware is missing'
 languages=$(tesseract --list-langs 2>/dev/null)
@@ -24,6 +23,15 @@ for language in eng spa cat; do
   printf '%s\n' "$languages" | grep -qx "$language" \
     || fail "Tesseract language data '$language' is missing; install tesseract-ocr-$language"
 done
+
+# Image customization has no outer guest KVM device. Validate installed tools here;
+# run the disposable-image and OCR workload after boot on an accelerated Debian guest.
+if [ "${THOT_IMAGE_CUSTOMIZATION:-0}" = 1 ]; then
+  printf 'disk-inspection-tools-ready guestfish=%s virt-filesystems=%s virt-inspector=%s tesseract=%s\n' \
+    "$(guestfish --version)" "$(virt-filesystems --version)" \
+    "$(virt-inspector --version)" "$(tesseract --version | head -n 1)"
+  exit 0
+fi
 
 scratch=$(mktemp -d)
 test_user=thot-check-$$
@@ -39,8 +47,10 @@ useradd --system --no-create-home --home-dir "$scratch" --shell /usr/sbin/nologi
   --groups libvirt,kvm "$test_user" || fail 'cannot create the unprivileged guestfs smoke-test account'
 chown "$test_user" "$scratch"
 chmod 0700 "$scratch"
-runuser -u "$test_user" -- test -r /dev/kvm -a -w /dev/kvm \
-  || fail 'the unprivileged inspection account cannot read and write /dev/kvm through its kvm group'
+if [ "${THOT_IMAGE_CUSTOMIZATION:-0}" != 1 ]; then
+  runuser -u "$test_user" -- test -r /dev/kvm -a -w /dev/kvm \
+    || fail 'the unprivileged inspection account cannot read and write /dev/kvm through its kvm group'
+fi
 
 runuser -u "$test_user" -- env HOME="$scratch" LC_ALL=C bash -s -- "$scratch" <<'EOF'
 set -eu

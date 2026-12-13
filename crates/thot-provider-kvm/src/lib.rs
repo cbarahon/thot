@@ -9,7 +9,7 @@ pub mod vsock;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, Write},
+    io::{BufReader, Read, Seek, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     process::Command,
@@ -61,7 +61,10 @@ pub fn text(path: &Path) -> Result<&str, String> {
 /// - `path`: file whose bytes are hashed.
 /// - `sha512`: select SHA-512 when true, otherwise SHA-256.
 pub fn hash(path: &Path, sha512: bool) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    // Large image and OVA digests are part of every cache/session verification;
+    // a 1 MiB buffer avoids issuing hundreds of thousands of small reads.
+    let mut file = BufReader::with_capacity(1024 * 1024, file);
     if sha512 {
         let mut digest = sha2::Sha512::new();
         std::io::copy(&mut file, &mut digest).map_err(|error| error.to_string())?;
