@@ -35,6 +35,22 @@ enum Binding {
     Integer(i64),
     Boolean(bool),
     Scalar(Value),
+    FromResult(ResultSelector),
+}
+
+#[derive(Debug, Serialize)]
+struct ResultSelector {
+    test: String,
+    field: String,
+    jsonpath: String,
+    on_missing: MissingResult,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum MissingResult {
+    Error,
+    Skip,
 }
 
 #[derive(Debug, Serialize)]
@@ -164,6 +180,17 @@ pub(super) fn compile(
                 requires.push(Requirement::Delivery(delivery.to_owned()));
             }
         }
+        for (name, binding) in &parameters {
+            if let Binding::FromResult(selector) = binding
+                && !tested.contains(selector.test.as_str())
+            {
+                return Err(format!(
+                    "{params_path}.{name}.from_result.test: source {} must be an earlier required test",
+                    selector.test
+                ));
+            }
+        }
+        validate_result_pairs(&parameters, &params_path, test_id)?;
         for filter in ["filter_jsonpath", "filter_grep"] {
             if test.get(filter).is_some() {
                 return Err(format!(
@@ -254,6 +281,7 @@ pub(super) fn compile(
                     ));
                 }
             }
+            _ if contract.implementation == "native" => {}
             _ => return Err(format!("{field}.test: unsupported operation {name}")),
         }
         let raw_node = tests.select_index(index);
@@ -292,6 +320,9 @@ fn bind(
     field: &str,
     deliveries: &BTreeMap<String, Delivery>,
 ) -> Result<Binding> {
+    if let Some(selector) = value.get("from_result") {
+        return bind_result(selector, spec, field);
+    }
     match (spec.kind, spec.cardinality) {
         (ParameterKind::DeliveryId, Cardinality::One) => Ok(Binding::DeliveryId(
             delivery(value, field, deliveries)?.to_owned(),
@@ -340,6 +371,170 @@ fn bind(
         }
         _ => Err(format!("{field}: unsupported kind/cardinality combination")),
     }
+}
+
+/// Validate and freeze a deferred scalar binding from an earlier node's committed output.
+///
+/// # Parameters
+/// - `value`: authored `from_result` selector mapping.
+/// - `spec`: installed parameter kind and cardinality contract.
+/// - `field`: parameter path used for validation diagnostics.
+fn bind_result(
+    value: &Value,
+    spec: &thot_core::sandbox_contracts::planning::Parameter,
+    field: &str,
+) -> Result<Binding> {
+    if !matches!(
+        (spec.kind, spec.cardinality),
+        (
+            ParameterKind::Text | ParameterKind::Integer,
+            Cardinality::One
+        )
+    ) {
+        return Err(format!(
+            "{field}: result bindings require a single text or integer parameter"
+        ));
+    }
+    let path = format!("{field}.from_result");
+    keys(value, &path, &["test", "field", "jsonpath", "on_missing"])?;
+    let test = id(&value["test"], &format!("{path}.test"))?.to_owned();
+    let field_path = string(&value["field"], &format!("{path}.field"))?;
+    validate_field_path(field_path, &format!("{path}.field"))?;
+    let jsonpath = string(&value["jsonpath"], &format!("{path}.jsonpath"))?;
+    validate_result_jsonpath(jsonpath, &format!("{path}.jsonpath"))?;
+    let on_missing = match value.get("on_missing").and_then(Value::as_str) {
+        None | Some("error") => MissingResult::Error,
+        Some("skip") => MissingResult::Skip,
+        Some(_) => return Err(format!("{path}.on_missing: expected error or skip")),
+    };
+    Ok(Binding::FromResult(ResultSelector {
+        test,
+        field: field_path.into(),
+        jsonpath: jsonpath.into(),
+        on_missing,
+    }))
+}
+
+/// Validate a dotted path used to select a field from a committed observation.
+///
+/// # Parameters
+/// - `path`: authored object path, rooted at `$`.
+/// - `field`: YAML path used to report invalid input.
+fn validate_field_path(path: &str, field: &str) -> Result<()> {
+    if !path.starts_with("$.")
+        || path[2..].is_empty()
+        || path[2..].split('.').any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+    {
+        return Err(format!("{field}: expected a dotted observation field path"));
+    }
+    Ok(())
+}
+
+/// Validate the supported JSONPath subset used for inventory-derived scalar bindings.
+///
+/// # Parameters
+/// - `path`: authored JSONPath expression.
+/// - `field`: YAML path used to report invalid input.
+fn validate_result_jsonpath(path: &str, field: &str) -> Result<()> {
+    if !path.starts_with("$.")
+        || path.contains('\0')
+        || path.len() > 4096
+        || !path.contains("[?(@.")
+        || !path.contains("].")
+    {
+        return Err(format!("{field}: unsupported result JSONPath expression"));
+    }
+    let filter = path
+        .split_once("[?(@.")
+        .and_then(|(_, suffix)| suffix.split_once(")]").map(|(filter, _)| filter));
+    let Some(filter) = filter else {
+        return Err(format!("{field}: malformed result JSONPath filter"));
+    };
+    for condition in filter.split(" && ") {
+        let condition = condition.strip_prefix("@.").unwrap_or(condition);
+        let Some((key, literal)) = condition.split_once(" == ") else {
+            return Err(format!("{field}: malformed result JSONPath condition"));
+        };
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            || serde_json::from_str::<String>(literal).is_err()
+        {
+            return Err(format!("{field}: invalid result JSONPath condition"));
+        }
+    }
+    let (prefix, property) = path
+        .rsplit_once("].")
+        .ok_or_else(|| format!("{field}: malformed result JSONPath property"))?;
+    if property.is_empty()
+        || !property
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || !prefix.starts_with("$.")
+    {
+        return Err(format!("{field}: invalid result JSONPath property"));
+    }
+    Ok(())
+}
+
+/// Ensure deferred disk identity fields select properties from the same unique inventory row.
+///
+/// # Parameters
+/// - `parameters`: frozen node bindings indexed by parameter name.
+/// - `path`: parameter map path used for diagnostics.
+fn validate_result_pairs(
+    parameters: &BTreeMap<String, Binding>,
+    path: &str,
+    node_id: &str,
+) -> Result<()> {
+    let disk_id = parameters.get("disk_id");
+    let partition_number = parameters.get("partition_number");
+    let has_result_pair = matches!(disk_id, Some(Binding::FromResult(_)))
+        || matches!(partition_number, Some(Binding::FromResult(_)));
+    if !has_result_pair {
+        return Ok(());
+    }
+    let (Some(Binding::FromResult(disk_id)), Some(Binding::FromResult(partition_number))) =
+        (disk_id, partition_number)
+    else {
+        return Err(format!(
+            "{path}: disk_id and partition_number must both use result bindings"
+        ));
+    };
+    let same_row = disk_id.test == partition_number.test
+        && disk_id.field == partition_number.field
+        && disk_id.on_missing == partition_number.on_missing
+        && result_filter(&disk_id.jsonpath) == result_filter(&partition_number.jsonpath);
+    if !same_row {
+        return Err(format!(
+            "{path}: disk_id and partition_number must select the same inventory row"
+        ));
+    }
+    if disk_id.on_missing == MissingResult::Skip
+        && (node_id != "alpine-root"
+            || disk_id.test != "inventory"
+            || disk_id.field != "$.stdout"
+            || !disk_id.jsonpath.contains("@.os_hint == \"alpine\""))
+    {
+        return Err(format!(
+            "{path}: skip is reserved for the optional Alpine inventory probe"
+        ));
+    }
+    Ok(())
+}
+
+/// Return the row filter shared by result selectors, excluding their selected property.
+///
+/// # Parameters
+/// - `path`: validated JSONPath expression.
+fn result_filter(path: &str) -> &str {
+    path.rsplit_once("].").map_or(path, |(filter, _)| filter)
 }
 
 /// Convert a JSON catalog default through the same typing rules as an authored value.
@@ -396,4 +591,85 @@ fn text(value: &Value, field: &str) -> Result<String> {
         return Err(format!("{field}: invalid literal argument"));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod result_binding_tests {
+    use super::*;
+
+    /// Validate typed result selectors and reject malformed paths and unsupported kinds.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn result_selector_is_typed_and_accepts_the_activity_filter_shape() {
+        let integer = thot_core::sandbox_contracts::planning::Parameter {
+            kind: ParameterKind::Integer,
+            cardinality: Cardinality::One,
+            required: true,
+            default: None,
+            minimum: Some(1),
+            maximum: Some(128),
+        };
+        let selector: Value = serde_yaml::from_str(
+            "{from_result: {test: inventory, field: '$.stdout', jsonpath: '$.partitions[?(@.os_hint == \"arch\")].partition_number'}}",
+        )
+        .unwrap();
+        let binding = bind_result(
+            &selector["from_result"],
+            &integer,
+            "parameters.partition_number",
+        )
+        .unwrap();
+        assert!(matches!(binding, Binding::FromResult(_)));
+
+        let invalid: Value = serde_yaml::from_str(
+            "{from_result: {test: inventory, field: '$.stdout', jsonpath: '$.partitions[*].partition_number'}}",
+        )
+        .unwrap();
+        assert!(
+            bind_result(
+                &invalid["from_result"],
+                &integer,
+                "parameters.partition_number"
+            )
+            .is_err()
+        );
+    }
+
+    /// Require result-derived disk and partition values to name one common inventory row.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn disk_identity_pair_must_share_its_source_filter_and_missing_policy() {
+        let selector = |property: &str, filter: &str, missing: &str| {
+            Binding::FromResult(ResultSelector {
+                test: "inventory".into(),
+                field: "$.stdout".into(),
+                jsonpath: format!("$.partitions[?(@.os_hint == \"{filter}\")].{property}"),
+                on_missing: if missing == "skip" {
+                    MissingResult::Skip
+                } else {
+                    MissingResult::Error
+                },
+            })
+        };
+        let valid = BTreeMap::from([
+            ("disk_id".into(), selector("disk_id", "arch", "error")),
+            (
+                "partition_number".into(),
+                selector("partition_number", "arch", "error"),
+            ),
+        ]);
+        assert!(validate_result_pairs(&valid, "parameters", "arch-root").is_ok());
+        let mismatched = BTreeMap::from([
+            ("disk_id".into(), selector("disk_id", "arch", "error")),
+            (
+                "partition_number".into(),
+                selector("partition_number", "windows", "error"),
+            ),
+        ]);
+        assert!(validate_result_pairs(&mismatched, "parameters", "arch-root").is_err());
+    }
 }

@@ -91,7 +91,14 @@ pub fn resolve(
     keys(
         platform,
         "platforms[0]",
-        &["id", "profile", "platform", "test", "tests"],
+        &[
+            "id",
+            "profile",
+            "platform",
+            "student_timeout_seconds",
+            "test",
+            "tests",
+        ],
     )?;
     let layers = [&defaults, &system, &user, &project, &instance, &assessment];
     let profile_id = if let Some(profile) = platform.get("profile") {

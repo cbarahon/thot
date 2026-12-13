@@ -165,6 +165,144 @@ impl Fixture {
         fs::write(platforms_path, serde_json::to_vec(&platforms).unwrap()).unwrap();
     }
 
+    /// Install the real OVA example files and matching synthetic verified native catalog.
+    ///
+    /// # Parameters
+    /// - `self`: fixture whose temporary project, profiles, and catalog are updated.
+    fn configure_ova_example(&self) {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let example = repository.join("examples/ova-screening-kvm-debian");
+        for file in [
+            "project.yaml",
+            "definition/assessment.yaml",
+            "definition/extern/preparation/prepare-disk-inspection.sh",
+            "instances/demo/instance.yaml",
+        ] {
+            let target = self.root.join(file);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(example.join(file), target).unwrap();
+        }
+        fs::copy(
+            repository.join("deploy/platforms/debian-libvirt.yaml"),
+            self.install.system.join("platforms/debian-libvirt.yaml"),
+        )
+        .unwrap();
+        fs::write(
+            self.install.system.join("system.yaml"),
+            "schema_version: thot.system/v1\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 160\n  allow_sharing: true\n",
+        )
+        .unwrap();
+        fs::create_dir_all(self.install.native.join("builtin")).unwrap();
+        fs::copy(
+            repository.join("deploy/native/debian-libvirt.sh"),
+            self.install.native.join("builtin/debian-libvirt.sh"),
+        )
+        .unwrap();
+        for package in ["thot-test-disk", "thot-test-libvirt"] {
+            fs::write(self.install.catalog.join(package), b"test executable").unwrap();
+            fs::set_permissions(
+                self.install.catalog.join(package),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let binary = |package| {
+            json!({
+                "package":package,
+                "build":env!("CARGO_PKG_VERSION"),
+                "sha256":format!("{:x}",Sha256::digest(b"test executable"))
+            })
+        };
+        let native = |package| {
+            json!({
+                "implementation":"native",
+                "capability":"module.native-args-context/v1",
+                "abi":1,
+                "binary":binary(package)
+            })
+        };
+        let output = json!({"exit_code":"integer","stdout":"bytes","stderr":"bytes"});
+        let operations = vec![
+            (
+                "libvirt/import_ova",
+                "thot-test-libvirt",
+                json!({
+                    "ova":{"kind":"file","cardinality":"one","required":true},
+                    "name":{"kind":"text","cardinality":"one","required":true},
+                    "max_vcpus":{"kind":"integer","cardinality":"one","required":true,"minimum":1,"maximum":32},
+                    "max_memory_mib":{"kind":"integer","cardinality":"one","required":true,"minimum":128,"maximum":65536}
+                }),
+            ),
+            (
+                "libvirt/boot_capture",
+                "thot-test-libvirt",
+                json!({
+                    "name":{"kind":"text","cardinality":"one","required":true},
+                    "boot_capture":{"kind":"boolean","cardinality":"one","required":true},
+                    "boot_option":{"kind":"integer","cardinality":"one","required":true,"minimum":1,"maximum":256},
+                    "time_to_capture_ms":{"kind":"integer","cardinality":"one","required":true,"minimum":0,"maximum":150000}
+                }),
+            ),
+            (
+                "libvirt/destroy_vm",
+                "thot-test-libvirt",
+                json!({
+                    "name":{"kind":"text","cardinality":"one","required":true}
+                }),
+            ),
+            (
+                "ova/inspect_disks",
+                "thot-test-disk",
+                json!({
+                    "imported_vm":{"kind":"text","cardinality":"one","required":true}
+                }),
+            ),
+            (
+                "libguestfs/linux_rootfs_info",
+                "thot-test-disk",
+                json!({
+                    "imported_vm":{"kind":"text","cardinality":"one","required":true},
+                    "disk_id":{"kind":"text","cardinality":"one","required":true},
+                    "partition_number":{"kind":"integer","cardinality":"one","required":true,"minimum":1,"maximum":128}
+                }),
+            ),
+            (
+                "libguestfs/windows_system_info",
+                "thot-test-disk",
+                json!({
+                    "imported_vm":{"kind":"text","cardinality":"one","required":true},
+                    "disk_id":{"kind":"text","cardinality":"one","required":true},
+                    "partition_number":{"kind":"integer","cardinality":"one","required":true,"minimum":1,"maximum":128}
+                }),
+            ),
+        ];
+        let mut catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(self.install.catalog.join("tests.json")).unwrap())
+                .unwrap();
+        for (id, package, parameters) in operations {
+            catalog["entries"].as_array_mut().unwrap().push(json!({
+                "id":id,
+                "implementations":{"kvm-debian":native(package)},
+                "parameters":parameters,
+                "outputs":output,
+                "risks":[]
+            }));
+        }
+        fs::write(
+            self.install.catalog.join("tests.json"),
+            serde_json::to_vec(&catalog).unwrap(),
+        )
+        .unwrap();
+        let platforms_path = self.install.catalog.join("platforms.json");
+        let mut platforms: serde_json::Value =
+            serde_json::from_slice(&fs::read(&platforms_path).unwrap()).unwrap();
+        platforms["entries"][1]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("module.native-args-context/v1"));
+        fs::write(platforms_path, serde_json::to_vec(&platforms).unwrap()).unwrap();
+    }
+
     fn replace(&self, file: &str, from: &str, to: &str) {
         let path = self.root.join(file);
         fs::write(&path, fs::read_to_string(&path).unwrap().replace(from, to)).unwrap();
@@ -185,6 +323,27 @@ fn offline_and_startup_freeze_identical_plans_without_input_digests() {
     assert_eq!(offline.node_count(), 5);
     assert_eq!(offline.student_count(), 5);
     assert!(offline.plan.students.len() == 5);
+}
+
+/// Verify that the complete example compiles to an identical provider-specific offline and startup plan.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn ova_example_compiles_its_native_workflow_and_result_bindings() {
+    let fixture = Fixture::new();
+    fixture.configure_ova_example();
+
+    let offline = fixture.compile().unwrap();
+    let startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
+
+    assert_eq!(offline.digest(), startup.digest());
+    assert_eq!(offline.node_count(), 11);
+    assert_eq!(offline.student_count(), 1);
+    assert_eq!(
+        offline.provider_configuration().unwrap().kind,
+        ProviderKind::KvmDebian
+    );
 }
 
 /// Verify Drive source identity is typed and URL validation performs no provider request.

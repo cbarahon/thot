@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Install only the on-demand user-agent distribution. Project data is never removed.
 set -euo pipefail
+# Print an installer error and terminate before changing installed files.
 fail(){ echo "thot installer: $*" >&2; exit 1; }
 [[ $(id -u) == 0 ]] || fail "run the installer as root; assessment itself runs as your ordinary account"
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail "this distribution requires x86-64 Linux"
 if [[ ${1:-} == --uninstall ]]; then
  [[ $# == 1 ]] || fail "usage: $0 --uninstall (project data and caches are preserved)"
  rm -f /usr/local/bin/thot /usr/local/bin/thot-engine /etc/systemd/user/thot-local-agent.service
- for item in thot thot-engine thot-alpine-agent thot-test-bash thot-test-bash.json catalogue.json tests.json platforms.json; do rm -f "/usr/local/share/thot/plan-catalog/$item"; done
+ for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt thot-test-bash.json thot-test-disk.json thot-test-libvirt.json catalogue.json tests.json platforms.json; do rm -f "/usr/local/share/thot/plan-catalog/$item"; done
+ rm -f /usr/local/share/thot/builtin/debian-libvirt.sh /etc/thot/platforms/debian-libvirt.yaml
  echo "Removed on-demand binaries and user unit. Project files, settings and caches were preserved."
  exit 0
 fi
@@ -45,7 +47,7 @@ root=Path(sys.argv[1]);asset=sys.argv[2]
 checks=[line.split() for line in (root/'SHA256SUMS').read_text().splitlines()]
 checks=[p[0] for p in checks if len(p)==2 and p[1]==asset]
 if len(checks)!=1 or digest_file(root/asset)!=checks[0]:raise SystemExit('archive checksum mismatch')
-expected={'thot','thot-engine','thot-alpine-agent','thot-test-bash','thot-test-bash.json','catalogue.json','tests.json','platforms.json','defaults.yaml','alpine.yaml','thot-local-agent.service','VERSION'}
+expected={'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-bash.json','thot-test-disk.json','thot-test-libvirt.json','catalogue.json','tests.json','platforms.json','defaults.yaml','alpine.yaml','debian-libvirt.yaml','debian-libvirt.sh','thot-local-agent.service','VERSION'}
 with tarfile.open(root/asset) as archive:
  members=archive.getmembers()
  if len(members)!=len(expected) or {m.name for m in members}!=expected or any(not m.isfile() or m.size>256*1024*1024 for m in members):raise SystemExit('unexpected, duplicate or unsafe release member')
@@ -53,7 +55,7 @@ with tarfile.open(root/asset) as archive:
   path=root/m.name
   with archive.extractfile(m) as source,path.open('wb') as output:
    while chunk:=source.read(1024*1024):output.write(chunk)
-  path.chmod(0o755 if m.name in {'thot','thot-engine','thot-alpine-agent','thot-test-bash'} else 0o644)
+  path.chmod(0o755 if m.name in {'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt'} else 0o644)
 version=(root/'VERSION').read_text().strip()
 if not re.fullmatch(r'v\d+\.\d+\.\d+',version):raise SystemExit('invalid release version')
 for file in ['tests.json','platforms.json']:
@@ -61,13 +63,13 @@ for file in ['tests.json','platforms.json']:
  if value.get('schema_version')!=1:raise SystemExit('unsupported catalog')
  entries=value['entries']
  if len({e['id'] for e in entries})!=len(entries):raise SystemExit('duplicate catalog identity')
- if {e['id'] for e in entries}!=({'kvm-alpine'} if file=='platforms.json' else {'delivery/acquire','delivery/transfer','bash/run'}):raise SystemExit('unexpected catalog contracts')
+ if {e['id'] for e in entries}!=({'kvm-alpine','kvm-debian'} if file=='platforms.json' else {'delivery/acquire','delivery/transfer','delivery/release','bash/run','libvirt/import_ova','libvirt/boot_capture','libvirt/destroy_vm','ova/inspect_disks','libguestfs/linux_rootfs_info','libguestfs/windows_system_info'}):raise SystemExit('unexpected catalog contracts')
  for e in entries:
   for key in ['binary','provider','agent','engine']:
    if key in e:
     spec=e[key]
-    if spec['package'] not in {'thot','thot-engine','thot-alpine-agent','thot-test-bash'} or spec['build']!=version[1:] or digest_file(root/spec['package'])!=spec['sha256']:raise SystemExit('catalog binary identity mismatch')
-for name in ['thot-alpine-agent','thot-test-bash']:
+    if spec['package'] not in {'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt'} or spec['build']!=version[1:] or digest_file(root/spec['package'])!=spec['sha256']:raise SystemExit('catalog binary identity mismatch')
+for name in ['thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt']:
  data=(root/name).read_bytes()
  if data[:7]!=b'\x7fELF\x02\x01\x01' or struct.unpack_from('<H',data,18)[0]!=62:raise SystemExit('invalid native ELF target')
  offset=struct.unpack_from('<Q',data,32)[0];size,count=struct.unpack_from('<HH',data,54)
@@ -82,11 +84,14 @@ for binary in thot thot-engine; do
  install -m755 "$stage_dir/$binary" "/usr/local/bin/$binary.new"
  mv -f "/usr/local/bin/$binary.new" "/usr/local/bin/$binary"
 done
-for item in thot thot-engine thot-alpine-agent thot-test-bash; do install -m755 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
-for item in tests.json platforms.json catalogue.json thot-test-bash.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
+for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt; do install -m755 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
+for item in tests.json platforms.json catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
 install -m644 "$stage_dir/thot-local-agent.service" /etc/systemd/user/thot-local-agent.service
 install -m644 "$stage_dir/defaults.yaml" /etc/thot/defaults.yaml
 install -m644 "$stage_dir/alpine.yaml" /etc/thot/platforms/alpine.yaml
+install -m644 "$stage_dir/debian-libvirt.yaml" /etc/thot/platforms/debian-libvirt.yaml
+install -d -m755 /usr/local/share/thot/builtin
+install -m644 "$stage_dir/debian-libvirt.sh" /usr/local/share/thot/builtin/debian-libvirt.sh
 # Retire executable entry points only. Preserve every old project, VM and account.
 rm -f /usr/local/sbin/thotd /usr/local/sbin/thot-virtualbox-agent /usr/local/bin/thot-alpine-agent
 for retired_service in thotd thot-virtualbox-agent; do

@@ -1,0 +1,31 @@
+{
+  "module_id": "thot-test-disk",
+  "package": "thot-test-disk",
+  "capabilities": ["observation.ova-inventory", "observation.read-only-disk-probe"],
+  "operations": {
+    "ova/inspect_disks": null,
+    "libguestfs/linux_rootfs_info": null,
+    "libguestfs/windows_system_info": null
+  },
+  "parameter_specs": {
+    "ova/inspect_disks": {
+      "imported_vm": {"kind": "text", "required": true, "cardinality": "one"}
+    },
+    "libguestfs/linux_rootfs_info": {
+      "imported_vm": {"kind": "text", "required": true, "cardinality": "one"},
+      "disk_id": {"kind": "text", "required": true, "cardinality": "one"},
+      "partition_number": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1}
+    },
+    "libguestfs/windows_system_info": {
+      "imported_vm": {"kind": "text", "required": true, "cardinality": "one"},
+      "disk_id": {"kind": "text", "required": true, "cardinality": "one"},
+      "partition_number": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1}
+    }
+  },
+  "planner_platforms": ["kvm-debian"],
+  "planner_outputs": {
+    "ova/inspect_disks": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libguestfs/linux_rootfs_info": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libguestfs/windows_system_info": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"}
+  }
+}

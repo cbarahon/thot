@@ -1,0 +1,33 @@
+{
+  "module_id": "thot-test-libvirt",
+  "package": "thot-test-libvirt",
+  "capabilities": ["libvirt.ova-import", "libvirt.owned-lifecycle", "libvirt.boot-capture"],
+  "operations": {
+    "libvirt/import_ova": "ova",
+    "libvirt/boot_capture": null,
+    "libvirt/destroy_vm": null
+  },
+  "parameter_specs": {
+    "libvirt/import_ova": {
+      "ova": {"kind": "file", "required": true, "cardinality": "one"},
+      "name": {"kind": "text", "required": true, "cardinality": "one"},
+      "max_vcpus": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1, "maximum": 32},
+      "max_memory_mib": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 128, "maximum": 65536}
+    },
+    "libvirt/boot_capture": {
+      "name": {"kind": "text", "required": true, "cardinality": "one"},
+      "boot_capture": {"kind": "boolean", "required": true, "cardinality": "one"},
+      "boot_option": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1, "maximum": 256},
+      "time_to_capture_ms": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 0, "maximum": 150000}
+    },
+    "libvirt/destroy_vm": {
+      "name": {"kind": "text", "required": true, "cardinality": "one"}
+    }
+  },
+  "planner_platforms": ["kvm-debian"],
+  "planner_outputs": {
+    "libvirt/import_ova": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libvirt/boot_capture": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libvirt/destroy_vm": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"}
+  }
+}

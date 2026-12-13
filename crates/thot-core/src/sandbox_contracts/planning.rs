@@ -214,6 +214,79 @@ impl InstallationCatalog {
                         ("stderr", "bytes"),
                     ],
                 ),
+                "libvirt/import_ova" => (
+                    "native",
+                    "module.native-args-context/v1",
+                    "thot-test-libvirt",
+                    &[
+                        ("ova", ParameterKind::File, Cardinality::One),
+                        ("name", ParameterKind::Text, Cardinality::One),
+                        ("max_vcpus", ParameterKind::Integer, Cardinality::One),
+                        ("max_memory_mib", ParameterKind::Integer, Cardinality::One),
+                    ],
+                    &[
+                        ("exit_code", "integer"),
+                        ("stdout", "bytes"),
+                        ("stderr", "bytes"),
+                    ],
+                ),
+                "libvirt/boot_capture" => (
+                    "native",
+                    "module.native-args-context/v1",
+                    "thot-test-libvirt",
+                    &[
+                        ("name", ParameterKind::Text, Cardinality::One),
+                        ("boot_capture", ParameterKind::Boolean, Cardinality::One),
+                        ("boot_option", ParameterKind::Integer, Cardinality::One),
+                        (
+                            "time_to_capture_ms",
+                            ParameterKind::Integer,
+                            Cardinality::One,
+                        ),
+                    ],
+                    &[
+                        ("exit_code", "integer"),
+                        ("stdout", "bytes"),
+                        ("stderr", "bytes"),
+                    ],
+                ),
+                "libvirt/destroy_vm" => (
+                    "native",
+                    "module.native-args-context/v1",
+                    "thot-test-libvirt",
+                    &[("name", ParameterKind::Text, Cardinality::One)],
+                    &[
+                        ("exit_code", "integer"),
+                        ("stdout", "bytes"),
+                        ("stderr", "bytes"),
+                    ],
+                ),
+                "ova/inspect_disks" => (
+                    "native",
+                    "module.native-args-context/v1",
+                    "thot-test-disk",
+                    &[("imported_vm", ParameterKind::Text, Cardinality::One)],
+                    &[
+                        ("exit_code", "integer"),
+                        ("stdout", "bytes"),
+                        ("stderr", "bytes"),
+                    ],
+                ),
+                "libguestfs/linux_rootfs_info" | "libguestfs/windows_system_info" => (
+                    "native",
+                    "module.native-args-context/v1",
+                    "thot-test-disk",
+                    &[
+                        ("imported_vm", ParameterKind::Text, Cardinality::One),
+                        ("disk_id", ParameterKind::Text, Cardinality::One),
+                        ("partition_number", ParameterKind::Integer, Cardinality::One),
+                    ],
+                    &[
+                        ("exit_code", "integer"),
+                        ("stdout", "bytes"),
+                        ("stderr", "bytes"),
+                    ],
+                ),
                 _ => {
                     return Err(format!(
                         "catalog tests.{}: unsupported operation",

@@ -4,6 +4,50 @@ use crate::{
     sandbox_repository::on_demand::{AttemptCommit, RunWriter, State as RunState},
 };
 use chrono::Utc;
+
+/// Verify JSONPath truth checks distinguish a present GPT disk from no match.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn jsonpath_check_uses_structured_observation_values() {
+    let document = serde_json::json!({"disks":[
+        {"partition_scheme":"mbr"},
+        {"partition_scheme":"gpt"}
+    ]});
+
+    assert!(jsonpath_matches(&document, "$.disks[?(@.partition_scheme == \"gpt\")]").unwrap());
+    assert!(!jsonpath_matches(&document, "$.disks[?(@.partition_scheme == \"apm\")]").unwrap());
+}
+
+/// Verify instructor review predicates stay pending with their prompt retained as the reason.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn review_check_remains_pending_until_an_explicit_review_record_exists() {
+    let student = Expedient {
+        nodes: BTreeMap::new(),
+        schema_version: "thot.expedient/v1".into(),
+        student_id: "student-1".into(),
+        assignment: serde_yaml::Value::Null,
+        availability: BTreeMap::new(),
+        tests: BTreeMap::new(),
+        evaluation: serde_yaml::Value::Null,
+    };
+    let rule = Check {
+        tests: Vec::new(),
+        predicate: Predicate::Review {
+            prompt: "Check the PDF privately".into(),
+        },
+    };
+
+    let result = check(Path::new("/unused"), &Value::Null, &student, &rule);
+
+    assert_eq!(result.state, State::Pending);
+    assert!(result.reasons[0].contains("Check the PDF privately"));
+}
+
 fn writer(fixture: &Fixture) -> RunWriter {
     let mut writer = repository::test_reserve(&fixture.root).unwrap();
     writer.transition(RunState::Validating, None).unwrap();

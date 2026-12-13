@@ -1,4 +1,6 @@
-//! Evaluation of frozen rules against committed evidence. No execution backend is used.
+//! Purpose: Evaluate frozen checks, reviews, rubrics, and grades from committed Thot evidence.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+
 use crate::{
     planning::evaluation::{Check, Evaluation, Predicate},
     sandbox_repository::on_demand::{self as repository, Attempt, Expedient, Stream},
@@ -255,6 +257,12 @@ fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence 
     }
 }
 fn check(run: &Path, plan: &Value, student: &Expedient, rule: &Check) -> ValueResult {
+    if let Predicate::Review { prompt } = &rule.predicate {
+        return ValueResult::unresolved(
+            State::Pending,
+            format!("instructor review required: {prompt}"),
+        );
+    }
     let values = rule
         .tests
         .iter()
@@ -307,10 +315,49 @@ fn check(run: &Path, plan: &Value, student: &Expedient, rule: &Check) -> ValueRe
                             }
                         }
                     }
+                    Predicate::JsonPath { field, path } => {
+                        let stream = if field == "stdout" {
+                            &attempt.stdout
+                        } else {
+                            &attempt.stderr
+                        };
+                        if stream.truncated {
+                            ValueResult::unresolved(
+                                State::Pending,
+                                format!("{test}: {field} truncated"),
+                            )
+                        } else {
+                            match repository::read_stream(run, stream) {
+                                Err(error) => ValueResult::unresolved(
+                                    State::Pending,
+                                    format!("{test}: {field} evidence: {error}"),
+                                ),
+                                Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                                    Err(_) => ValueResult::unresolved(
+                                        State::Pending,
+                                        format!("{test}: {field} is not valid JSON"),
+                                    ),
+                                    Ok(document) => match jsonpath_matches(&document, path) {
+                                        Ok(matched) => ValueResult::resolved(f64::from(matched)),
+                                        Err(error) => ValueResult::unresolved(
+                                            State::Pending,
+                                            format!("{test}: {field} JSONPath: {error}"),
+                                        ),
+                                    },
+                                },
+                            }
+                        }
+                    }
+                    Predicate::Review { .. } => unreachable!("review handled before test lookup"),
                 }
             };
             let stream = match &rule.predicate {
                 Predicate::Regex { field, .. } => Some(if field == "stdout" {
+                    attempt.stdout.clone()
+                } else {
+                    attempt.stderr.clone()
+                }),
+                Predicate::JsonPath { field, .. } => Some(if field == "stdout" {
                     attempt.stdout.clone()
                 } else {
                     attempt.stderr.clone()
@@ -322,6 +369,47 @@ fn check(run: &Path, plan: &Value, student: &Expedient, rule: &Check) -> ValueRe
         })
         .collect::<Vec<_>>();
     combine(&values.iter().collect::<Vec<_>>())
+}
+
+/// Evaluate an equality-filter JSONPath expression as a Boolean check.
+///
+/// # Parameters
+/// - `document`: parsed structured test output.
+/// - `path`: frozen JSONPath filter expression.
+fn jsonpath_matches(document: &Value, path: &str) -> Result<bool> {
+    let (root, suffix) = path
+        .strip_prefix("$.")
+        .and_then(|path| path.split_once("[?(@."))
+        .ok_or("unsupported JSONPath root")?;
+    let (filter, suffix) = suffix.split_once(")]").ok_or("malformed JSONPath filter")?;
+    let property = if suffix.is_empty() {
+        None
+    } else {
+        Some(
+            suffix
+                .strip_prefix('.')
+                .filter(|property| !property.is_empty())
+                .ok_or("malformed JSONPath property")?,
+        )
+    };
+    let rows = document[root]
+        .as_array()
+        .ok_or_else(|| format!("JSONPath root {root} is not an array"))?;
+    for row in rows {
+        let matches = filter.split(" && ").all(|condition| {
+            let condition = condition.strip_prefix("@.").unwrap_or(condition);
+            let Some((key, literal)) = condition.split_once(" == ") else {
+                return false;
+            };
+            serde_json::from_str::<Value>(literal)
+                .ok()
+                .is_some_and(|expected| row.get(key).is_some_and(|actual| *actual == expected))
+        });
+        if matches && property.is_none_or(|property| row.get(property).is_some()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 fn causes(
     plan: &Value,

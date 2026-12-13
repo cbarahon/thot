@@ -1,7 +1,7 @@
 schema_version: thot.platform/v1
 kind: kvm-debian
 image:
-  distribution: Debian
+  distribution: Debian GNU/Linux
   release: "13-trixie-20261130-2678"
   architecture: x86_64
   url: https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.qcow2

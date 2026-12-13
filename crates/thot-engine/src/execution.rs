@@ -2,7 +2,7 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use crate::{
     control::{self, Active, AgentOwnership, Command},
-    sandbox_repository::on_demand::{AttemptCommit, NodeProgress},
+    sandbox_repository::on_demand::{AttemptCommit, Expedient, NodeProgress, Stream},
 };
 use chrono::Utc;
 use serde_json::Value;
@@ -82,6 +82,7 @@ pub fn execute(
         }
         let id = student["student_id"].as_str().ok_or("student ID missing")?;
         let previous = history.students.get(id);
+        let mut prior_observations = committed_observations(&active.run, previous)?;
         let resume = previous
             .map(|student| crate::recovery::resume_steps(source, student))
             .transpose()?
@@ -110,6 +111,7 @@ pub fn execute(
             .unwrap_or_default();
         let mut transferred: BTreeMap<String, String> = BTreeMap::new();
         let mut modules_ready = false;
+        let mut offered_modules = BTreeMap::new();
         let student_result: Result<()> = (|| {
             for (node_index, node) in source["nodes"]
                 .as_array()
@@ -175,6 +177,22 @@ pub fn execute(
                         "blocked".to_owned()
                     } else {
                         let action = (|| -> Result<()> {
+                            let native_bindings =
+                                if source["operations"][operation]["implementation"] == "native" {
+                                    match resolve_result_bindings(
+                                        &node["parameters"],
+                                        &source["operations"][operation],
+                                        &prior_observations,
+                                    )? {
+                                        Some(bindings) => Some(bindings),
+                                        None => {
+                                            observation.outcome = Some("skipped".into());
+                                            return Ok(());
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
                             if Instant::now() >= deadline {
                                 return Err("node deadline exceeded".into());
                             }
@@ -450,53 +468,21 @@ pub fn execute(
                                     if format!("{:x}", Sha256::digest(&blob)) != digest {
                                         return Err("native Bash binary digest mismatch".into());
                                     }
-                                    let capabilities = vec![
-                                        PlatformCapability {
-                                            id: "module.linux-x86_64-elf".into(),
-                                            version: 1,
-                                        },
-                                        PlatformCapability {
-                                            id: "module.native-args-context".into(),
-                                            version: 1,
-                                        },
-                                    ];
-                                    let offer = OfferedOperation {
-                                        test_id: test.into(),
-                                        operation: operation.into(),
-                                        module_id: "thot-test-bash".into(),
-                                        version: configuration.build.clone(),
-                                        manifest_sha256: digest.into(),
-                                        executable_sha256: digest.into(),
-                                        length: blob.len() as u64,
-                                        capabilities: capabilities.clone(),
-                                        output_specs: vec![],
-                                    };
-                                    let module_path = offer.guest_path();
                                     if !modules_ready {
+                                        let bundle =
+                                            native_module_offer(source, &active.run_id, id)?;
                                         session.negotiate_modules(
-                                            ModuleOffer {
-                                                run_id: active.run_id.clone(),
-                                                unit_id: id.into(),
-                                                target: ALPINE_NATIVE_TARGET.into(),
-                                                process_abi: thot_core::native_test::PROCESS_ABI,
-                                                operations: source["nodes"]
-                                                    .as_array()
-                                                    .unwrap()
-                                                    .iter()
-                                                    .filter(|node| node["operation"] == "bash/run")
-                                                    .map(|node| {
-                                                        let mut offered = offer.clone();
-                                                        offered.test_id =
-                                                            node["id"].as_str().unwrap().into();
-                                                        offered
-                                                    })
-                                                    .collect(),
-                                            },
-                                            &BTreeMap::from([(digest.into(), blob)]),
+                                            bundle.offer,
+                                            &bundle.blobs,
                                             deadline,
                                         )?;
+                                        offered_modules = bundle.by_test;
                                         modules_ready = true;
                                     }
+                                    let offered = offered_modules
+                                        .get(test)
+                                        .ok_or("Bash operation was not frozen in module offer")?;
+                                    let module_path = offered.guest_path();
                                     let stdout_limit = node["settings"]["stdout_bytes"]
                                         .as_u64()
                                         .ok_or("stdout limit missing")?
@@ -546,11 +532,11 @@ pub fn execute(
                                         stderr_limit,
                                         is_preparation: false,
                                         module: Some(ModuleLaunch {
-                                            module_id: "thot-test-bash".into(),
-                                            version: configuration.build.clone(),
-                                            package_sha256: digest.into(),
+                                            module_id: offered.module_id.clone(),
+                                            version: offered.version.clone(),
+                                            package_sha256: offered.executable_sha256.clone(),
                                             package_path: module_path,
-                                            capabilities,
+                                            capabilities: offered.capabilities.clone(),
                                         }),
                                     };
                                     write_frame(
@@ -623,6 +609,149 @@ pub fn execute(
                                         observation.stderr = result.diagnostics.into_bytes();
                                     }
                                 }
+                                operation
+                                    if source["operations"][operation]["implementation"]
+                                        == "native" =>
+                                {
+                                    if !modules_ready {
+                                        let bundle =
+                                            native_module_offer(source, &active.run_id, id)?;
+                                        session.negotiate_modules(
+                                            bundle.offer,
+                                            &bundle.blobs,
+                                            deadline,
+                                        )?;
+                                        offered_modules = bundle.by_test;
+                                        modules_ready = true;
+                                    }
+                                    let offered = offered_modules
+                                        .get(test)
+                                        .ok_or("native operation was not frozen in module offer")?;
+                                    let parameters = native_parameters(
+                                        native_bindings
+                                            .as_ref()
+                                            .ok_or("native parameter bindings missing")?,
+                                        &source["operations"][operation],
+                                        NativeParameterContext {
+                                            available: &available,
+                                            transferred: &mut transferred,
+                                            session,
+                                            deadline,
+                                            transfer_timeout,
+                                            input_mode: &configuration.input_mode,
+                                        },
+                                    )?;
+                                    let stdout_limit = node["settings"]["stdout_bytes"]
+                                        .as_u64()
+                                        .ok_or("stdout limit missing")?
+                                        as usize;
+                                    let stderr_limit = node["settings"]["stderr_bytes"]
+                                        .as_u64()
+                                        .ok_or("stderr limit missing")?
+                                        as usize;
+                                    let request = TestRequest {
+                                        capture: None,
+                                        schema_version: 1,
+                                        key: AttemptKey {
+                                            run_id: active.run_id.clone(),
+                                            unit_id: id.into(),
+                                            platform_id: source["platform_id"]
+                                                .as_str()
+                                                .unwrap_or_default()
+                                                .into(),
+                                            test_id: test.into(),
+                                            repetition: 1,
+                                            attempt,
+                                        },
+                                        operation: operation.into(),
+                                        parameters,
+                                        prior_results: vec![],
+                                        output_dir: None,
+                                        output_specs: vec![],
+                                    };
+                                    let task = ExecuteTaskRequest {
+                                        task_id: test.into(),
+                                        run_id: active.run_id.clone(),
+                                        student_unit_id: id.into(),
+                                        working_dir: "/work/student".into(),
+                                        argv: vec![
+                                            serde_json::to_string(&request)
+                                                .map_err(|error| error.to_string())?,
+                                        ],
+                                        limits: ExecutionLimits {
+                                            cpu_time_limit: remaining(deadline)? as u64,
+                                            memory_limit: u64::from(configuration.memory_mib)
+                                                * 1024
+                                                * 1024,
+                                            output_limits: StreamOutputLimits {
+                                                stdout: stdout_limit,
+                                                stderr: stderr_limit,
+                                            },
+                                        },
+                                        timeout: remaining(deadline)?.saturating_add(2),
+                                        stdout_limit,
+                                        stderr_limit,
+                                        is_preparation: false,
+                                        module: Some(ModuleLaunch {
+                                            module_id: offered.module_id.clone(),
+                                            version: offered.version.clone(),
+                                            package_sha256: offered.executable_sha256.clone(),
+                                            package_path: offered.guest_path(),
+                                            capabilities: offered.capabilities.clone(),
+                                        }),
+                                    };
+                                    write_frame(
+                                        session.channel(),
+                                        &AgentRequest::ExecuteTaskWithProgress(task),
+                                    )
+                                    .map_err(|error| error.to_string())?;
+                                    let result = loop {
+                                        socket_deadline(session.channel(), remaining(deadline)?)?;
+                                        match read_frame::<_, AgentResponse>(session.channel())
+                                            .map_err(|error| error.to_string())?
+                                        {
+                                            AgentResponse::TaskProgress { task_id, .. }
+                                                if task_id == test => {}
+                                            AgentResponse::ExecuteTaskResult(result) => {
+                                                break result;
+                                            }
+                                            _ => {
+                                                return Err(
+                                                    "unexpected native operation result".into()
+                                                );
+                                            }
+                                        }
+                                    };
+                                    if result.run_id != active.run_id
+                                        || result.student_unit_id != id
+                                        || result.task_id != test
+                                    {
+                                        return Err("native observation identity mismatch".into());
+                                    }
+                                    observation.exit_code = result.exit_code;
+                                    observation.retryable =
+                                        result.platform_error && retryable(&result.diagnostics);
+                                    observation.outcome = Some(
+                                        if result.timed_out {
+                                            "timed_out"
+                                        } else if result.platform_error
+                                            || result.status != ExecutionStatus::Completed
+                                        {
+                                            "platform_error"
+                                        } else {
+                                            "completed"
+                                        }
+                                        .into(),
+                                    );
+                                    observation.stdout = result.stdout.into_bytes();
+                                    observation.stderr = if result.platform_error {
+                                        result.diagnostics.into_bytes()
+                                    } else {
+                                        result.stderr.into_bytes()
+                                    };
+                                    observation.stdout_truncated = result.truncated;
+                                    observation.stderr_truncated = result.truncated;
+                                }
                                 _ => return Err("unsupported frozen operation".into()),
                             }
                             Ok(())
@@ -651,6 +780,13 @@ pub fn execute(
                         && !running.cancel.load(Ordering::SeqCst);
                     success =
                         crate::sandbox_requirements::successful(&outcome, observation.exit_code);
+                    let output_record = serde_json::json!({
+                        "outcome": outcome,
+                        "exit_code": observation.exit_code,
+                        "stdout": std::str::from_utf8(&observation.stdout).ok(),
+                        "stdout_truncated": observation.stdout_truncated,
+                        "stderr_truncated": observation.stderr_truncated
+                    });
                     control::durable_rpc(
                         &runtime,
                         &Command::Attempt {
@@ -675,6 +811,7 @@ pub fn execute(
                             },
                         },
                     )?;
+                    prior_observations.insert(test.into(), output_record);
                     if retry && operation != "delivery/acquire" {
                         running.channel.lock().unwrap().take();
                         if let Some(mut old) = guest.take() {
@@ -713,6 +850,639 @@ pub fn execute(
     }
     Ok(true)
 }
+
+/// A byte-verified package set offered to one authenticated guest session.
+struct NativeModuleBundle {
+    offer: ModuleOffer,
+    blobs: BTreeMap<String, Vec<u8>>,
+    by_test: BTreeMap<String, OfferedOperation>,
+}
+
+/// Freeze and verify the native modules needed by every native node in this run plan.
+///
+/// # Parameters
+/// - `plan`: immutable run plan containing nodes and verified catalog operations.
+/// - `run_id`: active run identity bound into the guest module offer.
+/// - `unit_id`: student unit identity bound into the guest module offer.
+fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<NativeModuleBundle> {
+    let catalog_root = PathBuf::from(
+        plan["catalog_root"]
+            .as_str()
+            .ok_or("installed catalog root missing")?,
+    );
+    let mut blobs = BTreeMap::new();
+    let mut by_test = BTreeMap::new();
+    for node in plan["nodes"].as_array().ok_or("nodes missing")? {
+        let test_id = node["id"].as_str().ok_or("test ID missing")?;
+        let operation_id = node["operation"].as_str().ok_or("operation ID missing")?;
+        let operation = &plan["operations"][operation_id];
+        if operation["implementation"] != "native" {
+            continue;
+        }
+        let binary = &operation["binary"];
+        let package = binary["package"].as_str().ok_or("module package missing")?;
+        let build = binary["build"].as_str().ok_or("module build missing")?;
+        let digest = binary["sha256"].as_str().ok_or("module digest missing")?;
+        let path = catalog_root.join(package);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() > 32 * 1024 * 1024
+        {
+            return Err(format!(
+                "native module {package} is not a bounded regular file"
+            ));
+        }
+        let blob = fs::read(&path).map_err(|error| error.to_string())?;
+        if format!("{:x}", Sha256::digest(&blob)) != digest {
+            return Err(format!("native module {package} digest mismatch"));
+        }
+        if let Some(previous) = blobs.insert(digest.to_owned(), blob.clone())
+            && previous != blob
+        {
+            return Err(format!("conflicting native module bytes for {package}"));
+        }
+        let (capability_id, version) = operation["capability"]
+            .as_str()
+            .and_then(|capability| capability.rsplit_once("/v"))
+            .ok_or("native module capability is malformed")?;
+        let version = version
+            .parse::<u16>()
+            .map_err(|_| "native module capability version is malformed")?;
+        let offered = OfferedOperation {
+            test_id: test_id.into(),
+            operation: operation_id.into(),
+            module_id: package.into(),
+            version: build.into(),
+            manifest_sha256: digest.into(),
+            executable_sha256: digest.into(),
+            length: blob.len() as u64,
+            capabilities: vec![
+                PlatformCapability {
+                    id: "module.linux-x86_64-elf".into(),
+                    version: 1,
+                },
+                PlatformCapability {
+                    id: capability_id.into(),
+                    version,
+                },
+            ],
+            output_specs: vec![],
+        };
+        if by_test.insert(test_id.into(), offered).is_some() {
+            return Err(format!("duplicate native module test ID {test_id}"));
+        }
+    }
+    if by_test.is_empty() {
+        return Err("run plan has no native operations to offer".into());
+    }
+    Ok(NativeModuleBundle {
+        offer: ModuleOffer {
+            run_id: run_id.into(),
+            unit_id: unit_id.into(),
+            target: ALPINE_NATIVE_TARGET.into(),
+            process_abi: thot_core::native_test::PROCESS_ABI,
+            operations: by_test.values().cloned().collect(),
+        },
+        blobs,
+        by_test,
+    })
+}
+
+/// Borrowed execution inputs needed to resolve one operation's typed parameters.
+struct NativeParameterContext<'a> {
+    available: &'a BTreeMap<String, Value>,
+    transferred: &'a mut BTreeMap<String, String>,
+    session: &'a mut dyn Guest,
+    deadline: Instant,
+    transfer_timeout: u64,
+    input_mode: &'a str,
+}
+
+/// Resolve one node's frozen catalog bindings into native module JSON parameters.
+///
+/// # Parameters
+/// - `bindings`: serialized typed parameter bindings from the immutable node.
+/// - `operation`: resolved operation contract containing parameter cardinalities.
+/// - `context`: guest session, verified acquisitions, transfer state, and frozen input policy.
+fn native_parameters(
+    bindings: &Value,
+    operation: &Value,
+    context: NativeParameterContext<'_>,
+) -> Result<serde_json::Map<String, Value>> {
+    let object = bindings.as_object().ok_or("node parameters are missing")?;
+    let mut parameters = serde_json::Map::new();
+    for (name, binding) in object {
+        let values = binding
+            .as_object()
+            .filter(|values| values.len() == 1)
+            .ok_or_else(|| format!("native parameter {name} has an invalid binding"))?;
+        let (kind, value) = values.iter().next().unwrap();
+        let resolved = match kind.as_str() {
+            "text" => {
+                let values = value
+                    .as_array()
+                    .ok_or_else(|| format!("native text parameter {name} is malformed"))?;
+                if operation["parameters"][name]["cardinality"] == "many" {
+                    Value::Array(values.clone())
+                } else if values.len() == 1 {
+                    values[0].clone()
+                } else {
+                    return Err(format!("native text parameter {name} is not singular"));
+                }
+            }
+            "integer" | "boolean" | "scalar" => value.clone(),
+            "file_delivery" => {
+                let delivery = value
+                    .as_str()
+                    .ok_or("file delivery binding has no logical ID")?;
+                let acquired = context
+                    .available
+                    .get(delivery)
+                    .filter(|result| result["available"] == true)
+                    .ok_or_else(|| format!("file delivery {delivery} is unavailable"))?;
+                let path = if context.input_mode == "share" {
+                    acquired["guest_path"]
+                        .as_str()
+                        .ok_or("shared delivery is not mounted in the guest")?
+                        .to_owned()
+                } else if let Some(path) = context.transferred.get(delivery) {
+                    path.clone()
+                } else {
+                    let path = stage_delivery(
+                        context.session,
+                        acquired,
+                        delivery,
+                        context.deadline,
+                        context.transfer_timeout,
+                    )?;
+                    context.transferred.insert(delivery.into(), path.clone());
+                    path
+                };
+                Value::String(path)
+            }
+            _ => {
+                return Err(format!(
+                    "native parameter {name} uses unsupported binding {kind}"
+                ));
+            }
+        };
+        parameters.insert(name.clone(), resolved);
+    }
+    Ok(parameters)
+}
+
+/// Build the verified observation view used by result selectors during recovery.
+///
+/// # Parameters
+/// - `run`: durable run directory containing committed stream files.
+/// - `student`: optional prior committed student history.
+fn committed_observations(
+    run: &Path,
+    student: Option<&Expedient>,
+) -> Result<BTreeMap<String, Value>> {
+    let mut observations = BTreeMap::new();
+    let Some(student) = student else {
+        return Ok(observations);
+    };
+    for (test, attempts) in &student.tests {
+        let Some(attempt) = attempts.iter().max_by_key(|attempt| attempt.number) else {
+            continue;
+        };
+        let stdout = read_verified_stream(run, &attempt.stdout)?;
+        observations.insert(
+            test.clone(),
+            serde_json::json!({
+                "outcome": attempt.outcome,
+                "exit_code": attempt.exit_code,
+                "stdout": String::from_utf8(stdout).ok(),
+                "stdout_truncated": attempt.stdout.truncated,
+                "stderr_truncated": attempt.stderr.truncated
+            }),
+        );
+    }
+    Ok(observations)
+}
+
+/// Read a committed stream after checking its path, size, and SHA-256 identity.
+///
+/// # Parameters
+/// - `run`: durable run directory that owns the stream.
+/// - `stream`: committed stream identity and integrity metadata.
+fn read_verified_stream(run: &Path, stream: &Stream) -> Result<Vec<u8>> {
+    let relative = Path::new(&stream.path);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err("committed observation stream has an unsafe path".into());
+    }
+    let path = run.join(relative);
+    let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    let canonical_root = run.canonicalize().map_err(|error| error.to_string())?;
+    let canonical_path = path.canonicalize().map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() != stream.bytes
+        || !canonical_path.starts_with(canonical_root)
+    {
+        return Err("committed observation stream metadata is invalid".into());
+    }
+    let bytes = fs::read(&canonical_path).map_err(|error| error.to_string())?;
+    if format!("{:x}", Sha256::digest(&bytes)) != stream.sha256 {
+        return Err("committed observation stream digest mismatch".into());
+    }
+    Ok(bytes)
+}
+
+/// Resolve deferred scalar parameters from successful, committed earlier observations.
+///
+/// # Parameters
+/// - `bindings`: serialized typed bindings from one immutable workflow node.
+/// - `operation`: resolved operation contract containing parameter types and bounds.
+/// - `observations`: verified earlier-node outputs for the same student and run.
+///
+/// # Returns
+/// `None` means an explicitly optional selector had no matching inventory row.
+fn resolve_result_bindings(
+    bindings: &Value,
+    operation: &Value,
+    observations: &BTreeMap<String, Value>,
+) -> Result<Option<Value>> {
+    let mut resolved = bindings.clone();
+    let source = bindings.as_object().ok_or("node bindings are missing")?;
+    let disk_id = result_selector(source.get("disk_id"));
+    let partition_number = result_selector(source.get("partition_number"));
+    if let (Some(disk_id), Some(partition_number)) = (disk_id, partition_number) {
+        let document = selector_document(disk_id, observations)?;
+        let jsonpath = disk_id["jsonpath"]
+            .as_str()
+            .ok_or("result JSONPath missing")?;
+        let rows = matching_rows(&document, jsonpath)?;
+        if rows.is_empty() {
+            if disk_id["on_missing"] == "skip" {
+                return Ok(None);
+            }
+            return Err(format!(
+                "result selector {} returned no inventory row",
+                disk_id["test"].as_str().unwrap_or("unknown")
+            ));
+        }
+        if rows.len() != 1 {
+            return Err(format!(
+                "result selector {} is ambiguous across {} inventory rows",
+                disk_id["test"].as_str().unwrap_or("unknown"),
+                rows.len()
+            ));
+        }
+        for (name, selector) in [("disk_id", disk_id), ("partition_number", partition_number)] {
+            let property = result_property(
+                selector["jsonpath"]
+                    .as_str()
+                    .ok_or("result JSONPath missing")?,
+            )?;
+            let value = rows[0]
+                .get(&property)
+                .ok_or_else(|| format!("inventory row is missing {property}"))?;
+            resolved[name] = result_binding(name, value, &operation["parameters"][name])?;
+        }
+    }
+    for (name, binding) in source {
+        let Some(selector) = result_selector(Some(binding)) else {
+            continue;
+        };
+        if name == "disk_id" || name == "partition_number" {
+            continue;
+        }
+        let document = selector_document(selector, observations)?;
+        let jsonpath = selector["jsonpath"]
+            .as_str()
+            .ok_or("result JSONPath missing")?;
+        let values = select_values(&document, jsonpath)?;
+        if values.is_empty() && selector["on_missing"] == "skip" {
+            return Ok(None);
+        }
+        if values.len() != 1 {
+            return Err(format!(
+                "result selector {} returned {} values; expected exactly one",
+                selector["test"].as_str().unwrap_or("unknown"),
+                values.len()
+            ));
+        }
+        resolved[name] = result_binding(name, &values[0], &operation["parameters"][name])?;
+    }
+    Ok(Some(resolved))
+}
+
+/// Borrow the result selector mapping from a serialized tagged binding.
+///
+/// # Parameters
+/// - `binding`: optional serialized binding value.
+fn result_selector(binding: Option<&Value>) -> Option<&Value> {
+    binding?.get("from_result")
+}
+
+/// Load and validate the structured field selected from an earlier observation.
+///
+/// # Parameters
+/// - `selector`: authored result selector containing its source test and field path.
+/// - `observations`: verified earlier-node outputs for the same student and run.
+fn selector_document(selector: &Value, observations: &BTreeMap<String, Value>) -> Result<Value> {
+    let test = selector["test"]
+        .as_str()
+        .ok_or("result source test missing")?;
+    let observation = observations
+        .get(test)
+        .ok_or_else(|| format!("result source {test} has no committed observation"))?;
+    if observation["outcome"] != "completed"
+        || observation["exit_code"] != 0
+        || observation["stdout_truncated"] == true
+    {
+        return Err(format!(
+            "result source {test} is failed, truncated, or incomplete"
+        ));
+    }
+    let field = selector["field"].as_str().ok_or("result field missing")?;
+    let mut value = observation;
+    for component in field
+        .strip_prefix("$.")
+        .ok_or("result field path is invalid")?
+        .split('.')
+    {
+        value = value
+            .get(component)
+            .ok_or_else(|| format!("result source {test} has no field {field}"))?;
+    }
+    if field == "$.stdout" {
+        let output = value
+            .as_str()
+            .ok_or_else(|| format!("result source {test} stdout is not UTF-8 text"))?;
+        return serde_json::from_str(output)
+            .map_err(|_| format!("result source {test} stdout is not valid JSON"));
+    }
+    Ok(value.clone())
+}
+
+/// Parse and apply a supported JSONPath filter to return matching inventory rows.
+///
+/// # Parameters
+/// - `document`: parsed structured output selected from a committed observation.
+/// - `path`: validated JSONPath expression containing equality filters.
+fn matching_rows<'a>(document: &'a Value, path: &str) -> Result<Vec<&'a Value>> {
+    let (root, suffix) = path
+        .strip_prefix("$.")
+        .and_then(|path| path.split_once("[?(@."))
+        .ok_or("unsupported result JSONPath root")?;
+    let (filter, suffix) = suffix
+        .split_once(")]")
+        .ok_or("malformed result JSONPath filter")?;
+    let _ = suffix
+        .strip_prefix('.')
+        .filter(|property| !property.is_empty())
+        .ok_or("malformed result JSONPath property")?;
+    let rows = document[root]
+        .as_array()
+        .ok_or_else(|| format!("result JSONPath root {root} is not an array"))?;
+    let mut conditions = Vec::new();
+    for condition in filter.split(" && ") {
+        let condition = condition.strip_prefix("@.").unwrap_or(condition);
+        let (key, literal) = condition
+            .split_once(" == ")
+            .ok_or("malformed result JSONPath condition")?;
+        let expected = serde_json::from_str::<Value>(literal)
+            .map_err(|_| "malformed result JSONPath literal")?;
+        conditions.push((key.to_owned(), expected));
+    }
+    Ok(rows
+        .iter()
+        .filter(|row| {
+            conditions.iter().all(|(key, expected)| {
+                row.get(key.as_str())
+                    .is_some_and(|actual| actual == expected)
+            })
+        })
+        .collect())
+}
+
+/// Return all selected property values for one JSONPath filter.
+///
+/// # Parameters
+/// - `document`: parsed structured output selected from a committed observation.
+/// - `path`: validated JSONPath expression containing equality filters.
+fn select_values(document: &Value, path: &str) -> Result<Vec<Value>> {
+    let property = result_property(path)?;
+    matching_rows(document, path)?
+        .into_iter()
+        .map(|row| {
+            row.get(&property)
+                .cloned()
+                .ok_or_else(|| format!("inventory row is missing {property}"))
+        })
+        .collect()
+}
+
+/// Return the output property selected by a validated JSONPath expression.
+///
+/// # Parameters
+/// - `path`: validated JSONPath expression containing an equality filter.
+fn result_property(path: &str) -> Result<String> {
+    path.rsplit_once("].")
+        .map(|(_, property)| property.to_owned())
+        .ok_or_else(|| "malformed result JSONPath property".into())
+}
+
+/// Check a selected result value against the installed scalar parameter contract.
+///
+/// # Parameters
+/// - `name`: parameter ID receiving the selected result value.
+/// - `value`: selected JSON value.
+/// - `spec`: installed parameter kind and numeric bounds.
+fn result_binding(name: &str, value: &Value, spec: &Value) -> Result<Value> {
+    match spec["kind"].as_str() {
+        Some("text") if value.as_str().is_some() => Ok(serde_json::json!({"text":[value]})),
+        Some("integer") => {
+            let number = value
+                .as_i64()
+                .or_else(|| value.as_u64().and_then(|number| i64::try_from(number).ok()))
+                .ok_or_else(|| format!("result for {name} is not an integer"))?;
+            if spec["minimum"]
+                .as_i64()
+                .is_some_and(|minimum| number < minimum)
+                || spec["maximum"]
+                    .as_i64()
+                    .is_some_and(|maximum| number > maximum)
+            {
+                return Err(format!("result for {name} is outside installed bounds"));
+            }
+            Ok(serde_json::json!({"integer":number}))
+        }
+        _ => Err(format!(
+            "result for {name} does not match its installed scalar kind"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod native_dispatch_tests {
+    use super::*;
+
+    /// Resolve a unique complete disk identity pair from one earlier committed inventory row.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn result_bindings_require_a_unique_complete_inventory_row() {
+        let binding = |property: &str| {
+            serde_json::json!({"from_result":{
+                "test":"inventory",
+                "field":"$.stdout",
+                "jsonpath":format!("$.partitions[?(@.os_hint == \"arch\")].{property}"),
+                "on_missing":"error"
+            }})
+        };
+        let bindings = serde_json::json!({
+            "disk_id":binding("disk_id"),
+            "partition_number":binding("partition_number")
+        });
+        let operation = serde_json::json!({"parameters":{
+            "disk_id":{"kind":"text"},
+            "partition_number":{"kind":"integer","minimum":1,"maximum":128}
+        }});
+        let observations = BTreeMap::from([(
+            "inventory".into(),
+            serde_json::json!({
+                "outcome":"completed", "exit_code":0, "stdout":r#"{"partitions":[{"os_hint":"arch","disk_id":"disk-0","partition_number":3}]}"#, "stdout_truncated":false
+            }),
+        )]);
+
+        let resolved = resolve_result_bindings(&bindings, &operation, &observations)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(resolved["disk_id"], serde_json::json!({"text":["disk-0"]}));
+        assert_eq!(
+            resolved["partition_number"],
+            serde_json::json!({"integer":3})
+        );
+    }
+
+    /// Distinguish an optional absent OS from ambiguous rows and malformed source output.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn optional_result_binding_skips_only_when_no_matching_row_exists() {
+        let binding = |property: &str| {
+            serde_json::json!({"from_result":{
+                "test":"inventory", "field":"$.stdout",
+                "jsonpath":format!("$.partitions[?(@.os_hint == \"alpine\")].{property}"),
+                "on_missing":"skip"
+            }})
+        };
+        let bindings = serde_json::json!({
+            "disk_id":binding("disk_id"),
+            "partition_number":binding("partition_number")
+        });
+        let operation = serde_json::json!({"parameters":{
+            "disk_id":{"kind":"text"},
+            "partition_number":{"kind":"integer","minimum":1,"maximum":128}
+        }});
+        let inventory = |stdout: &str| {
+            serde_json::json!({
+                "outcome":"completed", "exit_code":0, "stdout":stdout, "stdout_truncated":false
+            })
+        };
+        let absent = BTreeMap::from([("inventory".into(), inventory(r#"{"partitions":[]}"#))]);
+        assert!(
+            resolve_result_bindings(&bindings, &operation, &absent)
+                .unwrap()
+                .is_none()
+        );
+
+        let ambiguous = BTreeMap::from([(
+            "inventory".into(),
+            inventory(
+                r#"{"partitions":[{"os_hint":"alpine","disk_id":"disk-0","partition_number":2},{"os_hint":"alpine","disk_id":"disk-1","partition_number":2}]}"#,
+            ),
+        )]);
+        assert!(
+            resolve_result_bindings(&bindings, &operation, &ambiguous)
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+
+        let absent_required =
+            BTreeMap::from([("inventory".into(), inventory(r#"{"partitions":[]}"#))]);
+        let mut required = bindings.clone();
+        required["disk_id"]["from_result"]["on_missing"] = Value::String("error".into());
+        required["partition_number"]["from_result"]["on_missing"] = Value::String("error".into());
+        assert!(
+            resolve_result_bindings(&required, &operation, &absent_required)
+                .unwrap_err()
+                .contains("no inventory row")
+        );
+
+        let malformed = BTreeMap::from([("inventory".into(), inventory("not json"))]);
+        assert!(
+            resolve_result_bindings(&required, &operation, &malformed)
+                .unwrap_err()
+                .contains("not valid JSON")
+        );
+
+        let truncated = BTreeMap::from([(
+            "inventory".into(),
+            serde_json::json!({
+                "outcome":"completed", "exit_code":0,
+                "stdout":r#"{"partitions":[]}"#, "stdout_truncated":true
+            }),
+        )]);
+        assert!(
+            resolve_result_bindings(&bindings, &operation, &truncated)
+                .unwrap_err()
+                .contains("truncated")
+        );
+    }
+
+    /// Ensure native negotiation deduplicates package bytes but binds each node identity.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn native_offer_groups_packages_and_keeps_operation_node_ids() {
+        let directory =
+            std::env::temp_dir().join(format!("thot-native-offer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let bash = b"bash module";
+        let disk = b"disk module";
+        fs::write(directory.join("thot-test-bash"), bash).unwrap();
+        fs::write(directory.join("thot-test-disk"), disk).unwrap();
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let binary = |package: &str, bytes: &[u8]| serde_json::json!({"package":package,"build":"0.2.1","sha256":digest(bytes)});
+        let plan = serde_json::json!({
+            "catalog_root":directory,
+            "operations":{
+                "bash/run":{"implementation":"native","capability":"module.native-args-context/v1","binary":binary("thot-test-bash",bash)},
+                "ova/inspect_disks":{"implementation":"native","capability":"module.native-args-context/v1","binary":binary("thot-test-disk",disk)}
+            },
+            "nodes":[
+                {"id":"script-one","operation":"bash/run"},
+                {"id":"script-two","operation":"bash/run"},
+                {"id":"inventory","operation":"ova/inspect_disks"}
+            ]
+        });
+
+        let bundle = native_module_offer(&plan, "run-1", "student-1").unwrap();
+
+        assert_eq!(bundle.offer.operations.len(), 3);
+        assert_eq!(bundle.blobs.len(), 2);
+        assert_eq!(bundle.by_test["script-one"].executable_sha256, digest(bash));
+        assert_eq!(bundle.by_test["script-two"].module_id, "thot-test-bash");
+        assert_eq!(bundle.by_test["inventory"].module_id, "thot-test-disk");
+        let _ = fs::remove_dir_all(directory);
+    }
+}
+
 #[derive(Default)]
 struct Observation {
     retryable: bool,

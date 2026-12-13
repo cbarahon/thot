@@ -131,7 +131,7 @@ checks:
     operation: jsonpath
     decode: stdout
     parameters:
-      predicate: '$.observation.disks[?(@.partition_scheme == "gpt")]'
+      predicate: '$.disks[?(@.partition_scheme == "gpt")]'
   layout_and_fstab:
     tests: [inventory, arch-root, windows-system, import]
     operation: review

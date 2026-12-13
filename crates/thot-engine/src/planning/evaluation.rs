@@ -1,3 +1,6 @@
+//! Purpose: Compile frozen on-demand checks, reviews, rubrics, and grade rules.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use regex::Regex;
@@ -33,6 +36,13 @@ pub(crate) enum Predicate {
             deserialize_with = "deserialize_regex"
         )]
         pattern: Regex,
+    },
+    JsonPath {
+        field: String,
+        path: String,
+    },
+    Review {
+        prompt: String,
     },
 }
 
@@ -71,6 +81,11 @@ pub(crate) struct Grade {
     pub(crate) not_delivered_mark: Option<f64>,
 }
 
+/// Compile the supported evaluation contract from an assessment and its frozen workflow nodes.
+///
+/// # Parameters
+/// - `assessment`: resolved assessment YAML mapping.
+/// - `nodes`: workflow nodes available as check evidence.
 pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> {
     for key in ["extern", "marks"] {
         unsupported_unless_empty(assessment, "", key, false)?;
@@ -105,23 +120,32 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             ],
         )?;
         reject_extras(value, &path)?;
-        operation(value, "decode", "none", &path)?;
         operation(value, "match", "all", &path)?;
-        let tests = references(value, "tests", &path, |id| {
-            nodes
-                .iter()
-                .any(|node| node.id == id && node.operation == "bash/run")
-        })?;
-        let parameters = value
-            .get("parameters")
-            .cloned()
-            .unwrap_or_else(|| Value::Mapping(Mapping::new()));
-        let field = format!("{path}.parameters");
+        let decode = value
+            .get("decode")
+            .map(|value| string(value, &format!("{path}.decode")))
+            .transpose()?
+            .unwrap_or("none");
+        if !matches!(decode, "none" | "stdout") {
+            return Err(format!("{path}.decode: expected none or stdout"));
+        }
         let kind = value
             .get("operation")
             .map(|value| string(value, &format!("{path}.operation")))
             .transpose()?
             .unwrap_or("exit_code");
+        let tests = references(
+            value,
+            "tests",
+            &path,
+            |id| nodes.iter().any(|node| node.id == id),
+            kind == "review",
+        )?;
+        let parameters = value
+            .get("parameters")
+            .cloned()
+            .unwrap_or_else(|| Value::Mapping(Mapping::new()));
+        let field = format!("{path}.parameters");
         let predicate = match kind {
             "exit_code" => {
                 keys(&parameters, &field, &["equals"])?;
@@ -148,6 +172,30 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
                 Predicate::Regex {
                     field: stream.to_owned(),
                     pattern,
+                }
+            }
+            "jsonpath" => {
+                if decode != "stdout" {
+                    return Err(format!("{path}.decode: jsonpath checks require stdout"));
+                }
+                keys(&parameters, &field, &["predicate"])?;
+                let path = string(&parameters["predicate"], &format!("{field}.predicate"))?;
+                validate_jsonpath(path, &format!("{field}.predicate"))?;
+                Predicate::JsonPath {
+                    field: "stdout".into(),
+                    path: path.into(),
+                }
+            }
+            "review" => {
+                keys(&parameters, &field, &["prompt"])?;
+                let prompt = string(&parameters["prompt"], &format!("{field}.prompt"))?;
+                if prompt.trim().is_empty() {
+                    return Err(format!(
+                        "{field}.prompt: expected a non-empty review prompt"
+                    ));
+                }
+                Predicate::Review {
+                    prompt: prompt.into(),
                 }
             }
             _ => {
@@ -235,7 +283,13 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         reject_extras(value, &path)?;
         operation(value, "calculation", "weighted_avg", &path)?;
         let scale = positive(value.get("scale"), 10.0, &format!("{path}.scale"))?;
-        let references = references(value, "rubrics", &path, |id| rubrics.contains_key(id))?;
+        let references = references(
+            value,
+            "rubrics",
+            &path,
+            |id| rubrics.contains_key(id),
+            false,
+        )?;
         let weights = match value.get("weights") {
             None => vec![1.0; references.len()],
             Some(weights) => list(weights, &format!("{path}.weights"))?
@@ -323,11 +377,20 @@ fn positive(value: Option<&Value>, default: f64, field: &str) -> Result<f64> {
         .ok_or_else(|| format!("{field}: expected a positive finite number"))
 }
 
+/// Validate unique references to earlier workflow or evaluation entries.
+///
+/// # Parameters
+/// - `value`: YAML mapping containing the reference sequence.
+/// - `key`: mapping key holding references.
+/// - `field`: parent field path for diagnostics.
+/// - `exists`: predicate confirming a referenced ID is valid.
+/// - `allow_empty`: whether an empty sequence is valid for this rule.
 fn references(
     value: &Value,
     key: &str,
     field: &str,
     exists: impl Fn(&str) -> bool,
+    allow_empty: bool,
 ) -> Result<Vec<String>> {
     let field = format!("{field}.{key}");
     let mut seen = BTreeSet::new();
@@ -345,8 +408,49 @@ fn references(
             Ok(name.to_owned())
         })
         .collect::<Result<Vec<_>>>()?;
-    if references.is_empty() {
+    if references.is_empty() && !allow_empty {
         return Err(format!("{field}: expected at least one reference"));
     }
     Ok(references)
+}
+
+/// Validate the JSONPath subset used for JSON output checks.
+///
+/// # Parameters
+/// - `path`: authored JSONPath expression.
+/// - `field`: YAML path used to report malformed input.
+fn validate_jsonpath(path: &str, field: &str) -> Result<()> {
+    if !path.starts_with("$.") || !path.contains("[?(@.") || !path.contains(")]") {
+        return Err(format!("{field}: unsupported JSONPath expression"));
+    }
+    let (_, filter) = path
+        .split_once("[?(@.")
+        .ok_or_else(|| format!("{field}: malformed JSONPath filter"))?;
+    let (filter, suffix) = filter
+        .split_once(")]")
+        .ok_or_else(|| format!("{field}: malformed JSONPath filter"))?;
+    for condition in filter.split(" && ") {
+        let condition = condition.strip_prefix("@.").unwrap_or(condition);
+        let Some((key, literal)) = condition.split_once(" == ") else {
+            return Err(format!("{field}: malformed JSONPath condition"));
+        };
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            || serde_json::from_str::<String>(literal).is_err()
+        {
+            return Err(format!("{field}: invalid JSONPath condition"));
+        }
+    }
+    if !suffix.is_empty()
+        && (!suffix.starts_with('.')
+            || suffix[1..].is_empty()
+            || !suffix[1..]
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    {
+        return Err(format!("{field}: malformed JSONPath property"));
+    }
+    Ok(())
 }

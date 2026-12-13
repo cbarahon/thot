@@ -91,6 +91,20 @@ pub fn resolve_settings(
             settings.merge(entry.select(key).under_key(key));
         }
     }
+    if let Some(value) = platform.get("student_timeout_seconds") {
+        leaf(
+            value,
+            "platform.student_timeout_seconds",
+            &entry.location("student_timeout_seconds"),
+            &entry,
+        )?;
+        settings.merge(
+            entry
+                .select("student_timeout_seconds")
+                .under_key("student_timeout_seconds")
+                .under_key("platform"),
+        );
+    }
     validate_profile(profile)?;
     Ok(settings)
 }
