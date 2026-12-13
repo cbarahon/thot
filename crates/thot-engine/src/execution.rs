@@ -82,6 +82,15 @@ pub fn execute(
         }
         let id = student["student_id"].as_str().ok_or("student ID missing")?;
         let previous = history.students.get(id);
+        let resume = previous
+            .map(|student| crate::recovery::resume_steps(source, student))
+            .transpose()?
+            .unwrap_or_else(|| {
+                vec![
+                    crate::recovery::ResumeStep::Execute;
+                    source["nodes"].as_array().map_or(0, Vec::len)
+                ]
+            });
         let elapsed = previous
             .and_then(|student| student.tests.values().flatten().map(|a| a.started_at).min())
             .map(|start| Utc::now().signed_duration_since(start).num_seconds().max(0) as u64)
@@ -102,18 +111,22 @@ pub fn execute(
         let mut transferred: BTreeMap<String, String> = BTreeMap::new();
         let mut modules_ready = false;
         let student_result: Result<()> = (|| {
-            for node in source["nodes"].as_array().ok_or("nodes missing")? {
+            for (node_index, node) in source["nodes"]
+                .as_array()
+                .ok_or("nodes missing")?
+                .iter()
+                .enumerate()
+            {
                 if running.cancel.load(Ordering::SeqCst) {
                     return Ok(());
                 }
                 let test = node["id"].as_str().ok_or("node ID missing")?;
                 let operation = node["operation"].as_str().ok_or("operation missing")?;
                 let prerequisites = node["requires"].as_array().ok_or("prerequisites missing")?;
-                let prior = previous
-                    .and_then(|student| student.tests.get(test))
-                    .and_then(|a| a.iter().max_by_key(|a| a.number));
+                let prior =
+                    previous.and_then(|student| crate::recovery::latest_attempt(student, test));
                 if let Some(prior) = prior
-                    && prior.outcome != "interrupted"
+                    && resume.get(node_index) == Some(&crate::recovery::ResumeStep::Reuse)
                 {
                     results.insert(
                         test.into(),

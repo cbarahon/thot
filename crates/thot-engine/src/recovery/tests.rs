@@ -1,10 +1,119 @@
+//! Purpose: Validate frozen-plan recovery, retained acquisitions, and cleanup safeguards.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+
 use super::*;
 use crate::{
     planning::tests::Fixture,
-    sandbox_repository::on_demand::{AttemptCommit, NodeProgress, RunWriter, State},
+    sandbox_repository::on_demand::{Attempt, AttemptCommit, NodeProgress, RunWriter, State},
 };
 use chrono::Utc;
 use std::os::unix::fs::PermissionsExt;
+
+/// Verify that recovery reimports a committed VM when unfinished dependent work needs it.
+#[test]
+fn resume_rebuilds_committed_import_for_outstanding_descendant() {
+    let plan = serde_json::json!({"nodes":[
+        {"id":"import","operation":"libvirt/import_ova","requires":[]},
+        {"id":"inventory","operation":"ova/inspect_disks","requires":["import"]},
+        {"id":"root","operation":"libguestfs/linux_rootfs_info","requires":["inventory"]}
+    ]});
+    let now = Utc::now();
+    let student = Expedient {
+        nodes: Default::default(),
+        schema_version: "thot.expedient/v1".into(),
+        student_id: "student-01".into(),
+        assignment: serde_yaml::Value::Null,
+        availability: Default::default(),
+        tests: [(
+            "import".into(),
+            vec![Attempt {
+                number: 1,
+                prerequisites: vec![],
+                started_at: now,
+                finished_at: now,
+                outcome: "completed".into(),
+                exit_code: Some(0),
+                stdout: repository::Stream {
+                    path: String::new(),
+                    bytes: 0,
+                    truncated: false,
+                    sha256: String::new(),
+                },
+                stderr: repository::Stream {
+                    path: String::new(),
+                    bytes: 0,
+                    truncated: false,
+                    sha256: String::new(),
+                },
+                evaluation: serde_yaml::Value::Null,
+            }],
+        )]
+        .into_iter()
+        .collect(),
+        evaluation: serde_yaml::Value::Null,
+    };
+    assert_eq!(
+        resume_steps(&plan, &student).unwrap(),
+        vec![
+            ResumeStep::RebuildWorkspace,
+            ResumeStep::Execute,
+            ResumeStep::Execute
+        ]
+    );
+}
+
+/// Verify that a completed import remains reusable when all dependent work is committed.
+#[test]
+fn resume_reuses_import_when_no_dependent_work_remains() {
+    let plan = serde_json::json!({"nodes":[
+        {"id":"import","operation":"libvirt/import_ova","requires":[]},
+        {"id":"inventory","operation":"ova/inspect_disks","requires":["import"]}
+    ]});
+    let mut student = Expedient {
+        nodes: Default::default(),
+        schema_version: "thot.expedient/v1".into(),
+        student_id: "student-01".into(),
+        assignment: serde_yaml::Value::Null,
+        availability: Default::default(),
+        tests: Default::default(),
+        evaluation: serde_yaml::Value::Null,
+    };
+    for id in ["import", "inventory"] {
+        let now = Utc::now();
+        student.tests.insert(
+            id.into(),
+            vec![Attempt {
+                number: 1,
+                prerequisites: vec![],
+                started_at: now,
+                finished_at: now,
+                outcome: "completed".into(),
+                exit_code: Some(0),
+                stdout: repository::Stream {
+                    path: String::new(),
+                    bytes: 0,
+                    truncated: false,
+                    sha256: String::new(),
+                },
+                stderr: repository::Stream {
+                    path: String::new(),
+                    bytes: 0,
+                    truncated: false,
+                    sha256: String::new(),
+                },
+                evaluation: serde_yaml::Value::Null,
+            }],
+        );
+    }
+    assert_eq!(
+        resume_steps(&plan, &student).unwrap(),
+        vec![ResumeStep::Reuse; 2]
+    );
+}
+/// Create a run with a frozen fixture plan in the running state.
+///
+/// # Parameters
+/// - `f`: plan fixture that owns the temporary run directory.
 fn writer(f: &Fixture) -> RunWriter {
     let mut writer = repository::test_reserve(&f.root).unwrap();
     writer.transition(State::Validating, None).unwrap();
@@ -17,6 +126,7 @@ fn writer(f: &Fixture) -> RunWriter {
     writer
 }
 #[test]
+/// Verify that interrupted acquisition resumes from retained bytes and obeys its retry budget.
 fn interrupted_acquisition_reuses_verified_bytes_and_exhausts_recovery_budget() {
     let f = Fixture::new();
     let mut writer = writer(&f);
@@ -70,6 +180,7 @@ fn interrupted_acquisition_reuses_verified_bytes_and_exhausts_recovery_budget() 
     assert!(writer.recovery_restart(1).unwrap());
 }
 #[test]
+/// Verify frozen identity and exact risk approval before a run may resume.
 fn frozen_identity_and_exact_approval_are_required() {
     let f = Fixture::new();
     let writer = writer(&f);
@@ -100,6 +211,13 @@ fn frozen_identity_and_exact_approval_are_required() {
     fs::write(path, serde_yaml::to_string(&plan).unwrap()).unwrap();
     assert!(frozen(writer.path()).unwrap_err().contains("digest"));
 }
+/// Commit a synthetic observation for repository and recovery tests.
+///
+/// # Parameters
+/// - `w`: run writer receiving the durable observation.
+/// - `number`: logical attempt number.
+/// - `outcome`: attempt outcome to persist.
+/// - `stdout`: exact raw stdout bytes for the attempt.
 fn commit(w: &mut RunWriter, number: u32, outcome: &str, stdout: &[u8]) {
     w.commit_attempt(AttemptCommit {
         student: "student-01".into(),
@@ -119,6 +237,7 @@ fn commit(w: &mut RunWriter, number: u32, outcome: &str, stdout: &[u8]) {
     .unwrap();
 }
 #[test]
+/// Verify that recovery resolves pending checks without repeating committed judgments.
 fn recovery_resolves_pending_checks_without_repeating_committed_judgments() {
     let f = Fixture::new();
     let mut writer = writer(&f);
@@ -143,6 +262,7 @@ fn recovery_resolves_pending_checks_without_repeating_committed_judgments() {
 }
 
 #[test]
+/// Verify that a symlinked runtime is rejected without touching its foreign target.
 fn symlinked_runtime_is_rejected_before_loading_a_manifest() {
     let f = Fixture::new();
     let run = f.root.join("run_test");

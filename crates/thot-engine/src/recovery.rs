@@ -22,6 +22,119 @@ pub struct History {
     pub students: BTreeMap<String, Expedient>,
     pub committed: usize,
 }
+
+/// Work the executor must perform for a node when resuming a fresh guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeStep {
+    /// Reuse the latest committed observation without invoking the operation.
+    Reuse,
+    /// Execute a node that has no committed observation or was interrupted.
+    Execute,
+    /// Recreate an imported VM workspace needed by outstanding dependent work.
+    RebuildWorkspace,
+}
+
+/// Plan node recovery while preserving committed observations and rebuilding lost guest state.
+///
+/// A new execution creates a fresh guest. A committed OVA import therefore cannot be treated
+/// as durable guest state when an unfinished descendant still needs the imported workspace.
+///
+/// # Parameters
+/// - `plan`: frozen plan object containing the ordered `nodes` array.
+/// - `student`: committed history for one student.
+///
+/// # Returns
+/// One step per plan node, in plan order.
+pub fn resume_steps(plan: &Value, student: &Expedient) -> Result<Vec<ResumeStep>> {
+    let nodes = plan["nodes"]
+        .as_array()
+        .ok_or("frozen plan nodes missing")?;
+    let mut ids = BTreeMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let id = node["id"].as_str().ok_or("frozen node ID missing")?;
+        ids.insert(id, index);
+    }
+
+    let committed = |index: usize| {
+        nodes[index]["id"]
+            .as_str()
+            .and_then(|id| latest_attempt(student, id))
+            .is_some_and(|attempt| {
+                !["interrupted", "cancelled"].contains(&attempt.outcome.as_str())
+            })
+    };
+    let mut steps = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            if committed(index) {
+                ResumeStep::Reuse
+            } else {
+                ResumeStep::Execute
+            }
+        })
+        .collect::<Vec<_>>();
+
+    for (index, node) in nodes.iter().enumerate() {
+        if node["operation"] != "libvirt/import_ova" || !committed(index) {
+            continue;
+        }
+        if nodes.iter().enumerate().any(|(candidate, _)| {
+            !committed(candidate) && depends_on(candidate, index, nodes, &ids)
+        }) {
+            steps[index] = ResumeStep::RebuildWorkspace;
+        }
+    }
+    Ok(steps)
+}
+
+/// Determine whether a node depends directly or transitively on an earlier plan node.
+///
+/// # Parameters
+/// - `candidate`: node index whose prerequisites are inspected.
+/// - `target`: node index being searched for in the dependency chain.
+/// - `nodes`: ordered frozen plan nodes.
+/// - `ids`: lookup from node identity to its plan index.
+fn depends_on(
+    candidate: usize,
+    target: usize,
+    nodes: &[Value],
+    ids: &BTreeMap<&str, usize>,
+) -> bool {
+    let Some(requirements) = nodes[candidate]["requires"].as_array() else {
+        return false;
+    };
+    requirements.iter().any(|requirement| {
+        let dependency = requirement
+            .as_str()
+            .or_else(|| requirement.get("test").and_then(Value::as_str));
+        dependency
+            .and_then(|id| ids.get(id).copied())
+            .is_some_and(|index| {
+                index == target || (index < candidate && depends_on(index, target, nodes, ids))
+            })
+    })
+}
+
+/// Return the most recent committed attempt for a node, if any.
+///
+/// # Parameters
+/// - `student`: committed history for one student.
+/// - `node_id`: logical node identity from the frozen plan.
+pub(crate) fn latest_attempt<'a>(
+    student: &'a Expedient,
+    node_id: &str,
+) -> Option<&'a repository::Attempt> {
+    student
+        .tests
+        .get(node_id)?
+        .iter()
+        .max_by_key(|attempt| attempt.number)
+}
+/// Load durable per-student attempts and the run-wide committed-attempt count.
+///
+/// # Parameters
+/// - `run`: run directory containing persisted expedients and status.
 pub fn history(run: &Path) -> Result<History> {
     Ok(History {
         students: repository::expedients(run)?
@@ -31,6 +144,10 @@ pub fn history(run: &Path) -> Result<History> {
         committed: repository::read_status(run)?.committed_attempts,
     })
 }
+/// Read and validate the run's immutable effective-plan snapshot.
+///
+/// # Parameters
+/// - `run`: run directory containing the frozen plan snapshot.
 pub fn frozen(run: &Path) -> Result<Value> {
     let value: Value = serde_yaml::from_slice(
         &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|e| e.to_string())?,
@@ -47,6 +164,11 @@ pub fn frozen(run: &Path) -> Result<Value> {
     }
     Ok(value)
 }
+/// Verify that recorded approval matches the frozen run risks and digest.
+///
+/// # Parameters
+/// - `run`: run directory containing approval and status records.
+/// - `frozen`: validated frozen plan envelope.
 pub fn approved(run: &Path, frozen: &Value) -> Result<()> {
     let risks = frozen["plan"]["risks"]
         .as_array()
@@ -71,6 +193,10 @@ pub fn approved(run: &Path, frozen: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Check every frozen engine, provider, agent, and operation binary against its digest.
+///
+/// # Parameters
+/// - `frozen`: validated frozen plan envelope containing binary identities.
 pub fn verify_tools(frozen: &Value) -> Result<()> {
     let root = Path::new(
         frozen["plan"]["catalog_root"]
@@ -95,6 +221,10 @@ pub fn verify_tools(frozen: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Reject an absent, symlinked, non-directory, or foreign-owned runtime directory.
+///
+/// # Parameters
+/// - `run`: run directory whose runtime ownership must be checked.
 fn verify_runtime(run: &Path) -> Result<()> {
     let path = run.join("runtime");
     let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
@@ -106,6 +236,13 @@ fn verify_runtime(run: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// Reconcile manifest-listed provider resources against the verified frozen configuration.
+///
+/// # Parameters
+/// - `provider`: provider implementation responsible for resource-specific reconciliation.
+/// - `run`: run directory containing snapshots and ownership records.
+/// - `cache`: shared immutable provider cache directory.
+/// - `ownership`: recorder for resources whose durable state changes during reconciliation.
 pub fn reconcile(
     provider: &dyn SandboxProvider,
     run: &Path,
@@ -143,7 +280,14 @@ pub fn reconcile(
     }
     Ok(())
 }
-/// A retained acquisition is always reverified; originals are not a recovery fallback.
+/// Verify and describe retained acquisition copies without consulting their original source.
+///
+/// # Parameters
+/// - `run`: run directory containing staged acquisition attempts.
+/// - `student`: student history containing acquisition identity and receipt data.
+///
+/// # Returns
+/// Verified, unreleased acquisitions indexed by logical delivery ID.
 pub fn retained(run: &Path, student: &Expedient) -> Result<BTreeMap<String, Value>> {
     let mut values = BTreeMap::new();
     for (delivery, availability) in &student.availability {
@@ -202,6 +346,10 @@ struct CleanupOwner<'a> {
     writer: &'a repository::RunWriter,
 }
 impl Ownership for CleanupOwner<'_> {
+    /// Persist the provider's reconciled resource state in the run journal.
+    ///
+    /// # Parameters
+    /// - `r`: verified resource whose reconciliation state changed.
     fn commit(&mut self, r: &OwnedResource) -> Result<()> {
         self.writer.record_reconciled_resource(r)
     }
@@ -267,6 +415,10 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
         }
     }
     let staging = run.join("runtime/staging");
+    /// Verify that every staging entry is an owned regular file or directory.
+    ///
+    /// # Parameters
+    /// - `path`: staging path to validate recursively.
     fn verify_tree(path: &Path) -> Result<()> {
         let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
         if meta.is_symlink()
@@ -295,7 +447,11 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-/// Ownership writes remain serialized by the local agent during recovery.
+/// Create the ownership recorder used by the local agent during recovery.
+///
+/// # Parameters
+/// - `runtime`: private runtime directory used for durable ownership records.
+/// - `run_id`: active run identity associated with those records.
 pub fn active_owner(runtime: &Path, run_id: &str) -> AgentOwnership {
     AgentOwnership {
         runtime: runtime.into(),
