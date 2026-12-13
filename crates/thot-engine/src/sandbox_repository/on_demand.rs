@@ -778,9 +778,83 @@ impl RunWriter {
         Ok(self.ack())
     }
 
+    /// Persist a validated instructor decision for one frozen review check.
+    ///
+    /// # Parameters
+    /// - `student_id`: student identity from this run's frozen roster.
+    /// - `check_id`: frozen check whose predicate requires instructor review.
+    /// - `review`: immutable reviewer identity, decision, timestamp, and optional note.
+    pub fn record_review(
+        &mut self,
+        student_id: &str,
+        check_id: &str,
+        review: crate::grading::ReviewRecord,
+    ) -> Result<()> {
+        if !matches!(self.status.state, State::Completed | State::Failed) {
+            return Err("reviews require a completed or failed run".into());
+        }
+        let plan: serde_yaml::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+        let rules: crate::planning::evaluation::Evaluation = serde_json::from_value(
+            serde_json::to_value(&plan["plan"]["evaluation"]).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| format!("frozen evaluation: {error}"))?;
+        if !rules.checks.get(check_id).is_some_and(|check| {
+            matches!(
+                check.predicate,
+                crate::planning::evaluation::Predicate::Review { .. }
+            )
+        }) {
+            return Err("check is not an instructor review in the frozen plan".into());
+        }
+        if review.reviewer.is_empty()
+            || review.reviewer.len() > 128
+            || review.reviewer.bytes().any(|byte| byte.is_ascii_control())
+            || review.comment.as_ref().is_some_and(|comment| {
+                comment.len() > 4000
+                    || comment.chars().any(|character| {
+                        character.is_control() && !matches!(character, '\n' | '\t')
+                    })
+            })
+        {
+            return Err("review identity or comment is invalid or too long".into());
+        }
+        let name = format!("{}.yaml", encode_id(student_id));
+        let mut student: Expedient = read_yaml(&self.path.join(&name))?;
+        if student.student_id != student_id {
+            return Err("review student identity mismatch".into());
+        }
+        let mut evaluation = if student.evaluation.is_null() {
+            crate::grading::evaluate_run(&self.path)?
+                .into_iter()
+                .find(|value| value.student_id == student_id)
+                .ok_or("review student is not in this run")?
+        } else {
+            serde_yaml::from_value(student.evaluation.clone()).map_err(|error| error.to_string())?
+        };
+        if let Some(previous) = evaluation.reviews.get(check_id) {
+            if previous.decision == review.decision
+                && previous.reviewer == review.reviewer
+                && previous.comment == review.comment
+            {
+                return Ok(());
+            }
+            return Err("an instructor decision is already recorded for this check".into());
+        }
+        evaluation.reviews.insert(check_id.into(), review);
+        student.evaluation = serde_yaml::to_value(evaluation).map_err(|error| error.to_string())?;
+        self.yaml(&name, &student)
+    }
+
+    /// Persist an evaluation derived from this run's frozen plan and committed evidence.
+    ///
+    /// # Parameters
+    /// - `evaluation`: complete student evaluation whose plan/student identity is verified.
     pub fn commit_evaluation(&self, evaluation: crate::grading::StudentEvaluation) -> Result<()> {
-        if self.status.state != State::Running {
-            return Err("evaluation requires a running run".into());
+        if !matches!(
+            self.status.state,
+            State::Running | State::Completed | State::Failed
+        ) {
+            return Err("evaluation requires a running or reviewable run".into());
         }
         let plan: serde_yaml::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
         if evaluation.schema_version != "thot.evaluation/v1"
@@ -1788,9 +1862,50 @@ mod tests {
         );
 
         writer.commit_attempt(attempt).unwrap();
+        let student = encode_id("../status/ñ");
+        let attempt_dir = writer
+            .path()
+            .join(student)
+            .join(encode_id("capture"))
+            .join("attempt-2");
+        directory(&attempt_dir).unwrap();
+        directory(&attempt_dir.join("artifacts")).unwrap();
+        atomic(
+            &attempt_dir
+                .join("artifacts")
+                .join(encode_id("capture_diagnostics")),
+            b"partial publication",
+        )
+        .unwrap();
+        assert_eq!(
+            expedients(writer.path()).unwrap()[0].tests["capture"].len(),
+            1
+        );
+
+        let mut replay = commit();
+        replay.test = "capture".into();
+        replay.number = 2;
+        replay.artifacts = vec![ArtifactCommit {
+            role: "capture_diagnostics".into(),
+            source_path: "capture-diagnostics.json".into(),
+            bytes: br#"{"attempt":2}"#.to_vec(),
+        }];
+        writer.commit_attempt(replay.clone()).unwrap();
+        writer.commit_attempt(replay).unwrap();
+        let attempts = expedients(writer.path()).unwrap();
+        assert_eq!(attempts[0].tests["capture"].len(), 2);
+        assert_eq!(
+            read_stream(
+                writer.path(),
+                &attempts[0].tests["capture"][1].artifacts[0].stream
+            )
+            .unwrap(),
+            br#"{"attempt":2}"#
+        );
+
         let mut undeclared = commit();
         undeclared.test = "capture".into();
-        undeclared.number = 2;
+        undeclared.number = 3;
         undeclared.artifacts = vec![ArtifactCommit {
             role: "other".into(),
             source_path: "other.bin".into(),

@@ -6,6 +6,11 @@ use thot_engine::{
     sandbox_repository::on_demand as repository,
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+/// Select and print one terminal run's committed instructor report.
+///
+/// # Parameters
+/// - `project`: project root or subdirectory used to discover the v1 project.
+/// - `args`: optional run ID supplied by the CLI.
 pub fn handle(project: &Path, args: &[String]) -> Result<()> {
     if args.len() > 1 || args.first().is_some_and(|id| !id.starts_with("run_")) {
         return Err("usage: thot report [RUN_ID] (terminal instructor report only)".into());
@@ -15,6 +20,10 @@ pub fn handle(project: &Path, args: &[String]) -> Result<()> {
     print!("{}", render(&path)?);
     Ok(())
 }
+/// Escape control characters so user data cannot break report table rows.
+///
+/// # Parameters
+/// - `value`: untrusted text displayed in the terminal report.
 fn cell(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -22,6 +31,10 @@ fn cell(value: &str) -> String {
         .replace('\r', "\\r")
         .replace('\n', "\\n")
 }
+/// Format a resolved score or a stable pending-state label.
+///
+/// # Parameters
+/// - `result`: computed check, rubric, or grade value.
 fn number(result: &ValueResult) -> String {
     match result.value {
         Some(value) => match result.scale {
@@ -37,6 +50,10 @@ fn number(result: &ValueResult) -> String {
         }
     }
 }
+/// Render run status, evaluation values, and diagnostics from durable run files.
+///
+/// # Parameters
+/// - `run`: selected run directory containing frozen plan and committed evidence.
 fn render(run: &Path) -> Result<String> {
     let status = repository::read_status(run)?;
     let mut output = format!("Run {} • {:?}\n", status.run_id, status.state);
@@ -166,6 +183,7 @@ mod tests {
         grading::{Evidence, State as EvaluationState},
         sandbox_repository::on_demand::{Attempt, Expedient, State, Status, Stream},
     };
+    /// Ensure reports use committed results after live project files change.
     #[test]
     fn instructor_report_uses_committed_results_after_live_definition_changes() {
         let root = std::env::temp_dir().join(format!("thot-report-{}", uuid::Uuid::new_v4()));
@@ -216,6 +234,7 @@ mod tests {
             plan_digest: "frozen".into(),
             student_id: "student\t01".into(),
             missing_deliveries: vec![],
+            reviews: BTreeMap::new(),
             checks: BTreeMap::from([("zero-status".into(), value)]),
             rubrics: BTreeMap::from([("correctness".into(), points.clone())]),
             grades: BTreeMap::from([("final".into(), points)]),
@@ -277,6 +296,7 @@ mod tests {
         );
         fs::remove_dir_all(root).unwrap();
     }
+    /// Ensure unsupported report formats fail before project discovery.
     #[test]
     fn unsupported_report_outputs_are_rejected_before_accessing_a_project() {
         assert!(

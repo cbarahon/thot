@@ -494,7 +494,7 @@ Evaluation reads persisted observations. Use unique IDs across checks, marks, ru
 | `exit_code` | Optional integer `equals`, default 0, range 0–255. Compare with recorded exit status |
 | `regex` | Required string `pattern`, compiled regex. Optional `field` defaults to `stdout`, also accepts `stderr`. Pass on a match |
 | `jsonpath` | Required string `predicate`, valid JSONPath against the observation record. Pass on a truthy match. With `decode: stdout` use `$.observation` for the decoded value |
-| `review` | Optional label `prompt`, default check ID. Await a recorded instructor verdict |
+| `review` | Optional label `prompt`, default check ID. Await a durable instructor verdict; use `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]` after the run becomes terminal |
 | `import/csv` | Required `file` under `definition/` and `column` header. Optional `key` defaults to `student_id`, also accepts `external_id` from student properties. Require one matching row with 0 or 1 |
 
 A zero divisor, out-of-range mark, missing review or unresolved required observation yields pending with a diagnostic. Check failure on complete evidence can yield zero. Infrastructure failures propagate pending to dependent results. Missing submission, timeout and operational failure remain distinct. An expression match is truthy unless its value is false, null, numeric zero or an empty string or collection.

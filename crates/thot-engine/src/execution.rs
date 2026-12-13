@@ -775,7 +775,7 @@ pub fn execute(
                                             &output_attempt_id(&active.run_id, id, test, attempt),
                                             manifest,
                                             &offered.output_specs,
-                                            collection_deadline(deadline),
+                                            output_collection_deadline(deadline),
                                         )?;
                                     } else if offered.output_specs.iter().any(|spec| spec.required)
                                         && result.status == ExecutionStatus::Completed
@@ -1866,6 +1866,14 @@ fn stage_delivery(
 mod scheduler_tests;
 
 fn collection_deadline(execution_deadline: Instant) -> Instant {
-    // Collection is bounded separately because declared diagnostics may be tens of MiB.
+    execution_deadline + Duration::from_secs(2)
+}
+
+/// Bound the extra time allowed to retrieve declared output files after module completion.
+///
+/// # Parameters
+/// - `execution_deadline`: operation deadline after which artifact transfer may continue.
+fn output_collection_deadline(execution_deadline: Instant) -> Instant {
+    // The catalog caps one attempt's declared transfer at 64 MiB.
     execution_deadline + Duration::from_secs(120)
 }

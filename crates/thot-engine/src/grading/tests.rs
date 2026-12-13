@@ -1,3 +1,6 @@
+//! Purpose: Verify evaluation, scoring, and durable instructor review behavior.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+
 use super::*;
 use crate::{
     planning::tests::Fixture,
@@ -42,12 +45,38 @@ fn review_check_remains_pending_until_an_explicit_review_record_exists() {
         },
     };
 
-    let result = check(Path::new("/unused"), &Value::Null, &student, &rule);
+    let result = check(Path::new("/unused"), &Value::Null, &student, &rule, None);
 
     assert_eq!(result.state, State::Pending);
     assert!(result.reasons[0].contains("Check the PDF privately"));
+
+    let recorded = ReviewRecord {
+        decision: true,
+        reviewer: "instructor".into(),
+        reviewed_at: Utc::now(),
+        comment: Some("concepts and evidence are present".into()),
+    };
+    let result = check(
+        Path::new("/unused"),
+        &Value::Null,
+        &student,
+        &rule,
+        Some(&recorded),
+    );
+    assert_eq!(result.state, State::Resolved);
+    assert_eq!(result.value, Some(1.0));
+    assert!(
+        result
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("instructor note"))
+    );
 }
 
+/// Create a running durable writer for the standard grading fixture.
+///
+/// # Parameters
+/// - `fixture`: temporary project used to compile and reserve the test run.
 fn writer(fixture: &Fixture) -> RunWriter {
     let mut writer = repository::test_reserve(&fixture.root).unwrap();
     writer.transition(RunState::Validating, None).unwrap();
@@ -58,6 +87,76 @@ fn writer(fixture: &Fixture) -> RunWriter {
     writer.transition(RunState::Running, None).unwrap();
     writer
 }
+
+/// Create a run fixture whose frozen plan contains one private instructor review.
+///
+/// # Parameters
+/// - `fixture`: temporary project used to compile a valid frozen run plan.
+fn review_writer(fixture: &Fixture) -> RunWriter {
+    let mut writer = repository::test_reserve(&fixture.root).unwrap();
+    writer.transition(RunState::Validating, None).unwrap();
+    let mut plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+    plan["plan"]["evaluation"] = serde_json::json!({
+        "checks": {"private-review": {
+            "tests": [],
+            "predicate": {"review": {"prompt": "Check the private worksheet"}}
+        }},
+        "rubrics": {},
+        "grades": {}
+    });
+    writer
+        .freeze_value(serde_yaml::to_value(plan).unwrap())
+        .unwrap();
+    writer.transition(RunState::Running, None).unwrap();
+    writer
+}
+
+/// Ensure instructor decisions persist, resolve the check, and cannot be silently replaced.
+#[test]
+fn review_decisions_are_durable_immutable_and_recompute_pending_grades() {
+    let fixture = Fixture::new();
+    let mut writer = review_writer(&fixture);
+    let initial = evaluate_run(writer.path()).unwrap().remove(0);
+    assert_eq!(initial.checks["private-review"].state, State::Pending);
+    writer.commit_evaluation(initial).unwrap();
+    writer.transition(RunState::Completed, None).unwrap();
+
+    let decision = ReviewRecord {
+        decision: true,
+        reviewer: "instructor".into(),
+        reviewed_at: Utc::now(),
+        comment: Some("worksheet checked".into()),
+    };
+    writer
+        .record_review("student-01", "private-review", decision.clone())
+        .unwrap();
+    let evaluated = evaluate_run(writer.path()).unwrap().remove(0);
+    assert_eq!(evaluated.checks["private-review"].value, Some(1.0));
+    assert_eq!(evaluated.reviews["private-review"], decision);
+    writer.commit_evaluation(evaluated).unwrap();
+    writer
+        .record_review("student-01", "private-review", decision.clone())
+        .unwrap();
+
+    let mut replacement = decision;
+    replacement.decision = false;
+    assert!(
+        writer
+            .record_review("student-01", "private-review", replacement)
+            .unwrap_err()
+            .contains("already recorded")
+    );
+}
+/// Commit a single synthetic test observation to the run.
+///
+/// # Parameters
+/// - `writer`: active durable run writer.
+/// - `student`: student identifier receiving the attempt.
+/// - `test`: frozen workflow node identifier.
+/// - `outcome`: execution outcome to record.
+/// - `code`: optional process exit code.
+/// - `out`: raw stdout bytes.
+/// - `err`: raw stderr bytes.
 fn commit(
     writer: &mut RunWriter,
     student: &str,
@@ -86,6 +185,11 @@ fn commit(
         })
         .unwrap();
 }
+/// Commit the passing reference observations for one student.
+///
+/// # Parameters
+/// - `writer`: active durable run writer.
+/// - `id`: student identifier receiving the fixture observations.
 fn reference_student(writer: &mut RunWriter, id: &str) {
     commit(writer, id, "divide", "completed", Some(0), b"4\n", b"");
     commit(
@@ -107,6 +211,10 @@ fn reference_student(writer: &mut RunWriter, id: &str) {
         b"Incorrect parameter format\n",
     );
 }
+/// Evaluate and return the standard fixture student's committed results.
+///
+/// # Parameters
+/// - `run`: run directory containing frozen plan and committed attempts.
 fn student(run: &Path) -> StudentEvaluation {
     evaluate_run(run)
         .unwrap()
@@ -114,6 +222,7 @@ fn student(run: &Path) -> StudentEvaluation {
         .find(|e| e.student_id == "student-01")
         .unwrap()
 }
+/// Verify reference observations produce the expected grades and immutable commits.
 #[test]
 fn five_reference_rows_grade_10_9_5_8_0_and_commit_once() {
     let fixture = Fixture::new();
@@ -203,6 +312,7 @@ fn five_reference_rows_grade_10_9_5_8_0_and_commit_once() {
             .all(|e| !e.evaluation.is_null())
     );
 }
+/// Verify malformed or unavailable selected streams affect only dependent checks.
 #[test]
 fn selected_stream_faults_leave_independent_status_and_other_stream_checks_resolved() {
     for fault in ["invalid_utf8", "truncated", "missing", "digest", "symlink"] {
@@ -243,6 +353,7 @@ fn selected_stream_faults_leave_independent_status_and_other_stream_checks_resol
         assert_eq!(result.grades["final"].state, State::Pending);
     }
 }
+/// Verify missing submissions and operational failures keep distinct grade states.
 #[test]
 fn missing_work_is_preserved_and_operational_pending_takes_precedence() {
     for operational in [false, true] {
@@ -291,6 +402,7 @@ fn missing_work_is_preserved_and_operational_pending_takes_precedence() {
         assert_eq!(result.checks["normal-exit"].state, State::MissingSubmission);
     }
 }
+/// Verify the latest retry is evaluated and a timed-out dependency remains pending.
 #[test]
 fn latest_retry_is_selected_and_timeout_stays_pending() {
     let fixture = Fixture::new();
@@ -337,6 +449,7 @@ fn latest_retry_is_selected_and_timeout_stays_pending() {
     assert_eq!(result.checks["zero-status"].state, State::Pending);
     assert_eq!(result.checks["zero-text"].state, State::Pending);
 }
+/// Verify rubric units are normalized and fractional grade precision is preserved.
 #[test]
 fn grade_normalizes_rubric_units_and_keeps_fractional_precision() {
     let fixture = Fixture::new();
@@ -364,6 +477,7 @@ fn grade_normalizes_rubric_units_and_keeps_fractional_precision() {
     assert_eq!(student(writer.path()), result);
 }
 
+/// Verify pending selected evidence takes precedence over a known failed predicate.
 #[test]
 fn pending_selected_evidence_wins_over_a_known_mismatch() {
     let fixture = Fixture::new();
@@ -396,6 +510,7 @@ fn pending_selected_evidence_wins_over_a_known_mismatch() {
     assert_eq!(result.checks["normal-exit"].state, State::Pending);
     assert_eq!(result.checks["division"].value, Some(0.));
 }
+/// Verify unrelated invalid UTF-8 streams do not block complete checks.
 #[test]
 fn irrelevant_binary_streams_do_not_hold_complete_checks_pending() {
     let fixture = Fixture::new();

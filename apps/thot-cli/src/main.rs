@@ -4,6 +4,7 @@ mod assignments;
 mod deliveries;
 mod jobs;
 mod on_demand_report;
+mod review;
 use std::{error::Error, path::Path};
 /// Dispatch one command in the independent on-demand CLI.
 ///
@@ -24,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
   [command,args @ ..] if command=="validate"=>jobs::validate_project(args,false)?,
   [command,show,effective,args @ ..] if command=="config" && show=="show" && effective=="--effective"=>jobs::validate_project(args,true)?,
   [command,args @ ..] if command=="report"=>on_demand_report::handle(cwd,args)?,
+  [command,args @ ..] if command=="review"=>review::handle(args)?,
   [command,args @ ..] if command=="deliveries"=>deliveries::handle(args).map_err(std::io::Error::other)?,
   [command,args @ ..] if command=="assignments"=>assignments::handle(args).map_err(std::io::Error::other)?,
   [command,args @ ..] if command=="status" || command=="log"=>{
@@ -49,6 +51,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// This function does not accept parameters.
 fn help() {
     println!(
-        "Thot on-demand\n\n  thot validate [PROJECT] [--group ID]\n  thot run [PROJECT] [--group ID] [--plan]\n  thot deliveries list PROJECT GROUP SOURCE\n  thot deliveries get PROJECT GROUP SOURCE FILE_ID DESTINATION [NAME]\n  thot deliveries guess PROJECT GROUP SOURCE NAME\n  thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [RUN_ID]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--group ID]\n\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
+        "Thot on-demand\n\n  thot validate [PROJECT] [--group ID]\n  thot run [PROJECT] [--group ID] [--plan]\n  thot deliveries list PROJECT GROUP SOURCE\n  thot deliveries get PROJECT GROUP SOURCE FILE_ID DESTINATION [NAME]\n  thot deliveries guess PROJECT GROUP SOURCE NAME\n  thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [RUN_ID]\n  thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--group ID]\n\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
     );
 }

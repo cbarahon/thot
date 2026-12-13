@@ -5,6 +5,7 @@ use crate::{
     planning::evaluation::{Check, Evaluation, Predicate},
     sandbox_repository::on_demand::{self as repository, Attempt, Expedient, Stream},
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -63,9 +64,20 @@ pub struct StudentEvaluation {
     pub plan_digest: String,
     pub student_id: String,
     pub missing_deliveries: Vec<String>,
+    #[serde(default)]
+    pub reviews: BTreeMap<String, ReviewRecord>,
     pub checks: BTreeMap<String, ValueResult>,
     pub rubrics: BTreeMap<String, ValueResult>,
     pub grades: BTreeMap<String, ValueResult>,
+}
+
+/// One immutable instructor decision for a frozen review check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewRecord {
+    pub decision: bool,
+    pub reviewer: String,
+    pub reviewed_at: DateTime<Utc>,
+    pub comment: Option<String>,
 }
 
 /// Only complete expedient references participate. Orphan stream files are ignored.
@@ -99,6 +111,10 @@ fn evaluate(
                 .map_err(|e| e.to_string())?,
         )
     };
+    let reviews = previous
+        .as_ref()
+        .map(|evaluation| evaluation.reviews.clone())
+        .unwrap_or_default();
     let mut checks = BTreeMap::new();
     for (id, rule) in &rules.checks {
         let result = previous
@@ -106,7 +122,7 @@ fn evaluate(
             .and_then(|p| p.checks.get(id))
             .filter(|r| r.state == State::Resolved)
             .cloned()
-            .unwrap_or_else(|| check(run, plan, student, rule));
+            .unwrap_or_else(|| check(run, plan, student, rule, reviews.get(id)));
         checks.insert(id.clone(), result);
     }
     let mut rubrics = BTreeMap::new();
@@ -206,6 +222,7 @@ fn evaluate(
         plan_digest: digest.into(),
         student_id: student.student_id.clone(),
         missing_deliveries: missing_deliveries.into_iter().collect(),
+        reviews,
         checks,
         rubrics,
         grades,
@@ -256,12 +273,41 @@ fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence 
         stream,
     }
 }
-fn check(run: &Path, plan: &Value, student: &Expedient, rule: &Check) -> ValueResult {
+/// Evaluate one frozen check against committed observations and any saved review decision.
+///
+/// # Parameters
+/// - `run`: private run directory holding committed evidence streams.
+/// - `plan`: immutable frozen plan containing node and operation declarations.
+/// - `student`: committed observations and prior evaluation for one student.
+/// - `rule`: frozen check predicate and its input node references.
+/// - `review`: saved instructor decision for this check, if one exists.
+fn check(
+    run: &Path,
+    plan: &Value,
+    student: &Expedient,
+    rule: &Check,
+    review: Option<&ReviewRecord>,
+) -> ValueResult {
     if let Predicate::Review { prompt } = &rule.predicate {
-        return ValueResult::unresolved(
-            State::Pending,
-            format!("instructor review required: {prompt}"),
-        );
+        return match review {
+            Some(review) => {
+                let decision = if review.decision { "pass" } else { "fail" };
+                let mut result = ValueResult::resolved(f64::from(review.decision));
+                result.reasons.push(format!(
+                    "instructor review {decision} by {} at {}: {prompt}",
+                    review.reviewer,
+                    review.reviewed_at.to_rfc3339()
+                ));
+                if let Some(comment) = &review.comment {
+                    result.reasons.push(format!("instructor note: {comment}"));
+                }
+                result
+            }
+            None => ValueResult::unresolved(
+                State::Pending,
+                format!("instructor review required: {prompt}"),
+            ),
+        };
     }
     let values = rule
         .tests
