@@ -225,6 +225,7 @@ Focused checks parsed all three v1 YAML files, asserted the eleven ordered nodes
 | 2026-12-13 | O07 | Partial | Partial | After the account was authorized and Drive IDs configured, live folder listing succeeded and the assigned OVA downloaded successfully. The 8,487,809,024-byte transfer matched the local fixture SHA-256; the temporary copy was removed. This closes basic authorization/list/download evidence only. |
 | 2026-12-13 | O14 | Partial | Partial | Review checks now accept one durable pass/fail decision per student/check, recorded by the terminal `thot review` command with account identity, timestamp, and optional note. Re-evaluation resolves pending checks and refreshes rubric/grade results from the frozen plan; the terminal report includes the decision details. Unit tests cover pending-to-resolved scoring, persistence, idempotent retry, and rejection of replacement decisions. Private worksheet attachments/references and end-to-end testing of all six activity reviews remain open. |
 | 2026-12-13 | O13 | Partial | Partial | The artifact store now has a fault-style replay test: unreferenced partial artifact bytes remain invisible, and a retry publishes one complete digest-verified artifact. Authenticated VSOCK interruption before an attempt commit and real disposable-guest captures remain untested. |
+| 2026-12-13 | O15 | Partial | Partial | Recovery now compares rebuilt import source SHA-256 and ordered disk IDs/capacities against both the prior import and committed inventory before allowing descendants to reuse evidence. On mismatch, dependent nodes are recorded blocked, unrelated nodes continue, and the destroy node remains eligible. Unit tests cover matching identities and source/order/capacity mismatches; no process-loss guest run has yet exercised this path. |
 
 ### Ordered pending work checklist
 
@@ -273,7 +274,8 @@ Plan compilation and installed-catalog acceptance succeed on `thot-poc-test.lan`
 
 #### 6. Complete recovery behavior (O15)
 
-- [ ] Compare reconstructed import disk IDs, order, capacity, and source digest with committed inventory before reusing dependent evidence; mismatches must leave dependent work pending as infrastructure failure.
+- [x] Compare reconstructed import disk IDs, order, capacity, and source digest with committed import and inventory before reusing dependent evidence. Identity mismatches block dependent work as infrastructure failure while preserving independent nodes and cleanup.
+- [ ] Inject process loss and source/disk mismatches on a disposable guest; verify blocked results, mandatory destroy, and report status through recovery/restart.
 - [ ] Journal reconstruction separately from logical assessments. Inject process loss at download, import, probe, capture, artifact commit, and release; test live-engine reattachment, reboot, exhausted retries, changed source, cancellation, stale/foreign ownership, and cleanup-only recovery without booting another guest.
 - [ ] Verify release intent is replayable and idempotent; after release, evaluation/reporting must use committed evidence only. Preserve history, original inputs, committed artifacts, and unreleased staging on cancellation or uncertain cleanup.
 

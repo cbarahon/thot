@@ -116,6 +116,27 @@ fn depends_on(
     })
 }
 
+/// Determine whether a frozen node depends transitively on a named ancestor.
+///
+/// # Parameters
+/// - `nodes`: ordered workflow nodes from the frozen plan.
+/// - `candidate`: node identity whose prerequisite chain is inspected.
+/// - `target`: ancestor identity being searched for.
+pub(crate) fn depends_on_node(nodes: &[Value], candidate: &str, target: &str) -> bool {
+    let ids = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| node["id"].as_str().map(|id| (id, index)))
+        .collect::<BTreeMap<_, _>>();
+    let Some(candidate) = ids.get(candidate).copied() else {
+        return false;
+    };
+    let Some(target) = ids.get(target).copied() else {
+        return false;
+    };
+    depends_on(candidate, target, nodes, &ids)
+}
+
 /// Return the most recent committed attempt for a node, if any.
 ///
 /// # Parameters

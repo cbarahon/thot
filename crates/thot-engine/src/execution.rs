@@ -114,13 +114,14 @@ pub fn execute(
         let mut transferred: BTreeMap<String, String> = BTreeMap::new();
         let mut modules_ready = false;
         let mut offered_modules = BTreeMap::new();
+        let mut rebuild_mismatch = None;
         let student_result: Result<()> = (|| {
-            for (node_index, node) in source["nodes"]
-                .as_array()
-                .ok_or("nodes missing")?
+            let nodes = source["nodes"].as_array().ok_or("nodes missing")?;
+            let import_node_id = nodes
                 .iter()
-                .enumerate()
-            {
+                .find(|node| node["operation"] == "libvirt/import_ova")
+                .and_then(|node| node["id"].as_str());
+            for (node_index, node) in nodes.iter().enumerate() {
                 if running.cancel.load(Ordering::SeqCst) {
                     return Ok(());
                 }
@@ -129,8 +130,17 @@ pub fn execute(
                 let prerequisites = node["requires"].as_array().ok_or("prerequisites missing")?;
                 let prior =
                     previous.and_then(|student| crate::recovery::latest_attempt(student, test));
+                let recovery_blocked = rebuild_mismatch.as_ref().and_then(|error| {
+                    import_node_id
+                        .is_some_and(|import_id| {
+                            operation != "libvirt/destroy_vm"
+                                && crate::recovery::depends_on_node(nodes, test, import_id)
+                        })
+                        .then(|| format!("reconstructed import identity is unverified: {error}"))
+                });
                 if let Some(prior) = prior
                     && resume.get(node_index) == Some(&crate::recovery::ResumeStep::Reuse)
+                    && recovery_blocked.is_none()
                 {
                     results.insert(
                         test.into(),
@@ -145,7 +155,8 @@ pub fn execute(
                     continue;
                 }
                 let start_attempt = prior.map(|a| a.number + 1).unwrap_or(1);
-                let blocked_reason = prerequisite_failure(prerequisites, &results, &available);
+                let blocked_reason = recovery_blocked
+                    .or_else(|| prerequisite_failure(prerequisites, &results, &available));
                 let blocked = blocked_reason.is_some();
                 let retries = node["settings"]["retries"]
                     .as_u64()
@@ -175,7 +186,7 @@ pub fn execute(
                         },
                     )?;
                     let mut observation = Observation::default();
-                    let outcome = if blocked {
+                    let mut outcome = if blocked {
                         "blocked".to_owned()
                     } else {
                         let action = (|| -> Result<()> {
@@ -808,12 +819,32 @@ pub fn execute(
                             }
                         }
                     };
+                    let import_rebuild = operation == "libvirt/import_ova"
+                        && resume.get(node_index)
+                            == Some(&crate::recovery::ResumeStep::RebuildWorkspace)
+                        && outcome == "completed";
+                    if import_rebuild {
+                        match verify_rebuilt_import(&observation.stdout, &prior_observations) {
+                            Ok(()) => {}
+                            Err(error) => {
+                                rebuild_mismatch = Some(error.clone());
+                                observation.outcome = Some("platform_error".into());
+                                observation.retryable = false;
+                                observation.stderr = error.into_bytes();
+                                outcome = "platform_error".into();
+                            }
+                        }
+                    }
                     let retry = outcome == "platform_error"
                         && observation.retryable
                         && attempt - start_attempt < retries
                         && !running.cancel.load(Ordering::SeqCst);
-                    success =
-                        crate::sandbox_requirements::successful(&outcome, observation.exit_code);
+                    success = if import_rebuild && rebuild_mismatch.is_some() {
+                        // Keep the import prerequisite satisfied so its mandatory destroy node runs.
+                        true
+                    } else {
+                        crate::sandbox_requirements::successful(&outcome, observation.exit_code)
+                    };
                     let output_record = serde_json::json!({
                         "outcome": outcome,
                         "exit_code": observation.exit_code,
@@ -1212,6 +1243,95 @@ fn committed_observations(
         );
     }
     Ok(observations)
+}
+
+/// Verify that a rebuilt nested VM preserves the committed OVA and disk identities.
+///
+/// # Parameters
+/// - `rebuilt_stdout`: JSON observation emitted by the newly executed OVA import.
+/// - `previous`: verified committed observations for the same student and run.
+fn verify_rebuilt_import(rebuilt_stdout: &[u8], previous: &BTreeMap<String, Value>) -> Result<()> {
+    let rebuilt: Value =
+        serde_json::from_slice(rebuilt_stdout).map_err(|error| error.to_string())?;
+    let old_import = observed_json(previous, "import")?;
+    let old_inventory = observed_json(previous, "inventory")?;
+    let rebuilt_digest = source_digest(&rebuilt)?;
+    if source_digest(&old_import)? != rebuilt_digest {
+        return Err("reconstructed OVA source digest differs from committed import".into());
+    }
+    let rebuilt_disks = disk_identity(&rebuilt, "/summary/disks", "capacity_bytes")?;
+    let old_import_disks = disk_identity(&old_import, "/summary/disks", "capacity_bytes")?;
+    let inventory_disks = disk_identity(&old_inventory, "/disks", "virtual_size_bytes")?;
+    if rebuilt_disks != old_import_disks || rebuilt_disks != inventory_disks {
+        return Err(
+            "reconstructed disk IDs, order, or capacities differ from committed inventory".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Parse one committed observation's complete JSON stdout.
+///
+/// # Parameters
+/// - `observations`: verified observation map built from persisted attempt streams.
+/// - `node_id`: workflow node whose JSON stdout is required.
+fn observed_json(observations: &BTreeMap<String, Value>, node_id: &str) -> Result<Value> {
+    let observation = observations
+        .get(node_id)
+        .ok_or_else(|| format!("committed {node_id} observation is missing"))?;
+    if observation["stdout_truncated"] == true {
+        return Err(format!("committed {node_id} stdout was truncated"));
+    }
+    let stdout = observation["stdout"]
+        .as_str()
+        .ok_or_else(|| format!("committed {node_id} stdout is not UTF-8"))?;
+    serde_json::from_str(stdout).map_err(|error| format!("committed {node_id} JSON: {error}"))
+}
+
+/// Return a validated source OVA digest from an import observation.
+///
+/// # Parameters
+/// - `observation`: parsed JSON output of `libvirt/import_ova`.
+fn source_digest(observation: &Value) -> Result<&str> {
+    let digest = observation["summary"]["ova_sha256"]
+        .as_str()
+        .ok_or("import observation has no OVA source digest")?;
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("import observation has an invalid OVA source digest".into());
+    }
+    Ok(digest)
+}
+
+/// Extract ordered disk IDs and capacities from import or inspection output.
+///
+/// # Parameters
+/// - `observation`: parsed JSON output containing a disk array.
+/// - `pointer`: JSON pointer to the disk array in that output.
+/// - `capacity_field`: field naming each disk's virtual capacity.
+fn disk_identity(
+    observation: &Value,
+    pointer: &str,
+    capacity_field: &str,
+) -> Result<Vec<(String, u64)>> {
+    let disks = observation
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .ok_or("disk identity array is missing")?;
+    if disks.is_empty() {
+        return Err("disk identity array is empty".into());
+    }
+    disks
+        .iter()
+        .map(|disk| {
+            let id = disk["disk_id"]
+                .as_str()
+                .ok_or("disk identity is missing disk_id")?;
+            let capacity = disk[capacity_field]
+                .as_u64()
+                .ok_or("disk identity is missing a valid capacity")?;
+            Ok((id.to_owned(), capacity))
+        })
+        .collect()
 }
 
 /// Read a committed stream after checking its path, size, and SHA-256 identity.
@@ -1630,6 +1750,63 @@ mod native_dispatch_tests {
         assert_eq!(bundle.by_test["script-two"].module_id, "thot-test-bash");
         assert_eq!(bundle.by_test["inventory"].module_id, "thot-test-disk");
         let _ = fs::remove_dir_all(directory);
+    }
+
+    /// Reject recovery reuse when the rebuilt import changes source or ordered disk identity.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn rebuilt_import_must_match_source_digest_and_committed_disk_inventory() {
+        let import = serde_json::json!({"summary":{
+            "ova_sha256":"a".repeat(64),
+            "disks":[
+                {"disk_id":"disk-0","capacity_bytes":1024},
+                {"disk_id":"disk-1","capacity_bytes":2048}
+            ]
+        }});
+        let inventory = serde_json::json!({"disks":[
+            {"disk_id":"disk-0","virtual_size_bytes":1024},
+            {"disk_id":"disk-1","virtual_size_bytes":2048}
+        ]});
+        let observations = BTreeMap::from([
+            (
+                "import".into(),
+                serde_json::json!({"stdout":import.to_string(),"stdout_truncated":false}),
+            ),
+            (
+                "inventory".into(),
+                serde_json::json!({"stdout":inventory.to_string(),"stdout_truncated":false}),
+            ),
+        ]);
+        assert!(verify_rebuilt_import(import.to_string().as_bytes(), &observations).is_ok());
+
+        let mut changed_source = import.clone();
+        changed_source["summary"]["ova_sha256"] = serde_json::json!("b".repeat(64));
+        assert!(
+            verify_rebuilt_import(changed_source.to_string().as_bytes(), &observations)
+                .unwrap_err()
+                .contains("source digest")
+        );
+
+        let mut reordered = import.clone();
+        reordered["summary"]["disks"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1);
+        assert!(
+            verify_rebuilt_import(reordered.to_string().as_bytes(), &observations)
+                .unwrap_err()
+                .contains("disk IDs")
+        );
+
+        let mut changed_capacity = import;
+        changed_capacity["summary"]["disks"][0]["capacity_bytes"] = serde_json::json!(4096);
+        assert!(
+            verify_rebuilt_import(changed_capacity.to_string().as_bytes(), &observations)
+                .unwrap_err()
+                .contains("capacities")
+        );
     }
 }
 
