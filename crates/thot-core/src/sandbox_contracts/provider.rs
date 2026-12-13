@@ -59,6 +59,9 @@ pub struct FrozenPreparationScript {
 
 /// Context available while a provider prepares its reusable baseline.
 pub struct PreparationContext {
+    pub run_id: String,
+    pub project_id: String,
+    pub platform_id: String,
     pub run_runtime: PathBuf,
     pub cancel: Arc<AtomicBool>,
 }

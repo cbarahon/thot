@@ -1340,7 +1340,6 @@ dependencies = [
  "serde_yaml",
  "thot-core",
  "thot-engine",
- "thot-provider-alpine",
  "uuid",
 ]
 
@@ -1385,6 +1384,7 @@ dependencies = [
  "thot-core",
  "thot-delivery",
  "thot-provider-alpine",
+ "thot-provider-debian",
  "tokio",
  "uuid",
 ]
@@ -1393,15 +1393,44 @@ dependencies = [
 name = "thot-provider-alpine"
 version = "0.2.1"
 dependencies = [
- "base64 0.22.1",
  "flate2",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thot-core",
+ "thot-provider-kvm",
+ "uuid",
+]
+
+[[package]]
+name = "thot-provider-debian"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thot-core",
+ "thot-provider-kvm",
+ "uuid",
+]
+
+[[package]]
+name = "thot-provider-kvm"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
  "libc",
  "reqwest",
  "roxmltree",
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "thot-core",
  "uuid",
 ]

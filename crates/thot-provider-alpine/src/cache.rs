@@ -3,8 +3,13 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
 const POLICY: &str = include_str!("../../../deploy/native/alpine-kernel-policy.sh");
 const APK_VERSION: &str = "3.0.12-r0";
 

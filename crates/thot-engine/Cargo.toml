@@ -7,6 +7,7 @@ license.workspace = true
 thot-core = {path="../thot-core"}
 thot-delivery = {path="../thot-delivery"}
 thot-provider-alpine = {path="../thot-provider-alpine"}
+thot-provider-debian = {path="../thot-provider-debian"}
 tokio = {version="1",features=["full"]}
 serde.workspace = true
 serde_json.workspace = true

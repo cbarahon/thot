@@ -15,7 +15,7 @@ use thot_core::sandbox_contracts::{ProviderKind, provider::*};
 pub fn provider_for(kind: ProviderKind) -> Result<Arc<dyn SandboxProvider>, String> {
     match kind {
         ProviderKind::KvmAlpine => Ok(Arc::new(thot_provider_alpine::AlpineProvider)),
-        ProviderKind::KvmDebian => Err("kvm-debian provider is not installed and qualified".into()),
+        ProviderKind::KvmDebian => Ok(Arc::new(thot_provider_debian::DebianProvider)),
         ProviderKind::Docker => Err("docker provider is not installed and qualified".into()),
         ProviderKind::Host => Err("host provider is not installed and qualified".into()),
     }
@@ -97,14 +97,10 @@ mod tests {
     use super::*;
 
     #[test]
-    /// Ensure the registry exposes the current Alpine provider and fails closed for unqualified providers.
+    /// Ensure registered providers are available and unsupported providers still fail closed.
     fn provider_lookup_rejects_unqualified_provider_kinds() {
         assert!(provider_for(ProviderKind::KvmAlpine).is_ok());
-        assert!(
-            provider_for(ProviderKind::KvmDebian)
-                .err()
-                .unwrap()
-                .contains("not installed and qualified")
-        );
+        assert!(provider_for(ProviderKind::KvmDebian).is_ok());
+        assert!(provider_for(ProviderKind::Docker).is_err());
     }
 }

@@ -1,18 +1,14 @@
-//! Unprivileged Alpine image preparation and isolated guest lifecycle.
+//! Purpose: Prepare Alpine-specific baselines and dispatch shared KVM guest operations.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 mod cache;
-mod guest;
-pub mod transfer;
-mod vsock;
-use sha2::{Digest, Sha256, Sha512};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::OpenOptionsExt,
+    fs::{self, OpenOptions},
     path::Path,
     process::Command,
 };
 use thot_core::sandbox_contracts::provider::*;
+pub use thot_provider_kvm::transfer;
+pub(crate) use thot_provider_kvm::{check_space, hash, sync, text, verify_agent, write};
 pub struct AlpineProvider;
 thread_local! { static PREPARATION_DEADLINE:std::cell::Cell<Option<std::time::Instant>>=const {std::cell::Cell::new(None)}; }
 pub(crate) struct PreparationDeadline(Option<std::time::Instant>);
@@ -79,7 +75,7 @@ impl SandboxProvider for AlpineProvider {
                     format!("{path}: {error}; configure user KVM/VSOCK access and log in again")
                 })?;
         }
-        let listener = vsock::vsock_listener(0)?;
+        let listener = thot_provider_kvm::vsock::vsock_listener(0)?;
         drop(listener);
         for program in [
             "qemu-img",
@@ -171,7 +167,7 @@ impl SandboxProvider for AlpineProvider {
         cache: &Path,
         ownership: &mut dyn Ownership,
     ) -> Result<(), String> {
-        guest::reconcile(config, resource, run, cache, ownership)
+        thot_provider_kvm::guest::reconcile(config, resource, run, cache, ownership)
     }
     /// Create one disposable Alpine student environment.
     ///
@@ -188,7 +184,7 @@ impl SandboxProvider for AlpineProvider {
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,
     ) -> Result<Box<dyn Guest>, String> {
-        guest::create(config, baseline, request, ownership)
+        thot_provider_kvm::guest::create(config, baseline, request, ownership)
     }
 }
 /// Run a bounded host command using Alpine's unprivileged libvirt environment.
@@ -222,96 +218,4 @@ pub(crate) fn run(
         ));
     }
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
-}
-pub(crate) fn text(path: &Path) -> Result<&str, String> {
-    path.to_str().ok_or("provider path is not UTF-8".into())
-}
-pub(crate) fn hash(path: &Path, sha512: bool) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
-    if sha512 {
-        let mut digest = Sha512::new();
-        std::io::copy(&mut file, &mut digest).map_err(|error| error.to_string())?;
-        Ok(format!("{:x}", digest.finalize()))
-    } else {
-        let mut digest = Sha256::new();
-        std::io::copy(&mut file, &mut digest).map_err(|error| error.to_string())?;
-        Ok(format!("{:x}", digest.finalize()))
-    }
-}
-/// Verify that the installed Alpine guest agent matches its frozen digest.
-///
-/// # Parameters
-/// - `config`: resolved provider configuration containing agent path and SHA-256.
-pub(crate) fn verify_agent(config: &ProviderConfiguration) -> Result<(), String> {
-    if hash(&config.agent, false)? != config.agent_sha256 {
-        return Err("guest agent SHA-256 mismatch".into());
-    }
-    let mut header = [0u8; 64];
-    File::open(&config.agent)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .map_err(|error| error.to_string())?;
-    if &header[..7] != b"\x7fELF\x02\x01\x01" {
-        return Err("guest agent must be a static Linux x86-64 ELF".into());
-    }
-    if u16::from_le_bytes([header[18], header[19]]) != 62 {
-        return Err("guest agent must target x86-64".into());
-    }
-    let offset = u64::from_le_bytes(header[32..40].try_into().unwrap());
-    let count = u16::from_le_bytes(header[56..58].try_into().unwrap());
-    let size = u16::from_le_bytes(header[54..56].try_into().unwrap());
-    let mut file = File::open(&config.agent).map_err(|error| error.to_string())?;
-    if size != 56
-        || count == 0
-        || count > 128
-        || offset
-            .checked_add(u64::from(count) * 56)
-            .is_none_or(|end| end > file.metadata().map(|meta| meta.len()).unwrap_or(0))
-    {
-        return Err("invalid guest agent ELF program headers".into());
-    }
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|error| error.to_string())?;
-    for _ in 0..count {
-        let mut program = [0u8; 56];
-        file.read_exact(&mut program)
-            .map_err(|error| error.to_string())?;
-        if u32::from_le_bytes(program[..4].try_into().unwrap()) == 3 {
-            return Err(
-                "guest agent has a dynamic interpreter; install the static musl build".into(),
-            );
-        }
-    }
-    Ok(())
-}
-pub(crate) fn sync(path: &Path) -> Result<(), String> {
-    File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| error.to_string())
-}
-pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temp = path.with_extension(format!("partial-{}", uuid::Uuid::new_v4()));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temp)
-        .map_err(|error| error.to_string())?;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| error.to_string())?;
-    fs::rename(&temp, path).map_err(|error| error.to_string())?;
-    sync(path.parent().unwrap())
-}
-pub(crate) fn check_space(path: &Path, bytes: u64) -> Result<(), String> {
-    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|error| error.to_string())?;
-    let mut info = std::mem::MaybeUninit::uninit();
-    if unsafe { libc::statvfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    let info = unsafe { info.assume_init() };
-    if info.f_bavail.saturating_mul(info.f_frsize) < bytes {
-        return Err("insufficient free disk space for Alpine staging and overlays".into());
-    }
-    Ok(())
 }

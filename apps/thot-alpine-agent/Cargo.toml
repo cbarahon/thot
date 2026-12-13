@@ -8,6 +8,10 @@ license.workspace = true
 name = "thot-alpine-agent"
 path = "src/main.rs"
 
+[[bin]]
+name = "thot-debian-agent"
+path = "src/main.rs"
+
 [dependencies]
 thot-core = { path = "../../crates/thot-core" }
 serde.workspace = true

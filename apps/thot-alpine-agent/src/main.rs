@@ -1,4 +1,5 @@
-//! Authenticated protocol-3 endpoint for the on-demand Bash workflow.
+//! Purpose: Authenticate Thot's in-guest protocol endpoint for Alpine and Debian KVM providers.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use std::{env, fs};
 use thot_core::sandbox_protocol::*;
 mod capture;
@@ -6,6 +7,10 @@ mod executor;
 mod native_plan;
 mod vsock;
 #[tokio::main]
+/// Authenticate the host session and serve framed guest-agent requests.
+///
+/// # Parameters
+/// This process entry point accepts no Rust parameters; the host supplies its session identity as arguments.
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args().collect::<Vec<_>>();
     if args.get(1).is_some_and(|a| a == "--version") {
@@ -16,9 +21,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if args.len() != 6 {
-        return Err("usage: agent HOST_CID PORT SECRET RUN STUDENT".into());
+    if args.len() != 6 && args.len() != 7 {
+        return Err("usage: agent HOST_CID PORT SECRET RUN STUDENT [PROVIDER]".into());
     }
+    executor::configure_provider(args.get(6).map(String::as_str).unwrap_or("kvm-alpine"))?;
     use std::os::unix::fs::PermissionsExt;
     if fs::metadata(&args[3])?.permissions().mode() & 0o077 != 0 {
         return Err("agent session secret must be owner-only".into());
@@ -109,11 +115,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_frame(&mut socket, &response)?;
     }
 }
+/// Build a protocol error response with the supplied diagnostic.
+///
+/// # Parameters
+/// - `message`: concise reason the request was rejected.
 fn protocol_error(message: &str) -> AgentResponse {
     AgentResponse::ProtocolError(ProtocolErrorResponse {
         error_message: message.into(),
     })
 }
+/// Compare secret bytes without data dependent early exit.
+///
+/// # Parameters
+/// - `a`: expected secret bytes.
+/// - `b`: received secret bytes.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let mut difference = a.len() ^ b.len();
     for i in 0..a.len().max(b.len()) {

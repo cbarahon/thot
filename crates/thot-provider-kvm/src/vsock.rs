@@ -1,8 +1,15 @@
+//! Purpose: Bind and authenticate host VSOCK endpoints for disposable Thot KVM guests.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use std::{
     fs,
     time::{Duration, Instant},
 };
-pub(super) fn vsock_listener(port: u16) -> Result<std::fs::File, String> {
+/// Bind a VSOCK listener on the host for one authenticated guest session.
+///
+/// # Parameters
+/// - `port`: requested guest connection port, or zero to select an available port.
+pub fn vsock_listener(port: u16) -> Result<std::fs::File, String> {
     use std::os::fd::FromRawFd;
     let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
@@ -35,6 +42,11 @@ pub(super) fn vsock_listener(port: u16) -> Result<std::fs::File, String> {
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Apply receive and send deadlines to a VSOCK stream.
+///
+/// # Parameters
+/// - `socket`: connected or listening VSOCK descriptor.
+/// - `seconds`: maximum blocking duration for socket I/O.
 pub(super) fn socket_deadline(socket: &fs::File, seconds: u32) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     let t = libc::timeval {
@@ -57,6 +69,12 @@ pub(super) fn socket_deadline(socket: &fs::File, seconds: u32) -> Result<(), Str
     }
     Ok(())
 }
+/// Accept a guest connection while checking cancellation and a startup deadline.
+///
+/// # Parameters
+/// - `listener`: host VSOCK listening descriptor.
+/// - `timeout_seconds`: maximum wait for a guest connection.
+/// - `cancel`: run cancellation flag checked between polls.
 pub(super) fn accept_vsock(
     listener: &std::fs::File,
     timeout_seconds: u32,

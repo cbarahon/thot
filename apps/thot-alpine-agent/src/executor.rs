@@ -1,4 +1,5 @@
-//! Execute sealed native Bash SDK requests as the locked student account.
+//! Purpose: Execute sealed Thot module requests under the guest's restricted student identity.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -7,6 +8,7 @@ use std::{
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Component, Path, PathBuf},
     process::Stdio,
+    sync::OnceLock,
 };
 use thot_core::{
     native_test,
@@ -22,7 +24,72 @@ use tokio::{
     time::{Duration, Instant, timeout},
 };
 const MODULE_INFRASTRUCTURE_EXIT_CODE: i32 = 75;
+static GUEST_PROVIDER: OnceLock<thot_core::sandbox_contracts::ProviderKind> = OnceLock::new();
 
+/// Bind guest operation policy to the provider identity supplied by its NoCloud seed.
+///
+/// # Parameters
+/// - `provider`: provider ID configured by the host for this guest clone.
+pub fn configure_provider(provider: &str) -> Result<(), String> {
+    let kind = thot_core::sandbox_contracts::ProviderKind::from_id(provider)
+        .map_err(|error| error.to_string())?;
+    if !matches!(
+        kind,
+        thot_core::sandbox_contracts::ProviderKind::KvmAlpine
+            | thot_core::sandbox_contracts::ProviderKind::KvmDebian
+    ) {
+        return Err("guest agent supports only Alpine and Debian KVM providers".into());
+    }
+    GUEST_PROVIDER
+        .set(kind)
+        .map_err(|_| "guest provider identity was already configured".to_owned())
+}
+
+/// Select the minimum supplementary groups for an authenticated native operation.
+///
+/// Debian nested virtualization groups are granted only to sealed native modules
+/// advertising the native argument/context capability. Bash and other operations
+/// always run with an empty supplementary group list.
+///
+/// # Parameters
+/// - `operation`: operation ID from the validated native request.
+/// - `capabilities`: capabilities bound to the sealed module offer.
+pub fn execution_groups(
+    operation: &str,
+    capabilities: &[PlatformCapability],
+) -> Result<Vec<libc::gid_t>, String> {
+    let native_context = capabilities
+        .iter()
+        .any(|capability| capability.id == "module.native-args-context" && capability.version >= 1);
+    if GUEST_PROVIDER.get() != Some(&thot_core::sandbox_contracts::ProviderKind::KvmDebian)
+        || !native_context
+        || !["libvirt/", "ova/", "libguestfs/"]
+            .iter()
+            .any(|prefix| operation.starts_with(prefix))
+    {
+        return Ok(Vec::new());
+    }
+    let mut groups = Vec::new();
+    for name in ["kvm", "libvirt"] {
+        let name = std::ffi::CString::new(name).expect("fixed group name");
+        let entry = unsafe { libc::getgrnam(name.as_ptr()) };
+        if entry.is_null() {
+            return Err(format!(
+                "required guest group {} is unavailable",
+                name.to_string_lossy()
+            ));
+        }
+        groups.push(unsafe { (*entry).gr_gid });
+    }
+    groups.sort_unstable();
+    groups.dedup();
+    Ok(groups)
+}
+
+/// Execute one validated task with bounded output and a locked guest identity.
+///
+/// # Parameters
+/// - `task`: authenticated task containing its module, request, working directory, and limits.
 pub async fn execute_task(
     mut task: ExecuteTaskRequest,
 ) -> Result<ExecuteTaskResult, Box<dyn std::error::Error>> {
@@ -49,6 +116,19 @@ pub async fn execute_task(
             ));
         }
     };
+    let operation = task
+        .argv
+        .first()
+        .and_then(|json| serde_json::from_str::<native_test::TestRequest>(json).ok())
+        .map(|request| request.operation)
+        .unwrap_or_default();
+    let module_capabilities = task
+        .module
+        .as_ref()
+        .map(|module| module.capabilities.as_slice())
+        .unwrap_or_default();
+    let supplementary_groups =
+        execution_groups(&operation, module_capabilities).map_err(io::Error::other)?;
     let native = task.module.as_ref().is_some_and(|module| {
         module
             .capabilities
@@ -176,7 +256,7 @@ pub async fn execute_task(
         command.process_group(0);
         unsafe {
             command.as_std_mut().pre_exec(move || {
-                if libc::setgroups(0, std::ptr::null()) != 0 {
+                if libc::setgroups(supplementary_groups.len(), supplementary_groups.as_ptr()) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 if libc::setgid(1001) != 0 {
@@ -337,6 +417,11 @@ pub async fn execute_task(
     })
 }
 
+/// Truncate UTF-8 text at a character boundary and report whether it changed.
+///
+/// # Parameters
+/// - `value`: text buffer to bound.
+/// - `limit`: maximum retained byte count.
 fn cap_text(value: &mut String, limit: usize) -> bool {
     if value.len() <= limit {
         return false;
@@ -345,6 +430,12 @@ fn cap_text(value: &mut String, limit: usize) -> bool {
     true
 }
 
+/// Map process completion to the protocol's assessment status.
+///
+/// # Parameters
+/// - `timed_out`: whether the process exceeded its deadline.
+/// - `is_module`: whether the child is a sealed native module.
+/// - `exit_code`: child exit status when it terminated normally.
 fn execution_status(timed_out: bool, is_module: bool, exit_code: Option<i32>) -> ExecutionStatus {
     if timed_out {
         ExecutionStatus::TimedOut
@@ -359,6 +450,11 @@ fn execution_status(timed_out: bool, is_module: bool, exit_code: Option<i32>) ->
     }
 }
 
+/// Validate a module against the agent's standard private staging root.
+///
+/// # Parameters
+/// - `module`: sealed module identity and package metadata.
+/// - `module_args`: literal arguments passed to the verified executable.
 fn validate_module_launch(
     module: &ModuleLaunch,
     module_args: &[String],
@@ -366,6 +462,12 @@ fn validate_module_launch(
     validate_module_launch_at(module, module_args, Path::new("/work/.thot/modules"))
 }
 
+/// Validate a module package, digest, path, and required guest capabilities.
+///
+/// # Parameters
+/// - `module`: sealed module identity and package metadata.
+/// - `module_args`: literal arguments passed to the verified executable.
+/// - `module_root`: canonical private module staging directory.
 fn validate_module_launch_at(
     module: &ModuleLaunch,
     module_args: &[String],
@@ -439,6 +541,12 @@ fn validate_module_launch_at(
     ))
 }
 
+/// Construct a task response when validation prevents process execution.
+///
+/// # Parameters
+/// - `task`: authenticated task whose identity must be echoed.
+/// - `status`: protocol status explaining why execution did not start.
+/// - `diagnostic`: bounded human-readable reason.
 fn early_result(
     task: &ExecuteTaskRequest,
     status: ExecutionStatus,
@@ -466,6 +574,10 @@ fn early_result(
     }
 }
 
+/// Return the agent capabilities advertised during authentication.
+///
+/// # Parameters
+/// This capability declaration does not accept parameters.
 pub fn capabilities() -> Vec<PlatformCapability> {
     [
         "module.native-args-context",
@@ -483,6 +595,10 @@ pub fn capabilities() -> Vec<PlatformCapability> {
     })
     .collect()
 }
+/// Compute the SHA-256 identity of a file using bounded memory.
+///
+/// # Parameters
+/// - `path`: file whose bytes are hashed.
 fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
@@ -497,6 +613,11 @@ fn hash_file(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// Drain a child stream while retaining at most the configured byte cap.
+///
+/// # Parameters
+/// - `reader`: asynchronous child output stream.
+/// - `cap`: maximum number of bytes retained in the returned text.
 async fn read_capped<R: AsyncReadExt + Unpin>(
     mut reader: R,
     cap: usize,
@@ -517,6 +638,10 @@ async fn read_capped<R: AsyncReadExt + Unpin>(
     Ok((String::from_utf8_lossy(&stored).into_owned(), truncated))
 }
 
+/// Terminate a child process group and wait for its leader to exit.
+///
+/// # Parameters
+/// - `child`: asynchronous process whose group should be terminated.
 async fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -543,15 +668,28 @@ pub struct StageStore {
 }
 
 impl StageStore {
+    /// Create an empty receiver for authenticated staged-file chunks.
+    ///
+    /// # Parameters
+    /// This constructor does not accept parameters.
     pub fn new() -> Self {
         Self {
             files: HashMap::new(),
         }
     }
 
+    /// Stage a chunk beneath the guest's `/work` directory.
+    ///
+    /// # Parameters
+    /// - `chunk`: authenticated file chunk with ordered offset and expected digest.
     pub fn stage(&mut self, chunk: StageFileChunkRequest) -> io::Result<StageFileChunkResult> {
         self.stage_at(chunk, Path::new("/work"))
     }
+    /// Stage and verify one chunk beneath an explicit root directory.
+    ///
+    /// # Parameters
+    /// - `chunk`: chunk payload, file identity, offset, and completion marker.
+    /// - `root`: canonical parent directory that confines the staged destination.
     fn stage_at(
         &mut self,
         chunk: StageFileChunkRequest,
@@ -695,6 +833,10 @@ impl StageStore {
 }
 
 impl Drop for StageStore {
+    /// Remove incomplete temporary chunks when the receiver is dropped.
+    ///
+    /// # Parameters
+    /// - `self`: staging state being discarded.
     fn drop(&mut self) {
         for transfer in self.files.values() {
             let _ = fs::remove_file(&transfer.temporary);
@@ -705,6 +847,25 @@ impl Drop for StageStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keep Bash and non-native operations free of nested virtualization groups.
+    #[test]
+    fn execution_groups_are_empty_for_bash_and_untrusted_modules() {
+        let native = PlatformCapability {
+            id: native_test::CAPABILITY.into(),
+            version: 1,
+        };
+        assert!(
+            execution_groups("bash/run", std::slice::from_ref(&native))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            execution_groups("libvirt/import_ova", &[])
+                .unwrap()
+                .is_empty()
+        );
+    }
     use tokio::io::BufReader;
     #[test]
     fn interrupted_and_wrong_digest_transfers_never_publish_input() {

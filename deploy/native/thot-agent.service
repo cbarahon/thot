@@ -1,0 +1,19 @@
+# Purpose: Start the shared in-guest Thot agent with per-clone VSOCK identity.
+# Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+[Unit]
+Description=Thot sandbox agent
+After=cloud-final.service
+ConditionPathExists=/etc/thot-agent.env
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/thot-agent.env
+ExecStart=/usr/local/bin/thot-agent 2 ${THOT_PORT} /etc/thot-agent-token ${THOT_RUN_ID} ${THOT_STUDENT_ID} ${THOT_PROVIDER}
+Restart=on-failure
+RestartSec=2
+User=root
+Group=root
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

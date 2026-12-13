@@ -170,15 +170,26 @@ pub fn execute(
                                 config.preparation_timeout_seconds = config
                                     .preparation_timeout_seconds
                                     .min(remaining(student_deadline)?);
-                                baseline = Some(provider.prepare(
-                                    &config,
-                                    &cache,
-                                    &PreparationContext {
-                                        run_runtime: active.run.join("runtime"),
-                                        cancel: running.cancel.clone(),
-                                    },
-                                    &mut ownership,
-                                )?);
+                                baseline = Some(
+                                    provider.prepare(
+                                        &config,
+                                        &cache,
+                                        &PreparationContext {
+                                            run_id: active.run_id.clone(),
+                                            project_id: source["project_id"]
+                                                .as_str()
+                                                .unwrap_or_default()
+                                                .into(),
+                                            platform_id: source["platform_id"]
+                                                .as_str()
+                                                .unwrap_or_default()
+                                                .into(),
+                                            run_runtime: active.run.join("runtime"),
+                                            cancel: running.cancel.clone(),
+                                        },
+                                        &mut ownership,
+                                    )?,
+                                );
                             }
                             if running.cancel.load(Ordering::SeqCst) {
                                 return Err("cancelled".into());

@@ -1,9 +1,12 @@
-//! Purpose: Implement the Alpine guest lifecycle and owned-resource tracking.
+//! Purpose: Implement the shared user-session KVM guest lifecycle and ownership checks.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
 use super::*;
 use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
 use std::path::PathBuf;
+use thot_core::sandbox_contracts::provider::{
+    Baseline, Guest, OwnedResource, Ownership, ProviderConfiguration, StudentEnvironment,
+};
 use thot_core::{sandbox_contracts::PlatformCapability, sandbox_protocol::*};
 
 struct Environment {
@@ -16,6 +19,10 @@ struct Environment {
     closed: bool,
 }
 impl Environment {
+    /// Verify that the libvirt UUID still owns the expected disk and seed paths.
+    ///
+    /// # Parameters
+    /// - `self`: guest state holding the configured domain and owned resource record.
     fn verify_domain(&self) -> Result<bool, String> {
         let uuids = run(
             &self.config,
@@ -49,12 +56,27 @@ impl Environment {
     }
 }
 impl Guest for Environment {
+    /// Return the authenticated VSOCK protocol stream.
+    ///
+    /// # Parameters
+    /// - `self`: live guest connection.
     fn channel(&mut self) -> &mut File {
         self.stream.as_mut().expect("authenticated guest")
     }
+    /// Return platform capabilities authenticated during guest handshake.
+    ///
+    /// # Parameters
+    /// - `self`: live guest connection.
     fn capabilities(&self) -> &[PlatformCapability] {
         &self.capabilities
     }
+    /// Negotiate and transfer only modules announced for the authenticated clone.
+    ///
+    /// # Parameters
+    /// - `self`: live guest connection and owner identity.
+    /// - `offer`: run and student scoped module offer.
+    /// - `blobs`: verified module bytes keyed by digest.
+    /// - `deadline`: absolute transfer deadline.
     fn negotiate_modules(
         &mut self,
         offer: ModuleOffer,
@@ -76,6 +98,11 @@ impl Guest for Environment {
         }
         crate::transfer::negotiate_modules(self.channel(), offer, blobs, deadline)
     }
+    /// Shut down and remove only resources still matching the ownership record.
+    ///
+    /// # Parameters
+    /// - `self`: live guest lifecycle state.
+    /// - `ownership`: durable journal for destruction state transitions.
     fn close(&mut self, ownership: &mut dyn Ownership) -> Result<(), String> {
         if self.closed {
             return Ok(());
@@ -142,6 +169,10 @@ impl Guest for Environment {
     }
 }
 impl Drop for Environment {
+    /// Close the protocol stream when the guest wrapper is dropped.
+    ///
+    /// # Parameters
+    /// - `self`: guest state being dropped.
     fn drop(&mut self) {
         if !self.closed && self.verify_domain().unwrap_or(false) {
             let _ = run(
@@ -161,7 +192,7 @@ impl Drop for Environment {
 /// - `baseline`: verified reusable baseline and cache lease.
 /// - `request`: run, project, platform, student, runtime, and cancellation identity.
 /// - `ownership`: durable resource journal interface.
-pub(super) fn create(
+pub fn create(
     config: &ProviderConfiguration,
     baseline: &Baseline,
     request: &StudentEnvironment,
@@ -169,13 +200,40 @@ pub(super) fn create(
 ) -> Result<Box<dyn Guest>, String> {
     config.validate()?;
     if config.student_network {
-        return Err("Alpine provider currently supports student network denial only".into());
+        return Err("KVM provider currently requires student network denial".into());
     }
-    verify_agent(config)?;
-    cache::verify(
-        baseline.disk.parent().ok_or("invalid baseline path")?,
-        &baseline.key,
-    )?;
+    if !matches!(
+        config.kind,
+        thot_core::sandbox_contracts::ProviderKind::KvmAlpine
+            | thot_core::sandbox_contracts::ProviderKind::KvmDebian
+    ) {
+        return Err("unsupported KVM provider kind".into());
+    }
+    crate::verify_agent(config)?;
+    let baseline_directory = baseline.disk.parent().ok_or("invalid baseline path")?;
+    let baseline_metadata =
+        fs::symlink_metadata(&baseline.disk).map_err(|error| error.to_string())?;
+    let provider_cache = match config.kind {
+        thot_core::sandbox_contracts::ProviderKind::KvmAlpine => "alpine",
+        thot_core::sandbox_contracts::ProviderKind::KvmDebian => "debian",
+        _ => return Err("unsupported KVM provider kind".into()),
+    };
+    if baseline.disk.file_name().and_then(|name| name.to_str()) != Some("baseline.qcow2")
+        || baseline_directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            != Some(&baseline.key)
+        || baseline_directory
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            != Some(provider_cache)
+        || !baseline_metadata.is_file()
+        || baseline_metadata.file_type().is_symlink()
+        || baseline_metadata.permissions().mode() & 0o222 != 0
+    {
+        return Err("baseline does not match the selected provider cache identity".into());
+    }
     let runtime = request
         .runtime
         .canonicalize()
@@ -286,14 +344,45 @@ pub(super) fn create(
         if format!("{:x}", Sha256::digest(&agent)) != config.agent_sha256 {
             return Err("guest agent changed before injection".into());
         }
+        let mut files = vec![
+            serde_json::json!({"path":"/usr/local/bin/thot-agent","permissions":"0755","encoding":"b64","content":base64::engine::general_purpose::STANDARD.encode(agent)}),
+            serde_json::json!({"path":"/etc/thot-agent-token","permissions":"0400","content":token}),
+        ];
+        let mut commands = vec![
+            serde_json::json!(["mkdir", "-p", "/work/student"]),
+            serde_json::json!(["chown", "1001:1001", "/work/student"]),
+            serde_json::json!(["chmod", "0700", "/work/student"]),
+        ];
+        match config.kind {
+            thot_core::sandbox_contracts::ProviderKind::KvmDebian => {
+                files.push(serde_json::json!({
+                    "path":"/etc/thot-agent.env", "permissions":"0600",
+                    "content":format!("THOT_PORT={}\nTHOT_RUN_ID={}\nTHOT_STUDENT_ID={}\nTHOT_PROVIDER={}\n", address.svm_port, request.run_id, request.student_id, config.kind.id())
+                }));
+                commands.push(serde_json::json!([
+                    "systemctl",
+                    "enable",
+                    "--now",
+                    "thot-agent.service"
+                ]));
+            }
+            thot_core::sandbox_contracts::ProviderKind::KvmAlpine => {
+                commands.push(serde_json::json!([
+                    "/usr/local/bin/thot-agent",
+                    "2",
+                    &address.svm_port.to_string(),
+                    "/etc/thot-agent-token",
+                    &request.run_id,
+                    &request.student_id,
+                    config.kind.id()
+                ]));
+            }
+            _ => return Err("unsupported KVM provider kind".into()),
+        }
         let user = serde_json::json!({
             "users":[{"name":"thot-student","uid":1001,"primary_group":"thot-student","shell":"/bin/bash","lock_passwd":true,"sudo":[]}],
-            "write_files":[
-                {"path":"/usr/local/bin/thot-alpine-agent","permissions":"0755","encoding":"b64","content":base64::engine::general_purpose::STANDARD.encode(agent)},
-                {"path":"/etc/thot-agent-token","permissions":"0400","content":token}
-            ],
-            "runcmd":[["mkdir","-p","/work/student"],["chown","1001:1001","/work/student"],["chmod","0700","/work/student"],
-                ["/usr/local/bin/thot-alpine-agent","2",&address.svm_port.to_string(),"/etc/thot-agent-token",&request.run_id,&request.student_id]]
+            "write_files":files,
+            "runcmd":commands
         });
         let user_path = directory.join("user-data");
         let meta_path = directory.join("meta-data");
@@ -457,7 +546,7 @@ pub(super) fn create(
 
 /// Validate lexical ownership, every existing ancestor and the independent lease identity
 /// before constructing a destructor-capable environment.
-pub(super) fn reconcile(
+pub fn reconcile(
     config: &ProviderConfiguration,
     resource: &OwnedResource,
     run_root: &Path,
@@ -471,16 +560,21 @@ pub(super) fn reconcile(
     thot_core::sandbox_contracts::validate_sha256(&resource.cache_key)
         .map_err(|e| e.to_string())?;
     let directory = run_root.join("runtime/overlays").join(&resource.uuid);
+    let provider_cache = match config.kind {
+        thot_core::sandbox_contracts::ProviderKind::KvmAlpine => "alpine",
+        thot_core::sandbox_contracts::ProviderKind::KvmDebian => "debian",
+        _ => return Err("unsupported KVM provider kind".into()),
+    };
     let baseline = cache
-        .join("alpine")
+        .join(provider_cache)
         .join(&resource.cache_key)
         .join("baseline.qcow2");
     let lease = cache
-        .join("alpine/leases")
+        .join(provider_cache)
+        .join("leases")
         .join(&resource.cache_key)
         .join(format!("{}.json", resource.uuid));
-    if config.kind != thot_core::sandbox_contracts::ProviderKind::KvmAlpine
-        || resource.provider != Some(config.kind)
+    if resource.provider != Some(config.kind)
         || resource.share_identity.is_some()
         || uuid.to_string() != resource.uuid
         || resource.domain != format!("thot-{uuid}")
