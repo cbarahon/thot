@@ -1,4 +1,5 @@
 //! Sequential execution of a frozen on-demand plan.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use crate::{
     control::{self, Active, AgentOwnership, Command},
     sandbox_repository::on_demand::{AttemptCommit, NodeProgress},
@@ -38,10 +39,22 @@ impl Running {
     }
 }
 #[allow(clippy::too_many_arguments)] // Immutable worker inputs cross the async/blocking boundary together.
+/// Execute a frozen run using its selected provider and previously committed history.
+///
+/// # Parameters
+/// - `plan`: immutable frozen plan snapshot.
+/// - `provider`: provider registry used for the selected platform lifecycle.
+/// - `configuration`: resolved provider configuration from the frozen plan.
+/// - `active`: run identity and repository paths.
+/// - `runtime`: private host runtime directory.
+/// - `cache`: shared immutable provider cache directory.
+/// - `running`: cancellation and execution state shared with the supervisor.
+/// - `history`: previously committed student and test results for recovery.
+/// - `progress`: callback invoked after each committed unit of work.
 pub fn execute(
     plan: Value,
     provider: Arc<dyn SandboxProvider>,
-    configuration: AlpineConfiguration,
+    configuration: ProviderConfiguration,
     active: Active,
     runtime: PathBuf,
     cache: PathBuf,
@@ -157,7 +170,15 @@ pub fn execute(
                                 config.preparation_timeout_seconds = config
                                     .preparation_timeout_seconds
                                     .min(remaining(student_deadline)?);
-                                baseline = Some(provider.prepare(&config, &cache)?);
+                                baseline = Some(provider.prepare(
+                                    &config,
+                                    &cache,
+                                    &PreparationContext {
+                                        run_runtime: active.run.join("runtime"),
+                                        cancel: running.cancel.clone(),
+                                    },
+                                    &mut ownership,
+                                )?);
                             }
                             if running.cancel.load(Ordering::SeqCst) {
                                 return Err("cancelled".into());
@@ -166,17 +187,27 @@ pub fn execute(
                                 let mut config = configuration.clone();
                                 config.guest_boot_timeout_seconds =
                                     config.guest_boot_timeout_seconds.min(remaining(deadline)?);
-                                guest = Some(provider.create_student(
-                                    &config,
-                                    baseline.as_ref().unwrap(),
-                                    &StudentEnvironment {
-                                        cancel: running.cancel.clone(),
-                                        run_id: active.run_id.clone(),
-                                        student_id: id.into(),
-                                        runtime: active.run.join("runtime"),
-                                    },
-                                    &mut ownership,
-                                )?);
+                                guest = Some(
+                                    provider.create_student(
+                                        &config,
+                                        baseline.as_ref().unwrap(),
+                                        &StudentEnvironment {
+                                            cancel: running.cancel.clone(),
+                                            run_id: active.run_id.clone(),
+                                            project_id: source["project_id"]
+                                                .as_str()
+                                                .unwrap_or_default()
+                                                .into(),
+                                            platform_id: source["platform_id"]
+                                                .as_str()
+                                                .unwrap_or_default()
+                                                .into(),
+                                            student_id: id.into(),
+                                            runtime: active.run.join("runtime"),
+                                        },
+                                        &mut ownership,
+                                    )?,
+                                );
                                 *running.channel.lock().unwrap() = Some(
                                     guest
                                         .as_mut()

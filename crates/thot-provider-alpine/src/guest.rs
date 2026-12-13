@@ -1,10 +1,13 @@
+//! Purpose: Implement the Alpine guest lifecycle and owned-resource tracking.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use super::*;
 use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
 use std::path::PathBuf;
 use thot_core::{sandbox_contracts::PlatformCapability, sandbox_protocol::*};
 
 struct Environment {
-    config: AlpineConfiguration,
+    config: ProviderConfiguration,
     resource: OwnedResource,
     stream: Option<File>,
     capabilities: Vec<PlatformCapability>,
@@ -151,8 +154,15 @@ impl Drop for Environment {
     }
 }
 
+/// Create a private Alpine guest clone and journal its ownership before launch.
+///
+/// # Parameters
+/// - `config`: resolved provider configuration.
+/// - `baseline`: verified reusable baseline and cache lease.
+/// - `request`: run, project, platform, student, runtime, and cancellation identity.
+/// - `ownership`: durable resource journal interface.
 pub(super) fn create(
-    config: &AlpineConfiguration,
+    config: &ProviderConfiguration,
     baseline: &Baseline,
     request: &StudentEnvironment,
     ownership: &mut dyn Ownership,
@@ -201,6 +211,10 @@ pub(super) fn create(
     let lease_record = leases.join(format!("{uuid}.json"));
     let resource = OwnedResource {
         run_id: request.run_id.clone(),
+        project_id: request.project_id.clone(),
+        platform_id: request.platform_id.clone(),
+        provider: Some(config.kind),
+        share_identity: None,
         student_id: request.student_id.clone(),
         domain: domain.clone(),
         uuid: uuid.clone(),
@@ -444,7 +458,7 @@ pub(super) fn create(
 /// Validate lexical ownership, every existing ancestor and the independent lease identity
 /// before constructing a destructor-capable environment.
 pub(super) fn reconcile(
-    config: &AlpineConfiguration,
+    config: &ProviderConfiguration,
     resource: &OwnedResource,
     run_root: &Path,
     cache: &Path,
@@ -465,7 +479,10 @@ pub(super) fn reconcile(
         .join("alpine/leases")
         .join(&resource.cache_key)
         .join(format!("{}.json", resource.uuid));
-    if uuid.to_string() != resource.uuid
+    if config.kind != thot_core::sandbox_contracts::ProviderKind::KvmAlpine
+        || resource.provider != Some(config.kind)
+        || resource.share_identity.is_some()
+        || uuid.to_string() != resource.uuid
         || resource.domain != format!("thot-{uuid}")
         || run_root.file_name().and_then(|n| n.to_str()) != Some(&resource.run_id)
         || resource.overlay != directory.join("disk.qcow2")
@@ -511,6 +528,10 @@ pub(super) fn reconcile(
             serde_json::from_slice(&fs::read(&lease).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
         if recorded.run_id != resource.run_id
+            || recorded.project_id != resource.project_id
+            || recorded.platform_id != resource.platform_id
+            || recorded.provider != resource.provider
+            || recorded.share_identity != resource.share_identity
             || recorded.student_id != resource.student_id
             || recorded.uuid != resource.uuid
             || recorded.overlay != resource.overlay
@@ -600,6 +621,10 @@ mod recovery_tests {
         let directory = run.join("runtime/overlays").join(&id);
         let mut resource = OwnedResource {
             run_id: "run_test".into(),
+            project_id: "project-test".into(),
+            platform_id: "platform-test".into(),
+            provider: Some(thot_core::sandbox_contracts::ProviderKind::KvmAlpine),
+            share_identity: None,
             student_id: "student".into(),
             domain: format!("thot-{id}"),
             uuid: id,
@@ -613,7 +638,11 @@ mod recovery_tests {
             cache_key: key,
             state: "active".into(),
         };
-        let config = AlpineConfiguration {
+        let config = ProviderConfiguration {
+            kind: thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+            provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
+                no_kvmapf: true,
+            },
             image_url: "https://example.invalid/image".into(),
             image_sha512: "b".repeat(128),
             release: "3.24.1".into(),
@@ -628,7 +657,16 @@ mod recovery_tests {
             preparation_timeout_seconds: 1,
             guest_boot_timeout_seconds: 1,
             student_network: false,
+            firmware: "bios".into(),
+            input_mode: "transfer".into(),
+            allow_sharing: false,
+            network_mappings: Default::default(),
+            network_default: "disconnected".into(),
+            preparation_scripts: Vec::new(),
         };
+        let mut wrong_provider = resource.clone();
+        wrong_provider.provider = Some(thot_core::sandbox_contracts::ProviderKind::KvmDebian);
+        assert!(reconcile(&config, &wrong_provider, &run, &cache, &mut NoEffects).is_err());
         fs::write(&resource.overlay, b"unowned").unwrap();
         assert!(
             reconcile(&config, &resource, &run, &cache, &mut NoEffects)

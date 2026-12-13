@@ -1,3 +1,6 @@
+//! Purpose: Compile workflow nodes into typed, provider-resolved executable operations.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -27,7 +30,11 @@ pub(super) struct Node {
 enum Binding {
     DeliveryId(String),
     FileDelivery(String),
+    DirectoryDelivery(String),
     Text(Vec<String>),
+    Integer(i64),
+    Boolean(bool),
+    Scalar(Value),
 }
 
 #[derive(Debug, Serialize)]
@@ -37,11 +44,20 @@ enum Requirement {
     Delivery(String),
 }
 
+/// Compile ordered assessment nodes against provider-resolved operation contracts.
+///
+/// # Parameters
+/// - `document`: assessment document containing the selected platform and tests.
+/// - `settings`: effective settings for the selected platform.
+/// - `deliveries`: declared logical deliveries available to node bindings.
+/// - `catalog`: operation contracts selected for the chosen provider.
+/// - `provider_id`: provider ID used in unsupported-operation diagnostics.
 pub(super) fn compile(
     document: &Document,
     settings: &Document,
     deliveries: &BTreeMap<String, Delivery>,
     catalog: &BTreeMap<String, Operation>,
+    provider_id: &str,
 ) -> Result<Vec<Node>> {
     let tests = document.select("platforms").select_index(0).select("tests");
     let sequence = list(&tests.value, "platforms[0].tests")?;
@@ -73,7 +89,7 @@ pub(super) fn compile(
         }
         let name = string(&test["test"], &format!("{field}.test"))?;
         let contract = catalog.get(name).ok_or_else(|| {
-            format!("{field}.test: unsupported or uninstalled operation {name:?}")
+            format!("{field}.test: operation {name:?} is unsupported, uninstalled, or incompatible with provider {provider_id}")
         })?;
         let params_path = format!("{field}.parameters");
         let mut parameters = BTreeMap::new();
@@ -84,31 +100,31 @@ pub(super) fn compile(
                 .parameters
                 .get(key)
                 .ok_or_else(|| format!("{field}: unknown parameter"))?;
-            let binding = match (parameter.kind, parameter.cardinality) {
-                (ParameterKind::DeliveryId, Cardinality::One) => {
-                    Binding::DeliveryId(delivery(value, &field, deliveries)?.to_owned())
-                }
-                (ParameterKind::File, Cardinality::One) => {
-                    keys(value, &field, &["delivery"])?;
-                    Binding::FileDelivery(
-                        delivery(&value["delivery"], &format!("{field}.delivery"), deliveries)?
-                            .to_owned(),
-                    )
-                }
-                (ParameterKind::Text, Cardinality::Many) => Binding::Text(
-                    list(value, &field)?
-                        .iter()
-                        .enumerate()
-                        .map(|(index, argument)| text(argument, &format!("{field}[{index}]")))
-                        .collect::<Result<_>>()?,
-                ),
-                _ => return Err(format!("{field}: unsupported parameter contract")),
-            };
+            let binding = bind(value, parameter, &field, deliveries)?;
             parameters.insert(key.to_owned(), binding);
         }
         for (key, spec) in &contract.parameters {
             if spec.required && !parameters.contains_key(key) {
-                return Err(format!("{params_path}.{key}: required parameter"));
+                if let Some(default) = &spec.default {
+                    parameters.insert(
+                        key.clone(),
+                        bind_json_default(
+                            default,
+                            spec,
+                            &format!("{params_path}.{key}"),
+                            deliveries,
+                        )?,
+                    );
+                } else {
+                    return Err(format!("{params_path}.{key}: required parameter"));
+                }
+            } else if !parameters.contains_key(key)
+                && let Some(default) = &spec.default
+            {
+                parameters.insert(
+                    key.clone(),
+                    bind_json_default(default, spec, &format!("{params_path}.{key}"), deliveries)?,
+                );
             }
         }
         let mut tested = BTreeSet::new();
@@ -211,6 +227,88 @@ pub(super) fn compile(
         });
     }
     Ok(nodes)
+}
+
+/// Convert an authored parameter value into its typed frozen binding.
+///
+/// # Parameters
+/// - `value`: authored YAML parameter value.
+/// - `spec`: installed parameter kind, cardinality, and range.
+/// - `field`: parameter path used for diagnostics.
+/// - `deliveries`: declared logical delivery IDs.
+fn bind(
+    value: &Value,
+    spec: &thot_core::sandbox_contracts::planning::Parameter,
+    field: &str,
+    deliveries: &BTreeMap<String, Delivery>,
+) -> Result<Binding> {
+    match (spec.kind, spec.cardinality) {
+        (ParameterKind::DeliveryId, Cardinality::One) => Ok(Binding::DeliveryId(
+            delivery(value, field, deliveries)?.to_owned(),
+        )),
+        (ParameterKind::File, Cardinality::One) | (ParameterKind::Directory, Cardinality::One) => {
+            keys(value, field, &["delivery"])?;
+            let delivery =
+                delivery(&value["delivery"], &format!("{field}.delivery"), deliveries)?.to_owned();
+            if spec.kind == ParameterKind::File {
+                Ok(Binding::FileDelivery(delivery))
+            } else {
+                Ok(Binding::DirectoryDelivery(delivery))
+            }
+        }
+        (ParameterKind::Text, Cardinality::Many) => Ok(Binding::Text(
+            list(value, field)?
+                .iter()
+                .enumerate()
+                .map(|(index, item)| text(item, &format!("{field}[{index}]")))
+                .collect::<Result<_>>()?,
+        )),
+        (ParameterKind::Text, Cardinality::One) => Ok(Binding::Text(vec![text(value, field)?])),
+        (ParameterKind::Integer, Cardinality::One) => {
+            let number = value
+                .as_i64()
+                .or_else(|| value.as_u64().and_then(|number| i64::try_from(number).ok()))
+                .ok_or_else(|| format!("{field}: expected an integer scalar"))?;
+            if spec.minimum.is_some_and(|minimum| number < minimum)
+                || spec.maximum.is_some_and(|maximum| number > maximum)
+            {
+                return Err(format!(
+                    "{field}: integer is outside the installed parameter bounds"
+                ));
+            }
+            Ok(Binding::Integer(number))
+        }
+        (ParameterKind::Boolean, Cardinality::One) => value
+            .as_bool()
+            .map(Binding::Boolean)
+            .ok_or_else(|| format!("{field}: expected a Boolean scalar")),
+        (ParameterKind::Scalar, Cardinality::One) => {
+            if !value.is_string() && !value.is_bool() && !value.is_number() {
+                return Err(format!("{field}: expected a scalar value"));
+            }
+            Ok(Binding::Scalar(value.clone()))
+        }
+        _ => Err(format!("{field}: unsupported kind/cardinality combination")),
+    }
+}
+
+/// Convert a JSON catalog default through the same typing rules as an authored value.
+///
+/// # Parameters
+/// - `value`: installed JSON default.
+/// - `spec`: installed parameter kind, cardinality, and bounds.
+/// - `field`: parameter path used for diagnostics.
+/// - `deliveries`: declared logical delivery IDs.
+fn bind_json_default(
+    value: &serde_json::Value,
+    spec: &thot_core::sandbox_contracts::planning::Parameter,
+    field: &str,
+    deliveries: &BTreeMap<String, Delivery>,
+) -> Result<Binding> {
+    let value: Value =
+        serde_yaml::from_str(&serde_json::to_string(value).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    bind(&value, spec, field, deliveries)
 }
 
 fn delivery<'a>(

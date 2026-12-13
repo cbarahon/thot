@@ -1,7 +1,12 @@
 //! The on-demand CLI. Independent inspection never starts the supervisor.
+//! Author: Carlos; created 2026-10-22; last edited 2026-12-13.
 mod jobs;
 mod on_demand_report;
-use std::{error::Error, path::Path, sync::Arc};
+use std::{error::Error, path::Path};
+/// Dispatch one command in the independent on-demand CLI.
+///
+/// # Parameters
+/// This entry point reads command-line arguments from the process environment.
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let cwd = Path::new(".");
@@ -27,13 +32,17 @@ fn main() -> Result<(), Box<dyn Error>> {
   [command,args @ ..] if command=="cleanup" && args.len()<=1=>{
    let root=thot_core::on_demand::discover(cwd,false)?;
    let run=thot_engine::sandbox_repository::on_demand::select(&root,args.first().map(String::as_str))?;
-   thot_engine::recovery::cleanup_run(Arc::new(thot_provider_alpine::AlpineProvider),&run)?;
+   thot_engine::recovery::cleanup_run(&run)?;
    println!("Removed verified inactive runtime for {}",run.display());
   },
   _=>return Err("unsupported command; use thot --help. Legacy daemon and VirtualBox commands are retired".into()),
  };
     Ok(())
 }
+/// Print supported commands and their project-layout guidance.
+///
+/// # Parameters
+/// This function does not accept parameters.
 fn help() {
     println!(
         "Thot on-demand\n\n  thot validate [PROJECT] [--group ID]\n  thot run [PROJECT] [--group ID] [--plan]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [RUN_ID]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--group ID]\n\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."

@@ -1,4 +1,5 @@
 //! Frozen-plan recovery and conservative inactive-runtime cleanup.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use crate::{
     control::{self, AgentOwnership},
     sandbox_repository::on_demand::{self as repository, Expedient},
@@ -10,7 +11,6 @@ use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
-    sync::Arc,
 };
 use thot_core::sandbox_contracts::{
     planning::{Binary, verify_binary},
@@ -194,7 +194,11 @@ impl Ownership for CleanupOwner<'_> {
         self.writer.record_reconciled_resource(r)
     }
 }
-pub fn cleanup_run(provider: Arc<dyn SandboxProvider>, run: &Path) -> Result<()> {
+/// Remove verified inactive runtime resources using the provider in the frozen plan.
+///
+/// # Parameters
+/// - `run`: run directory whose terminal state and ownership manifest are verified.
+pub fn cleanup_run(run: &Path) -> Result<()> {
     let (runtime, _, cache) = control::paths()?;
     for (p, volatile) in [(run, false), (&cache, false), (&runtime, true)] {
         repository::preflight(p, volatile)?;
@@ -210,6 +214,9 @@ pub fn cleanup_run(provider: Arc<dyn SandboxProvider>, run: &Path) -> Result<()>
     lock.try_lock()
         .map_err(|_| "an assessment is active; cancel or wait before cleanup")?;
     verify_runtime(run)?;
+    let frozen = frozen(run)?;
+    let configuration = crate::planning::configuration_from_value(&frozen["plan"])?;
+    let provider = crate::providers::provider_for(configuration.kind)?;
     let writer = repository::RunWriter::reopen(run, &cache, &runtime)?;
     if !writer.status().state.terminal() {
         return Err("unfinished run requires recovery before cleanup".into());

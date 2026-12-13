@@ -1,3 +1,6 @@
+//! Purpose: Resolve and validate layered v1 Thot settings and platform capabilities.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use std::path::Path;
 
 use serde_yaml::Value;
@@ -22,9 +25,19 @@ platform:
   guest_credentials: false
 test: {timeout_seconds: 60, retries: 0, stdout_bytes: 16384, stderr_bytes: 16384}
 supervisor: {authorization_timeout_seconds: 300, restart_attempts: 5}
-host: {max_disk_gib: 128, allow_sharing: false, allow_guest_credentials: false}
+host: {providers: [kvm-alpine], max_disk_gib: 128, allow_sharing: false, allow_guest_credentials: false}
 ";
 
+/// Merge reference defaults, installed configuration, user project layers, and platform overrides.
+///
+/// # Parameters
+/// - `defaults`: release-managed default settings.
+/// - `profile`: installed platform profile.
+/// - `layers`: ordered system, account, project, instance, and assessment documents.
+/// - `platform`: selected platform entry supplying platform and test overrides.
+///
+/// Root `host` capabilities come only from the system layer. Supervisor preferences
+/// may come from system or account layers and cannot be granted by project files.
 pub fn resolve_settings(
     defaults: &Document,
     profile: &Document,
@@ -55,11 +68,20 @@ pub fn resolve_settings(
         }
         validate(&overlay.value, "", &overlay).map_err(|error| format!("settings.{error}"))?;
         settings.merge(overlay);
-        for key in ["host", "supervisor"] {
-            if let Some(value) = doc.value.get(key) {
-                validate(value, key, doc)?;
-                settings.merge(doc.select(key).under_key(key));
-            }
+    }
+    // Host capabilities are operator-owned; supervisor preferences may also be user-owned.
+    for (index, doc) in layers.iter().enumerate() {
+        if index == 0
+            && let Some(value) = doc.value.get("host")
+        {
+            validate(value, "host", doc)?;
+            settings.merge(doc.select("host").under_key("host"));
+        }
+        if index < 2
+            && let Some(value) = doc.value.get("supervisor")
+        {
+            validate(value, "supervisor", doc)?;
+            settings.merge(doc.select("supervisor").under_key("supervisor"));
         }
     }
     let entry = layers.last().unwrap().select("platforms").select_index(0);
@@ -73,11 +95,25 @@ pub fn resolve_settings(
     Ok(settings)
 }
 
+/// Validate the closed schema and image identity for an installed platform profile.
+///
+/// # Parameters
+/// - `doc`: loaded profile with source origins for diagnostics.
 fn validate_profile(doc: &Document) -> Result<()> {
     let profile = &doc.value;
-    one_of(&profile["kind"], &doc.location("kind"), &["kvm-alpine"])?;
+    let kind = string(&profile["kind"], &doc.location("kind"))?;
+    one_of(
+        &profile["kind"],
+        &doc.location("kind"),
+        &["kvm-alpine", "kvm-debian"],
+    )?;
     if let Some(firmware) = profile.get("firmware") {
-        one_of(firmware, &doc.location("firmware"), &["bios"])?;
+        let firmware_choices: &[&str] = if kind == "kvm-debian" {
+            &["bios", "uefi"]
+        } else {
+            &["bios"]
+        };
+        one_of(firmware, &doc.location("firmware"), firmware_choices)?;
     }
     if let Some(packages) = profile.get("template_packages") {
         package_list(packages, &doc.location("template_packages"))?;
@@ -88,10 +124,15 @@ fn validate_profile(doc: &Document) -> Result<()> {
         &doc.location("image"),
         &["distribution", "release", "architecture", "url", "sha512"],
     )?;
+    let distribution = if kind == "kvm-alpine" {
+        "Alpine Linux"
+    } else {
+        "Debian GNU/Linux"
+    };
     one_of(
         &image["distribution"],
         &doc.location("image.distribution"),
-        &["Alpine Linux"],
+        &[distribution],
     )?;
     one_of(
         &image["architecture"],
@@ -124,10 +165,20 @@ fn validate_profile(doc: &Document) -> Result<()> {
     Ok(())
 }
 
+/// Validate one test-settings mapping against the shared test limits.
+///
+/// # Parameters
+/// - `doc`: settings document whose root is the test settings mapping.
 pub fn validate_test_settings(doc: &Document) -> Result<()> {
     validate(&doc.value, "test", &doc.clone().under_key("test"))
 }
 
+/// Validate keys and leaf values recursively under one configuration path.
+///
+/// # Parameters
+/// - `value`: YAML mapping or scalar to validate.
+/// - `path`: dotted schema path used to select allowed children.
+/// - `doc`: source document used for locations in diagnostics.
 fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
     let children: &[&str] = match path {
         "" => &[
@@ -172,7 +223,7 @@ fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
             "allow_guest_credentials",
         ],
         "supervisor" => &["authorization_timeout_seconds", "restart_attempts"],
-        _ => return leaf(value, path, &doc.location(path)),
+        _ => return leaf(value, path, &doc.location(path), doc),
     };
     for (key, value) in map(value, &doc.location(path))? {
         let key = string(key, path)?;
@@ -189,28 +240,40 @@ fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
     Ok(())
 }
 
-fn leaf(value: &Value, path: &str, field: &str) -> Result<()> {
+/// Validate a scalar or list leaf using its path-specific schema rule.
+///
+/// # Parameters
+/// - `value`: YAML value to validate.
+/// - `path`: dotted schema path of the value.
+/// - `field`: source location for diagnostics.
+/// - `doc`: source document used by nested list fields.
+fn leaf(value: &Value, path: &str, field: &str, doc: &Document) -> Result<()> {
     match path {
         "default_profile" => validate_id(string(value, field)?, field),
         "language" => one_of(value, field, &["en"]),
-        "platform.input_mode" => one_of(value, field, &["transfer"]),
+        "platform.input_mode" => one_of(value, field, &["transfer", "share"]),
         "platform.network.template_install" | "platform.network.preparation" => {
-            one_of(value, field, &["mirrors"])
+            one_of(value, field, &["mirrors", "allow", "deny"])
         }
         "platform.network.student_tests" => one_of(value, field, &["allow", "deny"]),
-        "platform.network.default" => Err(format!("{field}: network remapping is unsupported")),
-        "platform.network.mappings" => empty(map(value, field)?.is_empty(), field),
-        "platform.preparation.scripts" => empty(list(value, field)?.is_empty(), field),
-        "platform.preparation.packages" => package_list(value, field),
-        "platform.guest_credentials" | "host.allow_sharing" | "host.allow_guest_credentials" => {
-            empty(value.as_bool() == Some(false), field)
-        }
-        "host.providers" => {
-            if list(value, field)? != [Value::from("kvm-alpine")] {
-                return Err(format!("{field}: expected [kvm-alpine]"));
+        "platform.network.default" => validate_id(string(value, field)?, field),
+        "platform.network.mappings" => {
+            for (logical, destination) in map(value, field)? {
+                validate_label(logical, field)?;
+                validate_id(string(destination, field)?, field)?;
             }
             Ok(())
         }
+        "platform.preparation.scripts" => validate_scripts(value, field, doc),
+        "platform.preparation.packages" => package_list(value, field),
+        "platform.guest_credentials" | "host.allow_guest_credentials" => {
+            empty(value.as_bool() == Some(false), field)
+        }
+        "host.allow_sharing" => value
+            .as_bool()
+            .map(|_| ())
+            .ok_or_else(|| format!("{field}: expected a Boolean")),
+        "host.providers" => validate_providers(value, field),
         _ => {
             let (min, max) = match path {
                 "test.retries" => (0, 10),
@@ -237,6 +300,94 @@ fn leaf(value: &Value, path: &str, field: &str) -> Result<()> {
     }
 }
 
+/// Validate the configured provider allowlist without enabling providers implicitly.
+///
+/// # Parameters
+/// - `value`: YAML sequence of provider IDs from system configuration.
+/// - `field`: source location used in diagnostics.
+fn validate_providers(value: &Value, field: &str) -> Result<()> {
+    let providers = list(value, field)?;
+    if providers.is_empty() {
+        return Err(format!(
+            "{field}: expected at least one configured provider"
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for provider in providers {
+        let provider = string(provider, field)?;
+        one_of(&Value::from(provider), field, &["kvm-alpine", "kvm-debian"])?;
+        if !seen.insert(provider) {
+            return Err(format!("{field}: duplicate provider {provider}"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate preparation script declarations and their optional content pins.
+///
+/// # Parameters
+/// - `value`: YAML sequence of script declarations.
+/// - `field`: source location used in diagnostics.
+/// - `doc`: document carrying source origins for each declaration.
+fn validate_scripts(value: &Value, field: &str, doc: &Document) -> Result<()> {
+    for (index, script) in list(value, field)?.iter().enumerate() {
+        let location = format!("{field}[{index}]");
+        keys(
+            script,
+            &doc.location(&location),
+            &["path", "sha256", "timeout_seconds"],
+        )?;
+        let path = string(&script["path"], &doc.location(&format!("{location}.path")))?;
+        let relative = Path::new(path);
+        if path.is_empty()
+            || relative.is_absolute()
+            || relative.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(format!(
+                "{}: expected a confined relative script path",
+                doc.location(&format!("{location}.path"))
+            ));
+        }
+        if let Some(digest) = script.get("sha256") {
+            let digest = string(digest, &doc.location(&format!("{location}.sha256")))?;
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                return Err(format!(
+                    "{}: expected a lowercase SHA-256 digest",
+                    doc.location(&format!("{location}.sha256"))
+                ));
+            }
+        }
+        if let Some(timeout) = script.get("timeout_seconds")
+            && !timeout
+                .as_u64()
+                .is_some_and(|seconds| (1..=86_400).contains(&seconds))
+        {
+            return Err(format!(
+                "{}: expected an integer in 1..=86400",
+                doc.location(&format!("{location}.timeout_seconds"))
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Require a string value to match one of the supported literals.
+///
+/// # Parameters
+/// - `value`: YAML scalar being checked.
+/// - `field`: field location for diagnostics.
+/// - `choices`: accepted string values.
 fn one_of(value: &Value, field: &str, choices: &[&str]) -> Result<()> {
     if !choices.contains(&string(value, field)?) {
         return Err(format!(
@@ -247,6 +398,11 @@ fn one_of(value: &Value, field: &str, choices: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Require a configuration value to remain at its unsupported-feature default.
+///
+/// # Parameters
+/// - `is_default`: whether the value has the supported default form.
+/// - `field`: field location for diagnostics.
 fn empty(is_default: bool, field: &str) -> Result<()> {
     if !is_default {
         return Err(format!("{field}: non-default value is unsupported"));
@@ -254,6 +410,11 @@ fn empty(is_default: bool, field: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validate unique package names accepted by the selected provider's package manager.
+///
+/// # Parameters
+/// - `value`: YAML sequence of package names.
+/// - `field`: source location for diagnostics.
 fn package_list(value: &Value, field: &str) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
     for (index, package) in list(value, field)?.iter().enumerate() {
@@ -274,9 +435,28 @@ fn package_list(value: &Value, field: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reject a profile or resource request that the configured host cannot serve.
+///
+/// # Parameters
+/// - `settings`: fully merged effective settings document.
+/// - `profile`: selected installed platform profile.
 pub fn validate_effective(settings: &Document, profile: &Document) -> Result<()> {
     let resources = &settings.value["platform"]["resources"];
     let host = &settings.value["host"];
+    let kind = profile.value["kind"]
+        .as_str()
+        .ok_or("profile kind missing")?;
+    let configured = host["providers"].as_sequence().is_some_and(|providers| {
+        providers
+            .iter()
+            .any(|provider| provider.as_str() == Some(kind))
+    });
+    if !configured {
+        return Err(format!(
+            "{}: provider {kind} is not enabled by host.providers",
+            settings.location("host.providers")
+        ));
+    }
     let physical_memory = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|contents| {
@@ -310,24 +490,138 @@ pub fn validate_effective(settings: &Document, profile: &Document) -> Result<()>
             ));
         }
     }
-    let packages = &settings.value["platform"]["preparation"]["packages"];
-    if !packages
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .any(|package| package.as_str() == Some("bash"))
-        && !profile.value["template_packages"]
-            .as_sequence()
-            .is_some_and(|packages| {
-                packages
-                    .iter()
-                    .any(|package| package.as_str() == Some("bash"))
-            })
+    if settings.value["platform"]["input_mode"].as_str() == Some("share")
+        && settings.value["host"]["allow_sharing"].as_bool() != Some(true)
     {
         return Err(format!(
-            "{}: bash/run requires Bash in the guest",
-            settings.location("platform.preparation.packages")
+            "{}: read-only sharing requires host.allow_sharing: true",
+            settings.location("host.allow_sharing")
+        ));
+    }
+    let disk_limit = host["max_disk_gib"].as_u64().unwrap_or(128);
+    let requested_disk = resources["disk_gib"]
+        .as_u64()
+        .expect("resolved disk resource");
+    if requested_disk > disk_limit {
+        return Err(format!(
+            "{}: value {requested_disk} exceeds host disk ceiling {disk_limit}",
+            settings.location("platform.resources.disk_gib")
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Create a compact installed profile for one provider kind.
+    ///
+    /// # Parameters
+    /// - `kind`: provider profile ID.
+    /// - `distribution`: expected image distribution label.
+    /// - `firmware`: profile firmware mode.
+    fn profile(kind: &str, distribution: &str, firmware: &str) -> Document {
+        Document::new(
+            serde_yaml::from_str(&format!(
+                "kind: {kind}\nfirmware: {firmware}\nimage:\n  distribution: '{distribution}'\n  release: '13-test'\n  architecture: x86_64\n  url: https://example.invalid/image.qcow2\n  sha512: {}\n",
+                "a".repeat(128)
+            )).unwrap(),
+            Path::new("profile.yaml"),
+        )
+    }
+
+    #[test]
+    /// Admit a Debian EFI profile only when its kind and image identity agree.
+    fn debian_profile_accepts_uefi_and_rejects_mismatched_distribution() {
+        let valid = profile("kvm-debian", "Debian GNU/Linux", "uefi");
+        assert!(validate_profile(&valid).is_ok());
+        let invalid = profile("kvm-debian", "Alpine Linux", "uefi");
+        assert!(
+            validate_profile(&invalid)
+                .unwrap_err()
+                .contains("Debian GNU/Linux")
+        );
+    }
+
+    #[test]
+    /// Require explicit operator enablement and sharing permission for the Debian share profile.
+    fn effective_debian_settings_require_provider_and_share_authorization() {
+        let profile = profile("kvm-debian", "Debian GNU/Linux", "bios");
+        let settings = Document::new(serde_yaml::from_str(
+            "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\n  input_mode: share\n  network: {student_tests: deny}\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 160\n  allow_sharing: true\n"
+        ).unwrap(), Path::new("system.yaml"));
+        assert!(validate_effective(&settings, &profile).is_ok());
+
+        let denied_share = Document::new(serde_yaml::from_str(
+            "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\n  input_mode: share\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 160\n  allow_sharing: false\n"
+        ).unwrap(), Path::new("system.yaml"));
+        assert!(
+            validate_effective(&denied_share, &profile)
+                .unwrap_err()
+                .contains("allow_sharing")
+        );
+
+        let provider_disabled = Document::new(
+            serde_yaml::from_str(
+                "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\nhost:\n  providers: [kvm-alpine]\n  max_disk_gib: 160\n",
+            )
+            .unwrap(),
+            Path::new("system.yaml"),
+        );
+        assert!(
+            validate_effective(&provider_disabled, &profile)
+                .unwrap_err()
+                .contains("host.providers")
+        );
+
+        let resource_overage = Document::new(
+            serde_yaml::from_str(
+                "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 128\n",
+            )
+            .unwrap(),
+            Path::new("system.yaml"),
+        );
+        assert!(
+            validate_effective(&resource_overage, &profile)
+                .unwrap_err()
+                .contains("disk_gib")
+        );
+    }
+
+    #[test]
+    /// Keep provider and sharing capabilities operator-owned despite project-supplied host fields.
+    fn project_layers_cannot_grant_host_capabilities() {
+        let defaults = Document::new(
+            serde_yaml::from_str("settings: {}\n").unwrap(),
+            Path::new("defaults.yaml"),
+        );
+        let profile = profile("kvm-alpine", "Alpine Linux", "bios");
+        let system = Document::new(
+            serde_yaml::from_str("host:\n  providers: [kvm-alpine]\n  allow_sharing: false\n")
+                .unwrap(),
+            Path::new("system.yaml"),
+        );
+        let project = Document::new(
+            serde_yaml::from_str("host:\n  providers: [kvm-debian]\n  allow_sharing: true\n")
+                .unwrap(),
+            Path::new("project.yaml"),
+        );
+        let assessment = Document::new(
+            serde_yaml::from_str("platforms: [{}]\n").unwrap(),
+            Path::new("assessment.yaml"),
+        );
+        let settings = resolve_settings(
+            &defaults,
+            &profile,
+            &[&system, &project, &assessment],
+            &Value::Mapping(serde_yaml::Mapping::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            settings.value["host"]["providers"],
+            Value::Sequence(vec![Value::from("kvm-alpine")])
+        );
+        assert_eq!(settings.value["host"]["allow_sharing"], Value::Bool(false));
+    }
 }

@@ -1,4 +1,5 @@
 //! Versioned installation catalog contracts for the immutable planner.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -48,12 +49,39 @@ pub struct Operation {
     pub risks: Vec<Risk>,
 }
 
+/// A catalog implementation selected for one installed provider kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogImplementation {
+    pub implementation: String,
+    pub capability: String,
+    pub abi: u32,
+    pub binary: Binary,
+}
+
+/// Provider-independent operation contract with implementations keyed by provider ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogOperation {
+    pub id: String,
+    pub implementations: BTreeMap<String, CatalogImplementation>,
+    pub parameters: BTreeMap<String, Parameter>,
+    pub outputs: BTreeMap<String, String>,
+    pub risks: Vec<Risk>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
     pub kind: ParameterKind,
     pub cardinality: Cardinality,
     pub required: bool,
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
+    #[serde(default)]
+    pub minimum: Option<i64>,
+    #[serde(default)]
+    pub maximum: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +89,11 @@ pub struct Parameter {
 pub enum ParameterKind {
     DeliveryId,
     File,
+    Directory,
     Text,
+    Scalar,
+    Integer,
+    Boolean,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,15 +125,25 @@ struct Catalog<T> {
 
 pub struct InstallationCatalog {
     pub platforms: BTreeMap<String, Platform>,
-    pub operations: BTreeMap<String, Operation>,
+    pub operations: BTreeMap<String, CatalogOperation>,
 }
 
 impl InstallationCatalog {
+    /// Load and validate platform and operation catalogs against staged executable bytes.
+    ///
+    /// # Parameters
+    /// - `directory`: installed catalog directory containing JSON documents and binaries.
     pub fn load(directory: &Path) -> Result<Self> {
         let platforms = read::<Platform>(directory, "platforms.json", |entry| &entry.id)?;
-        let operations = read::<Operation>(directory, "tests.json", |entry| &entry.id)?;
+        let operations = read::<CatalogOperation>(directory, "tests.json", |entry| &entry.id)?;
         for platform in platforms.values() {
-            if platform.id != "kvm-alpine" {
+            let kind = crate::sandbox_contracts::ProviderKind::from_id(&platform.id)
+                .map_err(|error| error.to_string())?;
+            if !matches!(
+                kind,
+                crate::sandbox_contracts::ProviderKind::KvmAlpine
+                    | crate::sandbox_contracts::ProviderKind::KvmDebian
+            ) {
                 return Err(format!(
                     "catalog platforms.{}: unsupported provider",
                     platform.id
@@ -113,7 +155,14 @@ impl InstallationCatalog {
             verify_binary(directory, &platform.engine)?;
             if platform.provider.package != "thot"
                 || platform.engine.package != "thot-engine"
-                || platform.agent.package != "thot-alpine-agent"
+                || platform.engine.build != platform.provider.build
+                || platform.agent.build != platform.provider.build
+                || platform.agent.package
+                    != match kind {
+                        crate::sandbox_contracts::ProviderKind::KvmAlpine => "thot-alpine-agent",
+                        crate::sandbox_contracts::ProviderKind::KvmDebian => "thot-debian-agent",
+                        _ => unreachable!(),
+                    }
             {
                 return Err(format!(
                     "catalog platforms.{}: incompatible executables",
@@ -123,59 +172,49 @@ impl InstallationCatalog {
         }
         let mut verified = BTreeMap::new();
         for operation in operations.values() {
-            let platform = platforms.get(&operation.platform).ok_or_else(|| {
-                format!(
-                    "catalog tests.{}: missing platform {}",
-                    operation.id, operation.platform
-                )
-            })?;
-            if !platform.capabilities.contains(&operation.capability)
-                || operation.abi != 1
-                || operation.binary.build != platform.provider.build
-            {
-                return Err(format!(
-                    "catalog tests.{}: incompatible capability, ABI or build",
-                    operation.id
-                ));
-            }
-            let (implementation, capability, package, parameters, outputs): (_, _, _, &[_], &[_]) =
-                match operation.id.as_str() {
-                    "delivery/acquire" => (
-                        "engine",
-                        "delivery.acquire/v1",
-                        "thot",
-                        &[("delivery", ParameterKind::DeliveryId, Cardinality::One)],
-                        &[("availability", "delivery")],
-                    ),
-                    "delivery/transfer" => (
-                        "engine",
-                        "delivery.transfer/v1",
-                        "thot",
-                        &[("delivery", ParameterKind::DeliveryId, Cardinality::One)],
-                        &[("staged_file", "file")],
-                    ),
-                    "bash/run" => (
-                        "native",
-                        "module.native-args-context/v1",
-                        "thot-test-bash",
-                        &[
-                            ("script", ParameterKind::File, Cardinality::One),
-                            ("args", ParameterKind::Text, Cardinality::Many),
-                        ],
-                        &[
-                            ("exit_code", "integer"),
-                            ("stdout", "bytes"),
-                            ("stderr", "bytes"),
-                        ],
-                    ),
-                    _ => {
-                        return Err(format!(
-                            "catalog tests.{}: unsupported operation",
-                            operation.id
-                        ));
-                    }
-                };
-            let parameters = parameters
+            let (
+                expected_implementation,
+                expected_capability,
+                expected_package,
+                parameters,
+                outputs,
+            ): (_, _, _, &[_], &[_]) = match operation.id.as_str() {
+                "delivery/acquire" => (
+                    "engine",
+                    "delivery.acquire/v1",
+                    "thot",
+                    &[("delivery", ParameterKind::DeliveryId, Cardinality::One)],
+                    &[("availability", "delivery")],
+                ),
+                "delivery/transfer" => (
+                    "engine",
+                    "delivery.transfer/v1",
+                    "thot",
+                    &[("delivery", ParameterKind::DeliveryId, Cardinality::One)],
+                    &[("staged_file", "file")],
+                ),
+                "bash/run" => (
+                    "native",
+                    "module.native-args-context/v1",
+                    "thot-test-bash",
+                    &[
+                        ("script", ParameterKind::File, Cardinality::One),
+                        ("args", ParameterKind::Text, Cardinality::Many),
+                    ],
+                    &[
+                        ("exit_code", "integer"),
+                        ("stdout", "bytes"),
+                        ("stderr", "bytes"),
+                    ],
+                ),
+                _ => {
+                    return Err(format!(
+                        "catalog tests.{}: unsupported operation",
+                        operation.id
+                    ));
+                }
+            };
+            let parameters: BTreeMap<String, Parameter> = parameters
                 .iter()
                 .map(|(name, kind, cardinality)| {
                     (
@@ -184,20 +223,26 @@ impl InstallationCatalog {
                             kind: *kind,
                             cardinality: *cardinality,
                             required: true,
+                            default: None,
+                            minimum: None,
+                            maximum: None,
                         },
                     )
                 })
                 .collect();
-            let outputs = outputs
+            let outputs: BTreeMap<String, String> = outputs
                 .iter()
                 .map(|(name, kind)| (name.to_string(), kind.to_string()))
                 .collect();
-            if operation.implementation != implementation
-                || operation.capability != capability
-                || operation.binary.package != package
-                || operation.parameters != parameters
+            if operation.parameters.keys().ne(parameters.keys())
+                || operation.parameters.iter().any(|(name, actual)| {
+                    let expected = &parameters[name];
+                    actual.kind != expected.kind
+                        || actual.cardinality != expected.cardinality
+                        || actual.required != expected.required
+                        || validate_parameter(actual).is_err()
+                })
                 || operation.outputs != outputs
-                || implementation == "engine" && operation.binary != platform.provider
             {
                 return Err(format!(
                     "catalog tests.{}: incompatible implementation contract",
@@ -205,17 +250,56 @@ impl InstallationCatalog {
                 ));
             }
             validate_risks(&operation.risks)?;
-            if let Some(previous) =
-                verified.insert(operation.binary.package.clone(), &operation.binary)
-            {
-                if previous != &operation.binary {
+            if operation.implementations.is_empty() {
+                return Err(format!(
+                    "catalog tests.{}: no provider implementations",
+                    operation.id
+                ));
+            }
+            for (platform_id, implementation) in &operation.implementations {
+                let platform = platforms.get(platform_id).ok_or_else(|| {
+                    format!(
+                        "catalog tests.{}: missing platform {platform_id}",
+                        operation.id
+                    )
+                })?;
+                if !platform.capabilities.contains(&implementation.capability)
+                    || implementation.abi != 1
+                    || implementation.binary.build != platform.provider.build
+                    || implementation.implementation != expected_implementation
+                    || implementation.capability != expected_capability
+                    || implementation.binary.package
+                        != if expected_implementation == "engine" {
+                            platform.provider.package.as_str()
+                        } else {
+                            expected_package
+                        }
+                {
                     return Err(format!(
-                        "catalog tests.{}: conflicting binary identities",
+                        "catalog tests.{}: incompatible implementation for {platform_id}",
                         operation.id
                     ));
                 }
-            } else {
-                verify_binary(directory, &operation.binary)?;
+                if expected_implementation == "engine" && implementation.binary != platform.provider
+                {
+                    return Err(format!(
+                        "catalog tests.{}: engine implementation does not match provider binary",
+                        operation.id
+                    ));
+                }
+                if let Some(previous) = verified.insert(
+                    implementation.binary.package.clone(),
+                    &implementation.binary,
+                ) {
+                    if previous != &implementation.binary {
+                        return Err(format!(
+                            "catalog tests.{}: conflicting binary identities",
+                            operation.id
+                        ));
+                    }
+                } else {
+                    verify_binary(directory, &implementation.binary)?;
+                }
             }
         }
         Ok(Self {
@@ -223,8 +307,45 @@ impl InstallationCatalog {
             operations,
         })
     }
+
+    /// Resolve one operation to the implementation installed for a provider kind.
+    ///
+    /// # Parameters
+    /// - `id`: stable operation ID from an assessment node.
+    /// - `kind`: selected provider kind from the installed platform profile.
+    pub fn resolve_operation(
+        &self,
+        id: &str,
+        kind: crate::sandbox_contracts::ProviderKind,
+    ) -> Result<Operation> {
+        let declaration = self
+            .operations
+            .get(id)
+            .ok_or_else(|| format!("unknown test operation {id}"))?;
+        let selected = declaration
+            .implementations
+            .get(kind.id())
+            .ok_or_else(|| format!("test {id} is not available on provider {}", kind.id()))?;
+        Ok(Operation {
+            id: declaration.id.clone(),
+            implementation: selected.implementation.clone(),
+            platform: kind.id().into(),
+            capability: selected.capability.clone(),
+            abi: selected.abi,
+            binary: selected.binary.clone(),
+            parameters: declaration.parameters.clone(),
+            outputs: declaration.outputs.clone(),
+            risks: declaration.risks.clone(),
+        })
+    }
 }
 
+/// Read a versioned catalog file and reject duplicate entry identifiers.
+///
+/// # Parameters
+/// - `dir`: directory containing the catalog document.
+/// - `name`: catalog filename.
+/// - `id`: function that returns each entry's stable identifier.
 fn read<T: for<'a> Deserialize<'a>>(
     dir: &Path,
     name: &str,
@@ -253,6 +374,10 @@ fn read<T: for<'a> Deserialize<'a>>(
     load().map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Validate unique risk IDs in one platform or operation declaration.
+///
+/// # Parameters
+/// - `risks`: risk declarations to validate.
 fn validate_risks(risks: &[Risk]) -> Result<()> {
     let mut ids = BTreeSet::new();
     for risk in risks {
@@ -260,6 +385,64 @@ fn validate_risks(risks: &[Risk]) -> Result<()> {
         if !ids.insert(&risk.id) {
             return Err(format!("duplicate catalog risk ID {}", risk.id));
         }
+    }
+    Ok(())
+}
+
+/// Validate parameter defaults and numeric bounds from the installed operation contract.
+///
+/// # Parameters
+/// - `parameter`: catalog parameter declaration to validate.
+fn validate_parameter(parameter: &Parameter) -> Result<()> {
+    let supported_pair = matches!(
+        (parameter.kind, parameter.cardinality),
+        (ParameterKind::DeliveryId, Cardinality::One)
+            | (ParameterKind::File, Cardinality::One)
+            | (ParameterKind::Directory, Cardinality::One)
+            | (ParameterKind::Text, Cardinality::One | Cardinality::Many)
+            | (ParameterKind::Scalar, Cardinality::One)
+            | (ParameterKind::Integer, Cardinality::One)
+            | (ParameterKind::Boolean, Cardinality::One)
+    );
+    if !supported_pair {
+        return Err("unsupported parameter kind/cardinality combination".into());
+    }
+    if parameter
+        .minimum
+        .zip(parameter.maximum)
+        .is_some_and(|(minimum, maximum)| minimum > maximum)
+    {
+        return Err("parameter minimum exceeds maximum".into());
+    }
+    if (parameter.minimum.is_some() || parameter.maximum.is_some())
+        && parameter.kind != ParameterKind::Integer
+    {
+        return Err("numeric bounds are valid only for integer parameters".into());
+    }
+    let Some(default) = &parameter.default else {
+        return Ok(());
+    };
+    let valid = match (parameter.kind, parameter.cardinality) {
+        (ParameterKind::Integer, Cardinality::One) => default
+            .as_i64()
+            .or_else(|| default.as_u64().and_then(|n| i64::try_from(n).ok()))
+            .is_some_and(|n| {
+                parameter.minimum.is_none_or(|minimum| n >= minimum)
+                    && parameter.maximum.is_none_or(|maximum| n <= maximum)
+            }),
+        (ParameterKind::Boolean, Cardinality::One) => default.is_boolean(),
+        (ParameterKind::Text, Cardinality::One) => default.is_string(),
+        (ParameterKind::Text, Cardinality::Many) => default
+            .as_array()
+            .is_some_and(|values| values.iter().all(serde_json::Value::is_string)),
+        (ParameterKind::Scalar, Cardinality::One) => {
+            default.is_string() || default.is_boolean() || default.is_number()
+        }
+        (ParameterKind::DeliveryId | ParameterKind::File | ParameterKind::Directory, _) => false,
+        _ => false,
+    };
+    if !valid {
+        return Err("parameter default does not match its kind, cardinality, or bounds".into());
     }
     Ok(())
 }

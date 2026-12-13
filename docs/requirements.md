@@ -135,6 +135,8 @@ Thot is migrating from its current split execution model—a local KVM runner (`
 
 ### 5.3. Current Implementation and Qualification Status
 
+- **OVA screening migration Sprint 2**: Core configuration now admits the Debian profile shape, explicit provider allowlists, read-only sharing permission, bounded preparation scripts, and provider-specific operation implementations. Planning resolves and freezes scripts and selected implementations; lifecycle dispatch uses the provider registry and fails closed for unqualified providers. These changes do not qualify a Debian guest lifecycle. See the [Sprint 2 record](on-demand-architecture-migration/002-ova-screening-kvm-debian_plan.md#case-2-history) for code checks and remaining runtime gates.
+
 - **Architectural migration gaps**: Migration to the full on-demand architecture (YAML-first rendered outputs, instance-owned local originals, acquisition/release modeled as tests, `SandboxProvider` registration, project-local runtime storage, `~/.cache/thot/` caches, user-space execution, `0..1` Marks, and Web GUI) is in progress; see the [Migration Plan](on-demand-architecture-migration/migration-plan.md) for the first use case.
 - **Single-platform validation**: Current local validation enforces one `sandbox_platforms` entry per project and rejects cross-platform `requires`/`from_result`; target cross-platform files may be shared through explicitly configured folders, but result bindings remain same-platform.
 - **Qualification boundaries**:

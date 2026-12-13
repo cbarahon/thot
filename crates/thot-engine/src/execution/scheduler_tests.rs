@@ -1,4 +1,5 @@
 //! Fault injection across the scheduler, wire protocol and local-agent RPC boundary.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use super::*;
 use std::{
     io::Write,
@@ -38,10 +39,30 @@ impl Guest for Session {
     }
 }
 impl SandboxProvider for Provider {
-    fn preflight(&self, _: &AlpineConfiguration, _: &Path) -> Result<()> {
+    /// Accept the test fixture's provider configuration without host probing.
+    ///
+    /// # Parameters
+    /// - `self`: fake provider recording scheduler lifecycle events.
+    /// - `_`: unused provider configuration.
+    /// - `_`: unused cache path.
+    fn preflight(&self, _: &ProviderConfiguration, _: &Path) -> Result<()> {
         Ok(())
     }
-    fn prepare(&self, _: &AlpineConfiguration, _: &Path) -> Result<Baseline> {
+    /// Record baseline preparation and return the test cache fixture.
+    ///
+    /// # Parameters
+    /// - `self`: fake provider recording scheduler lifecycle events.
+    /// - `_`: unused provider configuration.
+    /// - `_`: unused cache path.
+    /// - `_`: unused preparation context.
+    /// - `_`: unused ownership journal.
+    fn prepare(
+        &self,
+        _: &ProviderConfiguration,
+        _: &Path,
+        _: &PreparationContext,
+        _: &mut dyn Ownership,
+    ) -> Result<Baseline> {
         self.events.lock().unwrap().push("prepare".into());
         Ok(Baseline {
             key: "baseline".into(),
@@ -49,9 +70,17 @@ impl SandboxProvider for Provider {
             lease: File::open("/dev/null").unwrap(),
         })
     }
+    /// Create a socket-backed guest double for the scheduler test.
+    ///
+    /// # Parameters
+    /// - `self`: fake provider recording scheduler lifecycle events.
+    /// - `_`: unused provider configuration.
+    /// - `_`: unused baseline fixture.
+    /// - `request`: student and run identity forwarded to the fake agent.
+    /// - `_`: unused ownership journal.
     fn create_student(
         &self,
-        _: &AlpineConfiguration,
+        _: &ProviderConfiguration,
         _: &Baseline,
         request: &StudentEnvironment,
         _: &mut dyn Ownership,
@@ -131,7 +160,11 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
     });
     let node = |id: &str, requires: Value| serde_json::json!({"id":id,"operation":"delivery/acquire","requires":requires,"parameters":{"delivery":{"delivery_id":"script"}},"settings":{"retries":1,"timeout_seconds":2}});
     let plan = serde_json::json!({"plan":{"settings":{"platform":{"student_timeout_seconds":20},"runtime":{"transfer_timeout_seconds":10}},"students":[{"student_id":"student","assignments":{"script":{"source":"submissions"}}}],"nodes":[node("acquire",serde_json::json!([])),node("independent",serde_json::json!([])),node("blocked",serde_json::json!([{"test":"independent"}]))]}});
-    let config = AlpineConfiguration {
+    let config = ProviderConfiguration {
+        kind: thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+        provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
+            no_kvmapf: true,
+        },
         image_url: String::new(),
         image_sha512: String::new(),
         release: String::new(),
@@ -146,6 +179,12 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
         preparation_timeout_seconds: 10,
         guest_boot_timeout_seconds: 10,
         student_network: false,
+        firmware: "bios".into(),
+        input_mode: "transfer".into(),
+        allow_sharing: false,
+        network_mappings: BTreeMap::new(),
+        network_default: "disconnected".into(),
+        preparation_scripts: Vec::new(),
     };
     let active = Active {
         version: 1,

@@ -1,11 +1,22 @@
-//! Provider lifecycle contracts. The engine owns scheduling and persistence.
+//! Purpose: Shared sandbox configuration, lifecycle, and ownership contracts for Thot providers.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Provider implementations own disposable resources; the engine owns scheduling and persistence.
 use super::PlatformCapability;
+use super::ProviderKind;
 use serde::{Deserialize, Serialize};
-use std::{fs::File, path::PathBuf};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AlpineConfiguration {
+pub struct ProviderConfiguration {
+    pub kind: ProviderKind,
+    pub provider_settings: ProviderSettings,
     pub image_url: String,
     pub image_sha512: String,
     pub release: String,
@@ -20,9 +31,43 @@ pub struct AlpineConfiguration {
     pub preparation_timeout_seconds: u32,
     pub guest_boot_timeout_seconds: u32,
     pub student_network: bool,
+    pub firmware: String,
+    pub input_mode: String,
+    pub allow_sharing: bool,
+    pub network_mappings: BTreeMap<String, String>,
+    pub network_default: String,
+    pub preparation_scripts: Vec<FrozenPreparationScript>,
 }
 
-impl AlpineConfiguration {
+/// Provider-specific controls kept separate from configuration shared by the engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "kebab-case")]
+pub enum ProviderSettings {
+    Alpine { no_kvmapf: bool },
+    Debian { nested_libvirt: bool },
+}
+
+/// Preparation script bytes and their validated source identity frozen into a plan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FrozenPreparationScript {
+    pub path: String,
+    pub sha256: String,
+    pub timeout_seconds: u32,
+    pub bytes: Vec<u8>,
+    pub origin: PathBuf,
+}
+
+/// Context available while a provider prepares its reusable baseline.
+pub struct PreparationContext {
+    pub run_runtime: PathBuf,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl ProviderConfiguration {
+    /// Validate shared image identity, resource limits, deadlines, and provider-specific pairing.
+    ///
+    /// # Parameters
+    /// - `self`: effective configuration created from the frozen plan.
     pub fn validate(&self) -> Result<(), String> {
         super::validate_sha256(&self.agent_sha256).map_err(|error| error.to_string())?;
         if self.image_sha512.len() != 128
@@ -43,7 +88,30 @@ impl AlpineConfiguration {
             .iter()
             .any(|value| !(1..=86400).contains(value))
         {
-            return Err("invalid Alpine image identity, capacity or deadline configuration".into());
+            return Err(
+                "invalid provider image identity, capacity or deadline configuration".into(),
+            );
+        }
+        if !matches!(self.firmware.as_str(), "bios" | "uefi")
+            || !matches!(self.input_mode.as_str(), "transfer" | "share")
+            || self.input_mode == "share" && !self.allow_sharing
+        {
+            return Err("invalid provider firmware, input mode, or sharing authorization".into());
+        }
+        for script in &self.preparation_scripts {
+            if script.timeout_seconds == 0
+                || format!("{:x}", Sha256::digest(&script.bytes)) != script.sha256
+            {
+                return Err(format!(
+                    "preparation script {} failed its frozen identity check",
+                    script.path
+                ));
+            }
+        }
+        match (&self.kind, &self.provider_settings) {
+            (ProviderKind::KvmAlpine, ProviderSettings::Alpine { no_kvmapf: true }) => {}
+            (ProviderKind::KvmDebian, ProviderSettings::Debian { .. }) => {}
+            _ => return Err("provider kind and provider-specific settings do not match".into()),
         }
         Ok(())
     }
@@ -60,12 +128,24 @@ pub struct StudentEnvironment {
     #[serde(skip)]
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub run_id: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub platform_id: String,
     pub student_id: String,
     pub runtime: PathBuf,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OwnedResource {
     pub run_id: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub platform_id: String,
+    #[serde(default)]
+    pub provider: Option<ProviderKind>,
+    #[serde(default)]
+    pub share_identity: Option<String>,
     pub student_id: String,
     pub domain: String,
     pub uuid: String,
@@ -92,21 +172,44 @@ pub trait Guest: Send {
     fn close(&mut self, ownership: &mut dyn Ownership) -> Result<(), String>;
 }
 pub trait SandboxProvider: Send + Sync {
+    /// Validate host readiness and configuration before run allocation.
+    ///
+    /// # Parameters
+    /// - `self`: provider implementation selected for the frozen profile.
+    /// - `config`: resolved provider configuration.
+    /// - `cache`: shared immutable cache root.
     fn preflight(
         &self,
-        config: &AlpineConfiguration,
+        config: &ProviderConfiguration,
         cache: &std::path::Path,
     ) -> Result<(), String>;
-    /// Called only when the first eligible node needs a guest.
+    /// Prepare a reusable baseline when the first eligible node needs a guest.
+    ///
+    /// # Parameters
+    /// - `self`: provider implementation selected for the frozen profile.
+    /// - `config`: resolved provider configuration.
+    /// - `cache`: shared immutable cache root.
+    /// - `context`: run runtime and cancellation signal for temporary resources.
+    /// - `ownership`: durable resource journal interface.
     fn prepare(
         &self,
-        config: &AlpineConfiguration,
+        config: &ProviderConfiguration,
         cache: &std::path::Path,
+        context: &PreparationContext,
+        ownership: &mut dyn Ownership,
     ) -> Result<Baseline, String>;
-    /// Reconcile only the exact manifest-owned resource. Never infer ownership from a name alone.
+    /// Reconcile only the exact manifest-owned resource; never infer ownership from a name alone.
+    ///
+    /// # Parameters
+    /// - `self`: provider implementation that created the resource.
+    /// - `_config`: frozen provider configuration.
+    /// - `_resource`: exact manifest-owned resource identity.
+    /// - `_run`: owning run directory.
+    /// - `_cache`: shared immutable cache root.
+    /// - `_ownership`: durable resource journal interface.
     fn reconcile(
         &self,
-        _config: &AlpineConfiguration,
+        _config: &ProviderConfiguration,
         _resource: &OwnedResource,
         _run: &std::path::Path,
         _cache: &std::path::Path,
@@ -114,9 +217,17 @@ pub trait SandboxProvider: Send + Sync {
     ) -> Result<(), String> {
         Err("provider does not implement ownership reconciliation".into())
     }
+    /// Create one disposable student environment from the prepared baseline.
+    ///
+    /// # Parameters
+    /// - `self`: provider implementation selected for the frozen profile.
+    /// - `config`: resolved provider configuration.
+    /// - `baseline`: verified reusable baseline.
+    /// - `request`: student identity, run identity, runtime, and cancellation signal.
+    /// - `ownership`: durable resource journal interface.
     fn create_student(
         &self,
-        config: &AlpineConfiguration,
+        config: &ProviderConfiguration,
         baseline: &Baseline,
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,

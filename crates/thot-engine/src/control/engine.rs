@@ -1,3 +1,6 @@
+//! Purpose: Coordinate on-demand run validation, approval, execution, and supervision.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use super::*;
 use crate::{planning, sandbox_repository::on_demand::State};
 use axum::{
@@ -227,7 +230,7 @@ pub async fn engine_main(
                 return Ok(());
             }
         };
-        let configuration = plan.alpine_configuration()?;
+        let configuration = plan.provider_configuration()?;
         let (_, _, cache) = paths()?;
         let preflight_provider = provider.clone();
         let preflight_configuration = configuration.clone();

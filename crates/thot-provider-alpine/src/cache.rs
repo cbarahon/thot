@@ -1,3 +1,6 @@
+//! Purpose: Prepare, identify, and verify reusable Alpine guest baselines.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -12,10 +15,18 @@ struct Manifest {
     files: BTreeMap<String, String>,
 }
 
-pub(super) fn key(config: &AlpineConfiguration) -> Result<String, String> {
+/// Compute the cache key for an immutable Alpine baseline configuration.
+///
+/// # Parameters
+/// - `config`: resolved provider configuration whose inputs define baseline identity.
+pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
     let identity = serde_json::json!({
         "image": [&config.image_url,&config.image_sha512,&config.release],
         "disk_gib":config.disk_gib,"packages":config.packages,"agent":config.agent_sha256,
+        "provider":config.kind,"provider_settings":config.provider_settings,
+        "firmware":config.firmware,"input_mode":config.input_mode,
+        "network_mappings":config.network_mappings,"network_default":config.network_default,
+        "preparation_scripts":config.preparation_scripts.iter().map(|script|(&script.path,&script.sha256,script.timeout_seconds)).collect::<Vec<_>>(),
         "build":config.build,"agent_protocol":thot_core::sandbox_protocol::ALPINE_PROTOCOL_VERSION,
         "native_abi":thot_core::native_test::PROCESS_ABI,"target":thot_core::sandbox_protocol::ALPINE_NATIVE_TARGET,
         "boot_policy":POLICY,"preparation_revision":2,"apk_tools":APK_VERSION,
@@ -26,7 +37,12 @@ pub(super) fn key(config: &AlpineConfiguration) -> Result<String, String> {
         Sha256::digest(serde_json::to_vec(&identity).map_err(|error| error.to_string())?)
     ))
 }
-pub(super) fn prepare(config: &AlpineConfiguration, cache: &Path) -> Result<Baseline, String> {
+/// Reuse or atomically prepare a verified Alpine baseline in the shared cache.
+///
+/// # Parameters
+/// - `config`: resolved provider configuration used to create the baseline.
+/// - `cache`: shared immutable cache root.
+pub(super) fn prepare(config: &ProviderConfiguration, cache: &Path) -> Result<Baseline, String> {
     verify_agent(config)?;
     fs::create_dir_all(cache.join("alpine/locks")).map_err(|error| error.to_string())?;
     let key = key(config)?;
@@ -196,7 +212,12 @@ fn download(url: &str, destination: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     Ok(())
 }
-fn build(config: &AlpineConfiguration, directory: &Path) -> Result<(), String> {
+/// Build one private Alpine baseline candidate before atomic publication.
+///
+/// # Parameters
+/// - `config`: resolved provider configuration.
+/// - `directory`: private staging directory for the candidate baseline.
+fn build(config: &ProviderConfiguration, directory: &Path) -> Result<(), String> {
     let _deadline = PreparationDeadline::new(config.preparation_timeout_seconds);
     let parts: Vec<_> = config.release.split('.').collect();
     if parts.len() != 3
@@ -385,8 +406,16 @@ fn build(config: &AlpineConfiguration, directory: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    fn config(agent: PathBuf) -> AlpineConfiguration {
-        AlpineConfiguration {
+    /// Create a provider configuration that uses the supplied guest agent fixture.
+    ///
+    /// # Parameters
+    /// - `agent`: path to a minimal test ELF agent.
+    fn config(agent: PathBuf) -> ProviderConfiguration {
+        ProviderConfiguration {
+            kind: thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+            provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
+                no_kvmapf: true,
+            },
             image_url: "https://example.invalid/image.qcow2".into(),
             image_sha512: "a".repeat(128),
             release: "3.24.1".into(),
@@ -401,9 +430,19 @@ mod tests {
             preparation_timeout_seconds: 30,
             guest_boot_timeout_seconds: 30,
             student_network: false,
+            firmware: "bios".into(),
+            input_mode: "transfer".into(),
+            allow_sharing: false,
+            network_mappings: Default::default(),
+            network_default: "disconnected".into(),
+            preparation_scripts: Vec::new(),
         }
     }
-    fn fixture() -> (PathBuf, AlpineConfiguration) {
+    /// Create a temporary cache root, executable agent, and matching provider configuration.
+    ///
+    /// # Parameters
+    /// This test helper does not accept parameters.
+    fn fixture() -> (PathBuf, ProviderConfiguration) {
         let root = std::env::temp_dir().join(format!("thot-alpine-cache-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let mut bytes = vec![0u8; 120];

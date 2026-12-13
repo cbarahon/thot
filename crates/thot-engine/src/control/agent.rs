@@ -1,3 +1,6 @@
+//! Purpose: Verify and supervise the user agent and its installed engine binary.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use super::*;
 use crate::sandbox_repository::on_demand::{RunWriter, State};
 use std::{
@@ -330,17 +333,24 @@ fn cleanup(runtime: &Path, state: &Path) -> Result<()> {
         .map_err(|error| error.to_string())
 }
 
+/// Verify the selected engine binary against one consistent installed catalog identity.
+///
+/// # Parameters
+/// - `engine`: engine executable path selected by the launcher.
 fn verify_engine(engine: &Path) -> Result<()> {
     let installation = thot_core::on_demand::Installation::installed();
     let catalog =
         thot_core::sandbox_contracts::planning::InstallationCatalog::load(&installation.catalog)?;
-    let platform = catalog
-        .platforms
-        .get("kvm-alpine")
-        .ok_or("installed Alpine platform missing")?;
+    let mut engines = catalog.platforms.values().map(|platform| &platform.engine);
+    let engine_identity = engines
+        .next()
+        .ok_or("installed platform catalog is empty")?;
+    if engines.any(|candidate| candidate != engine_identity) {
+        return Err("installed platforms refer to inconsistent engine builds".into());
+    }
     thot_core::sandbox_contracts::planning::verify_binary(
         engine.parent().ok_or("engine directory missing")?,
-        &platform.engine,
+        engine_identity,
     )?;
     Ok(())
 }

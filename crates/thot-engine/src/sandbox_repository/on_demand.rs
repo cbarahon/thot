@@ -1,5 +1,6 @@
 //! Durable run storage. The engine submits typed commits to this host-side writer.
 //! Acknowledgments are returned only after evidence, references and status are synced.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use crate::planning::CompiledPlan;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -1385,6 +1386,10 @@ mod tests {
         let directory = writer.path.join("runtime/overlays").join(&uuid);
         let mut resource = OwnedResource {
             run_id: writer.status.run_id.clone(),
+            project_id: "project-test".into(),
+            platform_id: "platform-test".into(),
+            provider: Some(thot_core::sandbox_contracts::ProviderKind::KvmAlpine),
+            share_identity: None,
             student_id: commit().student,
             domain: format!("thot-{uuid}"),
             uuid: uuid.clone(),

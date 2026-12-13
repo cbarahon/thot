@@ -1,3 +1,6 @@
+//! Purpose: Focused validation tests for v1 project compilation and installation catalogs.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use super::*;
 use serde_json::json;
 use std::fs;
@@ -16,6 +19,7 @@ impl Fixture {
             system: root.join("etc"),
             user: None,
             catalog: root.join("catalog"),
+            native: root.join("native"),
         };
         fs::create_dir_all(install.system.join("platforms")).unwrap();
         fs::create_dir_all(&install.catalog).unwrap();
@@ -41,7 +45,13 @@ impl Fixture {
             install.system.join("platforms/alpine.yaml"),
         )
         .unwrap();
-        for package in ["thot", "thot-alpine-agent", "thot-test-bash", "thot-engine"] {
+        for package in [
+            "thot",
+            "thot-alpine-agent",
+            "thot-debian-agent",
+            "thot-test-bash",
+            "thot-engine",
+        ] {
             fs::write(install.catalog.join(package), b"test executable").unwrap();
             fs::set_permissions(
                 install.catalog.join(package),
@@ -53,11 +63,22 @@ impl Fixture {
         let mut operations = Vec::new();
         for name in ["delivery/acquire", "delivery/transfer", "bash/run"] {
             let native = name == "bash/run";
+            let implementation = || {
+                json!({
+                    "implementation":if native {"native"} else {"engine"},
+                    "abi":1,
+                    "capability":if native {"module.native-args-context/v1".to_owned()} else {format!("{}/v1",name.replace('/',"."))},
+                    "binary":binary(if native {"thot-test-bash"} else {"thot"})
+                })
+            };
+            let mut implementations = serde_json::Map::new();
+            implementations.insert("kvm-alpine".into(), implementation());
+            if !native {
+                implementations.insert("kvm-debian".into(), implementation());
+            }
             operations.push(json!({
-                "id":name,"implementation":if native {"native"} else {"engine"},
-                "platform":"kvm-alpine","abi":1,
-                "capability":if native {"module.native-args-context/v1".to_owned()} else {format!("{}/v1",name.replace('/',"."))},
-                "binary":binary(if native {"thot-test-bash"} else {"thot"}),
+                "id":name,
+                "implementations":implementations,
                 "parameters":if native {json!({
                     "script":{"kind":"file","cardinality":"one","required":true},
                     "args":{"kind":"text","cardinality":"many","required":true}
@@ -72,15 +93,73 @@ impl Fixture {
             json!({"schema_version":1,"entries":operations}).to_string(),
         )
         .unwrap();
-        fs::write(install.catalog.join("platforms.json"), json!({"schema_version":1,"entries":[{
-            "id":"kvm-alpine","provider":binary("thot"),"agent":binary("thot-alpine-agent"),"engine":binary("thot-engine"),
-            "capabilities":["delivery.acquire/v1","delivery.transfer/v1","module.native-args-context/v1"],"risks":[]
-        }]}).to_string()).unwrap();
+        fs::write(install.catalog.join("platforms.json"), json!({"schema_version":1,"entries":[
+            {"id":"kvm-alpine","provider":binary("thot"),"agent":binary("thot-alpine-agent"),"engine":binary("thot-engine"),
+             "capabilities":["delivery.acquire/v1","delivery.transfer/v1","module.native-args-context/v1"],"risks":[]},
+            {"id":"kvm-debian","provider":binary("thot"),"agent":binary("thot-debian-agent"),"engine":binary("thot-engine"),
+             "capabilities":["delivery.acquire/v1","delivery.transfer/v1"],"risks":[]}
+        ]}).to_string()).unwrap();
         Self { root, install }
     }
     pub(crate) fn compile(&self) -> Result<CompiledPlan> {
         compile(&self.root, true, None, &self.install)
     }
+
+    /// Add a synthetic Debian profile and matching native operation for resolver tests.
+    ///
+    /// # Parameters
+    /// - `self`: fixture whose temporary installation and project are updated.
+    fn configure_debian_fixture(&self) {
+        let alpine = fs::read_to_string(self.install.system.join("platforms/alpine.yaml")).unwrap();
+        let debian = alpine
+            .replace("kind: kvm-alpine", "kind: kvm-debian")
+            .replace(
+                "distribution: Alpine Linux",
+                "distribution: Debian GNU/Linux",
+            );
+        fs::write(
+            self.install.system.join("platforms/debian-libvirt.yaml"),
+            debian,
+        )
+        .unwrap();
+        fs::write(
+            self.install.system.join("system.yaml"),
+            "schema_version: thot.system/v1\nhost:\n  providers: [kvm-alpine, kvm-debian]\n",
+        )
+        .unwrap();
+        let assessment = self.root.join("definition/assessment.yaml");
+        fs::write(
+            &assessment,
+            fs::read_to_string(&assessment)
+                .unwrap()
+                .replace("profile: alpine", "profile: debian-libvirt"),
+        )
+        .unwrap();
+        let tests_path = self.install.catalog.join("tests.json");
+        let mut tests: serde_json::Value =
+            serde_json::from_slice(&fs::read(&tests_path).unwrap()).unwrap();
+        let bash = tests["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["id"] == "bash/run")
+            .unwrap();
+        bash["implementations"]["kvm-debian"] = json!({
+            "implementation":"native", "capability":"module.native-args-context/v1",
+            "abi":1, "binary":{"package":"thot-test-bash", "build":env!("CARGO_PKG_VERSION"),
+                "sha256":format!("{:x}",Sha256::digest(b"test executable"))}
+        });
+        fs::write(tests_path, serde_json::to_vec(&tests).unwrap()).unwrap();
+        let platforms_path = self.install.catalog.join("platforms.json");
+        let mut platforms: serde_json::Value =
+            serde_json::from_slice(&fs::read(&platforms_path).unwrap()).unwrap();
+        platforms["entries"][1]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("module.native-args-context/v1"));
+        fs::write(platforms_path, serde_json::to_vec(&platforms).unwrap()).unwrap();
+    }
+
     fn replace(&self, file: &str, from: &str, to: &str) {
         let path = self.root.join(file);
         fs::write(&path, fs::read_to_string(&path).unwrap().replace(from, to)).unwrap();
@@ -101,6 +180,88 @@ fn offline_and_startup_freeze_identical_plans_without_input_digests() {
     assert_eq!(offline.node_count(), 5);
     assert_eq!(offline.student_count(), 5);
     assert!(offline.plan.students.len() == 5);
+}
+
+/// Verify that catalog resolution selects compatible binaries by provider and fails closed otherwise.
+#[test]
+fn catalog_selects_only_implementations_declared_for_the_provider() {
+    let fixture = Fixture::new();
+    let catalog = InstallationCatalog::load(&fixture.install.catalog).unwrap();
+    let acquire = catalog
+        .resolve_operation("delivery/acquire", ProviderKind::KvmDebian)
+        .unwrap();
+    assert_eq!(acquire.platform, "kvm-debian");
+    assert!(
+        catalog
+            .resolve_operation("bash/run", ProviderKind::KvmDebian)
+            .is_err()
+    );
+}
+
+/// Verify offline validation, effective provider configuration, and startup digest for both fixture platforms.
+#[test]
+fn platform_resolution_produces_provider_specific_startup_plans() {
+    let fixture = Fixture::new();
+    let alpine_validation = fixture.compile().unwrap();
+    let alpine_startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
+    assert_eq!(alpine_validation.digest(), alpine_startup.digest());
+    assert_eq!(
+        alpine_validation.provider_configuration().unwrap().kind,
+        ProviderKind::KvmAlpine
+    );
+
+    fixture.configure_debian_fixture();
+    let debian_validation = fixture.compile().unwrap();
+    let debian_startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
+    assert_eq!(debian_validation.digest(), debian_startup.digest());
+    assert_eq!(
+        debian_validation.provider_configuration().unwrap().kind,
+        ProviderKind::KvmDebian
+    );
+    assert_ne!(alpine_validation.digest(), debian_validation.digest());
+}
+
+/// Verify script bytes, source identity, digest pins, and path confinement are frozen before execution.
+#[test]
+fn preparation_scripts_are_pinned_and_confined_before_freezing() {
+    let root = std::env::temp_dir().join(format!("thot-script-plan-{}", uuid::Uuid::new_v4()));
+    let script_path = root.join("definition/extern/preparation/setup.sh");
+    fs::create_dir_all(script_path.parent().unwrap()).unwrap();
+    let script = b"#!/bin/sh\nexit 0\n";
+    fs::write(&script_path, script).unwrap();
+    let assessment_path = root.join("definition/assessment.yaml");
+    fs::write(&assessment_path, "# test origin\n").unwrap();
+    let digest = format!("{:x}", Sha256::digest(script));
+    let settings = Document::new(
+        serde_yaml::from_str(&format!(
+            "platform:\n  preparation:\n    scripts:\n      - path: definition/extern/preparation/setup.sh\n        sha256: {digest}\n        timeout_seconds: 600\n"
+        )).unwrap(),
+        &assessment_path,
+    );
+    let frozen = resolve_scripts(&root, &root.join("native"), &settings).unwrap();
+    assert_eq!(frozen.len(), 1);
+    assert_eq!(frozen[0].bytes, script);
+    assert_eq!(frozen[0].sha256, digest);
+    assert_eq!(frozen[0].timeout_seconds, 600);
+    fs::write(&script_path, b"tampered").unwrap();
+    assert!(
+        resolve_scripts(&root, &root.join("native"), &settings)
+            .unwrap_err()
+            .contains("SHA-256")
+    );
+    let system_settings = Document::new(
+        serde_yaml::from_str(&format!(
+            "platform:\n  preparation:\n    scripts:\n      - path: definition/extern/preparation/setup.sh\n        sha256: {digest}\n"
+        ))
+        .unwrap(),
+        Path::new("/etc/thot/system.yaml"),
+    );
+    assert!(
+        resolve_scripts(&root, &root.join("native"), &system_settings)
+            .unwrap_err()
+            .contains("non-project layers")
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -218,9 +379,10 @@ fn aliases_duplicate_keys_cycles_and_unknown_fields_are_rejected() {
     }
 }
 
+/// Verify catalogs reject unsupported versions, duplicate IDs, wrong builds, and capabilities.
 #[test]
-fn catalog_versions_duplicates_and_capabilities_are_checked() {
-    for alteration in ["version", "duplicate", "capability"] {
+fn catalog_versions_duplicates_builds_and_capabilities_are_checked() {
+    for alteration in ["version", "duplicate", "build", "capability"] {
         let fixture = Fixture::new();
         let path = fixture.install.catalog.join("tests.json");
         let mut catalog: serde_json::Value =
@@ -231,7 +393,17 @@ fn catalog_versions_duplicates_and_capabilities_are_checked() {
                 let first = catalog["entries"][0].clone();
                 catalog["entries"].as_array_mut().unwrap().push(first);
             }
-            _ => catalog["entries"][0]["capability"] = json!("unsupported/v1"),
+            "build" => {
+                let path = fixture.install.catalog.join("platforms.json");
+                let mut platforms: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                platforms["entries"][0]["agent"]["build"] = json!("stale-build");
+                fs::write(path, platforms.to_string()).unwrap();
+            }
+            _ => {
+                catalog["entries"][0]["implementations"]["kvm-alpine"]["capability"] =
+                    json!("unsupported/v1")
+            }
         }
         fs::write(path, catalog.to_string()).unwrap();
         assert!(fixture.compile().is_err(), "{alteration}");

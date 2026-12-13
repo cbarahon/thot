@@ -1,4 +1,5 @@
 //! Project discovery, composition and layer resolution for on-demand assessments.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
 mod settings;
 mod yaml;
@@ -19,6 +20,7 @@ pub struct Installation {
     pub system: PathBuf,
     pub user: Option<PathBuf>,
     pub catalog: PathBuf,
+    pub native: PathBuf,
 }
 
 impl Installation {
@@ -32,6 +34,7 @@ impl Installation {
             system: "/etc/thot".into(),
             user,
             catalog: "/usr/local/share/thot/plan-catalog".into(),
+            native: "/usr/local/share/thot/native".into(),
         }
     }
 }

@@ -1,4 +1,5 @@
 //! Unprivileged Alpine image preparation and isolated guest lifecycle.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 mod cache;
 mod guest;
 pub mod transfer;
@@ -39,8 +40,26 @@ pub(crate) fn timeout_seconds(requested: u32) -> Result<u32, String> {
 }
 
 impl SandboxProvider for AlpineProvider {
-    fn preflight(&self, config: &AlpineConfiguration, cache: &Path) -> Result<(), String> {
+    /// Check that the host and Alpine configuration satisfy provider requirements.
+    ///
+    /// # Parameters
+    /// - `self`: Alpine provider implementation.
+    /// - `config`: resolved provider configuration.
+    /// - `cache`: shared immutable cache root.
+    fn preflight(&self, config: &ProviderConfiguration, cache: &Path) -> Result<(), String> {
         config.validate()?;
+        if config.kind != thot_core::sandbox_contracts::ProviderKind::KvmAlpine {
+            return Err("AlpineProvider cannot serve a non-Alpine platform".into());
+        }
+        if config.firmware != "bios"
+            || config.input_mode != "transfer"
+            || config.allow_sharing
+            || !config.network_mappings.is_empty()
+            || config.network_default != "disconnected"
+            || !config.preparation_scripts.is_empty()
+        {
+            return Err("AlpineProvider does not implement the selected firmware, sharing, network mapping, or preparation scripts".into());
+        }
         if config.student_network {
             return Err(
                 "platform.network.student_tests: this Alpine provider requires deny".into(),
@@ -114,13 +133,39 @@ impl SandboxProvider for AlpineProvider {
         verify_agent(config)?;
         Ok(())
     }
-    fn prepare(&self, config: &AlpineConfiguration, cache: &Path) -> Result<Baseline, String> {
+    /// Prepare or reuse the immutable Alpine baseline.
+    ///
+    /// # Parameters
+    /// - `self`: Alpine provider implementation.
+    /// - `config`: resolved provider configuration.
+    /// - `cache`: shared immutable cache root.
+    /// - `context`: run runtime and cancellation signal for temporary resources.
+    /// - `_ownership`: durable journal for provider-owned resources.
+    fn prepare(
+        &self,
+        config: &ProviderConfiguration,
+        cache: &Path,
+        context: &PreparationContext,
+        _ownership: &mut dyn Ownership,
+    ) -> Result<Baseline, String> {
         config.validate()?;
+        if context.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("Alpine preparation cancelled before cache work".into());
+        }
         cache::prepare(config, cache)
     }
+    /// Reconcile an Alpine resource from the run ownership manifest.
+    ///
+    /// # Parameters
+    /// - `self`: Alpine provider implementation.
+    /// - `config`: frozen provider configuration.
+    /// - `resource`: exact owned resource identity.
+    /// - `run`: owning run directory.
+    /// - `cache`: shared immutable cache root.
+    /// - `ownership`: durable resource journal interface.
     fn reconcile(
         &self,
-        config: &AlpineConfiguration,
+        config: &ProviderConfiguration,
         resource: &OwnedResource,
         run: &Path,
         cache: &Path,
@@ -128,9 +173,17 @@ impl SandboxProvider for AlpineProvider {
     ) -> Result<(), String> {
         guest::reconcile(config, resource, run, cache, ownership)
     }
+    /// Create one disposable Alpine student environment.
+    ///
+    /// # Parameters
+    /// - `self`: Alpine provider implementation.
+    /// - `config`: resolved provider configuration.
+    /// - `baseline`: verified reusable baseline.
+    /// - `request`: student and run identity, runtime, and cancellation signal.
+    /// - `ownership`: durable resource journal interface.
     fn create_student(
         &self,
-        config: &AlpineConfiguration,
+        config: &ProviderConfiguration,
         baseline: &Baseline,
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,
@@ -138,8 +191,14 @@ impl SandboxProvider for AlpineProvider {
         guest::create(config, baseline, request, ownership)
     }
 }
+/// Run a bounded host command using Alpine's unprivileged libvirt environment.
+///
+/// # Parameters
+/// - `config`: resolved provider configuration containing the host command timeout.
+/// - `program`: executable name to invoke through `timeout`.
+/// - `args`: arguments passed literally to the executable.
 pub(crate) fn run(
-    config: &AlpineConfiguration,
+    config: &ProviderConfiguration,
     program: &str,
     args: &[&str],
 ) -> Result<String, String> {
@@ -179,7 +238,11 @@ pub(crate) fn hash(path: &Path, sha512: bool) -> Result<String, String> {
         Ok(format!("{:x}", digest.finalize()))
     }
 }
-pub(crate) fn verify_agent(config: &AlpineConfiguration) -> Result<(), String> {
+/// Verify that the installed Alpine guest agent matches its frozen digest.
+///
+/// # Parameters
+/// - `config`: resolved provider configuration containing agent path and SHA-256.
+pub(crate) fn verify_agent(config: &ProviderConfiguration) -> Result<(), String> {
     if hash(&config.agent, false)? != config.agent_sha256 {
         return Err("guest agent SHA-256 mismatch".into());
     }

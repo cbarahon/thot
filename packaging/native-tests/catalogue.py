@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Purpose: Generate release manifests and planner catalogs for native test packages.
+# Author: Carlos; created 2026-12-02; last edited 2026-12-13.
 """Build a release catalogue for the native binaries in the staging directory."""
 import argparse
 import hashlib
@@ -82,7 +84,24 @@ def distribution(directory, version):
 
 
 def plan_catalogs(directory, version):
+    """Build provider and operation planner catalogs from shared package declarations.
+
+    Args:
+        directory: Staging directory containing provider, agent, engine, and module binaries.
+        version: Build identity assigned to each staged executable.
+
+    Returns:
+        A mapping of planner catalog filenames to their versioned JSON documents.
+    """
     def binary(package):
+        """Return the verified staged binary identity for one package.
+
+        Args:
+            package: Executable package filename in the staging directory.
+
+        Returns:
+            Catalog package, build, and SHA-256 identity fields.
+        """
         path = directory / package
         if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
             raise ValueError(f"{package}: expected a regular executable")
@@ -90,34 +109,79 @@ def plan_catalogs(directory, version):
                 "sha256": digest_file(path)}
 
     provider = binary("thot")
-    agent = binary("thot-alpine-agent")
     engine = binary("thot-engine")
-    bash = binary("thot-test-bash")
-    entries = []
-    for operation in ("delivery/acquire", "delivery/transfer", "bash/run"):
-        native = operation == "bash/run"
-        parameters = {
-            "script": {"kind": "file", "cardinality": "one", "required": True},
-            "args": {"kind": "text", "cardinality": "many", "required": True},
-        } if native else {
-            "delivery": {"kind": "delivery_id", "cardinality": "one", "required": True},
-        }
-        entries.append({
-            "id": operation, "implementation": "native" if native else "engine",
-            "platform": "kvm-alpine", "abi": 1,
-            "capability": "module.native-args-context/v1" if native else operation.replace("/", ".") + "/v1",
-            "binary": bash if native else provider, "parameters": parameters,
-            "outputs": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"} if native else
-                       ({"availability": "delivery"} if operation.endswith("acquire") else {"staged_file": "file"}),
-            "risks": [],
-        })
-    return {
-        "tests.json": {"schema_version": 1, "entries": entries},
-        "platforms.json": {"schema_version": 1, "entries": [{
-            "id": "kvm-alpine", "provider": provider, "agent": agent, "engine": engine,
+    platform_declarations = {
+        "kvm-alpine": {
+            "agent": binary("thot-alpine-agent"),
             "capabilities": ["delivery.acquire/v1", "delivery.transfer/v1", "module.native-args-context/v1"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
-        }]},
+        },
+    }
+    operations = {}
+
+    def declare(operation, parameters, outputs, implementations):
+        """Merge a provider implementation into a shared operation contract.
+
+        Args:
+            operation: Stable operation ID.
+            parameters: Typed parameter contract shared by implementations.
+            outputs: Output roles shared by implementations.
+            implementations: Provider-keyed implementation identities to add.
+        """
+        current = operations.get(operation)
+        contract = {"id": operation, "parameters": parameters, "outputs": outputs, "risks": [], "implementations": implementations}
+        if current is None:
+            operations[operation] = contract
+            return
+        if current["parameters"] != parameters or current["outputs"] != outputs:
+            raise ValueError(f"{operation}: planner contracts differ across implementations")
+        duplicate_providers = current["implementations"].keys() & implementations.keys()
+        if duplicate_providers:
+            raise ValueError(
+                f"{operation}: duplicate implementations for {', '.join(sorted(duplicate_providers))}"
+            )
+        current["implementations"].update(implementations)
+
+    # Engine-owned delivery operations use the same release declarations and may
+    # later gain provider implementations without duplicating their input contract.
+    for operation, outputs in (("delivery/acquire", {"availability": "delivery"}),
+                               ("delivery/transfer", {"staged_file": "file"})):
+        implementations = {
+            platform_id: {"implementation": "engine", "capability": operation.replace("/", ".") + "/v1",
+                          "abi": 1, "binary": provider}
+            for platform_id in platform_declarations
+        }
+        declare(operation, {"delivery": {"kind": "delivery_id", "cardinality": "one", "required": True}}, outputs, implementations)
+
+    # Native planner declarations come from the same package specifications used
+    # to produce module manifests; packages without planner metadata remain SDK-only.
+    for spec_path in sorted(Path(__file__).parent.glob("*.json")):
+        spec = json.loads(spec_path.read_text())
+        package = spec["package"]
+        module_binary = binary(package)
+        for operation, parameter in spec["operations"].items():
+            if operation not in spec.get("planner_outputs", {}):
+                continue
+            parameters = spec.get("parameter_specs", {}).get(operation, {})
+            implementations = {
+                platform_id: {"implementation": "native",
+                              "capability": spec.get("planner_capability", "module.native-args-context/v1"),
+                              "abi": 1, "binary": module_binary}
+                for platform_id in spec.get("planner_platforms", ["kvm-alpine"])
+                if platform_id in platform_declarations
+            }
+            if not implementations:
+                raise ValueError(f"{operation}: no declared platform has a planner implementation")
+            declare(operation, parameters, spec["planner_outputs"][operation], implementations)
+
+    entries = list(operations.values())
+    return {
+        "tests.json": {"schema_version": 1, "entries": entries},
+        "platforms.json": {"schema_version": 1, "entries": [
+            {"id": platform_id, "provider": provider, "agent": platform["agent"], "engine": engine,
+             "capabilities": platform["capabilities"], "risks": platform["risks"]}
+            for platform_id, platform in platform_declarations.items()
+        ]},
     }
 
 

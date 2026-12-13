@@ -20,5 +20,14 @@
         "cardinality": "many"
       }
     }
+  },
+  "planner_platforms": ["kvm-alpine"],
+  "planner_capability": "module.native-args-context/v1",
+  "planner_outputs": {
+    "bash/run": {
+      "exit_code": "integer",
+      "stdout": "bytes",
+      "stderr": "bytes"
+    }
   }
 }
