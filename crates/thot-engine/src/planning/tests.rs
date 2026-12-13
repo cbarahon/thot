@@ -222,6 +222,11 @@ impl Fixture {
             })
         };
         let output = json!({"exit_code":"integer","stdout":"bytes","stderr":"bytes"});
+        let module_spec: serde_json::Value = serde_json::from_slice(
+            &fs::read(repository.join("packaging/native-tests/ova-libvirt.json")).unwrap(),
+        )
+        .unwrap();
+        let capture_specs = module_spec["output_specs"]["libvirt/boot_capture"].clone();
         let operations = vec![
             (
                 "libvirt/import_ova",
@@ -280,11 +285,16 @@ impl Fixture {
             serde_json::from_slice(&fs::read(self.install.catalog.join("tests.json")).unwrap())
                 .unwrap();
         for (id, package, parameters) in operations {
+            let mut implementation = native(package);
+            if id == "libvirt/boot_capture" {
+                implementation["capability"] = json!("module.native-args-context/v2");
+            }
             catalog["entries"].as_array_mut().unwrap().push(json!({
                 "id":id,
-                "implementations":{"kvm-debian":native(package)},
+                "implementations":{"kvm-debian":implementation},
                 "parameters":parameters,
                 "outputs":output,
+                "output_specs":if id == "libvirt/boot_capture" {capture_specs.clone()} else {json!([])},
                 "risks":[]
             }));
         }
@@ -300,6 +310,10 @@ impl Fixture {
             .as_array_mut()
             .unwrap()
             .push(json!("module.native-args-context/v1"));
+        platforms["entries"][1]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("module.native-args-context/v2"));
         fs::write(platforms_path, serde_json::to_vec(&platforms).unwrap()).unwrap();
     }
 

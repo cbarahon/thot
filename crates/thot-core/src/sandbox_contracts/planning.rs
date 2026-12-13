@@ -46,6 +46,8 @@ pub struct Operation {
     pub binary: Binary,
     pub parameters: BTreeMap<String, Parameter>,
     pub outputs: BTreeMap<String, String>,
+    #[serde(default)]
+    pub output_specs: Vec<crate::native_test::OutputSpec>,
     pub risks: Vec<Risk>,
 }
 
@@ -67,6 +69,8 @@ pub struct CatalogOperation {
     pub implementations: BTreeMap<String, CatalogImplementation>,
     pub parameters: BTreeMap<String, Parameter>,
     pub outputs: BTreeMap<String, String>,
+    #[serde(default)]
+    pub output_specs: Vec<crate::native_test::OutputSpec>,
     pub risks: Vec<Risk>,
 }
 
@@ -232,7 +236,7 @@ impl InstallationCatalog {
                 ),
                 "libvirt/boot_capture" => (
                     "native",
-                    "module.native-args-context/v1",
+                    "module.native-args-context/v2",
                     "thot-test-libvirt",
                     &[
                         ("name", ParameterKind::Text, Cardinality::One),
@@ -329,6 +333,20 @@ impl InstallationCatalog {
                     operation.id
                 ));
             }
+            if (!operation.output_specs.is_empty()
+                && crate::native_test::validate_output_specs(&operation.output_specs).is_err())
+                || (operation.id != "libvirt/boot_capture" && !operation.output_specs.is_empty())
+                || (operation.id == "libvirt/boot_capture"
+                    && !operation
+                        .output_specs
+                        .iter()
+                        .any(|spec| spec.role == "capture_diagnostics" && spec.required))
+            {
+                return Err(format!(
+                    "catalog tests.{}: invalid artifact declarations",
+                    operation.id
+                ));
+            }
             validate_risks(&operation.risks)?;
             if operation.implementations.is_empty() {
                 return Err(format!(
@@ -415,6 +433,7 @@ impl InstallationCatalog {
             binary: selected.binary.clone(),
             parameters: declaration.parameters.clone(),
             outputs: declaration.outputs.clone(),
+            output_specs: declaration.output_specs.clone(),
             risks: declaration.risks.clone(),
         })
     }

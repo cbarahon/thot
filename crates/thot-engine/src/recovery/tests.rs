@@ -45,6 +45,7 @@ fn resume_rebuilds_committed_import_for_outstanding_descendant() {
                     truncated: false,
                     sha256: String::new(),
                 },
+                artifacts: vec![],
                 evaluation: serde_yaml::Value::Null,
             }],
         )]
@@ -101,6 +102,7 @@ fn resume_reuses_import_when_no_dependent_work_remains() {
                     truncated: false,
                     sha256: String::new(),
                 },
+                artifacts: vec![],
                 evaluation: serde_yaml::Value::Null,
             }],
         );
@@ -232,6 +234,7 @@ fn commit(w: &mut RunWriter, number: u32, outcome: &str, stdout: &[u8]) {
         stderr: vec![],
         stdout_truncated: false,
         stderr_truncated: false,
+        artifacts: vec![],
         evaluation: serde_yaml::Value::Null,
     })
     .unwrap();

@@ -589,8 +589,7 @@ fn early_result(
 /// # Parameters
 /// This capability declaration does not accept parameters.
 pub fn capabilities() -> Vec<PlatformCapability> {
-    [
-        "module.native-args-context",
+    let mut capabilities = [
         "module.linux-x86_64-elf",
         "task.progress",
         "files.stage",
@@ -604,7 +603,12 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         id: id.into(),
         version: 1,
     })
-    .collect()
+    .collect::<Vec<_>>();
+    capabilities.extend([1, 2].into_iter().map(|version| PlatformCapability {
+        id: "module.native-args-context".into(),
+        version,
+    }));
+    capabilities
 }
 /// Compute the SHA-256 identity of a file using bounded memory.
 ///

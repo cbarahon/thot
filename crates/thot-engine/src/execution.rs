@@ -2,7 +2,9 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use crate::{
     control::{self, Active, AgentOwnership, Command},
-    sandbox_repository::on_demand::{AttemptCommit, Expedient, NodeProgress, Stream},
+    sandbox_repository::on_demand::{
+        ArtifactCommit, AttemptCommit, Expedient, NodeProgress, Stream,
+    },
 };
 use chrono::Utc;
 use serde_json::Value;
@@ -651,7 +653,11 @@ pub fn execute(
                                         as usize;
                                     let request = TestRequest {
                                         capture: None,
-                                        schema_version: 1,
+                                        schema_version: if offered.output_specs.is_empty() {
+                                            thot_core::native_test::VERSION
+                                        } else {
+                                            thot_core::native_test::OUTPUT_ABI_VERSION
+                                        },
                                         key: AttemptKey {
                                             run_id: active.run_id.clone(),
                                             unit_id: id.into(),
@@ -666,8 +672,20 @@ pub fn execute(
                                         operation: operation.into(),
                                         parameters,
                                         prior_results: vec![],
-                                        output_dir: None,
-                                        output_specs: vec![],
+                                        output_dir: if offered.output_specs.is_empty() {
+                                            None
+                                        } else {
+                                            Some(format!(
+                                                "/run/thot/outputs/attempts/{}",
+                                                output_attempt_id(
+                                                    &active.run_id,
+                                                    id,
+                                                    test,
+                                                    attempt
+                                                )
+                                            ))
+                                        },
+                                        output_specs: offered.output_specs.clone(),
                                     };
                                     let task = ExecuteTaskRequest {
                                         task_id: test.into(),
@@ -751,6 +769,22 @@ pub fn execute(
                                     };
                                     observation.stdout_truncated = result.truncated;
                                     observation.stderr_truncated = result.truncated;
+                                    if let Some(manifest) = result.output_manifest.as_ref() {
+                                        observation.artifacts = pull_native_outputs(
+                                            session,
+                                            &output_attempt_id(&active.run_id, id, test, attempt),
+                                            manifest,
+                                            &offered.output_specs,
+                                            collection_deadline(deadline),
+                                        )?;
+                                    } else if offered.output_specs.iter().any(|spec| spec.required)
+                                        && result.status == ExecutionStatus::Completed
+                                    {
+                                        return Err(
+                                            "native result omitted its required output manifest"
+                                                .into(),
+                                        );
+                                    }
                                 }
                                 _ => return Err("unsupported frozen operation".into()),
                             }
@@ -807,6 +841,7 @@ pub fn execute(
                                 stderr: observation.stderr,
                                 stdout_truncated: observation.stdout_truncated,
                                 stderr_truncated: observation.stderr_truncated,
+                                artifacts: observation.artifacts,
                                 evaluation: serde_yaml::Value::Null,
                             },
                         },
@@ -909,6 +944,17 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
         let version = version
             .parse::<u16>()
             .map_err(|_| "native module capability version is malformed")?;
+        let output_specs = if operation["output_specs"].is_null() {
+            Vec::new()
+        } else {
+            serde_json::from_value(operation["output_specs"].clone())
+                .map_err(|error| format!("invalid frozen native output declarations: {error}"))?
+        };
+        if !output_specs.is_empty()
+            && thot_core::native_test::validate_output_specs(&output_specs).is_err()
+        {
+            return Err("invalid frozen native output declarations".into());
+        }
         let offered = OfferedOperation {
             test_id: test_id.into(),
             operation: operation_id.into(),
@@ -927,7 +973,7 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
                     version,
                 },
             ],
-            output_specs: vec![],
+            output_specs,
         };
         if by_test.insert(test_id.into(), offered).is_some() {
             return Err(format!("duplicate native module test ID {test_id}"));
@@ -947,6 +993,110 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
         blobs,
         by_test,
     })
+}
+
+/// Derive a stable unique guest output directory identity for one run attempt.
+///
+/// # Parameters
+/// - `run_id`: active run identity.
+/// - `student_id`: student unit producing the output.
+/// - `test_id`: workflow node producing the output.
+/// - `attempt`: positive attempt number.
+fn output_attempt_id(run_id: &str, student_id: &str, test_id: &str, attempt: u32) -> String {
+    let identity = format!("{run_id}\0{student_id}\0{test_id}\0{attempt}");
+    format!("{:x}", Sha256::digest(identity.as_bytes()))
+}
+
+/// Verify a guest output manifest and retrieve each declared file over authenticated VSOCK.
+///
+/// # Parameters
+/// - `session`: authenticated guest session used to fetch output bytes.
+/// - `output_id`: frozen attempt output directory identity.
+/// - `manifest`: module-produced manifest validated by the guest agent.
+/// - `specs`: frozen output declarations from the installed operation catalog.
+/// - `deadline`: bounded collection deadline for all declared output bytes.
+fn pull_native_outputs(
+    session: &mut dyn Guest,
+    output_id: &str,
+    manifest: &thot_core::native_test::OutputManifest,
+    specs: &[thot_core::native_test::OutputSpec],
+    deadline: Instant,
+) -> Result<Vec<ArtifactCommit>> {
+    manifest
+        .validate()
+        .map_err(|error| format!("invalid native output manifest: {error}"))?;
+    let mut roles = std::collections::BTreeSet::new();
+    let mut artifacts = Vec::new();
+    for output in &manifest.files {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.role == output.role && spec.path == output.path)
+            .ok_or("native module returned an undeclared output")?;
+        if output.size_bytes > spec.max_bytes || !roles.insert(output.role.as_str()) {
+            return Err("native output exceeds its declared size or duplicates a role".into());
+        }
+        let mut bytes = Vec::with_capacity(output.size_bytes as usize);
+        loop {
+            socket_deadline(session.channel(), remaining(deadline)?)?;
+            write_frame(
+                session.channel(),
+                &AgentRequest::ReadOutput {
+                    output_id: output_id.into(),
+                    path: output.path.clone(),
+                    offset: bytes.len() as u64,
+                    max_bytes: spec.max_bytes,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            match read_frame::<_, AgentResponse>(session.channel())
+                .map_err(|error| error.to_string())?
+            {
+                AgentResponse::OutputChunk {
+                    output_id: response_id,
+                    path,
+                    offset,
+                    bytes: chunk,
+                    complete,
+                } if response_id == output_id
+                    && path == output.path
+                    && offset == bytes.len() as u64 =>
+                {
+                    if chunk.is_empty() && !complete
+                        || bytes.len() as u64 + chunk.len() as u64 > output.size_bytes
+                        || chunk.len() > 64 * 1024
+                    {
+                        return Err("invalid native output chunk".into());
+                    }
+                    bytes.extend(chunk);
+                    if complete != (bytes.len() as u64 == output.size_bytes) {
+                        return Err("native output completion length mismatch".into());
+                    }
+                    if complete {
+                        break;
+                    }
+                }
+                AgentResponse::ProtocolError(error) => return Err(error.error_message),
+                _ => return Err("unexpected native output response".into()),
+            }
+        }
+        if bytes.len() as u64 != output.size_bytes
+            || format!("{:x}", Sha256::digest(&bytes)) != output.sha256
+        {
+            return Err("native output size or digest mismatch".into());
+        }
+        artifacts.push(ArtifactCommit {
+            role: output.role.clone(),
+            source_path: output.path.clone(),
+            bytes,
+        });
+    }
+    if specs
+        .iter()
+        .any(|spec| spec.required && !roles.contains(spec.role.as_str()))
+    {
+        return Err("native module omitted a required output".into());
+    }
+    Ok(artifacts)
 }
 
 /// Borrowed execution inputs needed to resolve one operation's typed parameters.
@@ -1488,6 +1638,7 @@ struct Observation {
     retryable: bool,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    artifacts: Vec<ArtifactCommit>,
     exit_code: Option<i32>,
     stdout_truncated: bool,
     stderr_truncated: bool,
@@ -1715,5 +1866,6 @@ fn stage_delivery(
 mod scheduler_tests;
 
 fn collection_deadline(execution_deadline: Instant) -> Instant {
-    execution_deadline + Duration::from_secs(2)
+    // Collection is bounded separately because declared diagnostics may be tens of MiB.
+    execution_deadline + Duration::from_secs(120)
 }

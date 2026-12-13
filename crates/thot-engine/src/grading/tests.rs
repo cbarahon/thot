@@ -81,6 +81,7 @@ fn commit(
             stderr: err.into(),
             stdout_truncated: false,
             stderr_truncated: false,
+            artifacts: vec![],
             evaluation: serde_yaml::Value::Null,
         })
         .unwrap();
@@ -317,6 +318,7 @@ fn latest_retry_is_selected_and_timeout_stays_pending() {
             stderr: vec![],
             stdout_truncated: false,
             stderr_truncated: false,
+            artifacts: vec![],
             evaluation: serde_yaml::Value::Null,
         })
         .unwrap();

@@ -20,6 +20,7 @@ pub struct NativePlan {
     digest: String,
     sealed: bool,
     attempts: BTreeSet<(String, u32, u32)>,
+    attempt_outputs: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 impl Default for NativePlan {
@@ -30,6 +31,7 @@ impl Default for NativePlan {
             digest: String::new(),
             sealed: false,
             attempts: BTreeSet::new(),
+            attempt_outputs: BTreeMap::new(),
         }
     }
 }
@@ -198,15 +200,68 @@ impl NativePlan {
         )) {
             return Err("native test attempt has already started in this clone");
         }
+        if !request.output_specs.is_empty() {
+            let output_id = request
+                .output_dir
+                .as_deref()
+                .and_then(output_id)
+                .ok_or("native output directory identity is invalid")?;
+            let declared = request
+                .output_specs
+                .iter()
+                .map(|spec| (spec.path.clone(), spec.max_bytes))
+                .collect();
+            if self
+                .attempt_outputs
+                .insert(output_id.into(), declared)
+                .is_some()
+            {
+                return Err("native output directory identity was already used");
+            }
+        }
         Ok(())
     }
+
+    /// Verify that a requested output file belongs to a completed native attempt.
+    ///
+    /// # Parameters
+    /// - `output_id`: attempt-scoped output directory identity.
+    /// - `path`: declared relative output path.
+    /// - `max_bytes`: frozen size ceiling for the output file.
+    pub fn check_output(
+        &self,
+        output_id: &str,
+        path: &str,
+        max_bytes: u64,
+    ) -> Result<(), &'static str> {
+        if self
+            .attempt_outputs
+            .get(output_id)
+            .and_then(|files| files.get(path))
+            == Some(&max_bytes)
+        {
+            Ok(())
+        } else {
+            Err("native output was not declared by a completed attempt")
+        }
+    }
+}
+
+/// Extract a safe hexadecimal output identity from a frozen guest output directory.
+///
+/// # Parameters
+/// - `directory`: absolute ABI v2 output directory supplied in the native request.
+fn output_id(directory: &str) -> Option<&str> {
+    let id = directory.strip_prefix("/run/thot/outputs/attempts/")?;
+    (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && !id.contains('/'))
+        .then_some(id)
 }
 
 fn has_capability(entry: &OfferedOperation, name: &str) -> bool {
     entry
         .capabilities
         .iter()
-        .any(|cap| cap.id == name && cap.version == 1)
+        .any(|cap| cap.id == name && cap.version >= 1)
 }
 
 fn valid_digest(digest: &str) -> bool {

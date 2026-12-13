@@ -30,6 +30,12 @@ pub enum AgentRequest {
         stderr: bool,
         offset: u64,
     },
+    ReadOutput {
+        output_id: String,
+        path: String,
+        offset: u64,
+        max_bytes: u64,
+    },
     Handshake(HandshakeRequest),
     PrepareExchange(ExchangeDescriptor),
     PublishInput(PublishInputDescriptor),
@@ -59,6 +65,13 @@ pub enum AgentResponse {
         source: String,
     },
     CaptureChunk {
+        bytes: Vec<u8>,
+        complete: bool,
+    },
+    OutputChunk {
+        output_id: String,
+        path: String,
+        offset: u64,
         bytes: Vec<u8>,
         complete: bool,
     },

@@ -113,18 +113,18 @@ def plan_catalogs(directory, version):
     platform_declarations = {
         "kvm-alpine": {
             "agent": binary("thot-alpine-agent"),
-            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "module.native-args-context/v1"],
+            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "module.native-args-context/v1", "module.native-args-context/v2"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
         },
         "kvm-debian": {
             "agent": binary("thot-debian-agent"),
-            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "virtiofs.input/v1", "module.native-args-context/v1"],
+            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "virtiofs.input/v1", "module.native-args-context/v1", "module.native-args-context/v2"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
         },
     }
     operations = {}
 
-    def declare(operation, parameters, outputs, implementations):
+    def declare(operation, parameters, outputs, implementations, output_specs=None):
         """Merge a provider implementation into a shared operation contract.
 
         Args:
@@ -132,13 +132,16 @@ def plan_catalogs(directory, version):
             parameters: Typed parameter contract shared by implementations.
             outputs: Output roles shared by implementations.
             implementations: Provider-keyed implementation identities to add.
+            output_specs: Bounded guest files declared for this operation.
         """
         current = operations.get(operation)
-        contract = {"id": operation, "parameters": parameters, "outputs": outputs, "risks": [], "implementations": implementations}
+        output_specs = output_specs or []
+        contract = {"id": operation, "parameters": parameters, "outputs": outputs,
+                    "output_specs": output_specs, "risks": [], "implementations": implementations}
         if current is None:
             operations[operation] = contract
             return
-        if current["parameters"] != parameters or current["outputs"] != outputs:
+        if current["parameters"] != parameters or current["outputs"] != outputs or current["output_specs"] != output_specs:
             raise ValueError(f"{operation}: planner contracts differ across implementations")
         duplicate_providers = current["implementations"].keys() & implementations.keys()
         if duplicate_providers:
@@ -169,16 +172,19 @@ def plan_catalogs(directory, version):
             if operation not in spec.get("planner_outputs", {}):
                 continue
             parameters = spec.get("parameter_specs", {}).get(operation, {})
+            operation_capability = spec.get("planner_capabilities", {}).get(
+                operation, spec.get("planner_capability", "module.native-args-context/v1"))
             implementations = {
                 platform_id: {"implementation": "native",
-                              "capability": spec.get("planner_capability", "module.native-args-context/v1"),
+                              "capability": operation_capability,
                               "abi": 1, "binary": module_binary}
                 for platform_id in spec.get("planner_platforms", ["kvm-alpine"])
                 if platform_id in platform_declarations
             }
             if not implementations:
                 raise ValueError(f"{operation}: no declared platform has a planner implementation")
-            declare(operation, parameters, spec["planner_outputs"][operation], implementations)
+            declare(operation, parameters, spec["planner_outputs"][operation], implementations,
+                    spec.get("output_specs", {}).get(operation, []))
 
     entries = list(operations.values())
     return {

@@ -5,6 +5,7 @@ use thot_core::sandbox_protocol::*;
 mod capture;
 mod executor;
 mod native_plan;
+mod output;
 mod virtiofs;
 mod vsock;
 #[tokio::main]
@@ -94,6 +95,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 stderr,
                 offset,
             } => capture::read(&capture_id, stderr, offset)?,
+            AgentRequest::ReadOutput {
+                output_id,
+                path,
+                offset,
+                max_bytes,
+            } => {
+                plan.check_output(&output_id, &path, max_bytes)?;
+                output::read(&output_id, &path, offset, max_bytes)?
+            }
             AgentRequest::OfferModules(offer) => {
                 match plan.offer(offer, run, student, &executor::capabilities()) {
                     Ok((digest, missing)) => AgentResponse::ModuleNeed {

@@ -105,7 +105,25 @@ pub struct Attempt {
     pub exit_code: Option<i32>,
     pub stdout: Stream,
     pub stderr: Stream,
+    #[serde(default)]
+    pub artifacts: Vec<Artifact>,
     pub evaluation: serde_yaml::Value,
+}
+
+/// Durable metadata for one file produced by a native operation attempt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Artifact {
+    pub role: String,
+    pub source_path: String,
+    pub stream: Stream,
+}
+
+/// Verified artifact bytes received from the authenticated guest agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactCommit {
+    pub role: String,
+    pub source_path: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -181,6 +199,7 @@ pub struct AttemptCommit {
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    pub artifacts: Vec<ArtifactCommit>,
     pub evaluation: serde_yaml::Value,
 }
 
@@ -857,6 +876,7 @@ impl RunWriter {
                     stderr: format!("work {outcome} before a committed observation").into_bytes(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    artifacts: vec![],
                     evaluation: serde_yaml::Value::Null,
                 })?;
             }
@@ -1033,6 +1053,13 @@ impl RunWriter {
             truncated,
             sha256: format!("{:x}", Sha256::digest(bytes)),
         };
+        let artifacts = validate_artifact_commits(
+            &self.path,
+            &commit.test,
+            &relative,
+            &commit.artifacts,
+            commit.outcome == "completed",
+        )?;
         let attempt = Attempt {
             number: commit.number,
             prerequisites: commit.prerequisites,
@@ -1042,6 +1069,7 @@ impl RunWriter {
             exit_code: commit.exit_code,
             stdout: stream("stdout", &commit.stdout, commit.stdout_truncated),
             stderr: stream("stderr", &commit.stderr, commit.stderr_truncated),
+            artifacts,
             evaluation: commit.evaluation,
         };
         if let Some(previous) = expedient
@@ -1054,6 +1082,9 @@ impl RunWriter {
             }
             verify_stream(&self.path, &previous.stdout)?;
             verify_stream(&self.path, &previous.stderr)?;
+            for artifact in &previous.artifacts {
+                verify_stream(&self.path, &artifact.stream)?;
+            }
         } else {
             let attempts = expedient.tests.entry(commit.test).or_default();
             if attempts
@@ -1068,6 +1099,13 @@ impl RunWriter {
             directory(&self.path.join(&relative))?;
             atomic(&self.path.join(&relative).join("stdout"), &commit.stdout)?;
             atomic(&self.path.join(&relative).join("stderr"), &commit.stderr)?;
+            if !commit.artifacts.is_empty() {
+                let artifact_directory = self.path.join(&relative).join("artifacts");
+                directory(&artifact_directory)?;
+                for (data, artifact) in commit.artifacts.iter().zip(&attempt.artifacts) {
+                    atomic(&self.path.join(&artifact.stream.path), &data.bytes)?;
+                }
+            }
             attempts.push(attempt);
             self.yaml(&file, &expedient)?;
         }
@@ -1105,6 +1143,9 @@ impl RunWriter {
             for attempt in student.tests.values().flatten() {
                 verify_stream(path, &attempt.stdout)?;
                 verify_stream(path, &attempt.stderr)?;
+                for artifact in &attempt.artifacts {
+                    verify_stream(path, &artifact.stream)?;
+                }
             }
         }
         writer.reconcile_progress()?;
@@ -1265,6 +1306,83 @@ fn verify_stream(root: &Path, stream: &Stream) -> Result<()> {
         return Err(format!("{}: evidence digest mismatch", path.display()));
     }
     Ok(())
+}
+
+/// Verify output files against the frozen operation contract and assign durable run paths.
+///
+/// # Parameters
+/// - `root`: run directory containing the frozen plan and committed evidence.
+/// - `test`: workflow node whose native operation produced the files.
+/// - `attempt_relative`: safe relative path of this attempt's evidence directory.
+/// - `artifacts`: verified artifact bytes received from the guest agent.
+fn validate_artifact_commits(
+    root: &Path,
+    test: &str,
+    attempt_relative: &str,
+    artifacts: &[ArtifactCommit],
+    require_required: bool,
+) -> Result<Vec<Artifact>> {
+    if artifacts.is_empty() && !root.join("snapshots/effective-plan.yaml").is_file() {
+        return Ok(Vec::new());
+    }
+    let plan: serde_yaml::Value = read_yaml(&root.join("snapshots/effective-plan.yaml"))?;
+    let nodes = plan["plan"]["nodes"]
+        .as_sequence()
+        .ok_or("frozen plan has no workflow nodes")?;
+    let node = nodes
+        .iter()
+        .find(|node| node["id"].as_str() == Some(test))
+        .ok_or("artifact attempt is not in the frozen workflow")?;
+    let operation = node["operation"]
+        .as_str()
+        .ok_or("artifact attempt operation is missing")?;
+    let specs: Vec<thot_core::native_test::OutputSpec> =
+        if plan["plan"]["operations"][operation]["output_specs"].is_null() {
+            Vec::new()
+        } else {
+            serde_yaml::from_value(plan["plan"]["operations"][operation]["output_specs"].clone())
+                .map_err(|error| format!("invalid frozen artifact declarations: {error}"))?
+        };
+    if (!specs.is_empty() && thot_core::native_test::validate_output_specs(&specs).is_err())
+        || (specs.is_empty() && !artifacts.is_empty())
+    {
+        return Err("artifacts do not match the frozen operation contract".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut committed = Vec::new();
+    for artifact in artifacts {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.role == artifact.role && spec.path == artifact.source_path)
+            .ok_or("guest returned an undeclared artifact")?;
+        if artifact.bytes.is_empty()
+            || artifact.bytes.len() as u64 > spec.max_bytes
+            || !seen.insert(artifact.role.as_str())
+        {
+            return Err("guest artifact is empty, oversized, or duplicated".into());
+        }
+        let relative = format!("{attempt_relative}/artifacts/{}", encode_id(&artifact.role));
+        thot_core::on_demand::validate_local_path(&relative, "artifact path")?;
+        let stream = Stream {
+            path: relative,
+            bytes: artifact.bytes.len() as u64,
+            truncated: false,
+            sha256: format!("{:x}", Sha256::digest(&artifact.bytes)),
+        };
+        committed.push(Artifact {
+            role: artifact.role.clone(),
+            source_path: artifact.source_path.clone(),
+            stream,
+        });
+    }
+    if require_required
+        && specs
+            .iter()
+            .any(|spec| spec.required && !seen.contains(spec.role.as_str()))
+    {
+        return Err("guest omitted a required artifact".into());
+    }
+    Ok(committed)
 }
 pub fn select(project: &Path, id: Option<&str>) -> Result<PathBuf> {
     let runs = project.join("runs");
@@ -1427,6 +1545,7 @@ mod tests {
             stderr: b"Division by 0\n".to_vec(),
             stdout_truncated: true,
             stderr_truncated: false,
+            artifacts: vec![],
             evaluation: serde_yaml::Value::Null,
         }
     }
@@ -1628,6 +1747,56 @@ mod tests {
         other.test = "independent".into();
         writer.commit_attempt(other).unwrap();
         assert_eq!(writer.status.committed_attempts, 2);
+    }
+    /// Verify that declared native outputs are persisted and replay-verified with an attempt.
+    #[test]
+    fn declared_artifacts_are_durable_and_undeclared_outputs_are_rejected() {
+        let fixture = Fixture::new();
+        let mut writer = fixture.writer();
+        writer.transition(State::Validating, None).unwrap();
+        writer
+            .freeze_value(
+                serde_yaml::to_value(serde_json::json!({
+                    "plan": {
+                    "project_root": writer.status.project,
+                    "students": [{"student_id":"../status/ñ", "assignments":{}}],
+                        "nodes": [{"id":"capture", "operation":"libvirt/boot_capture"}],
+                        "operations": {"libvirt/boot_capture": {"output_specs": [{
+                            "role":"capture_diagnostics", "path":"capture-diagnostics.json",
+                            "required":true, "max_bytes":1024
+                        }]}}
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        writer.transition(State::Running, None).unwrap();
+        let mut attempt = commit();
+        attempt.test = "capture".into();
+        attempt.artifacts = vec![ArtifactCommit {
+            role: "capture_diagnostics".into(),
+            source_path: "capture-diagnostics.json".into(),
+            bytes: br#"{"attempt":1}"#.to_vec(),
+        }];
+        writer.commit_attempt(attempt.clone()).unwrap();
+        let recorded = expedients(writer.path()).unwrap().remove(0);
+        let artifact = &recorded.tests["capture"][0].artifacts[0];
+        assert_eq!(artifact.role, "capture_diagnostics");
+        assert_eq!(
+            read_stream(writer.path(), &artifact.stream).unwrap(),
+            attempt.artifacts[0].bytes
+        );
+
+        writer.commit_attempt(attempt).unwrap();
+        let mut undeclared = commit();
+        undeclared.test = "capture".into();
+        undeclared.number = 2;
+        undeclared.artifacts = vec![ArtifactCommit {
+            role: "other".into(),
+            source_path: "other.bin".into(),
+            bytes: b"data".to_vec(),
+        }];
+        assert!(writer.commit_attempt(undeclared).is_err());
     }
     #[test]
     fn orphan_streams_are_ignored_and_progress_can_be_reconciled() {

@@ -88,12 +88,17 @@ impl OutputManifest {
     }
 }
 
+/// Validate output roles, paths, per-file limits, and the total transfer budget.
+///
+/// # Parameters
+/// - `specs`: output declarations frozen into one native operation contract.
 pub fn validate_output_specs(specs: &[OutputSpec]) -> Result<(), &'static str> {
     if specs.is_empty() || specs.len() > 64 {
         return Err("output declarations must contain 1..64 entries");
     }
     let mut roles = std::collections::BTreeSet::new();
     let mut paths = std::collections::BTreeSet::new();
+    let mut total_bytes = 0u64;
     for output in specs {
         if output.role.is_empty()
             || output.role.len() > 128
@@ -104,6 +109,12 @@ pub fn validate_output_specs(specs: &[OutputSpec]) -> Result<(), &'static str> {
             || !paths.insert(&output.path)
         {
             return Err("invalid or duplicate output declaration");
+        }
+        total_bytes = total_bytes
+            .checked_add(output.max_bytes)
+            .ok_or("output transfer budget overflow")?;
+        if total_bytes > 64 * 1024 * 1024 {
+            return Err("aggregate output transfer budget exceeds 64 MiB");
         }
     }
     Ok(())
@@ -316,5 +327,19 @@ mod tests {
         assert_eq!(request.validate(), Ok(()));
         assert_eq!(request.parameters["partition_number"], 4);
         assert_eq!(request.parameters["read_only"], true);
+    }
+
+    /// Ensure operation declarations cannot create an unbounded aggregate transfer.
+    #[test]
+    fn output_declarations_enforce_aggregate_transfer_limit() {
+        let specs = (0..9)
+            .map(|index| OutputSpec {
+                role: format!("output-{index}"),
+                path: format!("output-{index}.bin"),
+                required: false,
+                max_bytes: 8 * 1024 * 1024,
+            })
+            .collect::<Vec<_>>();
+        assert!(validate_output_specs(&specs).is_err());
     }
 }

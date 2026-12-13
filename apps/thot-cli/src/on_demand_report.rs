@@ -1,4 +1,5 @@
-//! Read-only instructor projection of committed on-demand evaluation.
+//! Purpose: Render read-only instructor reports from committed on-demand evaluation evidence.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use std::{error::Error, fs, path::Path};
 use thot_engine::{
     grading::{StudentEvaluation, ValueResult},
@@ -234,6 +235,7 @@ mod tests {
             exit_code: Some(99),
             stdout: stream.clone(),
             stderr: stream,
+            artifacts: vec![],
             evaluation: serde_yaml::Value::Null,
         };
         let student = Expedient {
