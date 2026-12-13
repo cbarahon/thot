@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Install only the on-demand user-agent distribution. Project data is never removed.
+# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-13.
 set -euo pipefail
 # Print an installer error and terminate before changing installed files.
 fail(){ echo "thot installer: $*" >&2; exit 1; }
@@ -9,7 +10,8 @@ if [[ ${1:-} == --uninstall ]]; then
  [[ $# == 1 ]] || fail "usage: $0 --uninstall (project data and caches are preserved)"
  rm -f /usr/local/bin/thot /usr/local/bin/thot-engine /etc/systemd/user/thot-local-agent.service
  for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt thot-test-bash.json thot-test-disk.json thot-test-libvirt.json catalogue.json tests.json platforms.json; do rm -f "/usr/local/share/thot/plan-catalog/$item"; done
- rm -f /usr/local/share/thot/builtin/debian-libvirt.sh /etc/thot/platforms/debian-libvirt.yaml
+ for item in catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json; do rm -f "/usr/local/share/thot/native/$item"; done
+ rm -f /usr/local/share/thot/native/builtin/debian-libvirt.sh /usr/local/share/thot/builtin/debian-libvirt.sh /etc/thot/platforms/debian-libvirt.yaml
  echo "Removed on-demand binaries and user unit. Project files, settings and caches were preserved."
  exit 0
 fi
@@ -79,19 +81,20 @@ for binary in thot thot-engine; do
  dependency_report=$(ldd "$stage_dir/$binary" 2>&1) || fail "cannot inspect runtime libraries for $binary"
  [[ $dependency_report != *"not found"* ]] || fail "install missing runtime libraries for $binary: $dependency_report"
 done
-install -d -m755 /usr/local/bin /usr/local/share/thot/plan-catalog /etc/systemd/user /etc/thot/platforms
+install -d -m755 /usr/local/bin /usr/local/share/thot/plan-catalog /usr/local/share/thot/native/builtin /etc/systemd/user /etc/thot/platforms
 for binary in thot thot-engine; do
  install -m755 "$stage_dir/$binary" "/usr/local/bin/$binary.new"
  mv -f "/usr/local/bin/$binary.new" "/usr/local/bin/$binary"
 done
 for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt; do install -m755 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
 for item in tests.json platforms.json catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
+for item in catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/native/$item"; done
 install -m644 "$stage_dir/thot-local-agent.service" /etc/systemd/user/thot-local-agent.service
 install -m644 "$stage_dir/defaults.yaml" /etc/thot/defaults.yaml
 install -m644 "$stage_dir/alpine.yaml" /etc/thot/platforms/alpine.yaml
 install -m644 "$stage_dir/debian-libvirt.yaml" /etc/thot/platforms/debian-libvirt.yaml
-install -d -m755 /usr/local/share/thot/builtin
-install -m644 "$stage_dir/debian-libvirt.sh" /usr/local/share/thot/builtin/debian-libvirt.sh
+install -m644 "$stage_dir/debian-libvirt.sh" /usr/local/share/thot/native/builtin/debian-libvirt.sh
+rm -f /usr/local/share/thot/builtin/debian-libvirt.sh
 # Retire executable entry points only. Preserve every old project, VM and account.
 rm -f /usr/local/sbin/thotd /usr/local/sbin/thot-virtualbox-agent /usr/local/bin/thot-alpine-agent
 for retired_service in thotd thot-virtualbox-agent; do

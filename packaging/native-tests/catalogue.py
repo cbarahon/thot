@@ -113,7 +113,7 @@ def plan_catalogs(directory, version):
     platform_declarations = {
         "kvm-alpine": {
             "agent": binary("thot-alpine-agent"),
-            "capabilities": ["delivery.acquire/v1", "delivery.transfer/v1", "module.native-args-context/v1"],
+            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "module.native-args-context/v1"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
         },
         "kvm-debian": {
