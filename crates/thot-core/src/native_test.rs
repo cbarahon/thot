@@ -1,4 +1,5 @@
 //! Process ABI shared by native test programs and sandbox agents.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::Digest;
@@ -301,5 +302,19 @@ mod tests {
         let observation = decode_output(output).unwrap().unwrap();
         assert_eq!(observation.exit_code, 0);
         assert_eq!(observation.stdout, "imported");
+    }
+
+    /// Validate typed parameters on a native request for a non-Bash operation.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn abi_v1_accepts_non_bash_typed_parameters() {
+        let fixture = r#"{"schema_version":1,"key":{"run_id":"run","unit_id":"unit","platform_id":"debian","test_id":"probe","repetition":1,"attempt":1},"operation":"fixture/probe","parameters":{"partition_number":4,"read_only":true}}"#;
+        let request: TestRequest = serde_json::from_str(fixture).unwrap();
+
+        assert_eq!(request.validate(), Ok(()));
+        assert_eq!(request.parameters["partition_number"], 4);
+        assert_eq!(request.parameters["read_only"], true);
     }
 }

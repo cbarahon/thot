@@ -170,6 +170,9 @@ pub async fn execute_task(
                 ));
             }
         };
+        // Bash is the only operation that asks the agent to capture a second
+        // process's raw streams. Other native operations report their own
+        // structured observation through the SDK event protocol.
         if request.operation == "bash/run" {
             let options = request
                 .capture
@@ -192,11 +195,14 @@ pub async fn execute_task(
             options.directory = Some(directory);
             capture_options = Some((id, options.clone()));
         }
-        if request.schema_version != native_test::VERSION || request.operation != "bash/run" {
+        if !matches!(
+            request.schema_version,
+            native_test::VERSION | native_test::OUTPUT_ABI_VERSION
+        ) {
             return Ok(early_result(
                 &task,
                 ExecutionStatus::Unsupported,
-                "only Bash observations are supported",
+                "unsupported native observation ABI",
             ));
         }
         let mut context = serde_json::to_value(&request)?;
@@ -371,7 +377,11 @@ pub async fn execute_task(
                 }
                 diagnostic = std::mem::replace(&mut stderr, observation.stderr);
                 if execution == ExecutionStatus::TimedOut {
-                    diagnostic = "Bash deadline exceeded".into();
+                    diagnostic = if capture_options.is_some() {
+                        "Bash deadline exceeded".into()
+                    } else {
+                        "native observation deadline exceeded".into()
+                    };
                 }
                 output_manifest = manifest;
             }
