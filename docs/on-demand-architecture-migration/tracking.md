@@ -1,4 +1,8 @@
-# Bash division migration tracker
+# On-demand architecture migration tracker
+
+[Case 1 · Bash division](#case-1-bash-division) · [Case 2 · OVA screening on KVM Debian](#case-2-ova-screening-on-kvm-debian)
+
+## Case 1 Bash division
 
 [Implementation plan](migration-plan.md) • on-demand-arch • baseline 93d620d plus local examples/bash-hello-world • 2026-12-12
 
@@ -31,7 +35,7 @@ The 24 IDs cover the first use case only. Each ID maps to the work and acceptanc
 | X02 | Installation and retirement | Validated | — | 2026-12-12 | 2026-12-12 | 2026-12-12 | Complete verified archive installed on a clean account; retired executables/services removed; legacy entry paths rejected; historical sources excluded |
 | X03 | End-to-end qualification | Validated | 2026-12-12 | 2026-12-12 | 2026-12-12 | 2026-12-12 | Final cold/warm reference counts and grades, 27 real guest lifecycles, group/path isolation, history-preserving cleanup and reboot passed |
 
-## Updating the record
+### Updating the record
 
 Missing means the target capability is absent. Partial means reusable pieces exist with outstanding integration or corrections. Implemented means the full ID's changes are merged and build with focused checks passing. Validated means its plan acceptance cases passed with evidence on the required environment. A simulated provider cannot validate KVM behavior.
 
@@ -74,3 +78,4 @@ The engine evaluates frozen predicates against committed evidence and commits st
 | 2026-12-12 | X01–X03 | Implemented or Partial | Validated | Implementation `14f165c`, `67bbef3`, `e4c9155`; see the commit adding this entry and [step 8 evidence](recovery-qualification-evidence.md), with [machine-readable results](qualification-results.json). `thot-ondemand.lan` final cold `run_20261212_185308_830` and warm `run_20261212_185719_075` each passed 25 nodes, 15 Bash observations, 30 checks and grades 10/9/5/8/0. Actual fault, cross-group and path trials passed; reboot `run_20261212_191541_769` resumed the same frozen plan and finished at grade 10. All 27 final guest resources were removed, leases released, original hashes preserved, and the user service inactive. |
 
 The first Bash/Alpine/local-file migration is qualified. `make fmt`, `make lint`, `make test`, release/static builds, generated-catalog verification and clean archive installation pass. Historical inspection remains independent of live definitions and services. The installer and active workspace ship only the on-demand path; independent historical source and deployment assets are retained under `retired/`. Deferred providers and configuration features remain outside this use case.
+
