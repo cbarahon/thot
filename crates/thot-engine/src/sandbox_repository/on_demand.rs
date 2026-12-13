@@ -1641,6 +1641,7 @@ mod tests {
             .unwrap();
         writer.transition(State::Running, None).unwrap();
     }
+    /// Verify that a lost release acknowledgment is replayed without touching the original.
     #[test]
     fn acquisition_matches_active_frozen_identity_and_replays_retained_bytes() {
         let fixture = Fixture::new();
@@ -1727,6 +1728,24 @@ mod tests {
         assert!(!Path::new(result["path"].as_str().unwrap()).exists());
         let expedient: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
         assert!(expedient.availability["script"].released);
+
+        // Model a crash after the staging copy was unlinked but before the
+        // final release receipt was acknowledged in the expedient.
+        let mut interrupted: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        interrupted.availability.get_mut("script").unwrap().released = false;
+        interrupted
+            .availability
+            .get_mut("script")
+            .unwrap()
+            .release_error = Some("release_pending".into());
+        writer.yaml(&name, &interrupted).unwrap();
+        writer
+            .release(&student, "release-script", "script", 1, 1)
+            .unwrap();
+        let replayed: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        assert!(replayed.availability["script"].released);
+        assert_eq!(replayed.availability["script"].release_error, None);
+
         writer
             .release(&student, "release-script", "script", 1, 1)
             .unwrap();

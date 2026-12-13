@@ -127,6 +127,53 @@ fn writer(f: &Fixture) -> RunWriter {
     writer.transition(State::Running, None).unwrap();
     writer
 }
+
+/// Verify that recovery rejects an ownership record from a different provider before dispatch.
+#[test]
+fn reconcile_rejects_resource_from_provider_outside_verified_plan() {
+    let f = Fixture::new();
+    let writer = writer(&f);
+    let resource = serde_json::json!({
+        "run_id": writer.status().run_id,
+        "project_id": "bash-hello-world",
+        "platform_id": "alpine",
+        "provider": "kvm-debian",
+        "share_identity": null,
+        "student_id": "student-01",
+        "domain": "foreign-domain",
+        "uuid": "foreign-uuid",
+        "overlay": "/foreign/overlay.qcow2",
+        "baseline": "/foreign/baseline.qcow2",
+        "cache_key": "foreign-cache",
+        "cache_lease": "/foreign/lease.json",
+        "seed": "/foreign/seed.iso",
+        "state": "active"
+    });
+    let manifest_path = writer.path().join("runtime/ownership.yaml");
+    let mut manifest: Value = serde_yaml::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["resources"] = serde_json::json!([resource]);
+    fs::set_permissions(&manifest_path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&manifest_path, serde_yaml::to_string(&manifest).unwrap()).unwrap();
+
+    let error = reconcile(
+        &crate::providers::ProviderRegistry,
+        writer.path(),
+        &f.root.join("cache"),
+        &mut NoopOwnership,
+    )
+    .unwrap_err();
+
+    assert!(error.contains("does not match the verified frozen plan"));
+}
+
+struct NoopOwnership;
+
+impl Ownership for NoopOwnership {
+    /// Accept a test ownership update without writing persistent state.
+    fn commit(&mut self, _resource: &OwnedResource) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
 #[test]
 /// Verify that interrupted acquisition resumes from retained bytes and obeys its retry budget.
 fn interrupted_acquisition_reuses_verified_bytes_and_exhausts_recovery_budget() {

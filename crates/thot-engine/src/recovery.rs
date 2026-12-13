@@ -297,6 +297,14 @@ pub fn reconcile(
         {
             return Err("resource student is not in the frozen roster; preserved".into());
         }
+        if resource
+            .provider
+            .is_some_and(|provider| provider != configuration.kind)
+        {
+            return Err(
+                "owned resource provider does not match the verified frozen plan; preserved".into(),
+            );
+        }
         provider.reconcile(&configuration, &resource, run, cache, ownership)?;
     }
     Ok(())
@@ -396,8 +404,10 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
         .map_err(|_| "an assessment is active; cancel or wait before cleanup")?;
     verify_runtime(run)?;
     let frozen = frozen(run)?;
-    let configuration = crate::planning::configuration_from_value(&frozen["plan"])?;
-    let provider = crate::providers::provider_for(configuration.kind)?;
+    crate::planning::configuration_from_value(&frozen["plan"])?;
+    // Keep recovery and cleanup behind the registry so dispatch always follows
+    // the provider kind decoded from the digest-verified frozen plan.
+    let provider = crate::providers::ProviderRegistry;
     let writer = repository::RunWriter::reopen(run, &cache, &runtime)?;
     if !writer.status().state.terminal() {
         return Err("unfinished run requires recovery before cleanup".into());
@@ -410,7 +420,7 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
         return Ok(());
     }
     reconcile(
-        provider.as_ref(),
+        &provider,
         run,
         &cache,
         &mut CleanupOwner { writer: &writer },
