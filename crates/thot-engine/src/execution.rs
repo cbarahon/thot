@@ -1,5 +1,5 @@
 //! Sequential execution of a frozen on-demand plan.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use crate::{
     control::{self, Active, AgentOwnership, Command},
     sandbox_repository::on_demand::{
@@ -385,6 +385,8 @@ pub fn execute(
                                     }
                                     observation.stdout = serde_json::to_vec(&result)
                                         .map_err(|error| error.to_string())?;
+                                    observation.exit_code =
+                                        Some(if result["available"] == true { 0 } else { 1 });
                                     if result["available"] != true {
                                         observation.outcome = Some(
                                             result["outcome"]
@@ -392,6 +394,11 @@ pub fn execute(
                                                 .unwrap_or("platform_error")
                                                 .into(),
                                         );
+                                        observation.stderr = result["reason"]
+                                            .as_str()
+                                            .unwrap_or("delivery source is unavailable")
+                                            .as_bytes()
+                                            .to_vec();
                                     }
                                     if result["reason"] == "acquisition timed out" {
                                         observation.outcome = Some("timed_out".into());

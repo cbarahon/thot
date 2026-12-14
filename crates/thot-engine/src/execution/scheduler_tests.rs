@@ -1,5 +1,5 @@
 //! Fault injection across the scheduler, wire protocol and local-agent RPC boundary.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use super::*;
 use std::{
     io::Write,
@@ -137,6 +137,7 @@ impl SandboxProvider for Provider {
         }))
     }
 }
+/// Verify acquisition outcomes retain OS-style codes and failure diagnostics.
 #[test]
 fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
     let root = std::env::temp_dir().join(format!("thot-scheduler-{}", uuid::Uuid::new_v4()));
@@ -166,10 +167,13 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
                     }
                 }
                 Command::Attempt { attempt, .. } => {
-                    committed
-                        .lock()
-                        .unwrap()
-                        .push((attempt.test, attempt.number, attempt.outcome));
+                    committed.lock().unwrap().push((
+                        attempt.test,
+                        attempt.number,
+                        attempt.outcome,
+                        attempt.exit_code,
+                        attempt.stderr,
+                    ));
                     serde_json::json!({"acknowledged":true})
                 }
                 _ => panic!("unexpected broker command"),
@@ -243,10 +247,22 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
     assert_eq!(
         *attempts.lock().unwrap(),
         vec![
-            ("acquire".into(), 1, "platform_error".into()),
-            ("acquire".into(), 2, "completed".into()),
-            ("independent".into(), 1, "missing".into()),
-            ("blocked".into(), 1, "blocked".into())
+            (
+                "acquire".into(),
+                1,
+                "platform_error".into(),
+                Some(1),
+                b"Input/output error".to_vec(),
+            ),
+            ("acquire".into(), 2, "completed".into(), Some(0), vec![]),
+            (
+                "independent".into(),
+                1,
+                "missing".into(),
+                Some(1),
+                b"confirmed absence".to_vec(),
+            ),
+            ("blocked".into(), 1, "blocked".into(), None, vec![],)
         ]
     );
     let events = events.lock().unwrap();

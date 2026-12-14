@@ -1470,10 +1470,12 @@ impl RunWriter {
             atomic(&self.path.join(&relative).join("stdout"), &commit.stdout)?;
             atomic(&self.path.join(&relative).join("stderr"), &commit.stderr)?;
             if !commit.artifacts.is_empty() {
-                let artifact_directory = self.path.join(&relative).join("artifacts");
-                directory(&artifact_directory)?;
                 for (data, artifact) in commit.artifacts.iter().zip(&attempt.artifacts) {
-                    atomic(&self.path.join(&artifact.stream.path), &data.bytes)?;
+                    let artifact_path = self.path.join(&artifact.stream.path);
+                    if let Some(parent) = artifact_path.parent() {
+                        directory(parent)?;
+                    }
+                    atomic(&artifact_path, &data.bytes)?;
                 }
             }
             attempts.push(attempt);
@@ -1786,7 +1788,36 @@ fn validate_artifact_commits(
         {
             return Err("guest artifact is empty, oversized, or duplicated".into());
         }
-        let relative = format!("{attempt_relative}/artifacts/{}", encode_id(&artifact.role));
+        let test_relative = attempt_relative
+            .rsplit_once("/attempt-")
+            .map(|(directory, _)| directory)
+            .ok_or("artifact attempt path is invalid")?;
+        let extension = Path::new(&spec.path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .filter(|value| {
+                !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+        let filename = match extension {
+            Some(extension) => format!(
+                "{}.attempt-{}.{}",
+                encode_id(&artifact.role),
+                attempt_relative
+                    .rsplit_once("attempt-")
+                    .map(|(_, number)| number)
+                    .unwrap_or("1"),
+                extension
+            ),
+            None => format!(
+                "{}.attempt-{}",
+                encode_id(&artifact.role),
+                attempt_relative
+                    .rsplit_once("attempt-")
+                    .map(|(_, number)| number)
+                    .unwrap_or("1")
+            ),
+        };
+        let relative = format!("{test_relative}/{filename}");
         thot_core::on_demand::validate_local_path(&relative, "artifact path")?;
         let stream = Stream {
             path: relative,
@@ -2249,7 +2280,35 @@ mod tests {
         assert!(summary.get("availability").is_none());
         assert!(summary.get("evaluation").is_none());
         assert_eq!(summary["tests"][0]["id"], "divide");
+        assert_eq!(
+            summary["tests"][0]
+                .as_mapping()
+                .unwrap()
+                .keys()
+                .filter_map(serde_yaml::Value::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "id",
+                "outcome",
+                "diagnosis",
+                "exit_code",
+                "stdout",
+                "stderr",
+                "artifacts"
+            ]
+        );
         assert_eq!(summary["tests"][0]["stdout"], "\0\u{fffd}\u{1}");
+        let student_directory = writer.path().join(encode_id(&commit().student));
+        let test_directory = student_directory.join(encode_id(&commit().test));
+        assert_eq!(
+            fs::read(test_directory.join("stdout")).unwrap(),
+            commit().stdout
+        );
+        assert_eq!(
+            fs::read(test_directory.join("stderr")).unwrap(),
+            commit().stderr
+        );
+        assert!(test_directory.join("divide.log").is_file());
         let mut student = expedients(writer.path()).unwrap().remove(0);
         student.evaluation = serde_yaml::Value::String("x".repeat(5 * 1024 * 1024));
         writer
@@ -2318,20 +2377,38 @@ mod tests {
             read_stream(writer.path(), &artifact.stream).unwrap(),
             attempt.artifacts[0].bytes
         );
+        assert!(
+            artifact
+                .stream
+                .path
+                .ends_with("capture_diagnostics.attempt-1.json")
+        );
+        assert!(!artifact.stream.path.contains("/artifacts/"));
+        let public: serde_yaml::Value = read_yaml(
+            &writer
+                .path()
+                .join(format!("{}.yaml", encode_id("../status/ñ"))),
+        )
+        .unwrap();
+        assert_eq!(
+            public["tests"][0]["artifacts"][0],
+            "id-capture/id-capture_diagnostics.attempt-1.json"
+        );
 
         writer.commit_attempt(attempt).unwrap();
         let student = encode_id("../status/ñ");
         let attempt_dir = writer
             .path()
-            .join(student)
+            .join(&student)
             .join(encode_id("capture"))
             .join("attempt-2");
         directory(&attempt_dir).unwrap();
-        directory(&attempt_dir.join("artifacts")).unwrap();
         atomic(
-            &attempt_dir
-                .join("artifacts")
-                .join(encode_id("capture_diagnostics")),
+            &writer
+                .path()
+                .join(&student)
+                .join(encode_id("capture"))
+                .join("capture_diagnostics.attempt-2.json"),
             b"partial publication",
         )
         .unwrap();
