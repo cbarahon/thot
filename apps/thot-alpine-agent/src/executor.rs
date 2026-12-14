@@ -362,6 +362,7 @@ pub async fn execute_task(
             None
         }
     });
+    let exit_code = exit_code.or_else(|| signal.map(|number| 128 + number));
     let mut diagnostic = if timed_out {
         format!("command exceeded {} second timeout", task.timeout)
     } else {

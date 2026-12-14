@@ -1,5 +1,5 @@
 //! Purpose: Validate logical deliveries, typed sources, roster rows, and frozen assignments.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 
 use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
@@ -31,6 +31,8 @@ pub(super) struct Delivery {
 pub(super) struct Student {
     student_id: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
     assignments: BTreeMap<String, Assignment>,
 }
 
@@ -164,16 +166,10 @@ pub(super) fn students(
             &field,
             &["student_id", "name", "email", "properties"],
         )?;
-        for unsupported in ["email", "properties"] {
-            if record.get(unsupported).is_some() {
-                super::unsupported_unless_empty(record, &field, unsupported, false).map_err(
-                    |_| {
-                        format!(
-                            "{field}.{unsupported}: unsupported in the Bash assessment workflow"
-                        )
-                    },
-                )?;
-            }
+        if record.get("properties").is_some() {
+            super::unsupported_unless_empty(record, &field, "properties", false).map_err(|_| {
+                format!("{field}.properties: unsupported in the Bash assessment workflow")
+            })?;
         }
         let student_id = string(&record["student_id"], &format!("{field}.student_id"))?;
         if student_id.is_empty()
@@ -192,9 +188,15 @@ pub(super) fn students(
             }
             None => student_id,
         };
+        let email = record
+            .get("email")
+            .map(|value| string(value, &format!("{field}.email")))
+            .transpose()?
+            .map(str::to_owned);
         students.push(Student {
             student_id: student_id.to_owned(),
             name: name.to_owned(),
+            email,
             assignments: BTreeMap::new(),
         });
     }

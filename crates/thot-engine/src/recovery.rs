@@ -383,10 +383,6 @@ impl Ownership for CleanupOwner<'_> {
         self.writer.record_reconciled_resource(r)
     }
 }
-/// Remove verified inactive runtime resources using the provider in the frozen plan.
-///
-/// # Parameters
-/// - `run`: run directory whose terminal state and ownership manifest are verified.
 /// Remove verified inactive runtime resources owned by one completed run.
 ///
 /// The function reconciles provider resources from the frozen plan before

@@ -22,6 +22,8 @@ fn resume_rebuilds_committed_import_for_outstanding_descendant() {
         nodes: Default::default(),
         schema_version: "thot.expedient/v1".into(),
         student_id: "student-01".into(),
+        name: "Student 01".into(),
+        email: None,
         assignment: serde_yaml::Value::Null,
         availability: Default::default(),
         tests: [(
@@ -74,6 +76,8 @@ fn resume_reuses_import_when_no_dependent_work_remains() {
         nodes: Default::default(),
         schema_version: "thot.expedient/v1".into(),
         student_id: "student-01".into(),
+        name: "Student 01".into(),
+        email: None,
         assignment: serde_yaml::Value::Null,
         availability: Default::default(),
         tests: Default::default(),

@@ -1,4 +1,4 @@
-//! Durable run storage. The engine submits typed commits to this host-side writer.
+//! Durable run storage and ordered student-facing expedient summaries for on-demand runs.
 //! Acknowledgments are returned only after evidence, references and status are synced.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use crate::planning::CompiledPlan;
@@ -194,10 +194,279 @@ pub struct Expedient {
     pub nodes: BTreeMap<String, NodeProgress>,
     pub schema_version: String,
     pub student_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub email: Option<String>,
     pub assignment: serde_yaml::Value,
     pub availability: BTreeMap<String, Availability>,
     pub tests: BTreeMap<String, Vec<Attempt>>,
     pub evaluation: serde_yaml::Value,
+}
+
+/// Resolve the engine-owned sidecar for one student's runtime-only assessment state.
+///
+/// # Parameters
+/// - `run`: durable assessment run directory.
+/// - `encoded_id`: filesystem-safe student ID used for this run's student directory.
+fn runtime_student_path(run: &Path, encoded_id: &str) -> PathBuf {
+    run.join(encoded_id).join("runtime.yaml")
+}
+
+/// Enforce the persisted OS-style exit-code rule for an attempt summary.
+///
+/// # Parameters
+/// - `outcome`: execution outcome recorded by the agent or engine.
+/// - `exit_code`: captured child-process status, if a process ran and reported one.
+fn reported_exit_code(outcome: &str, exit_code: Option<i32>) -> Option<i32> {
+    exit_code.or(match outcome {
+        "platform_error" | "infrastructure_error" => None,
+        "cancelled" => Some(130),
+        "interrupted" => Some(143),
+        "timed_out" => Some(124),
+        _ => Some(1),
+    })
+}
+
+/// Load a student's private runtime state, falling back to the legacy combined expedient.
+///
+/// # Parameters
+/// - `run`: durable assessment run directory.
+/// - `encoded_id`: filesystem-safe student ID used by the public expedient filename.
+fn read_expedient(run: &Path, encoded_id: &str) -> Result<Expedient> {
+    let runtime = runtime_student_path(run, encoded_id);
+    if runtime.is_file() {
+        read_yaml(&runtime).map_err(|error| format!("{}: {error}", runtime.display()))
+    } else {
+        let summary = run.join(format!("{encoded_id}.yaml"));
+        read_yaml(&summary).map_err(|error| format!("{}: {error}", summary.display()))
+    }
+}
+
+/// Produce the ordered instructor-facing expedient value from a complete engine state.
+///
+/// # Parameters
+/// - `run`: run root containing raw evidence and the frozen plan.
+/// - `student`: runtime state for the student.
+fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Value> {
+    use serde_yaml::{Mapping, Value};
+    let plan: Value = read_yaml(&run.join("snapshots/effective-plan.yaml"))?;
+    let definition: Value = read_yaml(&run.join("snapshots/definition.yaml"))?;
+    let mut root = Mapping::new();
+    let mut identity = Mapping::new();
+    identity.insert(
+        Value::from("student_id"),
+        Value::from(student.student_id.as_str()),
+    );
+    identity.insert(Value::from("name"), Value::from(student.name.as_str()));
+    if let Some(email) = &student.email {
+        identity.insert(Value::from("email"), Value::from(email.as_str()));
+    }
+    root.insert(Value::from("student"), Value::Mapping(identity));
+    root.insert(Value::from("deliveries"), student.assignment.clone());
+
+    let mut tests = Vec::new();
+    for node in plan["plan"]["nodes"].as_sequence().into_iter().flatten() {
+        let Some(id) = node["id"].as_str() else {
+            continue;
+        };
+        let Some(attempt) = student
+            .tests
+            .get(id)
+            .and_then(|items| items.iter().max_by_key(|item| item.number))
+        else {
+            continue;
+        };
+        let stdout = read_stream(run, &attempt.stdout)?;
+        let stderr = read_stream(run, &attempt.stderr)?;
+        let mut record = Mapping::new();
+        record.insert(Value::from("id"), Value::from(id));
+        if let Some(name) = node["name"].as_str() {
+            record.insert(Value::from("name"), Value::from(name));
+        }
+        if let Some(description) = node["description"].as_str() {
+            record.insert(Value::from("description"), Value::from(description));
+        }
+        record.insert(
+            Value::from("outcome"),
+            Value::from(attempt.outcome.as_str()),
+        );
+        let diagnosis = if !stderr.is_empty()
+            && (attempt.outcome != "completed" || attempt.exit_code.is_some_and(|code| code != 0))
+        {
+            Value::from(String::from_utf8_lossy(&stderr).trim().to_owned())
+        } else {
+            Value::Null
+        };
+        record.insert(Value::from("diagnosis"), diagnosis);
+        record.insert(
+            Value::from("exit_code"),
+            serde_yaml::to_value(attempt.exit_code).map_err(|error| error.to_string())?,
+        );
+        record.insert(
+            Value::from("stdout"),
+            Value::from(filtered_stdout(&String::from_utf8_lossy(&stdout), node)),
+        );
+        record.insert(
+            Value::from("stderr"),
+            Value::from(String::from_utf8_lossy(&stderr).into_owned()),
+        );
+        let artifacts = attempt
+            .artifacts
+            .iter()
+            .map(|artifact| {
+                artifact
+                    .stream
+                    .path
+                    .strip_prefix(&format!("{}/", encode_id(&student.student_id)))
+                    .unwrap_or(&artifact.stream.path)
+                    .to_owned()
+            })
+            .map(Value::from)
+            .collect();
+        record.insert(Value::from("artifacts"), Value::Sequence(artifacts));
+        tests.push(Value::Mapping(record));
+    }
+    root.insert(Value::from("tests"), Value::Sequence(tests));
+    for (section, operation) in [
+        ("checks", "exit_code"),
+        ("marks", "mark"),
+        ("rubrics", "weighted_sum"),
+        ("grades", "weighted_avg"),
+    ] {
+        let value =
+            evaluation_section_summary(section, operation, &definition, &student.evaluation);
+        root.insert(Value::from(section), value);
+    }
+    Ok(Value::Mapping(root))
+}
+
+/// Apply optional instructor-authored filters to the expedient's stdout view.
+///
+/// Raw bytes remain unchanged in the test evidence directory and attempt log.
+/// Invalid JSON or a missing selected field falls back to the full captured text.
+///
+/// # Parameters
+/// - `captured`: lossy UTF-8 view of the latest captured stdout bytes.
+/// - `node`: frozen workflow node containing optional `filter_grep` or `filter_jsonpath`.
+fn filtered_stdout(captured: &str, node: &serde_yaml::Value) -> String {
+    let mut output = captured.to_owned();
+    if let Some(pattern) = node["filter_grep"].as_str()
+        && let Ok(regex) = regex::Regex::new(pattern)
+    {
+        output = output
+            .lines()
+            .filter(|line| regex.is_match(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if let Some(path) = node["filter_jsonpath"].as_str()
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&output)
+    {
+        let selected = path
+            .strip_prefix("$.")
+            .map(|path| path.split('.').fold(&value, |value, field| &value[field]));
+        if let Some(selected) = selected.filter(|value| !value.is_null())
+            && let Ok(rendered) = serde_json::to_string(selected)
+        {
+            output = rendered;
+        }
+    }
+    output
+}
+
+/// Build one ordered evaluation section with plain operation, result, and test IDs.
+///
+/// # Parameters
+/// - `section`: evaluation section to summarize.
+/// - `default_operation`: operation name used when the rule omits an explicit operation.
+/// - `definition`: frozen source assessment preserving instructor-authored order.
+/// - `evaluation`: committed result sections for this student.
+fn evaluation_section_summary(
+    section: &str,
+    default_operation: &str,
+    definition: &serde_yaml::Value,
+    evaluation: &serde_yaml::Value,
+) -> serde_yaml::Value {
+    use serde_yaml::{Mapping, Value};
+    let mut records = Vec::new();
+    if let Some(rules) = definition[section].as_mapping() {
+        for (key, rule) in rules {
+            let Some(id) = key.as_str() else { continue };
+            let mut record = Mapping::new();
+            record.insert(Value::from("id"), Value::from(id));
+            if let Some(name) = rule["name"].as_str() {
+                record.insert(Value::from("name"), Value::from(name));
+            }
+            if let Some(description) = rule["description"].as_str() {
+                record.insert(Value::from("description"), Value::from(description));
+            }
+            let operation = rule["operation"]
+                .as_str()
+                .or_else(|| rule["calculation"].as_str())
+                .unwrap_or(default_operation);
+            record.insert(Value::from("operation"), Value::from(operation));
+            record.insert(
+                Value::from("result"),
+                evaluation[section].get(id).cloned().unwrap_or(Value::Null),
+            );
+            let mut tests = Vec::new();
+            match section {
+                "checks" => tests.extend(
+                    rule["tests"]
+                        .as_sequence()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(Value::from),
+                ),
+                "rubrics" => {
+                    for criterion in rule["criteria"].as_sequence().into_iter().flatten() {
+                        if let Some(check) = criterion["input"].as_str() {
+                            tests.extend(
+                                definition["checks"][check]["tests"]
+                                    .as_sequence()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .map(Value::from),
+                            );
+                        }
+                    }
+                }
+                "grades" => {
+                    for rubric in rule["rubrics"]
+                        .as_sequence()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        if let Some(criteria) =
+                            definition["rubrics"][rubric]["criteria"].as_sequence()
+                        {
+                            for criterion in criteria {
+                                if let Some(check) = criterion["input"].as_str() {
+                                    tests.extend(
+                                        definition["checks"][check]["tests"]
+                                            .as_sequence()
+                                            .into_iter()
+                                            .flatten()
+                                            .filter_map(Value::as_str)
+                                            .map(Value::from),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            tests.dedup();
+            record.insert(Value::from("tests"), Value::Sequence(tests));
+            records.push(Value::Mapping(record));
+        }
+    }
+    Value::Sequence(records)
 }
 
 /// Engine-owned command. Raw streams stay byte-exact and outside YAML summaries.
@@ -380,6 +649,7 @@ impl RunWriter {
             self.yaml(&format!("snapshots/{file}.yaml"), value)?;
         }
         self.yaml("snapshots/approvals.yaml", &Vec::<String>::new())?;
+        self.yaml("snapshots/effective-plan.yaml", &value)?;
         for student in source["students"]
             .as_sequence()
             .ok_or("plan students missing")?
@@ -387,12 +657,14 @@ impl RunWriter {
             let id = student["student_id"]
                 .as_str()
                 .ok_or("plan student ID missing")?;
-            self.yaml(
+            self.save_expedient(
                 &format!("{}.yaml", encode_id(id)),
                 &Expedient {
                     nodes: BTreeMap::new(),
-                    schema_version: "thot.expedient/v1".into(),
+                    schema_version: "thot.expedient/v2".into(),
                     student_id: id.into(),
+                    name: student["name"].as_str().unwrap_or(id).into(),
+                    email: student["email"].as_str().map(str::to_owned),
                     assignment: student["assignments"].clone(),
                     availability: BTreeMap::new(),
                     tests: BTreeMap::new(),
@@ -400,7 +672,6 @@ impl RunWriter {
                 },
             )?;
         }
-        self.yaml("snapshots/effective-plan.yaml", &value)?;
         self.status.group = source["group"].as_str().map(str::to_owned);
         self.persist_status()?;
         Ok(self.ack())
@@ -423,9 +694,9 @@ impl RunWriter {
             return Err("unknown frozen workflow node".into());
         }
         let file = format!("{}.yaml", encode_id(student));
-        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        let mut expedient = self.read_expedient(&file)?;
         expedient.nodes.insert(test.into(), progress);
-        self.yaml(&file, &expedient)?;
+        self.save_expedient(&file, &expedient)?;
         Ok(self.ack())
     }
     /// Acquire or replay a delivery only for the active frozen workflow attempt.
@@ -450,8 +721,7 @@ impl RunWriter {
         use thot_delivery::confined::{Failure, Outcome};
         let plan: serde_json::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
         let plan = &plan["plan"];
-        let expedient: Expedient =
-            read_yaml(&self.path.join(format!("{}.yaml", encode_id(student))))?;
+        let expedient = self.read_expedient(&format!("{}.yaml", encode_id(student)))?;
         let node = plan["nodes"]
             .as_array()
             .and_then(|nodes| nodes.iter().find(|node| node["id"].as_str() == Some(test)))
@@ -720,7 +990,7 @@ impl RunWriter {
             })
             .ok_or("release does not match a frozen release node")?;
         let file = format!("{}.yaml", encode_id(student));
-        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        let mut expedient = self.read_expedient(&file)?;
         if !expedient
             .nodes
             .get(test)
@@ -756,7 +1026,7 @@ impl RunWriter {
             let record = expedient.availability.get_mut(delivery).unwrap();
             record.released = true;
             record.release_error = None;
-            self.yaml(&file, &expedient)?;
+            self.save_expedient(&file, &expedient)?;
             return Ok(self.ack());
         }
         if let Err(error) = thot_delivery::verify_staged(&path, &receipt) {
@@ -765,7 +1035,7 @@ impl RunWriter {
                 .get_mut(delivery)
                 .unwrap()
                 .release_error = Some(error.to_string());
-            self.yaml(&file, &expedient)?;
+            self.save_expedient(&file, &expedient)?;
             return Err(format!("staging copy failed release verification: {error}"));
         }
         expedient
@@ -773,14 +1043,14 @@ impl RunWriter {
             .get_mut(delivery)
             .unwrap()
             .release_error = Some("release_pending".into());
-        self.yaml(&file, &expedient)?;
+        self.save_expedient(&file, &expedient)?;
         if let Err(error) = fs::remove_file(&path) {
             expedient
                 .availability
                 .get_mut(delivery)
                 .unwrap()
                 .release_error = Some(error.to_string());
-            self.yaml(&file, &expedient)?;
+            self.save_expedient(&file, &expedient)?;
             return Err(error.to_string());
         }
         sync(path.parent().ok_or("staging path has no parent")?)?;
@@ -788,7 +1058,7 @@ impl RunWriter {
         record.released = true;
         record.release_error = None;
         let _ = release_node;
-        self.yaml(&file, &expedient)?;
+        self.save_expedient(&file, &expedient)?;
         Ok(self.ack())
     }
 
@@ -833,7 +1103,7 @@ impl RunWriter {
             return Err("review identity or comment is invalid or too long".into());
         }
         let name = format!("{}.yaml", encode_id(student_id));
-        let mut student: Expedient = read_yaml(&self.path.join(&name))?;
+        let mut student = self.read_expedient(&name)?;
         if student.student_id != student_id {
             return Err("review student identity mismatch".into());
         }
@@ -856,7 +1126,7 @@ impl RunWriter {
         }
         evaluation.reviews.insert(check_id.into(), review);
         student.evaluation = serde_yaml::to_value(evaluation).map_err(|error| error.to_string())?;
-        self.yaml(&name, &student)
+        self.save_expedient(&name, &student)
     }
 
     /// Persist an evaluation derived from this run's frozen plan and committed evidence.
@@ -877,7 +1147,7 @@ impl RunWriter {
             return Err("evaluation belongs to another frozen plan".into());
         }
         let name = format!("{}.yaml", encode_id(&evaluation.student_id));
-        let mut student: Expedient = read_yaml(&self.path.join(&name))?;
+        let mut student = self.read_expedient(&name)?;
         if student.student_id != evaluation.student_id {
             return Err("evaluation student identity mismatch".into());
         }
@@ -907,7 +1177,7 @@ impl RunWriter {
             }
         }
         student.evaluation = value;
-        self.yaml(&name, &student)
+        self.save_expedient(&name, &student)
     }
 
     pub fn recovery_restart(&self, limit: u32) -> Result<bool> {
@@ -959,7 +1229,7 @@ impl RunWriter {
                     started_at: progress.and_then(|p| p.started_at).unwrap_or_else(Utc::now),
                     finished_at: Utc::now(),
                     outcome: outcome.into(),
-                    exit_code: None,
+                    exit_code: Some(if outcome == "cancelled" { 130 } else { 143 }),
                     stdout: vec![],
                     stderr: format!("work {outcome} before a committed observation").into_bytes(),
                     stdout_truncated: false,
@@ -1028,11 +1298,8 @@ impl RunWriter {
         {
             return Err("resource paths are outside the owning run or cache".into());
         }
-        let _: Expedient = read_yaml(
-            &self
-                .path
-                .join(format!("{}.yaml", encode_id(&resource.student_id))),
-        )?;
+        let _: Expedient =
+            self.read_expedient(&format!("{}.yaml", encode_id(&resource.student_id)))?;
         let mut manifest: serde_json::Value = read_yaml(&self.path.join("runtime/ownership.yaml"))?;
         let resources = manifest["resources"]
             .as_array_mut()
@@ -1103,7 +1370,7 @@ impl RunWriter {
             return Err("availability requires a running assessment".into());
         }
         let file = format!("{}.yaml", encode_id(student));
-        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        let mut expedient = self.read_expedient(&file)?;
         if expedient.student_id != student || expedient.assignment.get(delivery).is_none() {
             return Err("availability does not match the frozen assignment".into());
         }
@@ -1127,7 +1394,7 @@ impl RunWriter {
             return Err("availability attempt already committed".into());
         }
         expedient.availability.insert(delivery.into(), record);
-        self.yaml(&file, &expedient)?;
+        self.save_expedient(&file, &expedient)?;
         Ok(self.ack())
     }
 
@@ -1145,7 +1412,7 @@ impl RunWriter {
         let test = encode_id(&commit.test);
         let relative = format!("{student}/{test}/attempt-{}", commit.number);
         let file = format!("{student}.yaml");
-        let mut expedient: Expedient = read_yaml(&self.path.join(&file))?;
+        let mut expedient = self.read_expedient(&file)?;
         if expedient.student_id != commit.student {
             return Err("student identity mismatch".into());
         }
@@ -1162,13 +1429,14 @@ impl RunWriter {
             &commit.artifacts,
             commit.outcome == "completed",
         )?;
+        let exit_code = reported_exit_code(&commit.outcome, commit.exit_code);
         let attempt = Attempt {
             number: commit.number,
             prerequisites: commit.prerequisites,
             started_at: commit.started_at,
             finished_at: commit.finished_at,
             outcome: commit.outcome,
-            exit_code: commit.exit_code,
+            exit_code,
             stdout: stream("stdout", &commit.stdout, commit.stdout_truncated),
             stderr: stream("stderr", &commit.stderr, commit.stderr_truncated),
             artifacts,
@@ -1209,7 +1477,7 @@ impl RunWriter {
                 }
             }
             attempts.push(attempt);
-            self.yaml(&file, &expedient)?;
+            self.save_expedient(&file, &expedient)?;
         }
         self.reconcile_progress()?;
         Ok(self.ack())
@@ -1264,6 +1532,61 @@ impl RunWriter {
                 .map_err(|error| error.to_string())?
                 .as_bytes(),
         )
+    }
+    /// Persist complete runtime state privately and publish its compact YAML summary.
+    ///
+    /// # Parameters
+    /// - `file`: public expedient filename for the student.
+    /// - `student`: complete runtime state to persist.
+    fn save_expedient(&self, file: &str, student: &Expedient) -> Result<()> {
+        let encoded = file
+            .strip_suffix(".yaml")
+            .ok_or("invalid expedient filename")?;
+        let student_directory = self.path.join(encoded);
+        directory(&student_directory)?;
+        atomic(
+            &runtime_student_path(&self.path, encoded),
+            serde_yaml::to_string(student)
+                .map_err(|error| error.to_string())?
+                .as_bytes(),
+        )?;
+        for (test, attempts) in &student.tests {
+            let test_directory = student_directory.join(encode_id(test));
+            directory(&test_directory)?;
+            if let Some(latest) = attempts.iter().max_by_key(|attempt| attempt.number) {
+                atomic(
+                    &test_directory.join("stdout"),
+                    &read_stream(&self.path, &latest.stdout)?,
+                )?;
+                atomic(
+                    &test_directory.join("stderr"),
+                    &read_stream(&self.path, &latest.stderr)?,
+                )?;
+            }
+            let history = attempts
+                .iter()
+                .map(serde_json::to_string)
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?
+                .join("\n");
+            atomic(
+                &test_directory.join(format!("{test}.log")),
+                history.as_bytes(),
+            )?;
+        }
+        let summary = expedient_summary(&self.path, student)?;
+        self.yaml(file, &summary)
+    }
+
+    /// Load complete runtime state by the public expedient filename.
+    ///
+    /// # Parameters
+    /// - `file`: public expedient filename for the student.
+    fn read_expedient(&self, file: &str) -> Result<Expedient> {
+        let encoded = file
+            .strip_suffix(".yaml")
+            .ok_or("invalid expedient filename")?;
+        read_expedient(&self.path, encoded)
     }
     fn ack(&self) -> Acknowledgment {
         Acknowledgment {
@@ -1352,7 +1675,7 @@ pub fn expedients(path: &Path) -> Result<Vec<Expedient>> {
         let name = name.to_str().ok_or("non-UTF-8 run filename")?;
         if name != "status.yaml" && name.ends_with(".yaml") && !name.starts_with('.') {
             let id = decode_id(name.strip_suffix(".yaml").unwrap())?;
-            let record: Expedient = read_yaml(&entry.path())?;
+            let record = read_expedient(path, name.strip_suffix(".yaml").unwrap())?;
             if record.student_id != id {
                 return Err("expedient identity mismatch".into());
             }
@@ -1615,6 +1938,34 @@ pub fn preflight(path: &Path, volatile: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Confirms summary filters leave the stored raw output independent from its view.
+    #[test]
+    fn stdout_filters_select_json_fields_and_matching_lines() {
+        assert_eq!(
+            filtered_stdout(
+                "{\"status\":\"ok\",\"count\":3}",
+                &serde_yaml::from_str("filter_jsonpath: $.count").unwrap()
+            ),
+            "3"
+        );
+        assert_eq!(
+            filtered_stdout(
+                "skip\nkeep this\nskip too",
+                &serde_yaml::from_str("filter_grep: keep").unwrap()
+            ),
+            "keep this"
+        );
+    }
+
+    /// Confirms only infrastructure outcomes retain a null exit code.
+    #[test]
+    fn every_non_infrastructure_outcome_has_a_nonzero_exit_code() {
+        assert_eq!(reported_exit_code("completed", Some(0)), Some(0));
+        assert_eq!(reported_exit_code("timed_out", None), Some(124));
+        assert_eq!(reported_exit_code("cancelled", None), Some(130));
+        assert_eq!(reported_exit_code("platform_error", None), None);
+    }
+
     /// Ensure canonical planner source kinds reach the matching acquisition branch.
     ///
     /// # Parameters
@@ -1677,11 +2028,22 @@ mod tests {
         writer.transition(State::Validating, None).unwrap();
         writer
             .yaml(
+                "snapshots/effective-plan.yaml",
+                &serde_json::json!({"plan":{"nodes":[{"id":"divide","operation":"bash/run"},{"id":"independent","operation":"bash/run"}],"evaluation":{}}}),
+            )
+            .unwrap();
+        writer
+            .yaml("snapshots/definition.yaml", &serde_json::json!({}))
+            .unwrap();
+        writer
+            .yaml(
                 &format!("{}.yaml", encode_id(&commit().student)),
                 &Expedient {
                     nodes: BTreeMap::new(),
                     schema_version: "thot.expedient/v1".into(),
                     student_id: commit().student,
+                    name: String::new(),
+                    email: None,
                     assignment: serde_yaml::Value::Null,
                     availability: BTreeMap::new(),
                     tests: BTreeMap::new(),
@@ -1709,7 +2071,7 @@ mod tests {
         }})).unwrap();
         let student = commit().student;
         let name = format!("{}.yaml", encode_id(&student));
-        let mut expedient: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        let mut expedient = read_expedient(&writer.path, &encode_id(&student)).unwrap();
         expedient.assignment=serde_yaml::to_value(serde_json::json!({"script":{"source":"submissions","source_directory":"deliveries","locator":"file:nested path/script.sh"}})).unwrap();
         writer.yaml(&name, &expedient).unwrap();
         assert!(
@@ -1776,12 +2138,12 @@ mod tests {
             .release(&student, "release-script", "script", 1, 1)
             .unwrap();
         assert!(!Path::new(result["path"].as_str().unwrap()).exists());
-        let expedient: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        let expedient = read_expedient(&writer.path, &encode_id(&student)).unwrap();
         assert!(expedient.availability["script"].released);
 
         // Model a crash after the staging copy was unlinked but before the
         // final release receipt was acknowledged in the expedient.
-        let mut interrupted: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        let mut interrupted = read_expedient(&writer.path, &encode_id(&student)).unwrap();
         interrupted.availability.get_mut("script").unwrap().released = false;
         interrupted
             .availability
@@ -1792,7 +2154,7 @@ mod tests {
         writer
             .release(&student, "release-script", "script", 1, 1)
             .unwrap();
-        let replayed: Expedient = read_yaml(&writer.path.join(&name)).unwrap();
+        let replayed = read_expedient(&writer.path, &encode_id(&student)).unwrap();
         assert!(replayed.availability["script"].released);
         assert_eq!(replayed.availability["script"].release_error, None);
 
@@ -1861,10 +2223,37 @@ mod tests {
         writer.commit_attempt(commit()).unwrap();
         writer.commit_attempt(commit()).unwrap();
         assert_eq!(writer.status.committed_attempts, 1);
+        let summary_path = writer
+            .path
+            .join(format!("{}.yaml", encode_id(&commit().student)));
+        let summary: serde_yaml::Value = read_yaml(&summary_path).unwrap();
+        let keys = summary
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                "student",
+                "deliveries",
+                "tests",
+                "checks",
+                "marks",
+                "rubrics",
+                "grades"
+            ]
+        );
+        assert!(summary.get("nodes").is_none());
+        assert!(summary.get("availability").is_none());
+        assert!(summary.get("evaluation").is_none());
+        assert_eq!(summary["tests"][0]["id"], "divide");
+        assert_eq!(summary["tests"][0]["stdout"], "\0\u{fffd}\u{1}");
         let mut student = expedients(writer.path()).unwrap().remove(0);
         student.evaluation = serde_yaml::Value::String("x".repeat(5 * 1024 * 1024));
         writer
-            .yaml(
+            .save_expedient(
                 &format!("{}.yaml", encode_id(&student.student_id)),
                 &student,
             )

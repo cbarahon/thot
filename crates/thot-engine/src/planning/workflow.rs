@@ -1,5 +1,5 @@
 //! Purpose: Compile workflow nodes into typed, provider-resolved executable operations.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,6 +18,14 @@ use super::{id, inputs::Delivery};
 #[derive(Debug, Serialize)]
 pub(super) struct Node {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_jsonpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_grep: Option<String>,
     pub operation: String,
     parameters: BTreeMap<String, Binding>,
     requires: Vec<Requirement>,
@@ -83,6 +91,8 @@ pub(super) fn compile(
     let test_fields = ["timeout_seconds", "retries", "stdout_bytes", "stderr_bytes"];
     let allowed: Vec<_> = [
         "id",
+        "name",
+        "description",
         "test",
         "parameters",
         "requires",
@@ -191,10 +201,15 @@ pub(super) fn compile(
             }
         }
         validate_result_pairs(&parameters, &params_path, test_id)?;
-        for filter in ["filter_jsonpath", "filter_grep"] {
-            if test.get(filter).is_some() {
+        if let Some(pattern) = test.get("filter_grep") {
+            let pattern = string(pattern, &format!("{field}.filter_grep"))?;
+            regex::Regex::new(pattern).map_err(|error| format!("{field}.filter_grep: {error}"))?;
+        }
+        if let Some(path) = test.get("filter_jsonpath") {
+            let path = string(path, &format!("{field}.filter_jsonpath"))?;
+            if !path.starts_with("$.") {
                 return Err(format!(
-                    "{field}.{filter}: observation filters are unsupported"
+                    "{field}.filter_jsonpath: expected a path beginning with $."
                 ));
             }
         }
@@ -297,6 +312,22 @@ pub(super) fn compile(
         ids.insert(test_id);
         nodes.push(Node {
             id: test_id.to_owned(),
+            name: test
+                .get("name")
+                .map(|value| string(value, &format!("{field}.name")).map(str::to_owned))
+                .transpose()?,
+            description: test
+                .get("description")
+                .map(|value| string(value, &format!("{field}.description")).map(str::to_owned))
+                .transpose()?,
+            filter_jsonpath: test
+                .get("filter_jsonpath")
+                .map(|value| string(value, &format!("{field}.filter_jsonpath")).map(str::to_owned))
+                .transpose()?,
+            filter_grep: test
+                .get("filter_grep")
+                .map(|value| string(value, &format!("{field}.filter_grep")).map(str::to_owned))
+                .transpose()?,
             operation: name.to_owned(),
             parameters,
             requires,

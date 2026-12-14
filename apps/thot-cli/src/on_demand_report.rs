@@ -1,5 +1,5 @@
 //! Purpose: Render read-only instructor reports from committed on-demand evaluation evidence.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use std::{error::Error, fs, path::Path};
 use thot_engine::{
     grading::{StudentEvaluation, ValueResult},
@@ -236,6 +236,7 @@ mod tests {
             missing_deliveries: vec![],
             reviews: BTreeMap::new(),
             checks: BTreeMap::from([("zero-status".into(), value)]),
+            marks: BTreeMap::new(),
             rubrics: BTreeMap::from([("correctness".into(), points.clone())]),
             grades: BTreeMap::from([("final".into(), points)]),
         };
@@ -261,6 +262,8 @@ mod tests {
             nodes: BTreeMap::new(),
             schema_version: "thot.expedient/v1".into(),
             student_id: evaluation.student_id.clone(),
+            name: "Student".into(),
+            email: None,
             assignment: serde_yaml::Value::Null,
             availability: BTreeMap::new(),
             tests: BTreeMap::from([("zero".into(), vec![attempt])]),

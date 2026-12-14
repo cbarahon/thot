@@ -47,6 +47,23 @@ Use UTF-8 YAML 1.2, one mapping per file. Reject custom tags, merge keys, aliase
 
 ## 3. File examples and property summaries
 
+### Delivery source catalogue and roster
+
+Delivery intake inputs are kept separate from the generated group instance. `sources.yaml` defines reusable delivery sources; `students.csv` is the professor-provided roster. The CLI infers the project from the current directory and the group only when there is one group. When either inference is ambiguous, pass `--project PATH` or `--group ID`; when no unique source can be inferred, select one with `--source ID`.
+
+```yaml
+schema_version: thot.sources/v1
+sources:
+  submissions:
+    kind: gdrive
+    folder_url: https://drive.google.com/drive/folders/REPLACE_WITH_FOLDER_ID
+    extensions: [.ova]
+```
+
+`thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]` reads these inputs, inventories every configured Google Drive source by default, matches filenames against student IDs, names, and email addresses, and writes the generated `instances/<group>/instance.yaml`. Project and group are inferred from the current directory and unique group selection. Use `--source` to limit inventory to one source. A unique strongest match is assigned; ambiguous and unmatched files are reported. `--student` limits the import to one roster row for staged review or qualification. If an instance already exists, the command first copies it to `instance.bak_<YYYYMMDD_HHMMSS>`. Bulk guessing currently supports Google Drive sources; other source kinds can still be selected and retrieved through their provider-specific workflows, but are not inventoried by this command.
+
+Roster CSV headers may identify student ID, name, and email using common English, Spanish, or Catalan labels. If the CSV omits a dedicated full-name field, given name and surname columns are combined. Keep the CSV as the only authored roster source; do not copy roster data into a second hand-maintained file.
+
 Use these examples together. The release image identity is taken from the repository's [sandbox defaults](../deploy/sandbox-defaults.yaml). The example assumes a release providing the proposed delivery operations and an instructor-supplied executable that prints the file's line count as text. No real student data or credentials are required.
 
 ### Release defaults
@@ -490,6 +507,8 @@ Evaluation reads persisted observations. Use unique IDs across checks, marks, ru
 | `marks.<id>.formula` | C formula only | Arithmetic expression over declared inputs using `value(id)`, decimal constants, parentheses and `+ - * /`. No evaluation of executable code |
 | `applicable_if` | O always | On any evaluation item, ID of a prerequisite check. False excludes this item, pending propagates |
 | `round_digits` | O no rounding | On marks, rubrics and grades, 0–10 decimal places, ties to even after calculation |
+
+**Current implementation limit.** The on-demand evaluator supports `avg`, `weighted_avg`, `min`, `max`, and `median` marks over checks or previously declared marks. Mark values must resolve to `0..=1`; weights are required only for `weighted_avg`. Formula marks, `applicable_if`, and `round_digits` are specified for later work and are rejected during planning today.
 
 | Check operation | Complete built-in parameter contract |
 | --- | --- |

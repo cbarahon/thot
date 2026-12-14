@@ -18,20 +18,27 @@ and instructor review.
 ## Project files
 
 - [`project.yaml`](project.yaml) identifies the reusable project.
+- [`sources.yaml`](sources.yaml) is the source template. Replace its Drive folder
+  URL and keep the `.ova` extension filter so reports and other files in the
+  inbox are ignored by bulk matching.
 - [`definition/assessment.yaml`](definition/assessment.yaml) holds platform
   resources, preparation, ordered tests, checks, rubric, and grade.
-- [`instances/demo/instance.yaml`](instances/demo/instance.yaml) holds the
-  synthetic student, Drive folder source, and assigned file identity.
+- [`instances/demo/students.csv`](instances/demo/students.csv) is the professor
+  roster input; `thot deliveries guess` uses it to create the group roster and
+  match each OVA by student ID, email, or normalized name.
+- [`instances/demo/instance.yaml`](instances/demo/instance.yaml) is generated
+  by delivery guessing and contains the resulting group assignments.
 - `instances/demo/deliveries/` is reserved for read-only local originals.
 - `definition/extern/preparation/prepare-disk-inspection.sh` is the project
   preparation script, pinned by SHA-256 in the assessment.
 
-The Drive folder URL and file locator are placeholders. After authorizing a
-Drive test account and inventorying the intended folder, replace `FOLDER_ID`
-and `FILE_ID` in `instances/demo/instance.yaml` with the verified IDs. Keep the
-filename exactly as assigned, or update the resource name. Never copy a real
-student identifier, Drive URL, file ID, submission, or credential into a public
-checkout.
+The Drive folder URL is a placeholder. Set it in `sources.yaml`, authorize the
+Drive account, then run `thot deliveries guess` from this project directory.
+The command infers the only group and source, backs up an existing instance,
+and writes the matching provider IDs. For staged one-student qualification,
+append the student ID, for example `thot deliveries guess . demo submissions
+junjiechenfp26`. Never copy a real student identifier, Drive URL, file ID,
+submission, or credential into a public checkout.
 
 For an isolated local qualification copy, change only the instance source to
 `kind: local` and set the assignment locator to

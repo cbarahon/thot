@@ -1,5 +1,5 @@
 //! Purpose: Verify evaluation, scoring, and durable instructor review behavior.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
 use super::*;
 use crate::{
@@ -33,12 +33,16 @@ fn review_check_remains_pending_until_an_explicit_review_record_exists() {
         nodes: BTreeMap::new(),
         schema_version: "thot.expedient/v1".into(),
         student_id: "student-1".into(),
+        name: "Student 1".into(),
+        email: None,
         assignment: serde_yaml::Value::Null,
         availability: BTreeMap::new(),
         tests: BTreeMap::new(),
         evaluation: serde_yaml::Value::Null,
     };
     let rule = Check {
+        name: None,
+        description: None,
         tests: Vec::new(),
         predicate: Predicate::Review {
             prompt: "Check the PDF privately".into(),
@@ -321,7 +325,8 @@ fn selected_stream_faults_leave_independent_status_and_other_stream_checks_resol
         reference_student(&mut writer, "student-01");
         let file = writer
             .path()
-            .join(format!("{}.yaml", repository::encode_id("student-01")));
+            .join(repository::encode_id("student-01"))
+            .join("runtime.yaml");
         let mut expedient: Expedient = serde_yaml::from_slice(&fs::read(&file).unwrap()).unwrap();
         let stream = &mut expedient.tests.get_mut("divide").unwrap()[0].stdout;
         let path = writer.path().join(&stream.path);

@@ -1,5 +1,5 @@
 //! Purpose: Compile frozen on-demand checks, reviews, rubrics, and grade rules.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,12 +13,30 @@ use super::{id, unsupported_unless_empty, workflow::Node};
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Evaluation {
     pub(crate) checks: BTreeMap<String, Check>,
+    #[serde(default)]
+    pub(crate) marks: BTreeMap<String, Mark>,
     pub(crate) rubrics: BTreeMap<String, Rubric>,
     pub(crate) grades: BTreeMap<String, Grade>,
 }
 
+/// A normalized mark calculated from resolved checks or earlier marks.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Mark {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    pub(crate) inputs: Vec<String>,
+    pub(crate) calculation: String,
+    pub(crate) weights: Vec<f64>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Check {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
     pub(crate) tests: Vec<String>,
     pub(crate) predicate: Predicate,
 }
@@ -67,6 +85,10 @@ pub(crate) struct Criterion {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Rubric {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
     pub(crate) calculation: String,
     pub(crate) scale: f64,
     pub(crate) criteria: Vec<Criterion>,
@@ -74,11 +96,28 @@ pub(crate) struct Rubric {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Grade {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
     pub(crate) calculation: String,
     pub(crate) scale: f64,
     pub(crate) rubrics: Vec<String>,
     pub(crate) weights: Vec<f64>,
     pub(crate) not_delivered_mark: Option<f64>,
+}
+
+/// Read an optional human-facing label or description from an evaluation rule.
+///
+/// # Parameters
+/// - `value`: evaluation rule mapping.
+/// - `key`: metadata field name to read.
+/// - `path`: rule path used to report type errors.
+fn optional_text(value: &Value, key: &str, path: &str) -> Result<Option<String>> {
+    value
+        .get(key)
+        .map(|field| string(field, &format!("{path}.{key}")).map(str::to_owned))
+        .transpose()
 }
 
 /// Compile the supported evaluation contract from an assessment and its frozen workflow nodes.
@@ -87,9 +126,7 @@ pub(crate) struct Grade {
 /// - `assessment`: resolved assessment YAML mapping.
 /// - `nodes`: workflow nodes available as check evidence.
 pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> {
-    for key in ["extern", "marks"] {
-        unsupported_unless_empty(assessment, "", key, false)?;
-    }
+    unsupported_unless_empty(assessment, "", "extern", false)?;
     if let Some(reports) = assessment.get("reports") {
         keys(reports, "reports", &["formats", "view"])?;
         if let Some(formats) = reports.get("formats")
@@ -101,6 +138,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
     }
     let mut ids = BTreeSet::new();
     let mut checks = BTreeMap::new();
+    let mut marks = BTreeMap::new();
     let mut rubrics = BTreeMap::new();
     let mut grades = BTreeMap::new();
     let empty = Mapping::new();
@@ -110,6 +148,8 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             value,
             &path,
             &[
+                "name",
+                "description",
                 "tests",
                 "operation",
                 "parameters",
@@ -204,7 +244,78 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
                 ));
             }
         };
-        checks.insert(name, Check { tests, predicate });
+        checks.insert(
+            name,
+            Check {
+                name: optional_text(value, "name", &path)?,
+                description: optional_text(value, "description", &path)?,
+                tests,
+                predicate,
+            },
+        );
+    }
+    for (name, value) in section(assessment, "marks", &empty)? {
+        let (name, path) = register(name, "marks", &mut ids)?;
+        keys(
+            value,
+            &path,
+            &["name", "description", "inputs", "calculation", "weights"],
+        )?;
+        reject_extras(value, &path)?;
+        let inputs = references(
+            value,
+            "inputs",
+            &path,
+            |id| checks.contains_key(id) || marks.contains_key(id),
+            false,
+        )?;
+        let calculation = value
+            .get("calculation")
+            .map(|v| string(v, &format!("{path}.calculation")))
+            .transpose()?
+            .unwrap_or("avg");
+        if !matches!(
+            calculation,
+            "avg" | "weighted_avg" | "min" | "max" | "median"
+        ) {
+            return Err(format!(
+                "{path}.calculation: unsupported mark calculation {calculation:?}"
+            ));
+        }
+        let weights = if calculation == "weighted_avg" {
+            let values = list(
+                value
+                    .get("weights")
+                    .ok_or_else(|| format!("{path}.weights: required for weighted_avg"))?,
+                &format!("{path}.weights"),
+            )?;
+            let weights = values
+                .iter()
+                .enumerate()
+                .map(|(index, weight)| {
+                    positive(Some(weight), 1.0, &format!("{path}.weights[{index}]"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if weights.len() != inputs.len() {
+                return Err(format!("{path}.weights: expected one weight per input"));
+            }
+            weights
+        } else {
+            if value.get("weights").is_some() {
+                return Err(format!("{path}.weights: only valid with weighted_avg"));
+            }
+            vec![]
+        };
+        marks.insert(
+            name,
+            Mark {
+                name: optional_text(value, "name", &path)?,
+                description: optional_text(value, "description", &path)?,
+                inputs,
+                calculation: calculation.into(),
+                weights,
+            },
+        );
     }
     for (name, value) in section(assessment, "rubrics", &empty)? {
         let (name, path) = register(name, "rubrics", &mut ids)?;
@@ -212,6 +323,8 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             value,
             &path,
             &[
+                "name",
+                "description",
                 "criteria",
                 "calculation",
                 "scale",
@@ -236,7 +349,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             let field = format!("{path}.criteria[{index}]");
             keys(criterion, &field, &["input", "weight"])?;
             let input = id(&criterion["input"], &format!("{field}.input"))?;
-            if !checks.contains_key(input) || !seen.insert(input) {
+            if (!checks.contains_key(input) && !marks.contains_key(input)) || !seen.insert(input) {
                 return Err(format!(
                     "{field}.input: unknown or duplicate check {input:?}"
                 ));
@@ -259,6 +372,8 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         rubrics.insert(
             name,
             Rubric {
+                name: optional_text(value, "name", &path)?,
+                description: optional_text(value, "description", &path)?,
                 calculation: "weighted_sum".into(),
                 scale,
                 criteria,
@@ -271,6 +386,8 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             value,
             &path,
             &[
+                "name",
+                "description",
                 "rubrics",
                 "weights",
                 "calculation",
@@ -317,6 +434,8 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         grades.insert(
             name,
             Grade {
+                name: optional_text(value, "name", &path)?,
+                description: optional_text(value, "description", &path)?,
                 calculation: "weighted_avg".into(),
                 scale,
                 rubrics: references,
@@ -327,6 +446,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
     }
     Ok(Evaluation {
         checks,
+        marks,
         rubrics,
         grades,
     })

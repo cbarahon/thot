@@ -368,6 +368,29 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     );
 }
 
+/// Verify marks compile into the frozen plan and can feed rubric criteria.
+#[test]
+fn simple_mark_rules_compile_for_rubric_inputs() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("definition/assessment.yaml");
+    let mut definition: serde_yaml::Value =
+        serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    definition["marks"] =
+        serde_yaml::from_str("correct: {inputs: [normal-exit], calculation: avg}").unwrap();
+    definition["rubrics"]["correctness"]["criteria"][0]["input"] = "correct".into();
+    fs::write(&path, serde_yaml::to_string(&definition).unwrap()).unwrap();
+    let plan = fixture.compile().unwrap();
+    let frozen = serde_json::to_value(plan).unwrap();
+    assert_eq!(
+        frozen["plan"]["evaluation"]["marks"]["correct"]["inputs"][0],
+        "normal-exit"
+    );
+    assert_eq!(
+        frozen["plan"]["evaluation"]["rubrics"]["correctness"]["criteria"][0]["input"],
+        "correct"
+    );
+}
+
 /// Verify Drive source identity is typed and URL validation performs no provider request.
 ///
 /// # Parameters

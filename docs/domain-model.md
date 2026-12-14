@@ -40,7 +40,7 @@ User-authored configuration is YAML. A configuration may use an `include` proper
 | **Assessment Instance** | `instances/<group>/` | Group-specific roster, assignments, and logical delivery references; multiple instances can reuse one definition. |
 | **Deliveries** | `instances/<group-id>/deliveries/` | Professor-provided originals are read-only. Acquired copies are staged under run-scoped transient storage or in the sandbox; cleanup never removes originals. |
 | **Assessment Run** | `runs/<run-id>/` | Historical record with frozen definition and instance, input identities/digests, expedients, observations, evaluation, reports, and runtime manifests. |
-| **Student Expedient** | `runs/<run-id>/<safe-student-id>.yaml` plus `<safe-student-id>/<safe-test-id>/` artifact directories | Per-student identity, assignment, delivery state, test history, observations, evidence, evaluation, and diagnostics. The YAML expedient is the concise human-readable summary, including processed views and references. Raw streams and generated files remain separate artifacts. Stream limits can truncate captured bytes. The YAML summary has no file size cap. |
+| **Student Expedient** | `runs/<run-id>/<safe-student-id>.yaml` plus `<safe-student-id>/<safe-test-id>/` evidence directories | Ordered professor-facing summary of student information, deliveries, latest test observations, checks, marks, rubrics, and grades. It excludes scheduler/runtime state, prerequisites, availability, per-test evaluation, and detailed attempt history. Raw streams and engine runtime state remain in separate files. |
 
 ### 1.2. Runtime Artifacts and Shared Assets
 
@@ -143,3 +143,16 @@ flowchart TD
 - **Deliverable Availability States**: `expected_not_acquired`, `available`, `missing_submission`, `acquisition_failed`, `released`, `cleanup_failed`.
 
 > **Core Invariant**: An unsatisfied prerequisite due to a missing student submission is distinct from an infrastructure or acquisition failure, and neither may automatically produce a `0` mark.
+# Student expedient and runtime evidence
+
+The instructor-facing `<student-id>.yaml` is a compact, stable summary in this order: student information; deliveries; tests; checks; marks; rubrics; grades. It does not duplicate project prerequisites, workflow node scheduling state, delivery availability state, attempt numbering, or evaluation data on tests. Acquisition tests are the source of truth for whether a delivery source was available; their exit code is zero on successful acquisition and nonzero on an unavailable or failed source, with the reason in stderr or diagnosis.
+
+Each test summary contains its ID, optional name and description, latest outcome, diagnosis, exit code, stdout, stderr, and a plain sequence of relative artifact paths. Captured stdout/stderr shown in YAML are actual output text (optionally filtered or truncated according to the test's project configuration), never pointers to files. Complete raw bytes are retained at `<student-id>/<test-id>/stdout` and `stderr`; ordered attempt details are appended to `<student-id>/<test-id>/<test-id>.log`. `exit_code: null` is reserved for an infrastructure failure that prevented the test from executing, and must have a matching diagnosis. An executed process always has an integer exit status, including timeout/termination mappings.
+
+Runtime-only progress and availability, if required for replay or recovery, are stored in engine-owned files beneath the run and student directory, not in the professor-facing expedition. Artifact paths are relative to the student directory, use known file extensions, and should be direct children of the test directory unless a nested layout is needed. Artifact summary entries contain no metadata beyond the path.
+
+Checks, marks, rubrics, and grades are serialized in project-definition order. Each record states the operation, result, and plain test-ID list used; optional names and descriptions are carried through from the project. Tests collect facts; evaluation is only represented in the corresponding evaluation sections.
+
+# Delivery intake and assignment inference
+
+`sources.yaml` is the project-level catalogue of delivery origins, such as a Google Drive folder or local directory. A source may narrow inventory with `extensions`, for example `[.ova]`, so unrelated files in the same folder are not mistaken for submissions. `students.csv` is the professor-provided roster. `thot deliveries guess` inventories configured sources and proposes/creates the group `instance.yaml` by matching source filenames to roster identity (student ID, email, or normalized name). A unique best match is assigned; ties and files without a defensible match are reported for correction and are never silently guessed. The command can infer the project from the current directory and infer the group only when one group is unambiguous. When replacing an existing instance, it first preserves the original as `instance.bak_<date>_<time>`.

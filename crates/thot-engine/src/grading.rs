@@ -1,5 +1,5 @@
 //! Purpose: Evaluate frozen checks, reviews, rubrics, and grades from committed Thot evidence.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
 use crate::{
     planning::evaluation::{Check, Evaluation, Predicate},
@@ -67,6 +67,8 @@ pub struct StudentEvaluation {
     #[serde(default)]
     pub reviews: BTreeMap<String, ReviewRecord>,
     pub checks: BTreeMap<String, ValueResult>,
+    #[serde(default)]
+    pub marks: BTreeMap<String, ValueResult>,
     pub rubrics: BTreeMap<String, ValueResult>,
     pub grades: BTreeMap<String, ValueResult>,
 }
@@ -126,6 +128,59 @@ fn evaluate(
         checks.insert(id.clone(), result);
     }
     let mut rubrics = BTreeMap::new();
+    let mut marks = BTreeMap::new();
+    for (id, rule) in &rules.marks {
+        let inputs = rule
+            .inputs
+            .iter()
+            .map(|input| {
+                checks
+                    .get(input)
+                    .or_else(|| marks.get(input))
+                    .ok_or_else(|| format!("unknown mark input {input}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut result = combine(&inputs);
+        if result.state == State::Resolved {
+            let mut values = inputs
+                .iter()
+                .map(|input| input.value.unwrap())
+                .collect::<Vec<_>>();
+            let value = match rule.calculation.as_str() {
+                "avg" => crate::rubrics::calculate(
+                    &values,
+                    "weighted_avg",
+                    Some(&vec![1.0; values.len()]),
+                ),
+                "weighted_avg" => {
+                    crate::rubrics::calculate(&values, "weighted_avg", Some(&rule.weights))
+                }
+                "min" => Ok(values.iter().copied().fold(f64::INFINITY, f64::min)),
+                "max" => Ok(values.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+                "median" => {
+                    values.sort_by(f64::total_cmp);
+                    let middle = values.len() / 2;
+                    Ok(if values.len() % 2 == 0 {
+                        (values[middle - 1] + values[middle]) / 2.0
+                    } else {
+                        values[middle]
+                    })
+                }
+                _ => Err("unsupported frozen mark calculation".into()),
+            };
+            numeric(&mut result, value);
+            if result
+                .value
+                .is_some_and(|value| !(0.0..=1.0).contains(&value))
+            {
+                result.state = State::Pending;
+                result.value = None;
+                result.reasons.push("mark result is outside 0..=1".into());
+            }
+        }
+        result.scale = Some(1.0);
+        marks.insert(id.clone(), result);
+    }
     for (id, rule) in &rules.rubrics {
         if let Some(resolved) = previous
             .as_ref()
@@ -142,6 +197,7 @@ fn evaluate(
             .map(|c| {
                 checks
                     .get(&c.input)
+                    .or_else(|| marks.get(&c.input))
                     .ok_or_else(|| format!("unknown check {}", c.input))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -224,6 +280,7 @@ fn evaluate(
         missing_deliveries: missing_deliveries.into_iter().collect(),
         reviews,
         checks,
+        marks,
         rubrics,
         grades,
     })
