@@ -241,7 +241,7 @@ Parameters marked **Req** must be supplied or resolved. File limits are in bytes
 | `libvirt/start_vm` | `name` (`text(one)`, req) | Start the named libvirt VM and inspect state. |
 | `libvirt/stop_vm` | `name` (`text(one)`, req) | Stop the named libvirt VM (forced power-off after shutdown timeout). |
 | `libvirt/destroy_vm` | `name` (`text(one)`, req) | Undefine the owned libvirt VM and remove owned files. |
-| `libvirt/boot_capture` | `name` (`text(one)`, req), `boot_capture` (`bool(one)`, def `true`), `boot_option` (`int(one)`), `detection_timeout_ms` (`int(one)`, def `60000`), `time_to_capture_ms` (`int(one)`, def `60000`) | Cold-boot a transient overlay with fresh OVMF NVRAM, detect menu via OCR/serial, optionally select `boot_option`, and emit optional `menu.png`, `selected-highlight.png`, `post-selection.png`, `last-frame.png` (max 8 MiB each). |
+| `libvirt/boot_capture` | `name` (`text(one)`, req), `boot_capture` (`bool(one)`, def `true`), `boot_option` (`int(one)`), `detection_timeout_ms` (`int(one)`, def `60000`, max `150000`), `capture_interval_ms` (`int(one)`, def `400`, range `100..2000`), `diagnostic_frame_count` (`int(one)`, def `16`, max `16` catalog artifacts), `time_to_capture_ms` (`int(one)`, def `60000`) | Cold-boot a transient overlay with fresh OVMF NVRAM, sample the framebuffer at the configured interval, detect menu via OCR/serial, optionally select `boot_option`, and emit optional screenshots plus bounded diagnostic frames. Longer intervals reduce OCR overhead on nested KVM hosts; detection and node deadlines must leave enough wall time for pause/capture/OCR processing. |
 
 #### `thot.test.network`, `thot.test.ssh`, `thot.test.output-fixture`
 

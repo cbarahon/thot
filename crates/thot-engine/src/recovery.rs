@@ -1,5 +1,5 @@
 //! Frozen-plan recovery and conservative inactive-runtime cleanup.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use crate::{
     control::{self, AgentOwnership},
     sandbox_repository::on_demand::{self as repository, Expedient},
@@ -387,6 +387,13 @@ impl Ownership for CleanupOwner<'_> {
 ///
 /// # Parameters
 /// - `run`: run directory whose terminal state and ownership manifest are verified.
+/// Remove verified inactive runtime resources owned by one completed run.
+///
+/// The function reconciles provider resources from the frozen plan before
+/// deleting runtime files and preserves any unrecognized or unverifiable data.
+///
+/// # Parameters
+/// - `run`: path to the run directory whose ownership journal is being reconciled.
 pub fn cleanup_run(run: &Path) -> Result<()> {
     let (runtime, _, cache) = control::paths()?;
     for (p, volatile) in [(run, false), (&cache, false), (&runtime, true)] {
@@ -434,8 +441,13 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
     {
         return Err("unrecognized overlay directories remain; runtime preserved".into());
     }
-    for entry in fs::read_dir(run.join("runtime")).map_err(|e| e.to_string())? {
+    let runtime_dir = run.join("runtime");
+    for entry in fs::read_dir(&runtime_dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_name() == "shares" {
+            remove_empty_owned_directory(&entry.path())?;
+            continue;
+        }
         if !["ownership.yaml", "recovery.yaml", "staging", "overlays"]
             .contains(&entry.file_name().to_str().unwrap_or(""))
         {
@@ -477,6 +489,38 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
         .and_then(|f| f.sync_all())
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Remove a recognized runtime directory only when it is owned and empty.
+///
+/// Empty `runtime/shares` parents remain after provider cleanup removes each
+/// resource-specific share. Preserve any nonempty, linked, or foreign-owned
+/// directory because it may still contain resources outside the journal.
+///
+/// # Parameters
+/// - `path`: runtime directory that may be removed after ownership validation.
+fn remove_empty_owned_directory(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+    {
+        return Err(format!(
+            "unverifiable runtime {}; preserved",
+            path.display()
+        ));
+    }
+    if fs::read_dir(path)
+        .map_err(|error| error.to_string())?
+        .next()
+        .is_some()
+    {
+        return Err(format!(
+            "unrecognized runtime member {}; preserved",
+            path.display()
+        ));
+    }
+    fs::remove_dir(path).map_err(|error| error.to_string())
 }
 /// Create the ownership recorder used by the local agent during recovery.
 ///

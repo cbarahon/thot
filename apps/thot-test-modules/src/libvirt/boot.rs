@@ -1,5 +1,5 @@
 //! Cold-start boot capture and bounded framebuffer diagnostics for Thot's libvirt test module.
-//! Author: Carlos; creation date unknown; last edited 2026-12-13.
+//! Author: Carlos; creation date unknown; last edited 2026-12-14.
 
 use super::{
     Failure, Ownership, Result, invalid, load_owned_vm, path_str, quote, read_metadata,
@@ -8,8 +8,10 @@ use super::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    ffi::CString,
     fs,
     io::Read,
+    os::unix::ffi::OsStrExt,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -506,13 +508,13 @@ fn output_root(request: &TestRequest) -> Result<Option<PathBuf>> {
     }
     Ok(Some(canonical))
 }
-/// Prepare attempt for Thot native test module behavior.
+/// Create an isolated cold-boot attempt with owned overlays and private firmware variables.
 ///
 /// # Parameters
-/// - `parent_dir`: Value used by this operation.
-/// - `parent`: Value used by this operation.
-/// - `parent_uuid`: Value used by this operation.
-/// - `parent_xml`: Value used by this operation.
+/// - `parent_dir`: directory containing the imported VM's ownership record and disks.
+/// - `parent`: verified ownership record for the imported VM.
+/// - `parent_uuid`: libvirt UUID that identifies the imported parent domain.
+/// - `parent_xml`: validated parent XML used as a template for the transient child.
 fn prepare_attempt(
     parent_dir: &Path,
     parent: &Ownership,
@@ -527,6 +529,18 @@ fn prepare_attempt(
     let attempts = parent_dir.join("attempts");
     fs::create_dir_all(&attempts)
         .map_err(|error| Failure::Platform(format!("creating boot-attempt directory: {error}")))?;
+    for path in [
+        parent_dir.parent().unwrap_or(parent_dir),
+        parent_dir,
+        attempts.as_path(),
+    ] {
+        set_qemu_group_access(path, 0o2710).map_err(|error| {
+            Failure::Platform(format!(
+                "allowing libvirt to traverse {}: {error:?}",
+                path.display()
+            ))
+        })?;
+    }
     if attempts
         .canonicalize()
         .map_err(|error| Failure::Platform(format!("resolving boot-attempt directory: {error}")))?
@@ -537,14 +551,20 @@ fn prepare_attempt(
     let dir = attempts.join(&short);
     fs::create_dir(&dir)
         .map_err(|error| Failure::Platform(format!("creating boot-attempt workspace: {error}")))?;
+    set_qemu_group_access(&dir, 0o2710).map_err(|error| {
+        Failure::Platform(format!(
+            "allowing libvirt to traverse {}: {error:?}",
+            dir.display()
+        ))
+    })?;
     let required_space = parent.disk_paths.iter().try_fold(0_u64, |total, path| {
         context(
-            virtual_disk_size(path),
-            &format!("reading imported disk size for {}", path.display()),
+            allocated_disk_size(path),
+            &format!("reading imported disk allocation for {}", path.display()),
         )
         .map(|size| total.saturating_add(size))
     })?;
-    require_space(&dir, required_space.saturating_add(1024 * 1024 * 1024))?;
+    require_space(&dir, attempt_space_budget(required_space))?;
     let domain = format!("{}-boot-{}", parent.domain, &short[..12]);
     let mut disks = Vec::new();
     for (index, base) in parent.disk_paths.iter().enumerate() {
@@ -569,12 +589,7 @@ fn prepare_attempt(
                 overlay.display()
             ))
         })?;
-        fs::set_permissions(&overlay, fs::Permissions::from_mode(0o600)).map_err(|error| {
-            Failure::Platform(format!(
-                "setting boot-attempt disk overlay permissions {}: {error}",
-                overlay.display()
-            ))
-        })?;
+        set_qemu_group_access(&overlay, 0o660)?;
         disks.push(overlay);
     }
     let nvram = if parent.efi {
@@ -590,12 +605,7 @@ fn prepare_attempt(
                 target.display()
             ))
         })?;
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).map_err(|error| {
-            Failure::Platform(format!(
-                "setting boot-attempt EFI variable permissions {}: {error}",
-                target.display()
-            ))
-        })?;
+        set_qemu_group_access(&target, 0o660)?;
         Some(target)
     } else {
         None
@@ -663,6 +673,40 @@ fn prepare_attempt(
     }
     Ok(Attempt { dir, owner })
 }
+
+/// Grant the QEMU group access to one boot-attempt directory or file.
+///
+/// The Thot account is a member of `libvirt-qemu`; setgid directories preserve
+/// that group for newly created files. QEMU can traverse private directories
+/// and read or write files without making them accessible to other users.
+///
+/// # Parameters
+/// - `path`: owned path whose group and permission mode are being restricted.
+/// - `mode`: Unix mode that grants the QEMU group only the required access.
+fn set_qemu_group_access(path: &Path, mode: u32) -> Result<()> {
+    let group = CString::new("libvirt-qemu").expect("group name has no NUL bytes");
+    let entry = unsafe { libc::getgrnam(group.as_ptr()) };
+    if entry.is_null() {
+        return Err(Failure::Platform("libvirt-qemu group is missing".into()));
+    }
+    let gid = unsafe { (*entry).gr_gid };
+    let encoded = CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| Failure::Platform(format!("encoding attempt file path: {error}")))?;
+    if unsafe { libc::chown(encoded.as_ptr(), libc::geteuid(), gid) } != 0 {
+        return Err(Failure::Platform(format!(
+            "assigning {} to the libvirt-qemu group: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
+        Failure::Platform(format!(
+            "setting QEMU access mode on {}: {error}",
+            path.display()
+        ))
+    })
+}
+
 /// Run attempt for Thot native test module behavior.
 ///
 /// # Parameters
@@ -1236,17 +1280,35 @@ fn save_diagnostic_frame(source: &Path, destination: &Path) -> Result<()> {
     }
     Ok(())
 }
-/// Virtual disk size for Thot native test module behavior.
+/// Return allocated storage for a qcow2 disk rather than its sparse virtual capacity.
 ///
 /// # Parameters
-/// - `path`: Value used by this operation.
-fn virtual_disk_size(path: &Path) -> Result<u64> {
+/// - `path`: imported qcow2 disk whose allocated bytes will be cloned by the attempt overlay.
+fn allocated_disk_size(path: &Path) -> Result<u64> {
     let output = tool("qemu-img", &["info", "--output=json", path_str(path)?], 30)?;
     let info: Value = serde_json::from_str(&output)
         .map_err(|error| invalid(format!("invalid qemu-img info output: {error}")))?;
-    info.get("virtual-size")
+    info.get("actual-size")
         .and_then(Value::as_u64)
-        .ok_or_else(|| invalid("qemu-img info omitted the virtual disk size"))
+        .or_else(|| {
+            fs::metadata(path)
+                .ok()
+                .map(|metadata| metadata.blocks().saturating_mul(512))
+        })
+        .ok_or_else(|| invalid("qemu-img info omitted the allocated disk size"))
+}
+
+/// Add bounded writable headroom for a disposable sparse boot overlay.
+///
+/// Boot capture pauses at the boot menu, so the retry clone needs room for its
+/// actual qcow2 backing allocation and 1 GiB of copy-on-write boot changes.
+/// Reserving its full virtual capacity made sparse multi-disk fixtures fail
+/// even when their measured allocations and expected writes fit comfortably.
+///
+/// # Parameters
+/// - `allocated_bytes`: combined actual allocation of imported qcow2 backings.
+fn attempt_space_budget(allocated_bytes: u64) -> u64 {
+    allocated_bytes.saturating_add(1024 * 1024 * 1024)
 }
 
 struct OcrResult {
@@ -1852,12 +1914,21 @@ pub(super) fn reap_attempts(parent: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        available_ocr_languages, detect_boot_system, highlighted_row_crop, menu_candidate_stable,
-        merge_highlighted_entry, ordinal_is_visible, requested_keys, select_menu_position,
-        valid_capture_delay, valid_capture_interval, valid_diagnostic_frame_count,
-        visible_menu_entries,
+        attempt_space_budget, available_ocr_languages, detect_boot_system, highlighted_row_crop,
+        menu_candidate_stable, merge_highlighted_entry, ordinal_is_visible, requested_keys,
+        select_menu_position, valid_capture_delay, valid_capture_interval,
+        valid_diagnostic_frame_count, visible_menu_entries,
     };
     use std::{cell::RefCell, time::Instant};
+
+    /// Keep sparse boot retries within allocated backing size plus bounded write headroom.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn sparse_boot_attempt_budget_uses_allocated_bytes() {
+        assert_eq!(attempt_space_budget(14_910_423_040), 15_984_164_864);
+    }
 
     #[test]
     /// Capture delay stays within the attempt budget for Thot native test module behavior.

@@ -60,6 +60,14 @@ fn release_converted_source(path: &Path, remaining: &mut HashMap<PathBuf, usize>
     Ok(())
 }
 
+/// Determine whether the immutable guest share prevents unlinking its staged OVA.
+///
+/// # Parameters
+/// - `error`: filesystem error returned while removing the read-only shared file.
+fn shared_ova_cannot_be_unlinked(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EBUSY) | Some(libc::EROFS))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Import {
@@ -270,12 +278,12 @@ fn quote(value: &str) -> String {
         .replace('\'', "&apos;")
         .replace('"', "&quot;")
 }
-/// Import for Thot native test module behavior.
+/// Verify and import a staged OVA into an owned, network-isolated nested VM.
 ///
 /// # Parameters
-/// - `params`: Value consumed by this function.
-/// - `operation`: Value consumed by this function.
-/// - `ctx`: Value consumed by this function.
+/// - `params`: VM name and resource caps from the validated module request.
+/// - `operation`: registered operation identifier used in the observation.
+/// - `ctx`: authenticated guest task context used for progress reporting.
 fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<Value> {
     let ova = params
         .ova
@@ -287,7 +295,10 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
         return Err(invalid("invalid CPU or memory cap"));
     }
     ctx.progress("extract-and-verify")?;
-    let extracted = open_ova(ova, &ova::scratch_parent())?;
+    let extracted = open_ova(ova, &ova::scratch_parent()).map_err(|error| match error {
+        Failure::Invalid(message) => invalid(format!("open assigned OVA: {message}")),
+        Failure::Platform(message) => Failure::Platform(format!("open assigned OVA: {message}")),
+    })?;
     if !Path::new("/dev/kvm").exists() {
         return Err(Failure::Platform("nested KVM is unavailable".into()));
     }
@@ -341,10 +352,9 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     let removed = match fs::remove_file(ova) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => false,
-        // Virtiofs projects the immutable shared input into the historical
-        // /work path with a read-only bind mount. Linux reports EBUSY when
-        // unlinking a mounted file; the disposable VM owns the mount lifetime.
-        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => false,
+        // Virtiofs exposes the staged OVA through a read-only export. The file
+        // remains host-owned and is released after all student consumers finish.
+        Err(e) if shared_ova_cannot_be_unlinked(&e) => false,
         Err(e) => return Err(e.into()),
     };
     owner.efi = ovf.efi;
@@ -553,6 +563,23 @@ fn load_owned_vm(name: &str) -> Result<(PathBuf, Ownership, String, String)> {
 #[cfg(test)]
 mod firmware_tests {
     use super::*;
+
+    /// Treat a read-only virtiofs mount's EROFS/EBUSY unlink result as expected.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn read_only_shared_ova_unlink_errors_are_nonfatal() {
+        assert!(shared_ova_cannot_be_unlinked(
+            &io::Error::from_raw_os_error(libc::EROFS)
+        ));
+        assert!(shared_ova_cannot_be_unlinked(
+            &io::Error::from_raw_os_error(libc::EBUSY)
+        ));
+        assert!(!shared_ova_cannot_be_unlinked(
+            &io::Error::from_raw_os_error(libc::EIO)
+        ));
+    }
 
     #[test]
     /// Resolves only a complete nonempty firmware pair for Thot native test module behavior.

@@ -1,5 +1,5 @@
 //! Bounded OVA extraction, manifest verification, and descriptor parsing for Thot.
-//! Author: Carlos; creation date unknown; last edited 2026-12-13.
+//! Author: Carlos; creation date unknown; last edited 2026-12-14.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -554,14 +554,19 @@ pub(crate) struct ExtractedOva {
     pub(crate) manifest: Value,
     pub(crate) disks: Vec<SourceDisk>,
 }
-/// Open ova for Thot native test module behavior.
+/// Open and validate a staged OVA before extracting its bounded contents.
 ///
 /// # Parameters
-/// This method uses the current instance as its receiver, or accepts no explicit parameters.
+/// - `staged`: canonical host path to the read-only delivery exposed in the guest.
+/// - `scratch_parent`: directory used for bounded temporary extraction.
 pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<ExtractedOva> {
-    if ![Path::new("/work"), Path::new("/run/thot/inputs")]
-        .iter()
-        .any(|root| staged.starts_with(root))
+    if ![
+        Path::new("/work"),
+        Path::new("/run/thot/inputs"),
+        Path::new("/run/thot-inputs"),
+    ]
+    .iter()
+    .any(|root| staged.starts_with(root))
         || staged.canonicalize()? != staged
         || !fs::symlink_metadata(staged)?.is_file()
     {

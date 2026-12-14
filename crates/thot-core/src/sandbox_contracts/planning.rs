@@ -1,5 +1,5 @@
 //! Versioned installation catalog contracts for the immutable planner.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -247,6 +247,21 @@ impl InstallationCatalog {
                             ParameterKind::Integer,
                             Cardinality::One,
                         ),
+                        (
+                            "detection_timeout_ms",
+                            ParameterKind::Integer,
+                            Cardinality::One,
+                        ),
+                        (
+                            "capture_interval_ms",
+                            ParameterKind::Integer,
+                            Cardinality::One,
+                        ),
+                        (
+                            "diagnostic_frame_count",
+                            ParameterKind::Integer,
+                            Cardinality::One,
+                        ),
                     ],
                     &[
                         ("exit_code", "integer"),
@@ -306,7 +321,15 @@ impl InstallationCatalog {
                         Parameter {
                             kind: *kind,
                             cardinality: *cardinality,
-                            required: true,
+                            required: !matches!(
+                                (operation.id.as_str(), *name),
+                                (
+                                    "libvirt/boot_capture",
+                                    "detection_timeout_ms"
+                                        | "capture_interval_ms"
+                                        | "diagnostic_frame_count"
+                                )
+                            ),
                             default: None,
                             minimum: None,
                             maximum: None,

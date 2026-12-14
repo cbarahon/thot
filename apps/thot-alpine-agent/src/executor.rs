@@ -1,5 +1,5 @@
 //! Purpose: Execute sealed Thot module requests under the guest's restricted student identity.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -58,20 +58,11 @@ pub fn execution_groups(
     operation: &str,
     capabilities: &[PlatformCapability],
 ) -> Result<Vec<libc::gid_t>, String> {
-    let native_context = capabilities
-        .iter()
-        .any(|capability| capability.id == "module.native-args-context" && capability.version >= 1);
-    if GUEST_PROVIDER.get() != Some(&thot_core::sandbox_contracts::ProviderKind::KvmDebian)
-        || !native_context
-        || !["libvirt/", "ova/", "libguestfs/"]
-            .iter()
-            .any(|prefix| operation.starts_with(prefix))
-    {
-        return Ok(Vec::new());
-    }
     let mut groups = Vec::new();
-    for name in ["kvm", "libvirt"] {
-        let name = std::ffi::CString::new(name).expect("fixed group name");
+    let is_debian_provider =
+        GUEST_PROVIDER.get() == Some(&thot_core::sandbox_contracts::ProviderKind::KvmDebian);
+    for name in execution_group_names(is_debian_provider, operation, capabilities) {
+        let name = std::ffi::CString::new(*name).expect("fixed group name");
         let entry = unsafe { libc::getgrnam(name.as_ptr()) };
         if entry.is_null() {
             return Err(format!(
@@ -84,6 +75,31 @@ pub fn execution_groups(
     groups.sort_unstable();
     groups.dedup();
     Ok(groups)
+}
+
+/// Select the account groups allowed for one authenticated native operation.
+///
+/// # Parameters
+/// - `is_debian_provider`: whether the authenticated guest uses the Debian KVM provider.
+/// - `operation`: operation ID from the validated native request.
+/// - `capabilities`: capabilities bound to the sealed module offer.
+fn execution_group_names(
+    is_debian_provider: bool,
+    operation: &str,
+    capabilities: &[PlatformCapability],
+) -> &'static [&'static str] {
+    let native_context = capabilities
+        .iter()
+        .any(|capability| capability.id == "module.native-args-context" && capability.version >= 1);
+    if !is_debian_provider
+        || !native_context
+        || !["libvirt/", "ova/", "libguestfs/"]
+            .iter()
+            .any(|prefix| operation.starts_with(prefix))
+    {
+        return &[];
+    }
+    &["kvm", "libvirt", "libvirt-qemu"]
 }
 
 /// Execute one validated task with bounded output and a locked guest identity.
@@ -204,6 +220,14 @@ pub async fn execute_task(
                 ExecutionStatus::Unsupported,
                 "unsupported native observation ABI",
             ));
+        }
+        if !request.output_specs.is_empty() {
+            let output_id = request
+                .output_dir
+                .as_deref()
+                .and_then(|directory| directory.strip_prefix("/run/thot/outputs/attempts/"))
+                .ok_or("native output directory is outside the Thot attempt root")?;
+            crate::output::prepare(output_id)?;
         }
         let mut context = serde_json::to_value(&request)?;
         let object = context
@@ -474,6 +498,9 @@ fn validate_module_launch(
 
 /// Validate a module package, digest, path, and required guest capabilities.
 ///
+/// The sealed module and its private staging directories are made traversable
+/// only after digest verification so the demoted student identity can execute it.
+///
 /// # Parameters
 /// - `module`: sealed module identity and package metadata.
 /// - `module_args`: literal arguments passed to the verified executable.
@@ -530,7 +557,10 @@ fn validate_module_launch_at(
     let canonical = path
         .canonicalize()
         .map_err(|error| (ExecutionStatus::PlatformError, error.to_string()))?;
-    if !canonical.starts_with(module_root) {
+    let canonical_root = module_root
+        .canonicalize()
+        .map_err(|error| (ExecutionStatus::PlatformError, error.to_string()))?;
+    if !canonical.starts_with(&canonical_root) {
         return Err((
             ExecutionStatus::PlatformError,
             "module path resolves outside its staging area".into(),
@@ -541,6 +571,42 @@ fn validate_module_launch_at(
         .iter()
         .any(|c| c.id == "module.linux-x86_64-elf" && c.version == 1)
     {
+        let traversable_boundary = canonical_root.parent().ok_or((
+            ExecutionStatus::PlatformError,
+            "module staging root has no parent".into(),
+        ))?;
+        let mut directory = canonical.parent();
+        loop {
+            let current = directory.ok_or((
+                ExecutionStatus::PlatformError,
+                "module path has no staging parent".into(),
+            ))?;
+            if !current.starts_with(traversable_boundary) {
+                return Err((
+                    ExecutionStatus::PlatformError,
+                    "module staging path escaped its verified boundary".into(),
+                ));
+            }
+            let metadata = fs::symlink_metadata(current)
+                .map_err(|error| (ExecutionStatus::PlatformError, error.to_string()))?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err((
+                    ExecutionStatus::PlatformError,
+                    "module staging parent is not a regular directory".into(),
+                ));
+            }
+            let permissions = metadata.permissions();
+            let mode = permissions.mode();
+            let traversable_mode = mode | 0o055;
+            if traversable_mode != mode {
+                fs::set_permissions(current, fs::Permissions::from_mode(traversable_mode))
+                    .map_err(|error| (ExecutionStatus::PlatformError, error.to_string()))?;
+            }
+            if current == traversable_boundary {
+                break;
+            }
+            directory = current.parent();
+        }
         fs::set_permissions(&canonical, fs::Permissions::from_mode(0o555))
             .map_err(|e| (ExecutionStatus::PlatformError, e.to_string()))?;
         return Ok((canonical, module_args.to_vec()));
@@ -557,7 +623,7 @@ fn validate_module_launch_at(
 /// - `task`: authenticated task whose identity must be echoed.
 /// - `status`: protocol status explaining why execution did not start.
 /// - `diagnostic`: bounded human-readable reason.
-fn early_result(
+pub(crate) fn early_result(
     task: &ExecuteTaskRequest,
     status: ExecutionStatus,
     diagnostic: &str,
@@ -881,6 +947,23 @@ mod tests {
                 .is_empty()
         );
     }
+
+    /// Grant sealed Debian native virtualization modules the QEMU file group.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn debian_libvirt_modules_receive_only_required_virtualization_groups() {
+        let native_context = PlatformCapability {
+            id: "module.native-args-context".into(),
+            version: 1,
+        };
+
+        assert_eq!(
+            execution_group_names(true, "libvirt/capture_boot", &[native_context]),
+            ["kvm", "libvirt", "libvirt-qemu"]
+        );
+    }
     use tokio::io::BufReader;
     #[test]
     fn interrupted_and_wrong_digest_transfers_never_publish_input() {
@@ -947,6 +1030,10 @@ mod tests {
         assert!(truncated);
     }
 
+    /// Validate executable module traversal after making its private directories readable.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
     #[test]
     fn module_launch_verifies_digest_and_guest_capabilities() {
         let unique = std::time::SystemTime::now()
@@ -956,6 +1043,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("thot-module-test-{}-{unique}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let package = root.join("entrypoint.sh");
         fs::write(&package, b"#!/bin/sh\nprintf module-ok\\n\n").unwrap();
         let digest = format!("{:x}", Sha256::digest(fs::read(&package).unwrap()));
@@ -972,7 +1060,9 @@ mod tests {
         assert!(validate_module_launch_at(&module, &["arg".into()], &root).is_err());
 
         // Exercise the native launch path with a real ELF and argv, preserving the shell fixture above.
-        let native_path = root.join("module");
+        let native_directory = root.join("digest");
+        fs::create_dir_all(&native_directory).unwrap();
+        let native_path = native_directory.join("module");
         fs::copy("/bin/echo", &native_path).unwrap();
         let native = ModuleLaunch {
             package_path: native_path.clone(),
@@ -985,6 +1075,22 @@ mod tests {
         };
         let (program, args) =
             validate_module_launch_at(&native, &["native-ok".into()], &root).unwrap();
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o005,
+            0o005
+        );
+        assert_eq!(
+            fs::metadata(&native_directory)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o005,
+            0o005
+        );
+        assert_eq!(
+            fs::metadata(&program).unwrap().permissions().mode() & 0o555,
+            0o555
+        );
         assert_eq!(
             std::process::Command::new(program)
                 .args(args)

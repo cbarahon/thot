@@ -1,6 +1,6 @@
 #!/bin/sh
 # Purpose: Configure Debian guests for isolated nested KVM/libvirt test operations.
-# Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+# Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 set -eu
 
 fail() {
@@ -11,6 +11,10 @@ fail() {
 command -v systemctl >/dev/null 2>&1 || fail 'systemd is required in the Debian guest'
 getent group libvirt >/dev/null 2>&1 || groupadd --system libvirt || fail 'cannot create libvirt group'
 getent group kvm >/dev/null 2>&1 || groupadd --system kvm || fail 'cannot create kvm group'
+# Native operations run as UID 1001 and use the group-scoped PolicyKit rule below.
+if id thot-student >/dev/null 2>&1; then
+  usermod -aG libvirt thot-student || fail 'cannot grant the Thot student account nested libvirt access'
+fi
 
 if grep -qw vmx /proc/cpuinfo; then
   kvm_module=kvm_intel
@@ -26,6 +30,7 @@ fi
 install -d -m 0755 /etc/modules-load.d
 printf '%s\n' "$kvm_module" > /etc/modules-load.d/thot-kvm.conf
 if id libvirt-qemu >/dev/null 2>&1; then
+  usermod -aG libvirt-qemu thot-student || fail 'cannot grant the Thot account access to QEMU-owned capture overlays'
   usermod -aG kvm libvirt-qemu || fail 'cannot grant QEMU access to the KVM device'
 fi
 

@@ -245,7 +245,10 @@ impl Fixture {
                     "name":{"kind":"text","cardinality":"one","required":true},
                     "boot_capture":{"kind":"boolean","cardinality":"one","required":true},
                     "boot_option":{"kind":"integer","cardinality":"one","required":true,"minimum":1,"maximum":256},
-                    "time_to_capture_ms":{"kind":"integer","cardinality":"one","required":true,"minimum":0,"maximum":150000}
+                    "time_to_capture_ms":{"kind":"integer","cardinality":"one","required":true,"minimum":0,"maximum":150000},
+                    "detection_timeout_ms":{"kind":"integer","cardinality":"one","required":false,"minimum":1,"maximum":150000},
+                    "capture_interval_ms":{"kind":"integer","cardinality":"one","required":false,"minimum":100,"maximum":2000},
+                    "diagnostic_frame_count":{"kind":"integer","cardinality":"one","required":false,"minimum":0,"maximum":16}
                 }),
             ),
             (

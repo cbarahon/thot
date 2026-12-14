@@ -1,6 +1,6 @@
 #!/bin/sh
 # Purpose: Prepare the Debian screening guest for disk inspection in Thot.
-# Author: Carlos; created 2026-12-07; last edited 2026-12-13.
+# Author: Carlos; created 2026-12-07; last edited 2026-12-14.
 set -eu
 
 # Report a preparation error and terminate with a failure status.
@@ -11,11 +11,16 @@ fail() {
 }
 
 [ "$(id -u)" = 0 ] || fail 'run this preparation script as root'
-for command_name in guestfish virt-filesystems virt-inspector qemu-img tesseract python3 runuser useradd userdel timeout bash; do
+for command_name in guestfish virt-filesystems virt-inspector qemu-img tesseract python3 runuser useradd userdel usermod timeout bash; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command '$command_name' is missing; install the Debian guestfs and OCR preparation packages"
 done
 getent group libvirt >/dev/null 2>&1 || fail 'the Debian libvirt preparation did not create the libvirt group'
 getent group kvm >/dev/null 2>&1 || fail 'the Debian libvirt preparation did not create the kvm group'
+getent group libvirt-qemu >/dev/null 2>&1 || fail 'the Debian libvirt package did not create the libvirt-qemu group'
+id -G thot-student | tr ' ' '\n' | grep -qx "$(getent group libvirt | cut -d: -f3)" \
+  || fail 'the Thot student account cannot manage nested libvirt guests through PolicyKit'
+id -G thot-student | tr ' ' '\n' | grep -qx "$(getent group libvirt-qemu | cut -d: -f3)" \
+  || fail 'the Thot student account cannot grant nested QEMU access to sparse boot overlays'
 test -r /usr/share/OVMF/OVMF_CODE_4M.fd || fail 'Debian OVMF code firmware is missing'
 test -r /usr/share/OVMF/OVMF_VARS_4M.fd || fail 'Debian OVMF variables firmware is missing'
 languages=$(tesseract --list-langs 2>/dev/null)

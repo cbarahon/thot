@@ -1,3 +1,6 @@
+//! Purpose: Safely inspect and import staged OVA archives for Thot's native test operations.
+//! Author: Carlos; creation date unknown; last edited 2026-12-14.
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
@@ -139,7 +142,10 @@ pub(crate) fn require_space(path: &Path, required: u64) -> Result<()> {
         .map_err(|_| invalid("invalid storage path"))?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error().into());
+        return Err(OvaError::Platform(format!(
+            "check free space at {display}: {}",
+            io::Error::last_os_error()
+        )));
     }
     let stat = unsafe { stat.assume_init() };
     let available = (stat.f_bavail as u128) * (stat.f_frsize as u128);
@@ -156,7 +162,12 @@ pub(crate) fn require_space(path: &Path, required: u64) -> Result<()> {
 /// - `path`: Value consumed by this function.
 fn archive(path: &Path) -> Result<tar::Archive<Box<dyn Read>>> {
     use std::io::BufRead;
-    let mut file = BufReader::new(File::open(path)?);
+    let mut file = BufReader::new(File::open(path).map_err(|error| {
+        OvaError::Platform(format!(
+            "open staged OVA archive {}: {error}",
+            path.display()
+        ))
+    })?);
     let stream: Box<dyn Read> = if file.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
         Box::new(flate2::read::MultiGzDecoder::new(file))
     } else {
@@ -196,16 +207,32 @@ fn extract(path: &Path, dest: &Path, archive_size: u64) -> Result<HashSet<PathBu
             .ok_or_else(|| invalid("OVA extraction exceeds size limit"))?;
         require_space(dest, item.size() + archive_size)?;
         let target = dest.join(name);
-        fs::create_dir_all(target.parent().expect("member has parent"))?;
+        fs::create_dir_all(target.parent().expect("member has parent")).map_err(|error| {
+            OvaError::Platform(format!(
+                "create extracted OVA directory {}: {error}",
+                target.display()
+            ))
+        })?;
         let mut output = OpenOptions::new()
             .create_new(true)
             .write(true)
-            .open(&target)?;
+            .open(&target)
+            .map_err(|error| {
+                OvaError::Platform(format!(
+                    "create extracted OVA member {}: {error}",
+                    target.display()
+                ))
+            })?;
         let copied = io::copy(&mut item, &mut output)?;
         if copied != item.size() {
             return Err(invalid("truncated OVA member"));
         }
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o644))?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).map_err(|error| {
+            OvaError::Platform(format!(
+                "set extracted OVA member permissions {}: {error}",
+                target.display()
+            ))
+        })?;
     }
     Ok(seen)
 }
@@ -230,7 +257,25 @@ where
     D::OutputSize: sha2::digest::generic_array::ArrayLength<u8>,
 {
     let mut digest = D::new();
-    io::copy(&mut File::open(path)?, &mut digest)?;
+    io::copy(
+        &mut File::open(path).map_err(|error| {
+            let attributes = fs::metadata(path)
+                .map(|metadata| {
+                    format!(
+                        " (mode {:04o}, uid {}, gid {})",
+                        metadata.permissions().mode() & 0o777,
+                        metadata.uid(),
+                        metadata.gid()
+                    )
+                })
+                .unwrap_or_default();
+            OvaError::Platform(format!(
+                "open OVA member for hashing {}{attributes}: {error}",
+                path.display(),
+            ))
+        })?,
+        &mut digest,
+    )?;
     let bytes = digest.finalize();
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -551,27 +596,57 @@ pub(crate) struct ExtractedOva {
     pub(crate) manifest: Value,
     pub(crate) disks: Vec<SourceDisk>,
 }
-/// Open ova for Thot native test module behavior.
+/// Open and validate a staged OVA before extracting its bounded contents.
 ///
 /// # Parameters
-/// This method uses the current instance as its receiver, or accepts no explicit parameters.
+/// - `staged`: canonical host path to the read-only delivery exposed in the guest.
+/// - `scratch_parent`: directory used for bounded temporary extraction.
 pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<ExtractedOva> {
-    if ![Path::new("/work"), Path::new("/run/thot/inputs")]
-        .iter()
-        .any(|root| staged.starts_with(root))
-        || staged.canonicalize()? != staged
-        || !fs::symlink_metadata(staged)?.is_file()
+    if ![
+        Path::new("/work"),
+        Path::new("/run/thot/inputs"),
+        Path::new("/run/thot-inputs"),
+    ]
+    .iter()
+    .any(|root| staged.starts_with(root))
+        || staged.canonicalize().map_err(|error| {
+            OvaError::Platform(format!(
+                "resolve staged OVA path {}: {error}",
+                staged.display()
+            ))
+        })? != staged
+        || !fs::symlink_metadata(staged)
+            .map_err(|error| {
+                OvaError::Platform(format!(
+                    "inspect staged OVA file {}: {error}",
+                    staged.display()
+                ))
+            })?
+            .is_file()
     {
         return Err(invalid("OVA must be a staged regular file"));
     }
-    let size_bytes = fs::metadata(staged)?.len();
+    let size_bytes = fs::metadata(staged)
+        .map_err(|error| {
+            OvaError::Platform(format!(
+                "read staged OVA metadata {}: {error}",
+                staged.display()
+            ))
+        })?
+        .len();
     if size_bytes == 0 || size_bytes > MAX_ARCHIVE {
         return Err(invalid("OVA size exceeds module limit"));
     }
     let sha256 = digest::<Sha256>(staged)?;
     let scratch = tempfile::Builder::new()
         .prefix("thot-ova-")
-        .tempdir_in(scratch_parent)?;
+        .tempdir_in(scratch_parent)
+        .map_err(|error| {
+            OvaError::Platform(format!(
+                "create OVA extraction scratch under {}: {error}",
+                scratch_parent.display()
+            ))
+        })?;
     let root = scratch.path();
     let members = extract(staged, root, size_bytes)?;
     let extracted_allocated_bytes = members.iter().try_fold(0, |total, member| {

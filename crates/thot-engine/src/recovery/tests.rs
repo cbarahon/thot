@@ -1,5 +1,5 @@
 //! Purpose: Validate frozen-plan recovery, retained acquisitions, and cleanup safeguards.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
 use super::*;
 use crate::{
@@ -227,6 +227,29 @@ fn interrupted_acquisition_reuses_verified_bytes_and_exhausts_recovery_budget() 
     assert_eq!(fs::read(source).unwrap(), b"changed original");
     assert!(!writer.recovery_restart(1).unwrap());
     assert!(writer.recovery_restart(1).unwrap());
+}
+
+/// Verify that cleanup removes only an owned empty runtime share parent.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn cleanup_removes_empty_share_parent_and_preserves_nonempty_directory() {
+    let root = std::env::temp_dir().join(format!("thot-recovery-shares-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let empty = root.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+
+    remove_empty_owned_directory(&empty).unwrap();
+    assert!(!empty.exists());
+
+    let nonempty = root.join("nonempty");
+    std::fs::create_dir(&nonempty).unwrap();
+    std::fs::write(nonempty.join("resource"), b"still owned").unwrap();
+    assert!(remove_empty_owned_directory(&nonempty).is_err());
+    assert!(nonempty.join("resource").exists());
+
+    std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
 /// Verify frozen identity and exact risk approval before a run may resume.

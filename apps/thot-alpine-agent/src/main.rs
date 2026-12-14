@@ -1,5 +1,5 @@
 //! Purpose: Authenticate Thot's in-guest protocol endpoint for Alpine and Debian KVM providers.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use std::{env, fs};
 use thot_core::sandbox_protocol::*;
 mod capture;
@@ -127,11 +127,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 plan.check_task(&task)?;
                 let id = task.task_id.clone();
+                let fallback = task.clone();
                 let started = std::time::Instant::now();
                 let execution = executor::execute_task(task);
                 tokio::pin!(execution);
                 loop {
-                    tokio::select! {result=&mut execution=>break AgentResponse::ExecuteTaskResult(result?),_=tokio::time::sleep(std::time::Duration::from_secs(5))=>{write_frame(&mut socket,&AgentResponse::TaskProgress{task_id:id.clone(),elapsed_seconds:started.elapsed().as_secs()})?;}}
+                    tokio::select! {
+                        result = &mut execution => {
+                            break AgentResponse::ExecuteTaskResult(execution_result(&fallback, result));
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                            write_frame(
+                                &mut socket,
+                                &AgentResponse::TaskProgress {
+                                    task_id: id.clone(),
+                                    elapsed_seconds: started.elapsed().as_secs(),
+                                },
+                            )?;
+                        }
+                    }
                 }
             }
             _ => protocol_error(
@@ -150,6 +164,24 @@ fn protocol_error(message: &str) -> AgentResponse {
         error_message: message.into(),
     })
 }
+
+/// Convert execution failures into a task response without closing the agent session.
+///
+/// # Parameters
+/// - `task`: authenticated task identity used to correlate the failure response.
+/// - `result`: completed task result or an internal execution error.
+fn execution_result(
+    task: &ExecuteTaskRequest,
+    result: Result<ExecuteTaskResult, Box<dyn std::error::Error>>,
+) -> ExecuteTaskResult {
+    result.unwrap_or_else(|error| {
+        executor::early_result(
+            task,
+            ExecutionStatus::PlatformError,
+            &format!("guest task executor failed: {error}"),
+        )
+    })
+}
 /// Compare secret bytes without data dependent early exit.
 ///
 /// # Parameters
@@ -161,4 +193,50 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         difference |= usize::from(*a.get(i).unwrap_or(&0) ^ *b.get(i).unwrap_or(&0));
     }
     difference == 0
+}
+
+#[cfg(test)]
+mod tests {
+    //! Purpose: Verify guest task errors remain scoped to their request session.
+
+    use super::*;
+
+    /// Return a platform error for an internal task failure and preserve request identity.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn task_execution_errors_are_reported_without_dropping_the_session() {
+        let task = ExecuteTaskRequest {
+            task_id: "capture".into(),
+            run_id: "run-fixture".into(),
+            student_unit_id: "student-fixture".into(),
+            working_dir: "/work/student".into(),
+            argv: vec![],
+            limits: ExecutionLimits {
+                cpu_time_limit: 1,
+                memory_limit: 1024,
+                output_limits: StreamOutputLimits {
+                    stdout: 1024,
+                    stderr: 1024,
+                },
+            },
+            timeout: 1,
+            stdout_limit: 1024,
+            stderr_limit: 1024,
+            is_preparation: false,
+            module: None,
+        };
+
+        let result = execution_result(
+            &task,
+            Err(Box::new(std::io::Error::other("output root unavailable"))),
+        );
+
+        assert_eq!(result.task_id, "capture");
+        assert_eq!(result.run_id, "run-fixture");
+        assert_eq!(result.student_unit_id, "student-fixture");
+        assert_eq!(result.status, ExecutionStatus::PlatformError);
+        assert!(result.diagnostics.contains("output root unavailable"));
+    }
 }

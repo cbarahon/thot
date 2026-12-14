@@ -1,5 +1,5 @@
 //! Purpose: Implement the shared user-session KVM guest lifecycle and ownership checks.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 
 use super::*;
 use base64::Engine;
@@ -34,6 +34,29 @@ fn hash_until(path: &Path, deadline: std::time::Instant) -> Result<String, Strin
         digest.update(&buffer[..count]);
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+/// Set a shared delivery file to read-only for host and guest identities.
+///
+/// The guest student UID can differ from the host owner UID exposed by virtiofs,
+/// so the immutable file must allow reads by other guest identities as well.
+///
+/// # Parameters
+/// - `path`: verified delivery file published through the read-only export.
+fn set_shared_input_permissions(path: &Path) -> Result<(), String> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o444)).map_err(|error| error.to_string())
+}
+
+/// Allow the student process to traverse its isolated guest share root.
+///
+/// The host keeps the export's parent private, while the guest sees virtiofs
+/// ownership independently of host UID values. Each disposable guest receives
+/// its own read-only export, so traversal does not expose another student's data.
+///
+/// # Parameters
+/// - `path`: per-guest host directory exported through virtiofs.
+fn set_guest_share_directory_permissions(path: &Path) -> Result<(), String> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())
 }
 
 struct Environment {
@@ -160,6 +183,17 @@ impl Guest for Environment {
             .share_directory
             .as_ref()
             .ok_or("read-only input sharing is disabled")?;
+        set_guest_share_directory_permissions(directory)?;
+        let share_mode = fs::metadata(directory)
+            .map_err(|error| error.to_string())?
+            .permissions()
+            .mode()
+            & 0o777;
+        if share_mode & 0o055 != 0o055 {
+            return Err(format!(
+                "guest input export root is not traversable (mode {share_mode:04o})"
+            ));
+        }
         let staged = fs::symlink_metadata(&input.staged_path).map_err(|error| error.to_string())?;
         if staged.file_type().is_symlink()
             || !staged.is_file()
@@ -232,8 +266,7 @@ impl Guest for Environment {
                 return Err("existing read-only publication conflicts with verified input".into());
             }
         }
-        fs::set_permissions(&published, fs::Permissions::from_mode(0o400))
-            .map_err(|error| error.to_string())?;
+        set_shared_input_permissions(&published)?;
         File::open(directory)
             .and_then(|directory| directory.sync_all())
             .map_err(|error| error.to_string())?;
@@ -539,8 +572,7 @@ pub fn create(
             fs::create_dir_all(share.parent().ok_or("share path has no parent")?)
                 .map_err(|error| error.to_string())?;
             fs::create_dir(share).map_err(|error| error.to_string())?;
-            fs::set_permissions(share, fs::Permissions::from_mode(0o700))
-                .map_err(|error| error.to_string())?;
+            set_guest_share_directory_permissions(share)?;
             sync(share.parent().unwrap())?;
         }
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
@@ -625,9 +657,11 @@ pub fn create(
             }
             _ => return Err("unsupported KVM provider kind".into()),
         }
+        // The agent launches native modules with UID/GID 1001; declare that
+        // group ID so libvirt's NSS lookup can resolve the demoted process.
         let user = serde_json::json!({
             "network":{"config":"disabled"},
-            "groups":["thot-student"],
+            "groups":[{"thot-student":{"gid":1001}}],
             "users":[{"name":"thot-student","uid":1001,"primary_group":"thot-student","shell":"/bin/bash","lock_passwd":true,"sudo":[]}],
             "write_files":files,
             "runcmd":commands
@@ -1050,6 +1084,47 @@ mod recovery_tests {
             panic!("unverified resource must never be committed or destroyed")
         }
     }
+
+    /// Keep a published delivery read-only while allowing the guest student UID to read it.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn shared_input_permissions_allow_cross_uid_reads_without_writes() {
+        let path = std::env::temp_dir().join(format!("thot-shared-input-{}", uuid::Uuid::new_v4()));
+        fs::write(&path, b"verified delivery").unwrap();
+
+        set_shared_input_permissions(&path).unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o444);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// Make the isolated virtiofs root traversable across host and guest UID mappings.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn guest_share_directory_is_traversable_but_host_parent_stays_private() {
+        let parent = std::env::temp_dir().join(format!("thot-share-root-{}", uuid::Uuid::new_v4()));
+        let share = parent.join("student-share");
+        fs::create_dir_all(&share).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+
+        set_guest_share_directory_permissions(&share).unwrap();
+
+        assert_eq!(
+            fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&share).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn forged_and_symlinked_resource_paths_are_preserved() {
         let root = std::env::temp_dir().join(format!("thot-reconcile-{}", uuid::Uuid::new_v4()));

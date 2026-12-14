@@ -44,10 +44,10 @@ platforms:
           - virtinst
         scripts:
           - path: builtin/debian-libvirt.sh
-            sha256: a2bccec78b67861a53563bc67c60e7749a70bfcb10b86837db8ea91d17700efd
+            sha256: 2cd078f3d43bb89e6a0c1791aba39d32e2af5badff0e9604bd28c6f29863114a
             timeout_seconds: 180
           - path: definition/extern/preparation/prepare-disk-inspection.sh
-            sha256: 8a8b46013a541d7bb73000bc527bc2f51fb480fcaad6bbaa6a902697ab19e69c
+            sha256: d488c1dfab0e5aefb2b8066347a89eb103383d0d5cbcc2800ae3ea76442d8c01
             timeout_seconds: 600
       network: {student_tests: deny}
       input_mode: share
@@ -105,18 +105,18 @@ platforms:
       - id: capture-first
         test: libvirt/boot_capture
         requires: [import]
-        parameters: {name: student-multiboot, boot_capture: true, boot_option: 1, time_to_capture_ms: 90000}
-        timeout_seconds: 240
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 1, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
+        timeout_seconds: 600
       - id: capture-second
         test: libvirt/boot_capture
         requires: [import]
-        parameters: {name: student-multiboot, boot_capture: true, boot_option: 2, time_to_capture_ms: 90000}
-        timeout_seconds: 240
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 2, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
+        timeout_seconds: 600
       - id: capture-third
         test: libvirt/boot_capture
         requires: [import]
-        parameters: {name: student-multiboot, boot_capture: true, boot_option: 3, time_to_capture_ms: 90000}
-        timeout_seconds: 240
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 3, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
+        timeout_seconds: 600
       - id: destroy
         test: libvirt/destroy_vm
         requires: [import]

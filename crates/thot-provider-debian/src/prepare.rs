@@ -1,5 +1,5 @@
 //! Purpose: Build and verify the immutable Debian cloud baseline used by Thot KVM runs.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
 use sha2::Digest;
 use std::{
@@ -100,6 +100,10 @@ pub fn build_debian(
             "--run-command",
             "rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && install -d -m 0755 /etc/apt/sources.list.d && printf '%s\\n' 'Types: deb' 'URIs: https://deb.debian.org/debian' 'Suites: trixie trixie-updates' 'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > /etc/apt/sources.list.d/debian.sources && printf '%s\\n' 'Types: deb' 'URIs: https://security.debian.org/debian-security' 'Suites: trixie-security' 'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > /etc/apt/sources.list.d/security.sources",
         ]);
+    command.args([
+        "--run-command",
+        "groupadd --gid 1001 thot-student && useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash --password '!' thot-student",
+    ]);
     if !config.packages.is_empty() {
         command
             .arg("--run-command")
@@ -109,7 +113,7 @@ pub fn build_debian(
     }
     command.args([
         "--run-command",
-        "systemctl enable thot-agent.service && rm -f /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service && cloud-init clean --logs --seed && truncate -s 0 /etc/machine-id && install -d -m 0755 /var/lib/thot && dpkg-query -W -f='${binary:Package}=${Version}\\n' > /var/lib/thot/package-versions.txt",
+        "usermod -aG libvirt-qemu thot-student && systemctl enable thot-agent.service && rm -f /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service && cloud-init clean --logs --seed && truncate -s 0 /etc/machine-id && install -d -m 0755 /var/lib/thot && dpkg-query -W -f='${binary:Package}=${Version}\\n' > /var/lib/thot/package-versions.txt",
     ]);
     let setup_result = run_cancellable(
         &mut command,

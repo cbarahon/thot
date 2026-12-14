@@ -18,7 +18,10 @@
       "name": {"kind": "text", "required": true, "cardinality": "one"},
       "boot_capture": {"kind": "boolean", "required": true, "cardinality": "one"},
       "boot_option": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1, "maximum": 256},
-      "time_to_capture_ms": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 0, "maximum": 150000}
+      "time_to_capture_ms": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 0, "maximum": 150000},
+      "detection_timeout_ms": {"kind": "integer", "required": false, "cardinality": "one", "minimum": 1, "maximum": 150000},
+      "capture_interval_ms": {"kind": "integer", "required": false, "cardinality": "one", "minimum": 100, "maximum": 2000},
+      "diagnostic_frame_count": {"kind": "integer", "required": false, "cardinality": "one", "minimum": 0, "maximum": 16}
     },
     "libvirt/destroy_vm": {
       "name": {"kind": "text", "required": true, "cardinality": "one"}

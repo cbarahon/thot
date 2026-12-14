@@ -1,6 +1,6 @@
 //! Durable run storage. The engine submits typed commits to this host-side writer.
 //! Acknowledgments are returned only after evidence, references and status are synced.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use crate::planning::CompiledPlan;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,22 @@ type Result<T> = std::result::Result<T, String>;
 
 fn io<T>(result: std::io::Result<T>) -> Result<T> {
     result.map_err(|error| error.to_string())
+}
+
+/// Normalize a frozen source kind to the acquisition dispatch names.
+///
+/// Planner snapshots serialize the Drive source variant as `drive`, while
+/// acquisition dispatch uses the historical `gdrive` label internally.
+///
+/// # Parameters
+/// - `source_config`: frozen source record containing its canonical `kind`.
+fn acquisition_source_kind(source_config: &serde_json::Value) -> Result<&'static str> {
+    let kind = source_config["kind"].as_str();
+    match kind {
+        Some("local") => Ok("local"),
+        Some("drive" | "gdrive") => Ok("gdrive"),
+        _ => Err(format!("unsupported frozen source kind: {kind:?}")),
+    }
 }
 
 pub fn encode_id(id: &str) -> String {
@@ -459,9 +475,7 @@ impl RunWriter {
             .ok_or("assignment locator missing")?;
         let group = plan["group"].as_str().ok_or("frozen group missing")?;
         let source_config = &plan["sources"][source];
-        let source_kind = source_config["kind"]
-            .as_str()
-            .ok_or("frozen source kind missing")?;
+        let source_kind = acquisition_source_kind(source_config)?;
         let limits = &plan["settings"]["delivery"];
         let path = self
             .path
@@ -970,6 +984,12 @@ impl RunWriter {
     ) -> Result<()> {
         self.record_resource_inner(resource, true)
     }
+    /// Validate provider-specific ownership paths and persist one resource lifecycle transition.
+    ///
+    /// # Parameters
+    /// - `self`: run writer owning the runtime and frozen status.
+    /// - `resource`: provider-owned resource identity and current lifecycle state.
+    /// - `cleanup`: whether a terminal run may record a reconciliation update.
     fn record_resource_inner(
         &self,
         resource: &thot_core::sandbox_contracts::provider::OwnedResource,
@@ -986,7 +1006,15 @@ impl RunWriter {
         }
         let directory = self.path.join("runtime/overlays").join(&resource.uuid);
         let home = std::env::var_os("HOME").ok_or("HOME is required for cache ownership")?;
-        let cache = PathBuf::from(home).join(".cache/thot/alpine");
+        let provider_cache = match resource.provider {
+            Some(thot_core::sandbox_contracts::ProviderKind::KvmDebian) => "debian",
+            Some(thot_core::sandbox_contracts::ProviderKind::KvmAlpine) | None => "alpine",
+            Some(thot_core::sandbox_contracts::ProviderKind::Docker)
+            | Some(thot_core::sandbox_contracts::ProviderKind::Host) => {
+                return Err("provider has no qualified cache namespace".into());
+            }
+        };
+        let cache = PathBuf::from(home).join(".cache/thot").join(provider_cache);
         thot_core::sandbox_contracts::validate_sha256(&resource.cache_key)
             .map_err(|error| error.to_string())?;
         if resource.overlay != directory.join("disk.qcow2")
@@ -1586,6 +1614,28 @@ pub fn preflight(path: &Path, volatile: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ensure canonical planner source kinds reach the matching acquisition branch.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn canonical_drive_source_uses_drive_acquisition_dispatch() {
+        assert_eq!(
+            acquisition_source_kind(&serde_json::json!({"kind": "drive"})).unwrap(),
+            "gdrive"
+        );
+        assert_eq!(
+            acquisition_source_kind(&serde_json::json!({"kind": "gdrive"})).unwrap(),
+            "gdrive"
+        );
+        assert_eq!(
+            acquisition_source_kind(&serde_json::json!({"kind": "local"})).unwrap(),
+            "local"
+        );
+        assert!(acquisition_source_kind(&serde_json::json!({"kind": "unknown"})).is_err());
+    }
+
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -2004,5 +2054,45 @@ mod tests {
         assert_eq!(manifest["resources"][0]["state"], "removed");
         resource.overlay = "/tmp/unowned.qcow2".into();
         assert!(writer.record_resource(&resource).is_err());
+    }
+
+    /// Keep Debian resource baselines and leases confined to the Debian provider cache.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn debian_guest_intents_use_the_debian_cache_namespace() {
+        use thot_core::sandbox_contracts::provider::OwnedResource;
+        let fixture = Fixture::new();
+        let mut writer = fixture.writer();
+        running(&mut writer);
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let key = "b".repeat(64);
+        let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/thot/debian");
+        let directory = writer.path.join("runtime/overlays").join(&uuid);
+        let resource = OwnedResource {
+            run_id: writer.status.run_id.clone(),
+            project_id: "project-test".into(),
+            platform_id: "debian-platform".into(),
+            provider: Some(thot_core::sandbox_contracts::ProviderKind::KvmDebian),
+            share_identity: None,
+            student_id: commit().student,
+            domain: format!("thot-{uuid}"),
+            uuid: uuid.clone(),
+            overlay: directory.join("disk.qcow2"),
+            baseline: cache.join(&key).join("baseline.qcow2"),
+            cache_key: key.clone(),
+            cache_lease: cache.join("leases").join(&key).join(format!("{uuid}.json")),
+            seed: directory.join("seed.iso"),
+            state: "intent".into(),
+        };
+
+        writer.record_resource(&resource).unwrap();
+        let mut wrong_cache = resource;
+        wrong_cache.baseline = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/thot/alpine")
+            .join(&key)
+            .join("baseline.qcow2");
+        assert!(writer.record_resource(&wrong_cache).is_err());
     }
 }
