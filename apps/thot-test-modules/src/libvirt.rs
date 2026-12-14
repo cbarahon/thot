@@ -172,6 +172,53 @@ fn resolve_uefi_firmware_from(candidates: &[(PathBuf, PathBuf)]) -> Result<UefiF
         "no compatible UEFI firmware code/variables pair is installed; expected one of: {expected}"
     )))
 }
+
+/// Seed an owned OVMF variable file from a compatible archive NVRAM or template.
+///
+/// VirtualBox exports a standard EDK2 variable-store image with its configured
+/// boot entries. Preserve those entries when the store header and size match
+/// the installed OVMF template; otherwise reject the archive instead of letting
+/// firmware read an incompatible variable format.
+///
+/// # Parameters
+/// - `source`: optional NVRAM member from the verified OVA extraction.
+/// - `firmware`: installed OVMF code and variable-template pair.
+/// - `destination`: owned variable file path for the imported VM.
+fn seed_uefi_variables(
+    source: Option<&Path>,
+    firmware: &UefiFirmware,
+    destination: &Path,
+) -> Result<&'static str> {
+    const HEADER_BYTES: usize = 64;
+    let template_size = fs::metadata(&firmware.variables)?.len();
+    if let Some(source) = source
+        && fs::metadata(source)?.len() != template_size
+    {
+        return Err(invalid(
+            "OVA NVRAM size does not match the installed OVMF variable store",
+        ));
+    }
+    let template = fs::read(&firmware.variables)?;
+    let source_bytes = match source {
+        Some(source) => fs::read(source)?,
+        None => template.clone(),
+    };
+    if source_bytes.len() != template.len()
+        || source_bytes.len() < HEADER_BYTES
+        || source_bytes[..HEADER_BYTES] != template[..HEADER_BYTES]
+    {
+        return Err(invalid(
+            "OVA NVRAM format does not match the installed OVMF variable store",
+        ));
+    }
+    fs::write(destination, source_bytes)?;
+    fs::set_permissions(destination, fs::Permissions::from_mode(0o666))?;
+    Ok(if source.is_some() {
+        "verified OVA NVRAM imported"
+    } else {
+        "fresh OVMF template"
+    })
+}
 /// Main for Thot native test module behavior.
 ///
 /// # Parameters
@@ -361,11 +408,11 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     let cpu = ovf.cpu.min(params.max_vcpus);
     let memory = ovf.memory.min(params.max_memory_mib);
     let mut firmware = String::new();
+    let mut firmware_variables_source = "BIOS";
     if ovf.efi {
         let uefi = resolve_uefi_firmware()?;
         let nvram = root.join("nvram.fd");
-        fs::copy(&uefi.variables, &nvram)?;
-        fs::set_permissions(&nvram, fs::Permissions::from_mode(0o666))?;
+        firmware_variables_source = seed_uefi_variables(extracted.nvram.as_deref(), &uefi, &nvram)?;
         firmware = format!(
             "<loader readonly='yes' type='pflash'>{}</loader><nvram template='{}'>{}</nvram>",
             quote(path_str(&uefi.code)?),
@@ -413,7 +460,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
             "firmware_source":ovf.firmware_source,"firmware":if ovf.efi {"efi"} else {"bios"},"verified_manifest":extracted.manifest,"ova_size_bytes":extracted.size_bytes,"ova_sha256":extracted.sha256,"extracted_allocated_bytes":extracted.extracted_allocated_bytes,
             "staged_ova_removed":removed,"converted_disks":owner.disk_paths,
             "source_ostype":ovf.source_ostype,
-            "firmware_variables_source":if ovf.efi {"fresh OVMF template; VirtualBox NVRAM not imported"} else {"BIOS"},
+            "firmware_variables_source":firmware_variables_source,
             "resource_limits":{"max_vcpus":params.max_vcpus,"max_memory_mib":params.max_memory_mib}}}),
     )
 }
@@ -599,6 +646,51 @@ mod firmware_tests {
             resolve_uefi_firmware_from(&[(code, variables)]).unwrap_err(),
             Failure::Platform(message)
                 if message.contains("compatible UEFI firmware code/variables pair")
+        ));
+    }
+
+    /// Preserve compatible OVA EFI boot entries and reject an incompatible store.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn seeds_uefi_variables_from_a_compatible_ova_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let code = directory.path().join("OVMF_CODE.fd");
+        let template = directory.path().join("OVMF_VARS.fd");
+        let source = directory.path().join("guest.nvram");
+        let imported = directory.path().join("owned-nvram.fd");
+        let mut template_bytes = vec![0_u8; 128];
+        template_bytes[16..24].copy_from_slice(b"FVH-OVMF");
+        let mut source_bytes = template_bytes.clone();
+        source_bytes[80..98].copy_from_slice(b"BootOrder-Boot0000");
+        fs::write(&code, b"code").unwrap();
+        fs::write(&template, &template_bytes).unwrap();
+        fs::write(&source, &source_bytes).unwrap();
+        let firmware = UefiFirmware {
+            code,
+            variables: template.clone(),
+        };
+
+        assert_eq!(
+            seed_uefi_variables(Some(&source), &firmware, &imported).unwrap(),
+            "verified OVA NVRAM imported"
+        );
+        assert_eq!(fs::read(&imported).unwrap(), source_bytes);
+
+        let fresh = directory.path().join("fresh-nvram.fd");
+        assert_eq!(
+            seed_uefi_variables(None, &firmware, &fresh).unwrap(),
+            "fresh OVMF template"
+        );
+        assert_eq!(fs::read(&fresh).unwrap(), template_bytes);
+
+        let incompatible = directory.path().join("incompatible.nvram");
+        fs::write(&incompatible, vec![0_u8; 64]).unwrap();
+        assert!(matches!(
+            seed_uefi_variables(Some(&incompatible), &firmware, &imported),
+            Err(Failure::Invalid(message))
+                if message.contains("does not match the installed OVMF")
         ));
     }
 

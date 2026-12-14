@@ -101,6 +101,7 @@ pub(crate) struct Descriptor {
     pub(crate) cpu: u32,
     pub(crate) memory: u64,
     pub(crate) efi: bool,
+    pub(crate) nvram: Option<PathBuf>,
     pub(crate) firmware_source: String,
     pub(crate) networks: usize,
     pub(crate) source_ostype: Option<String>,
@@ -410,6 +411,7 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
         return Err(invalid("OVF must contain one to six SATA disks"));
     }
     let mut order = Vec::new();
+    let mut nvram = None;
     let (mut cpu, mut memory, mut networks) = (1, 1024, 0);
     for item in root.descendants().filter(|n| {
         n.has_tag_name((OVF, "Item"))
@@ -449,6 +451,15 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
                     order.push(id);
                 }
             }
+            Some("32768") => {
+                let path = value("HostResource")
+                    .and_then(|resource| resource.strip_prefix("ovf:/file/"))
+                    .and_then(|id| refs.get(id))
+                    .ok_or_else(|| invalid("OVF NVRAM resource refers to a missing file"))?;
+                if nvram.replace(path.clone()).is_some() {
+                    return Err(invalid("OVF must not declare multiple NVRAM files"));
+                }
+            }
             Some("10") => networks += 1,
             _ => {}
         }
@@ -486,6 +497,7 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
         cpu,
         memory,
         efi,
+        nvram,
         firmware_source,
         networks,
         source_ostype,
@@ -595,6 +607,7 @@ pub(crate) struct ExtractedOva {
     pub(crate) extracted_allocated_bytes: u64,
     pub(crate) manifest: Value,
     pub(crate) disks: Vec<SourceDisk>,
+    pub(crate) nvram: Option<PathBuf>,
 }
 /// Open and validate a staged OVA before extracting its bounded contents.
 ///
@@ -658,6 +671,20 @@ pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<Extracted
         return Err(invalid("OVA must contain one OVF descriptor"));
     };
     let descriptor = parse_descriptor(&read_metadata(&root.join(member))?)?;
+    let nvram = descriptor
+        .nvram
+        .as_ref()
+        .map(|member| {
+            if !members.contains(member) {
+                return Err(invalid("OVF NVRAM file is missing from OVA"));
+            }
+            let path = root.join(member);
+            if !path.is_file() {
+                return Err(invalid("OVF NVRAM member is not a regular file"));
+            }
+            Ok(path)
+        })
+        .transpose()?;
     let mut disks = Vec::new();
     for disk in &descriptor.disks {
         if !members.contains(&disk.source) {
@@ -702,6 +729,7 @@ pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<Extracted
         extracted_allocated_bytes,
         manifest,
         disks,
+        nvram,
     })
 }
 
@@ -773,11 +801,12 @@ mod tests {
     fn ovf_matches_disk_ids_and_hardware_order() {
         let xml = format!(
             r#"<Envelope xmlns="{OVF}" xmlns:ovf="{OVF}" xmlns:rasd="{RASD}" xmlns:vbox="{VBOX}">
-              <References><File ovf:id="a" ovf:href="a.vmdk"/><File ovf:id="b" ovf:href="b.vdi"/></References>
+              <References><File ovf:id="a" ovf:href="a.vmdk"/><File ovf:id="b" ovf:href="b.vdi"/><File ovf:id="nvram" ovf:href="guest.nvram"/></References>
               <DiskSection><Disk ovf:diskId="a" ovf:fileRef="a" ovf:capacity="512"/>
                            <Disk ovf:diskId="b" ovf:fileRef="b" ovf:capacity="1024"/></DiskSection>
               <VirtualSystem><VirtualHardwareSection>
                 <Item><rasd:ResourceType>17</rasd:ResourceType><rasd:HostResource>ovf:/disk/b</rasd:HostResource></Item>
+                <Item><rasd:ResourceType>32768</rasd:ResourceType><rasd:HostResource>ovf:/file/nvram</rasd:HostResource></Item>
                 <Item><rasd:ResourceType>3</rasd:ResourceType><rasd:VirtualQuantity>4</rasd:VirtualQuantity></Item>
                 <Item><rasd:ResourceType>10</rasd:ResourceType></Item>
               </VirtualHardwareSection></VirtualSystem>
@@ -790,7 +819,9 @@ mod tests {
         assert_eq!(descriptor.cpu, 4);
         assert_eq!(descriptor.networks, 1);
         assert!(descriptor.efi);
+        assert_eq!(descriptor.nvram.as_deref(), Some(Path::new("guest.nvram")));
         assert!(parse_descriptor(&xml.replace("b.vdi", "../b.vdi")).is_err());
+        assert!(parse_descriptor(&xml.replace("ovf:/file/nvram", "ovf:/file/missing")).is_err());
     }
 
     #[test]
