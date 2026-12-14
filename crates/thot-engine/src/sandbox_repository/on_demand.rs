@@ -224,6 +224,7 @@ fn reported_exit_code(outcome: &str, exit_code: Option<i32>) -> Option<i32> {
         "cancelled" => Some(130),
         "interrupted" => Some(143),
         "timed_out" => Some(124),
+        "completed" => Some(0),
         _ => Some(1),
     })
 }
@@ -291,13 +292,22 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
             Value::from("outcome"),
             Value::from(attempt.outcome.as_str()),
         );
-        let diagnosis = if !stderr.is_empty()
-            && (attempt.outcome != "completed" || attempt.exit_code.is_some_and(|code| code != 0))
-        {
-            Value::from(String::from_utf8_lossy(&stderr).trim().to_owned())
-        } else {
-            Value::Null
-        };
+        let diagnosis =
+            if attempt.outcome != "completed" || attempt.exit_code.is_some_and(|code| code != 0) {
+                let detail = String::from_utf8_lossy(&stderr).trim().to_owned();
+                if !detail.is_empty() {
+                    Value::from(detail)
+                } else if let Some(code) = attempt.exit_code.filter(|code| *code != 0) {
+                    Value::from(format!("test exited with code {code}"))
+                } else {
+                    Value::from(format!(
+                        "infrastructure prevented execution ({})",
+                        attempt.outcome
+                    ))
+                }
+            } else {
+                Value::Null
+            };
         record.insert(Value::from("diagnosis"), diagnosis);
         record.insert(
             Value::from("exit_code"),
@@ -1992,6 +2002,7 @@ mod tests {
     #[test]
     fn every_non_infrastructure_outcome_has_a_nonzero_exit_code() {
         assert_eq!(reported_exit_code("completed", Some(0)), Some(0));
+        assert_eq!(reported_exit_code("completed", None), Some(0));
         assert_eq!(reported_exit_code("timed_out", None), Some(124));
         assert_eq!(reported_exit_code("cancelled", None), Some(130));
         assert_eq!(reported_exit_code("platform_error", None), None);

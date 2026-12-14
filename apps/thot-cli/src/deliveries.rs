@@ -149,43 +149,45 @@ fn guess_all(
             .map(str::to_owned)
             .collect()
     };
-    let mut files = Vec::new();
+    let mut files = Vec::<(String, String, String)>::new();
     for selected in &selected_sources {
         let source = &configured[selected];
-        if !matches!(source["kind"].as_str(), Some("gdrive" | "drive")) {
-            return Err(format!(
-                "bulk guessing does not support source {selected:?}; supported kind: gdrive"
-            ));
+        match source["kind"].as_str() {
+            Some("gdrive" | "drive") => {
+                let folder = thot_delivery::drive::parse_folder_url(
+                    source["folder_url"]
+                        .as_str()
+                        .ok_or_else(|| format!("source {selected:?} is missing folder_url"))?,
+                )
+                .map_err(|error| error.reason)?;
+                let source_files = thot_delivery::drive::list(&folder, &mut auth)
+                    .map_err(|error| format!("source {selected:?}: {}", error.reason))?;
+                files.extend(source_files.into_iter().filter_map(|file| {
+                    extension_allowed(&file.name, source)
+                        .then(|| (selected.clone(), file.provider_id, file.name))
+                }));
+            }
+            Some("local") => {
+                let relative = source["path"].as_str().unwrap_or("deliveries");
+                thot_core::on_demand::validate_local_path(relative, "source.path")
+                    .map_err(|error| error.to_string())?;
+                if relative != "deliveries" && !relative.starts_with("deliveries/") {
+                    return Err(format!(
+                        "source {selected:?}.path must be inside deliveries/"
+                    ));
+                }
+                let root = resolved
+                    .root
+                    .join("instances")
+                    .join(&resolved.group)
+                    .join(relative);
+                let local_files = local_delivery_files(&root)?;
+                files.extend(local_files.into_iter().filter_map(|(locator, name)| {
+                    extension_allowed(&name, source).then(|| (selected.clone(), locator, name))
+                }));
+            }
+            _ => return Err(format!("unsupported delivery source kind for {selected:?}")),
         }
-        let folder = thot_delivery::drive::parse_folder_url(
-            source["folder_url"]
-                .as_str()
-                .ok_or_else(|| format!("source {selected:?} is missing folder_url"))?,
-        )
-        .map_err(|error| error.reason)?;
-        let mut source_files = thot_delivery::drive::list(&folder, &mut auth)
-            .map_err(|error| format!("source {selected:?}: {}", error.reason))?;
-        if let Some(extensions) = source["extensions"].as_sequence() {
-            source_files.retain(|file| {
-                let extension = Path::new(&file.name)
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or_default();
-                extensions
-                    .iter()
-                    .filter_map(serde_yaml::Value::as_str)
-                    .any(|expected| {
-                        expected
-                            .trim_start_matches('.')
-                            .eq_ignore_ascii_case(extension)
-                    })
-            });
-        }
-        files.extend(
-            source_files
-                .into_iter()
-                .map(|file| (selected.clone(), file)),
-        );
     }
     let roster_path = resolved
         .root
@@ -211,11 +213,11 @@ fn guess_all(
     }
     let mut assignments = BTreeMap::<String, Vec<(String, String)>>::new();
     let mut unresolved = Vec::new();
-    for (source_id, file) in &files {
+    for (source_id, locator, filename) in &files {
         let ranked = roster
             .iter()
             .map(|student| {
-                let haystack = normalize(&file.name);
+                let haystack = normalize(filename);
                 let score = [
                     student.id.as_str(),
                     student.name.as_str(),
@@ -248,9 +250,9 @@ fn guess_all(
             assignments
                 .entry(winners.iter().next().unwrap().to_string())
                 .or_default()
-                .push((source_id.clone(), file.provider_id.clone()));
+                .push((source_id.clone(), locator.clone()));
         } else if student_id.is_none() {
-            unresolved.push(file.name.clone());
+            unresolved.push(filename.clone());
         }
     }
     let deliveries = resolved.assessment.value["deliveries"]
@@ -273,6 +275,16 @@ fn guess_all(
         for (_, configured_source) in mapping {
             if let Some(configured_source) = configured_source.as_mapping_mut() {
                 configured_source.remove(serde_yaml::Value::from("extensions"));
+                if configured_source
+                    .get("kind")
+                    .and_then(serde_yaml::Value::as_str)
+                    == Some("drive")
+                {
+                    configured_source.insert(
+                        serde_yaml::Value::from("kind"),
+                        serde_yaml::Value::from("gdrive"),
+                    );
+                }
             }
         }
     }
@@ -284,16 +296,21 @@ fn guess_all(
                 unresolved.extend(ids.iter().filter_map(|(_, id)| {
                     files
                         .iter()
-                        .find(|(_, file)| file.provider_id == *id)
-                        .map(|(_, file)| file.name.clone())
+                        .find(|(_, file_id, _)| file_id == id)
+                        .map(|(_, _, name)| name.clone())
                 }));
                 continue;
             }
-            let (source, file) = files
+            let (source, locator, name) = files
                 .iter()
-                .find(|(source, file)| source == &ids[0].0 && file.provider_id == ids[0].1)
+                .find(|(source, file_id, _)| source == &ids[0].0 && file_id == &ids[0].1)
                 .expect("matched Drive file remains available");
-            assignment_values.push(serde_json::json!({"student_id":student.id,"resources":{delivery_id:{"source":source,"locator":format!("gdrive:{}",file.provider_id),"name":file.name}}}));
+            let locator = if configured[source]["kind"] == "local" {
+                format!("file:{locator}")
+            } else {
+                format!("gdrive:{locator}")
+            };
+            assignment_values.push(serde_json::json!({"student_id":student.id,"resources":{delivery_id:{"source":source,"locator":locator,"name":name}}}));
         }
     }
     let matched_students = assignment_values.len();
@@ -335,6 +352,80 @@ fn guess_all(
         );
     }
     Ok(())
+}
+
+/// Determine whether a listed delivery filename matches the source's optional extension filter.
+///
+/// # Parameters
+/// - `filename`: basename supplied by the source inventory.
+/// - `source`: source mapping containing an optional `extensions` sequence.
+fn extension_allowed(filename: &str, source: &serde_yaml::Value) -> bool {
+    let Some(extensions) = source["extensions"].as_sequence() else {
+        return true;
+    };
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    extensions
+        .iter()
+        .filter_map(serde_yaml::Value::as_str)
+        .any(|expected| {
+            expected
+                .trim_start_matches('.')
+                .eq_ignore_ascii_case(extension)
+        })
+}
+
+/// Recursively inventory regular files beneath a local delivery source without following symlinks.
+///
+/// # Parameters
+/// - `root`: configured source directory whose relative paths become `file:` locators.
+fn local_delivery_files(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let metadata =
+        fs::symlink_metadata(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    if !metadata.file_type().is_dir() {
+        return Err(format!(
+            "local delivery source {} is not a directory",
+            root.display()
+        ));
+    }
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(directory) = pending.pop() {
+        let mut entries = fs::read_dir(&directory)
+            .map_err(|error| format!("{}: {error}", directory.display()))?
+            .map(|entry| entry.map_err(|error| error.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries.into_iter().rev() {
+            let file_type = entry.file_type().map_err(|error| error.to_string())?;
+            if file_type.is_symlink() {
+                return Err(format!(
+                    "local delivery source contains a symlink: {}",
+                    entry.path().display()
+                ));
+            }
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            } else if file_type.is_file() {
+                let path = entry.path();
+                let locator = path
+                    .strip_prefix(root)
+                    .map_err(|error| error.to_string())?
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .ok_or("local delivery filename is not valid UTF-8")?
+                    .to_owned();
+                files.push((locator, name));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// Load roster identities from CSV when supplied, otherwise use the instance roster.
@@ -661,7 +752,10 @@ fn delivery_limits(project: &ResolvedProject) -> thot_core::DeliveryLimits {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize, parse_csv_row, parse_roster_csv};
+    use super::{
+        extension_allowed, local_delivery_files, normalize, parse_csv_row, parse_roster_csv,
+    };
+    use std::fs;
 
     /// Parses the test roster with localized headers and uses the student ID as identity.
     #[test]
@@ -682,5 +776,26 @@ mod tests {
             parse_csv_row("\"A, B\",\"She said \"\"hi\"\"\"").unwrap(),
             vec!["A, B", "She said \"hi\""]
         );
+    }
+
+    /// Inventories nested local deliveries and applies the configured extension filter.
+    #[test]
+    fn local_source_inventory_is_recursive_and_filtered() {
+        let root =
+            std::env::temp_dir().join(format!("thot-delivery-source-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("nested/junjie.ova"), b"ova").unwrap();
+        fs::write(root.join("report.pdf"), b"report").unwrap();
+        let source: serde_yaml::Value = serde_yaml::from_str("extensions: [.ova]").unwrap();
+        let files = local_delivery_files(&root).unwrap();
+        let matching = files
+            .into_iter()
+            .filter(|(_, name)| extension_allowed(name, &source))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            matching,
+            [("nested/junjie.ova".into(), "junjie.ova".into())]
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
