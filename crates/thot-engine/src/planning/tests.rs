@@ -1,5 +1,5 @@
 //! Purpose: Focused validation tests for v1 project compilation and installation catalogs.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 
 use super::*;
 use serde_json::json;
@@ -189,7 +189,7 @@ impl Fixture {
         .unwrap();
         fs::write(
             self.install.system.join("system.yaml"),
-            "schema_version: thot.system/v1\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 160\n  allow_sharing: true\n",
+            "schema_version: thot.system/v1\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 128\n  allow_sharing: true\n",
         )
         .unwrap();
         fs::create_dir_all(self.install.native.join("builtin")).unwrap();
@@ -357,6 +357,11 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     assert_eq!(
         offline.provider_configuration().unwrap().kind,
         ProviderKind::KvmDebian
+    );
+    assert_eq!(offline.provider_configuration().unwrap().disk_gib, 80);
+    assert_eq!(
+        offline.plan.settings["delivery"]["max_bytes"],
+        25 * 1024 * 1024 * 1024u64
     );
 }
 

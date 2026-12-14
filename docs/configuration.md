@@ -61,7 +61,7 @@ settings:
   test: {timeout_seconds: 60, retries: 0}
   delivery: {max_bytes: 134217728, max_files: 10000}
   platform:
-    resources: {cpus: 1, memory_mib: 512, disk_gib: 4}
+    resources: {cpus: 1, memory_mib: 512, disk_gib: 8}
     network: {student_tests: allow}
 ```
 
@@ -299,6 +299,8 @@ All roots except profiles accept the full `settings` mapping. Profiles accept on
 
 The earliest active deadline wins. For a multi-gigabyte submission increase both the delivery limit and relevant test/transfer timeouts. A 25 GiB operation limit still applies if intake permits 64 GiB. Resource limits apply independently of capacity checks. Put writable runtime under `runs/<run-id>/runtime/`, shared immutable assets under `~/.cache/thot/` and temporary service sockets and locks under `$XDG_RUNTIME_DIR`. These locations follow [ADR 0012](decisions/0012-project-local-runtime-and-shared-caches.md). Legacy storage overrides have no equivalent in this schema.
 
+Platform disk capacity is independent of delivery limits. Generic defaults reserve the platform's configured disk requirement only; they do not add the maximum possible student delivery size. Projects with disk-heavy operations should explicitly size `platform.resources.disk_gib` for their expected working set, while keeping `settings.delivery.max_bytes` as a separate intake bound.
+
 ### System and account
 
 | Property | Rule and fallback | Values and use |
@@ -306,7 +308,7 @@ The earliest active deadline wins. For a multi-gigabyte submission increase both
 | `host.providers` | O installed supported providers | Nonempty unique list of `kvm-alpine`, `kvm-debian`. Verify each selected provider on this host |
 | `host.max_cpus` | O host logical CPU count | Positive integer, maximum vCPUs per guest |
 | `host.max_memory_mib` | O half physical RAM rounded down | Positive integer MiB ceiling per guest. Also check currently available RAM |
-| `host.max_disk_gib` | O 128 | Positive integer GiB ceiling per writable guest disk. Verify space for staging and overlays separately |
+| `host.max_disk_gib` | O 128 | Positive integer GiB ceiling per writable guest disk. This is a platform capacity ceiling; delivery limits are separate project settings |
 | `host.allow_sharing` | O false | Boolean, permits supported read-only input shares |
 | `host.allow_guest_credentials` | O false | Boolean, permits requesting the guest credential capability |
 | `supervisor.authorization_timeout_seconds` | O 300 | Duration to receive run-specific authorization. Expiry records a failed startup |
@@ -340,7 +342,7 @@ These are the complete children of `settings.platform` and `platforms[].platform
 | `resources`, `preparation`, `network` | O each `{}` | Guest capacity, course dependencies and phase policies |
 | `resources.cpus` | O 1 | Positive integer up to host CPU ceiling |
 | `resources.memory_mib` | O 512 | Positive integer up to host RAM ceiling. Check provider minimum |
-| `resources.disk_gib` | O 4 | Positive integer up to host disk ceiling. Must fit the pinned guest image |
+| `resources.disk_gib` | O 8 | Positive integer up to host disk ceiling. Sets the writable platform guest disk and provider storage preflight; it does not include or infer student delivery sizes |
 | `preparation.timeout_seconds` | O 900 | Duration for the entire preparation phase |
 | `preparation.packages` | O `[]` | Ordered unique package names installed after template packages |
 | `preparation.scripts` | O `[]` | Ordered list of preparation script mappings |

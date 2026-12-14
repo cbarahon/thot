@@ -70,13 +70,19 @@ challenge is outside the base rubric; unresolved required reviews keep the
 final grade pending.
 
 The assessment caps the assigned file at 25 GiB, outer resources at 2 CPUs,
-4096 MiB RAM, and a 160 GiB sparse disk, and nested VM resources at 2 CPUs and
-2048 MiB RAM. Preparation has a 1800 second limit. Student test networking is
-denied. The host must explicitly permit sharing and provide at least 160 GiB
-of configured disk capacity; the provider must reject insufficient capacity
-rather than silently resize. Import can require substantial temporary space
-while archive members and converted disks coexist. Measure real peak use before
-qualification.
+4096 MiB RAM, and an 80 GiB sparse disk, and nested VM resources at 2 CPUs and
+2048 MiB RAM. The 80 GiB project disk budget is sized for a 25 GiB OVA workflow
+with up to two OVA-sized working copies and safety headroom. It is an explicit
+project override; generic platform defaults cover only platform needs and do
+not include student delivery sizes. Preparation has a 1800 second limit.
+Student test networking is denied. The host must explicitly permit sharing and
+set its per-guest disk ceiling to at least 80 GiB. The provider checks actual
+available storage against the configured platform disk capacity and rejects
+insufficient capacity rather than silently resizing. The staged delivery also
+occupies storage while the run is active. Import removes each extracted disk
+after its final successful conversion, but archive extraction and conversion
+still overlap temporarily. Measure peak use with the real 25 GiB boundary
+fixture before qualification.
 
 ## Checking the project
 

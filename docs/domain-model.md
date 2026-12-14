@@ -55,6 +55,7 @@ The domain model explicitly distinguishes **project-specific runtime artifacts**
 - **Student**: Identified by a stable `student_id`, with name, email, and optional properties. External roster identifiers may be retained as source metadata. If an identifier is used in a filename, it must be encoded safely and reversibly; raw identifiers must not permit path traversal or invalid filenames.
 - **Assignment** maps a student or shared group to resources keyed by logical delivery ID. Only the instance binds each ID to a source and locator. Local paths may have arbitrary depth under that source. See [ADR 0015](decisions/0015-instance-deliveries.md).
 - **Delivery Identity & Provenance**: Records group ID, student/assignment ID, logical delivery ID, source and source locator (`file:<relative-path>`, `gdrive:<id>`), filename, byte size, timestamps, and SHA-256 content digest. The professor remains responsible for preserving original source submissions if future re-execution is required. Run context supports explaining/comparing outcomes, not guaranteeing reproducibility.
+- **Platform Disk Capacity**: The selected platform's writable disk is an infrastructure resource configured independently from delivery size. Generic defaults cover provider requirements only; project authors explicitly budget extra workspace for workflows that import or transform large student files.
 
 ## 2. Execution and Sandbox Concepts
 

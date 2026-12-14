@@ -1,5 +1,5 @@
 # Ordered OVA screening workflow and evidence evaluation for Thot's on-demand engine.
-# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-13.
+# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-14.
 schema_version: thot.assessment/v1
 name: Arch Linux dualboot OVA libvirt screening
 settings:
@@ -13,7 +13,7 @@ platforms:
   - id: ova-screening
     profile: debian-libvirt
     platform:
-      resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}
+      resources: {cpus: 2, memory_mib: 4096, disk_gib: 80}
       preparation:
         timeout_seconds: 1800
         packages:

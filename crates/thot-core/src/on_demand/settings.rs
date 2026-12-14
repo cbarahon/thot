@@ -1,5 +1,5 @@
 //! Purpose: Resolve and validate layered v1 Thot settings and platform capabilities.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 
 use std::path::Path;
 
@@ -17,7 +17,7 @@ runtime:
   transfer_timeout_seconds: 3600
 delivery: {max_bytes: 134217728, max_files: 10000}
 platform:
-  resources: {cpus: 1, memory_mib: 512, disk_gib: 4}
+  resources: {cpus: 1, memory_mib: 512, disk_gib: 8}
   preparation: {timeout_seconds: 900, packages: [], scripts: []}
   network: {template_install: mirrors, preparation: mirrors, student_tests: allow, mappings: {}}
   student_timeout_seconds: 3600
@@ -545,6 +545,17 @@ mod tests {
         )
     }
 
+    /// Keep reference disk capacity at the platform default, independent of delivery limits.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn default_platform_disk_capacity_is_eight_gib() {
+        let defaults: Value = serde_yaml::from_str(FALLBACKS).unwrap();
+        assert_eq!(defaults["platform"]["resources"]["disk_gib"], 8);
+        assert_eq!(defaults["delivery"]["max_bytes"], 134217728);
+    }
+
     #[test]
     /// Admit a Debian EFI profile only when its kind and image identity agree.
     fn debian_profile_accepts_uefi_and_rejects_mismatched_distribution() {
@@ -563,12 +574,12 @@ mod tests {
     fn effective_debian_settings_require_provider_and_share_authorization() {
         let profile = profile("kvm-debian", "Debian GNU/Linux", "bios");
         let settings = Document::new(serde_yaml::from_str(
-            "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\n  input_mode: share\n  network: {student_tests: deny}\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 160\n  allow_sharing: true\n"
+            "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 80}\n  input_mode: share\n  network: {student_tests: deny}\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 128\n  allow_sharing: true\n"
         ).unwrap(), Path::new("system.yaml"));
         assert!(validate_effective(&settings, &profile).is_ok());
 
         let denied_share = Document::new(serde_yaml::from_str(
-            "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\n  input_mode: share\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 160\n  allow_sharing: false\n"
+            "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 80}\n  input_mode: share\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 128\n  allow_sharing: false\n"
         ).unwrap(), Path::new("system.yaml"));
         assert!(
             validate_effective(&denied_share, &profile)
@@ -578,7 +589,7 @@ mod tests {
 
         let provider_disabled = Document::new(
             serde_yaml::from_str(
-                "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\nhost:\n  providers: [kvm-alpine]\n  max_disk_gib: 160\n",
+                "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 80}\nhost:\n  providers: [kvm-alpine]\n  max_disk_gib: 80\n",
             )
             .unwrap(),
             Path::new("system.yaml"),
@@ -591,7 +602,7 @@ mod tests {
 
         let resource_overage = Document::new(
             serde_yaml::from_str(
-                "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 160}\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 128\n",
+                "platform:\n  resources: {cpus: 2, memory_mib: 4096, disk_gib: 80}\nhost:\n  providers: [kvm-debian]\n  max_cpus: 4\n  max_memory_mib: 8192\n  max_disk_gib: 64\n",
             )
             .unwrap(),
             Path::new("system.yaml"),

@@ -1,5 +1,5 @@
 //! Purpose: Identify, download, verify, and lease immutable Debian KVM baselines.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
 use super::prepare::{build_debian, run_cancellable};
 use serde::{Deserialize, Serialize};
@@ -460,7 +460,7 @@ mod tests {
             release: "13-trixie-test".into(),
             cpus: 2,
             memory_mib: 4096,
-            disk_gib: 160,
+            disk_gib: 80,
             packages: vec!["qemu-system-x86".into()],
             agent: "/opt/thot-agent".into(),
             agent_sha256: "b".repeat(64),
