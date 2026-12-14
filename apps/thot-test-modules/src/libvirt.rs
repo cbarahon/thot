@@ -1,5 +1,5 @@
 //! Owned libvirt OVA import and teardown operations for Thot's Debian guest agent.
-//! Author: Carlos; creation date unknown; last edited 2026-12-13.
+//! Author: Carlos; creation date unknown; last edited 2026-12-14.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use ova::{
     OvaError as Failure, invalid, open_ova, path_str, read_metadata, require_space, safe_name, tool,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io,
     os::unix::fs::PermissionsExt,
@@ -24,6 +24,41 @@ use thot_core::native_test::{ModuleError, Observation, TestRequest};
 use thot_test_sdk::{TestContext, parameters, serve};
 
 type Result<T> = std::result::Result<T, Failure>;
+
+/// Count the number of descriptor references to each extracted source disk.
+///
+/// # Parameters
+/// - `disks`: ordered source disks referenced by the validated OVA descriptor.
+///
+/// # Returns
+/// Remaining conversion uses keyed by each extracted source path.
+fn source_disk_uses(disks: &[ova::SourceDisk]) -> HashMap<PathBuf, usize> {
+    let mut uses = HashMap::new();
+    for disk in disks {
+        *uses.entry(disk.path.clone()).or_insert(0) += 1;
+    }
+    uses
+}
+
+/// Unlink an extracted disk after its final successful conversion.
+///
+/// # Parameters
+/// - `path`: extracted source disk whose conversion just completed.
+/// - `remaining`: outstanding descriptor references for extracted source paths.
+///
+/// # Errors
+/// Returns an error when the path is not tracked or its final source cannot be removed.
+fn release_converted_source(path: &Path, remaining: &mut HashMap<PathBuf, usize>) -> Result<()> {
+    let uses = remaining
+        .get_mut(path)
+        .ok_or_else(|| invalid("converted OVA source disk was not tracked"))?;
+    *uses -= 1;
+    if *uses == 0 {
+        fs::remove_file(path)?;
+        remaining.remove(path);
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -270,6 +305,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     require_space(&root, extracted.disks.iter().map(|d| d.virtual_bytes).sum())?;
     ctx.progress("convert")?;
     let mut disk_observations = Vec::new();
+    let mut remaining_source_uses = source_disk_uses(&extracted.disks);
     for (index, disk) in extracted.disks.iter().enumerate() {
         let target = root.join(format!("disk-{index}.qcow2"));
         tool(
@@ -296,6 +332,10 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
         }));
         owner.disk_paths.push(target);
         owner.disk_ids.push(disk.disk_id.clone());
+        // Persist ownership before reclaiming the source so a failed unlink
+        // leaves both inputs available and converted output journaled.
+        save(&root, &owner)?;
+        release_converted_source(&disk.path, &mut remaining_source_uses)?;
     }
 
     let removed = match fs::remove_file(ova) {
@@ -533,5 +573,27 @@ mod firmware_tests {
             Failure::Platform(message)
                 if message.contains("compatible UEFI firmware code/variables pair")
         ));
+    }
+
+    /// Delete each extracted source only after its last referenced disk conversion succeeds.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn converted_source_disk_is_removed_after_its_last_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.vmdk");
+        let second = directory.path().join("second.vmdk");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let mut uses = HashMap::from([(first.clone(), 2), (second.clone(), 1)]);
+
+        release_converted_source(&first, &mut uses).unwrap();
+        assert!(first.exists());
+        release_converted_source(&second, &mut uses).unwrap();
+        assert!(!second.exists());
+        release_converted_source(&first, &mut uses).unwrap();
+        assert!(!first.exists());
+        assert!(uses.is_empty());
     }
 }
