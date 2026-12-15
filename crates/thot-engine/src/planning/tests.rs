@@ -1,5 +1,5 @@
 //! Purpose: Focused validation tests for v1 project compilation and installation catalogs.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
 
 use super::*;
 use serde_json::json;
@@ -702,4 +702,42 @@ fn catalog_versions_duplicates_builds_and_capabilities_are_checked() {
         fs::write(path, catalog.to_string()).unwrap();
         assert!(fixture.compile().is_err(), "{alteration}");
     }
+}
+
+/// Keep unassigned rows out of execution, while allowing a student to receive
+/// distinct logical deliveries in separate rows after manual review.
+#[test]
+fn freezes_only_assigned_resources_and_allows_distinct_roles_per_student() {
+    let fixture = Fixture::new();
+    let instance = fixture.root.join("instances/demo/instance.yaml");
+    let assignment_yaml = fs::read_to_string(&instance).unwrap();
+    fixture.replace(
+        "definition/assessment.yaml",
+        "deliveries:",
+        "deliveries:\n  pdf: {kind: file, required: false}",
+    );
+    let pdf = "  - student_id: student-01\n    resources:\n      pdf: {source: submissions, locator: 'file:worksheet.pdf'}\n";
+    let blank = "  - student_id:\n    resources:\n      '': {source: submissions, locator: 'file:unclassified.txt'}\n";
+    let blank_ova = "  - student_id: ''\n    resources:\n      script: {source: submissions, locator: 'file:alternate.sh'}\n";
+    fs::write(
+        &instance,
+        format!("{assignment_yaml}{pdf}{blank}{blank_ova}"),
+    )
+    .unwrap();
+    let frozen = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+    let assignments = &frozen["plan"]["students"][0]["assignments"];
+    assert_eq!(assignments["pdf"]["locator"], "file:worksheet.pdf");
+    assert_eq!(
+        assignments["script"]["locator"],
+        "file:student-01/divide.sh"
+    );
+    assert_eq!(assignments.as_object().unwrap().len(), 2);
+
+    fs::write(&instance, format!("{assignment_yaml}{pdf}{pdf}")).unwrap();
+    assert!(
+        fixture
+            .compile()
+            .unwrap_err()
+            .contains("already has an assignment for")
+    );
 }

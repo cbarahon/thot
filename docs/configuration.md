@@ -62,7 +62,30 @@ sources:
     extensions: [.ova]
 ```
 
-`thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]` reads these inputs, inventories every configured Google Drive or local source by default, matches filenames against student IDs, names, and email addresses, and writes the generated `instances/<group>/instance.yaml`. Local sources default to the group's `deliveries/` folder and are scanned recursively without following symlinks. Project and group are inferred from the current directory and unique group selection. Use `--source` to limit inventory to one source. A unique strongest match is assigned; ambiguous and unmatched files are reported. `--student` limits the import to one roster row for staged review or qualification. If an instance already exists, the command first copies it to `instance.bak_<YYYYMMDD_HHMMSS>`.
+`thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]`
+inventories the configured sources and writes `instances/<group>/instance.yaml`.
+Local sources default to the group's `deliveries/` directory and inventory it
+recursively without following symlinks. Drive inventory covers ordinary files
+directly in the configured folder. Use `--source` to inventory just one source.
+An existing instance is backed up as `instance.bak_<date>_<time>` before replacement.
+
+The command matches filenames against student IDs, names, and email addresses.
+Use a delivery ID that matches the extension, such as `ova` or `pdf`, or set
+`sources.<id>.delivery` to a logical delivery for a source dedicated to one role.
+If the assessment declares only one delivery, that role is the default.
+A source's optional `extensions` limits automatic matching. Files outside that
+filter still appear in the instance and the review list.
+
+The command reports unassigned files with reasons and lists students with no
+assignment. Every inventoried file appears once in `assignments`. To review an
+unassigned file, replace its empty `student_id` with a roster ID. If its resource
+key is empty, replace that with the intended delivery ID as well. A student can
+receive several different delivery roles, including in separate rows. For two
+files competing for the same role, select one and leave the other blank.
+Blank rows remain in the instance for review and produce no student assignment.
+`--student` keeps the selected student in the generated roster and limits
+automatic assignments to that student, while retaining other inventoried
+files as unassigned. Review the backup before rerunning a guess over manual edits.
 
 Roster CSV headers may identify student ID, name, and email using common English, Spanish, or Catalan labels. If the CSV omits a dedicated full-name field, given name and surname columns are combined. Keep the CSV as the only authored roster source; do not copy roster data into a second hand-maintained file.
 
@@ -393,9 +416,9 @@ A roster may be empty during authoring. Require at least one student to run. Res
 | `students[].name` | O student ID | Display label |
 | `students[].email` | O absent | Single email address for identification and matching |
 | `students[].properties` | O `{}` | Map of IDs to strings, booleans, finite numbers or lists of those scalars. Expose through `$.student.properties` |
-| `assignments[].student_id` | C | One existing student ID, exclusive with `student_ids` |
+| `assignments[].student_id` | C | Existing roster ID or blank for review. Exclusive with `student_ids` |
 | `assignments[].student_ids` | C | Nonempty unique list of roster IDs for a shared assignment. Each student belongs to at most one assignment |
-| `assignments[].resources` | R | Nonempty mapping from declared logical delivery ID to one source reference |
+| `assignments[].resources` | R | Nonempty mapping from logical delivery ID to one source reference. The key may be blank on an unassigned row |
 | `resources.<id>.source` | R | ID from this instance's sources |
 | `resources.<id>.locator` | R | `file:<relative-path>` or `gdrive:<provider-id>` matching source kind. Reject traversal, ambiguous names and arbitrary URLs |
 | `resources.<id>.name` | O inventory name when resolved | Display label. If supplied, check consistency with locator before acquisition |

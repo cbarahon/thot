@@ -1,8 +1,8 @@
 # Delivery origin for the OVA screening example; replace the folder URL with the course inbox.
-# Author: Thot maintainers; created 2026-12-14; last edited 2026-12-14.
+# Author: Thot maintainers; created 2026-12-14; last edited by Codex on 2026-12-15.
 schema_version: thot.sources/v1
 sources:
   submissions:
     kind: gdrive
     folder_url: https://drive.google.com/drive/folders/REPLACE_WITH_FOLDER_ID
-    extensions: [.ova]
+    extensions: [.ova, .pdf]

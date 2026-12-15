@@ -1,0 +1,237 @@
+//! Classify Thot intake files by delivery role and associate them with roster students.
+//! Author: Codex; created and last edited 2026-12-15.
+
+use std::{collections::BTreeMap, path::Path};
+
+use serde_yaml::{Mapping, Value};
+
+use super::{RosterStudent, extension_allowed, normalize};
+
+/// One file discovered by a local or Drive inventory.
+pub(super) struct IntakeFile {
+    pub source: String,
+    pub locator: String,
+    pub name: String,
+}
+
+/// One file's inferred role and either the matched student or a review diagnostic.
+pub(super) struct Match<'a> {
+    pub file: &'a IntakeFile,
+    pub role: Option<&'a str>,
+    pub student: Result<&'a str, String>,
+}
+
+/// Classify and match all `files` using the declared `deliveries` and configured `sources`.
+///
+/// Match against the entire `roster` to detect ambiguity even when `student_filter`
+/// limits which students receive assignments. Competing files for one student and
+/// role all require review.
+pub(super) fn match_files<'a>(
+    files: &'a [IntakeFile],
+    sources: &'a Value,
+    deliveries: &'a Mapping,
+    roster: &'a [RosterStudent],
+    student_filter: Option<&str>,
+) -> Vec<Match<'a>> {
+    let identities = roster
+        .iter()
+        .map(|student| {
+            let email = student.email.as_deref().unwrap_or_default();
+            let aliases = [
+                (100, normalize(&student.id)),
+                (90, normalize(email)),
+                (
+                    80,
+                    normalize(
+                        email
+                            .split_once('@')
+                            .map(|(local, _)| local)
+                            .unwrap_or_default(),
+                    ),
+                ),
+                (60, normalize(&student.name)),
+            ];
+            (student.id.as_str(), aliases)
+        })
+        .collect::<Vec<_>>();
+    let mut result = Vec::with_capacity(files.len());
+    let mut competing = BTreeMap::<_, Vec<usize>>::new();
+    for file in files {
+        let source = &sources[&file.source];
+        let stem = Path::new(&file.name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&file.name);
+        let role = delivery_role(&file.name, source, deliveries);
+        let student = if !extension_allowed(&file.name, source) {
+            Err("extension is outside this source's automatic matching filter".into())
+        } else if role.is_none() {
+            Err("no logical delivery matches the filename extension".into())
+        } else if file.name.is_empty() || file.name.len() > 255 || file.name.contains(['/', '\0']) {
+            Err("the provider filename cannot be used as an assigned display name".into())
+        } else {
+            let filename = normalize(stem);
+            let mut winners = Vec::new();
+            let mut best = 0;
+            for (id, aliases) in &identities {
+                let score = aliases
+                    .iter()
+                    .filter(|(_, alias)| !alias.is_empty() && filename.contains(alias))
+                    .map(|(score, _)| *score)
+                    .max()
+                    .unwrap_or(0);
+                if score > best {
+                    winners.clear();
+                    best = score;
+                }
+                if score != 0 && score == best {
+                    winners.push(*id);
+                }
+            }
+            match winners.as_slice() {
+                [] => Err("no student identity matched the filename".into()),
+                [id] if student_filter.is_some_and(|selected| selected != *id) => {
+                    Err(format!("matches {id}, outside the selected student scope"))
+                }
+                [id] => Ok(*id),
+                _ => Err(format!("ambiguous student match: {}", winners.join(", "))),
+            }
+        };
+        if let (Ok(id), Some(role)) = (&student, role) {
+            competing.entry((*id, role)).or_default().push(result.len());
+        }
+        result.push(Match {
+            file,
+            role,
+            student,
+        });
+    }
+    for ((id, role), indexes) in competing {
+        if indexes.len() > 1 {
+            for index in indexes {
+                result[index].student =
+                    Err(format!("multiple {role:?} files match student {id:?}"));
+            }
+        }
+    }
+    result
+}
+
+/// Infer a role from a source override, a matching extension, or the sole configured role.
+///
+/// `filename` is the provider's display name, `source` holds intake settings,
+/// and `deliveries` lists the assessment's logical roles.
+fn delivery_role<'a>(
+    filename: &str,
+    source: &'a Value,
+    deliveries: &'a Mapping,
+) -> Option<&'a str> {
+    if let Some(role) = source["delivery"].as_str() {
+        return Some(role);
+    }
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|value| value.to_str());
+    deliveries
+        .keys()
+        .filter_map(Value::as_str)
+        .find(|role| extension.is_some_and(|ext| ext.eq_ignore_ascii_case(role)))
+        .or_else(|| {
+            (deliveries.len() == 1)
+                .then(|| deliveries.keys().next()?.as_str())
+                .flatten()
+        })
+}
+
+/// Write every file in `matches` once, grouping automatic assignments by student.
+///
+/// Unresolved files get individual rows with a blank student ID. An empty
+/// resource key indicates that the professor must also choose the delivery role.
+pub(super) fn assignment_rows(matches: &[Match<'_>]) -> Value {
+    let mut matched = BTreeMap::<&str, Mapping>::new();
+    let mut pending = Vec::new();
+    for item in matches {
+        let role = Value::from(item.role.unwrap_or_default());
+        let file = item.file;
+        let binding = Value::Mapping(Mapping::from_iter([
+            (Value::from("source"), Value::from(file.source.as_str())),
+            (Value::from("locator"), Value::from(file.locator.as_str())),
+            (Value::from("name"), Value::from(file.name.as_str())),
+        ]));
+        match item.student {
+            Ok(id) => {
+                matched.entry(id).or_default().insert(role, binding);
+            }
+            Err(_) => pending.push(assignment("", Mapping::from_iter([(role, binding)]))),
+        }
+    }
+    Value::Sequence(
+        matched
+            .into_iter()
+            .map(|(id, resources)| assignment(id, resources))
+            .chain(pending)
+            .collect(),
+    )
+}
+
+/// Construct an instance assignment row for `student` and its `resources`.
+fn assignment(student: &str, resources: Mapping) -> Value {
+    Value::Mapping(Mapping::from_iter([
+        (Value::from("student_id"), Value::from(student)),
+        (Value::from("resources"), Value::Mapping(resources)),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deliveries::parse_roster_csv;
+
+    /// Preserve filtered, duplicate, and unclassified files while assigning both roles.
+    #[test]
+    fn keeps_every_file_and_groups_distinct_roles_per_student() {
+        let roster = parse_roster_csv("student_id,name,email\ns01,Alex Test,alex@example.test\ns02,Sam Other,\ns03,Absent Student,").unwrap();
+        let sources = serde_yaml::from_str("inbox: {extensions: [.ova, .pdf]}\nother: {}").unwrap();
+        let deliveries = serde_yaml::from_str("ova: {kind: file}\npdf: {kind: file}").unwrap();
+        let files = [
+            ("inbox", "s01.ova"),
+            ("inbox", "Alex Test.PDF"),
+            ("inbox", "s02-a.pdf"),
+            ("inbox", "s02-b.pdf"),
+            ("inbox", "s02.vdi"),
+            ("other", "s02.txt"),
+            ("inbox", "anonymous.ova"),
+        ]
+        .into_iter()
+        .map(|(source, name)| IntakeFile {
+            source: source.into(),
+            locator: format!("file:{name}"),
+            name: name.into(),
+        })
+        .collect::<Vec<_>>();
+        let matches = match_files(&files, &sources, &deliveries, &roster, None);
+        let rows = assignment_rows(&matches);
+        let rows = rows.as_sequence().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0]["student_id"], "s01");
+        assert_eq!(rows[0]["resources"]["pdf"]["name"], "Alex Test.PDF");
+        assert_eq!(rows[0]["resources"]["ova"]["name"], "s01.ova");
+        assert!(rows[1..].iter().all(|row| row["student_id"] == ""));
+        assert_eq!(rows[4]["resources"][""]["name"], "s02.txt");
+        assert!(
+            matches[2]
+                .student
+                .as_ref()
+                .unwrap_err()
+                .contains("multiple")
+        );
+        assert!(matches[4].student.as_ref().unwrap_err().contains("filter"));
+        assert!(
+            matches[6]
+                .student
+                .as_ref()
+                .unwrap_err()
+                .contains("no student")
+        );
+    }
+}

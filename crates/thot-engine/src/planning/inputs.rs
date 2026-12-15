@@ -1,5 +1,5 @@
 //! Purpose: Validate logical deliveries, typed sources, roster rows, and frozen assignments.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
 
 use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
@@ -69,11 +69,6 @@ pub(super) fn deliveries(assessment: &Value) -> Result<BTreeMap<String, Delivery
             .get("required")
             .map_or(Some(true), Value::as_bool)
             .ok_or_else(|| format!("{path}.required: expected a boolean"))?;
-        if !required {
-            return Err(format!(
-                "{path}.required: optional deliveries are unsupported"
-            ));
-        }
         deliveries.insert(
             name.to_owned(),
             Delivery {
@@ -201,7 +196,6 @@ pub(super) fn students(
         });
     }
 
-    let mut assigned = std::collections::BTreeSet::new();
     for (index, assignment) in instance
         .get("assignments")
         .map(|value| list(value, "assignments"))
@@ -221,23 +215,37 @@ pub(super) fn students(
                 "{field}.student_ids: shared assignments are unsupported"
             ));
         }
-        let student_id = string(&assignment["student_id"], &format!("{field}.student_id"))?;
-        let student = *indexes
-            .get(student_id)
-            .ok_or_else(|| format!("{field}.student_id: unknown student {student_id:?}"))?;
-        if !assigned.insert(student) {
-            return Err(format!(
-                "{field}.student_id: student already has an assignment"
-            ));
-        }
+        let student = match assignment.get("student_id") {
+            Some(Value::Null) => None,
+            Some(value) => {
+                let student_id = string(value, &format!("{field}.student_id"))?;
+                if student_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(*indexes.get(student_id).ok_or_else(|| {
+                        format!("{field}.student_id: unknown student {student_id:?}")
+                    })?)
+                }
+            }
+            None => {
+                return Err(format!(
+                    "{field}.student_id: required; use a blank value for review"
+                ));
+            }
+        };
         let resources = map(&assignment["resources"], &format!("{field}.resources"))?;
         if resources.is_empty() {
             return Err(format!("{field}.resources: expected at least one delivery"));
         }
         for (resource, binding) in resources {
-            let resource = id(resource, &format!("{field}.resources"))?;
+            let unclassified = student.is_none() && resource.as_str() == Some("");
+            let resource = if unclassified {
+                ""
+            } else {
+                id(resource, &format!("{field}.resources"))?
+            };
             let field = format!("{field}.resources.{resource}");
-            if !deliveries.contains_key(resource) {
+            if !unclassified && !deliveries.contains_key(resource) {
                 return Err(format!("{field}: unknown logical delivery"));
             }
             keys(binding, &field, &["source", "locator", "name"])?;
@@ -289,11 +297,17 @@ pub(super) fn students(
                 .map(|value| string(value, &format!("{field}.name")))
                 .transpose()?
                 .map(str::to_owned);
+            let Some(student) = student else { continue };
             if name.as_ref().is_some_and(|name| {
                 name.is_empty() || name.len() > 255 || name.contains(['/', '\0'])
             }) {
                 return Err(format!(
                     "{field}.name: expected a display filename without path separators"
+                ));
+            }
+            if students[student].assignments.contains_key(resource) {
+                return Err(format!(
+                    "{field}: student already has an assignment for {resource:?}"
                 ));
             }
             students[student].assignments.insert(

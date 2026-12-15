@@ -1,5 +1,5 @@
 //! Purpose: Review and atomically import file assignments into a v1 instance document.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-13; last edited by Codex on 2026-12-15.
 
 use serde_yaml::{Mapping, Value};
 use std::{
@@ -119,6 +119,14 @@ fn import(
     let assignments = document["assignments"]
         .as_sequence_mut()
         .ok_or("instance assignments must be a sequence")?;
+    if assignments.iter().any(|assignment| {
+        assignment["student_id"].as_str() == Some(student_id)
+            && assignment["resources"].get(delivery_id).is_some()
+    }) {
+        return Err(format!(
+            "student {student_id:?} already has {delivery_id:?}; edit the instance explicitly to replace it"
+        ));
+    }
     let index = assignments
         .iter()
         .position(|assignment| assignment["student_id"].as_str() == Some(student_id));
@@ -135,11 +143,6 @@ fn import(
     let assignment = &mut assignments[index];
     if !assignment["resources"].is_mapping() {
         assignment["resources"] = Value::Mapping(Mapping::new());
-    }
-    if assignment["resources"].get(delivery_id).is_some() {
-        return Err(format!(
-            "student {student_id:?} already has {delivery_id:?}; edit the instance explicitly to replace it"
-        ));
     }
     let mut binding = Mapping::new();
     binding.insert(Value::from("source"), Value::from(source_id));
@@ -175,7 +178,7 @@ fn import(
 /// - `path`: regular instance file checked by the caller.
 /// - `bytes`: complete serialized YAML document.
 /// - `mode`: existing permission bits to retain on the replacement.
-fn atomic_replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn atomic_replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let parent = path.parent().ok_or("instance path has no parent")?;
     let temporary = parent.join(format!(".instance-{}.partial", uuid::Uuid::new_v4()));
     let mut file = OpenOptions::new()

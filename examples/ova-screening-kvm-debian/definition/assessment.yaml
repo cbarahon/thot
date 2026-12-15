@@ -1,5 +1,5 @@
 # Ordered OVA screening workflow and evidence evaluation for Thot's on-demand engine.
-# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-15.
+# Author: Thot maintainers; created 2026-12-13; last edited by Codex on 2026-12-15.
 schema_version: thot.assessment/v1
 name: Arch Linux dualboot OVA libvirt screening
 settings:
@@ -9,6 +9,7 @@ settings:
     transfer_timeout_seconds: 3600
 deliveries:
   ova: {kind: file}
+  pdf: {kind: file, required: false}
 platforms:
   - id: ova-screening
     profile: debian-libvirt

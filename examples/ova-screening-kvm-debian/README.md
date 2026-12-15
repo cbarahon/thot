@@ -19,13 +19,13 @@ and instructor review.
 
 - [`project.yaml`](project.yaml) identifies the reusable project.
 - [`sources.yaml`](sources.yaml) is the source template. Replace its Drive folder
-  URL and keep the `.ova` extension filter so reports and other files in the
-  inbox are ignored by bulk matching.
+  URL. The `.ova` and `.pdf` extensions are eligible for automatic matching.
+  Other inventoried files stay in the instance for manual review.
 - [`definition/assessment.yaml`](definition/assessment.yaml) holds platform
   resources, preparation, ordered tests, checks, rubric, and grade.
 - [`instances/demo/students.csv`](instances/demo/students.csv) is the professor
   roster input; `thot deliveries guess` uses it to create the group roster and
-  match each OVA by student ID, email, or normalized name.
+  match OVAs and worksheets by student ID, email, or normalized name.
 - [`instances/demo/instance.yaml`](instances/demo/instance.yaml) is generated
   by delivery guessing and contains the resulting group assignments.
 - `instances/demo/deliveries/` is reserved for read-only local originals.
@@ -34,11 +34,12 @@ and instructor review.
 
 The Drive folder URL is a placeholder. Set it in `sources.yaml`, authorize the
 Drive account, then run `thot deliveries guess` from this project directory.
-The command infers the only group and source, backs up an existing instance,
-and writes the matching provider IDs. For staged one-student qualification,
-append the student ID, for example `thot deliveries guess . demo submissions
-junjiechenfp26`. Never copy a real student identifier, Drive URL, file ID,
-submission, or credential into a public checkout.
+The command guesses both OVA and PDF worksheet assignments. The PDF is an
+optional delivery for manual review. Guessing lists files that need manual
+assignment and students with no assignment. Open `instances/demo/instance.yaml`
+to fill in blank student IDs and select a role for any file with a blank
+resource key. For staged one-student qualification, use
+`thot deliveries guess --student STUDENT_ID`.
 
 For an isolated local qualification copy, change only the instance source to
 `kind: local` and set the assignment locator to

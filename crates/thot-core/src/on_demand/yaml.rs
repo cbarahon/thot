@@ -1,3 +1,6 @@
+//! Load, merge, and validate the YAML contracts for Thot project configuration.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
+
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -252,6 +255,7 @@ fn reject_yaml_indirection(source: &str) -> Result<()> {
     }
 }
 
+/// Reject unsupported values in the YAML `value` at its configuration `path`.
 fn reject_unsupported_yaml_values(value: &Value, path: &str) -> Result<()> {
     match value {
         Value::Mapping(map) => {
@@ -261,7 +265,14 @@ fn reject_unsupported_yaml_values(value: &Value, path: &str) -> Result<()> {
                 if key == "<<" {
                     return Err(format!("{key_path}: YAML merge keys are unsupported"));
                 }
-                if value.is_null() && !(path.starts_with("grades.") && key == "not_delivered_mark")
+                let blank_student = key == "student_id"
+                    && path
+                        .strip_prefix("assignments[")
+                        .and_then(|row| row.strip_suffix(']'))
+                        .is_some_and(|index| index.parse::<usize>().is_ok());
+                if value.is_null()
+                    && !(blank_student
+                        || path.starts_with("grades.") && key == "not_delivered_mark")
                 {
                     return Err(format!("{key_path}: null is unsupported"));
                 }

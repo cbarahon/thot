@@ -1,9 +1,13 @@
 //! Purpose: Discover, inspect, retrieve, and match v1 project delivery sources from the Thot CLI.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-13; last edited by Codex on 2026-12-15.
 
+mod matching;
+
+use matching::{IntakeFile, assignment_rows, match_files};
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     fs,
+    os::unix::fs::PermissionsExt,
     path::Path,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
@@ -130,7 +134,10 @@ fn guess_all(
         "no delivery sources found; configure sources in sources.yaml or the group instance"
             .to_owned()
     })?;
-    let mut auth = thot_delivery::drive::HostAuth::load(true).map_err(|error| error.reason)?;
+    let deliveries = resolved.assessment.value["deliveries"]
+        .as_mapping().filter(|deliveries| !deliveries.is_empty())
+        .ok_or("assessment has no logical deliveries; declare at least one in definition/assessment.yaml")?;
+    let mut auth = None;
     let selected_sources = if let Some(id) = source_id {
         if configured
             .get(id)
@@ -149,9 +156,16 @@ fn guess_all(
             .map(str::to_owned)
             .collect()
     };
-    let mut files = Vec::<(String, String, String)>::new();
+    let mut files = Vec::<IntakeFile>::new();
     for selected in &selected_sources {
         let source = &configured[selected];
+        if let Some(role) = source.get("delivery")
+            && !deliveries.contains_key(role)
+        {
+            return Err(format!(
+                "source {selected:?}.delivery must name a logical delivery from the assessment"
+            ));
+        }
         match source["kind"].as_str() {
             Some("gdrive" | "drive") => {
                 let folder = thot_delivery::drive::parse_folder_url(
@@ -160,11 +174,18 @@ fn guess_all(
                         .ok_or_else(|| format!("source {selected:?} is missing folder_url"))?,
                 )
                 .map_err(|error| error.reason)?;
-                let source_files = thot_delivery::drive::list(&folder, &mut auth)
+                let auth = match &mut auth {
+                    Some(auth) => auth,
+                    slot @ None => slot.insert(
+                        thot_delivery::drive::HostAuth::load(true).map_err(|error| error.reason)?,
+                    ),
+                };
+                let source_files = thot_delivery::drive::list(&folder, auth)
                     .map_err(|error| format!("source {selected:?}: {}", error.reason))?;
-                files.extend(source_files.into_iter().filter_map(|file| {
-                    extension_allowed(&file.name, source)
-                        .then(|| (selected.clone(), file.provider_id, file.name))
+                files.extend(source_files.into_iter().map(|file| IntakeFile {
+                    source: selected.clone(),
+                    locator: format!("gdrive:{}", file.provider_id),
+                    name: file.name,
                 }));
             }
             Some("local") => {
@@ -182,8 +203,10 @@ fn guess_all(
                     .join(&resolved.group)
                     .join(relative);
                 let local_files = local_delivery_files(&root)?;
-                files.extend(local_files.into_iter().filter_map(|(locator, name)| {
-                    extension_allowed(&name, source).then(|| (selected.clone(), locator, name))
+                files.extend(local_files.into_iter().map(|(locator, name)| IntakeFile {
+                    source: selected.clone(),
+                    locator: format!("file:{locator}"),
+                    name,
                 }));
             }
             _ => return Err(format!("unsupported delivery source kind for {selected:?}")),
@@ -199,82 +222,38 @@ fn guess_all(
     } else {
         resolved.root.join("students.csv")
     };
-    let mut roster = roster(&roster_path, &resolved.instance.value["students"])?;
-    if let Some(student_id) = student_id {
-        roster.retain(|student| student.id == student_id);
-        if roster.is_empty() {
-            return Err(format!("student {student_id:?} is absent from the roster"));
-        }
+    let roster = roster(&roster_path, &resolved.instance.value["students"])?;
+    let selected_roster: Vec<_> = roster
+        .iter()
+        .filter(|student| student_id.is_none_or(|id| student.id == id))
+        .collect();
+    if selected_roster.is_empty() {
+        return Err(match student_id {
+            Some(id) => format!("student {id:?} is absent from the roster"),
+            None => "the roster is empty; provide students.csv with a student identifier and name"
+                .into(),
+        });
     }
-    if roster.is_empty() {
-        return Err(
-            "the roster is empty; provide students.csv with a student identifier and name".into(),
-        );
-    }
-    let mut assignments = BTreeMap::<String, Vec<(String, String)>>::new();
-    let mut unresolved = Vec::new();
-    for (source_id, locator, filename) in &files {
-        let ranked = roster
-            .iter()
-            .map(|student| {
-                let haystack = normalize(filename);
-                let score = [
-                    student.id.as_str(),
-                    student.name.as_str(),
-                    student.email.as_deref().unwrap_or(""),
-                ]
-                .into_iter()
-                .filter(|needle| !needle.is_empty() && haystack.contains(&normalize(needle)))
-                .map(|needle| {
-                    if needle == student.id {
-                        100
-                    } else if Some(needle) == student.email.as_deref() {
-                        80
-                    } else {
-                        60
-                    }
-                })
-                .max()
-                .unwrap_or(0);
-                (score, student.id.as_str())
-            })
-            .filter(|(score, _)| *score > 0)
-            .collect::<Vec<_>>();
-        let best = ranked.iter().map(|(score, _)| *score).max().unwrap_or(0);
-        let winners = ranked
-            .iter()
-            .filter(|(score, _)| *score == best)
-            .map(|(_, id)| *id)
-            .collect::<std::collections::BTreeSet<_>>();
-        if winners.len() == 1 {
-            assignments
-                .entry(winners.iter().next().unwrap().to_string())
-                .or_default()
-                .push((source_id.clone(), locator.clone()));
-        } else if student_id.is_none() {
-            unresolved.push(filename.clone());
-        }
-    }
-    let deliveries = resolved.assessment.value["deliveries"]
-        .as_mapping()
-        .ok_or("assessment has no deliveries map")?;
-    let delivery_entries = deliveries.iter().collect::<Vec<_>>();
-    let [delivery_entry] = delivery_entries.as_slice() else {
-        return Err("bulk guessing needs exactly one logical delivery; configure a narrower source or assign multiple deliveries explicitly".into());
-    };
-    let delivery_id = delivery_entry.0.as_str().ok_or("delivery ID is invalid")?;
+    files.sort_by(|a, b| (&a.source, &a.name, &a.locator).cmp(&(&b.source, &b.name, &b.locator)));
+    let matches = match_files(&files, &configured, deliveries, &roster, student_id);
+    let matched_students: BTreeSet<_> = matches
+        .iter()
+        .filter_map(|row| row.student.as_ref().ok().copied())
+        .collect();
+    let matched_files = matches.iter().filter(|row| row.student.is_ok()).count();
     let path = resolved
         .root
         .join("instances")
         .join(&resolved.group)
         .join("instance.yaml");
     let mut instance = resolved.instance.value;
-    instance["students"] = roster_value(&roster)?;
+    instance["students"] = roster_value(&selected_roster)?;
     let mut instance_sources = configured.clone();
     if let Some(mapping) = instance_sources.as_mapping_mut() {
         for (_, configured_source) in mapping {
             if let Some(configured_source) = configured_source.as_mapping_mut() {
                 configured_source.remove(serde_yaml::Value::from("extensions"));
+                configured_source.remove(serde_yaml::Value::from("delivery"));
                 if configured_source
                     .get("kind")
                     .and_then(serde_yaml::Value::as_str)
@@ -289,66 +268,55 @@ fn guess_all(
         }
     }
     instance["sources"] = instance_sources;
-    let mut assignment_values = Vec::new();
-    for student in &roster {
-        if let Some(ids) = assignments.get(&student.id) {
-            if ids.len() != 1 {
-                unresolved.extend(ids.iter().filter_map(|(_, id)| {
-                    files
-                        .iter()
-                        .find(|(_, file_id, _)| file_id == id)
-                        .map(|(_, _, name)| name.clone())
-                }));
-                continue;
-            }
-            let (source, locator, name) = files
-                .iter()
-                .find(|(source, file_id, _)| source == &ids[0].0 && file_id == &ids[0].1)
-                .expect("matched Drive file remains available");
-            let locator = if configured[source]["kind"] == "local" {
-                format!("file:{locator}")
-            } else {
-                format!("gdrive:{locator}")
-            };
-            assignment_values.push(serde_json::json!({"student_id":student.id,"resources":{delivery_id:{"source":source,"locator":locator,"name":name}}}));
-        }
-    }
-    let matched_students = assignment_values.len();
-    if let Some(student_id) = student_id.filter(|_| matched_students != 1) {
-        return Err(format!(
-            "expected one matching delivery for student {:?}, found {}; inspect source extensions and resolve duplicate or missing filenames before retrying",
-            student_id, matched_students
-        ));
-    }
-    instance["assignments"] =
-        serde_yaml::to_value(&assignment_values).map_err(|error| error.to_string())?;
+    instance["assignments"] = assignment_rows(&matches);
+    let yaml = serde_yaml::to_string(&instance).map_err(|error| error.to_string())?;
     let backup = path.with_file_name(format!(
         "instance.bak_{}",
-        chrono::Utc::now().format("%Y%m%d_%H%M%S")
+        chrono::Utc::now().format("%Y%m%d_%H%M%S_%9f")
     ));
-    if path.exists() {
-        fs::copy(&path, &backup)
-            .map_err(|error| format!("could not back up {}: {error}", path.display()))?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("instance document must be a regular file".into());
     }
-    let yaml = serde_yaml::to_string(&instance).map_err(|error| error.to_string())?;
-    fs::write(&path, yaml)
-        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+    fs::copy(&path, &backup)
+        .map_err(|error| format!("could not back up {}: {error}", path.display()))?;
+    crate::assignments::atomic_replace(
+        &path,
+        yaml.as_bytes(),
+        metadata.permissions().mode() & 0o777,
+    )?;
     println!(
-        "matched {} deliverable(s) to {} student(s); wrote {}{}",
-        matched_students,
-        matched_students,
+        "Matched {matched_files} of {} files to {} students. Wrote {} (backup: {}).",
+        files.len(),
+        matched_students.len(),
         path.display(),
-        if backup.exists() {
-            format!(" (backup: {})", backup.display())
-        } else {
-            String::new()
-        }
+        backup.display()
     );
-    if !unresolved.is_empty() {
-        eprintln!(
-            "{} file(s) need manual matching: {}",
-            unresolved.len(),
-            unresolved.join(", ")
+    println!(
+        "Submissions without an assignment ({})",
+        files.len() - matched_files
+    );
+    for row in &matches {
+        if let Err(reason) = &row.student {
+            println!(
+                "  {:?} [{} / {}] — {reason}",
+                row.file.name, row.file.source, row.file.locator
+            );
+        }
+    }
+    println!(
+        "Students without any assignment ({})",
+        selected_roster.len() - matched_students.len()
+    );
+    for student in selected_roster {
+        if !matched_students.contains(student.id.as_str()) {
+            println!("  {:?} — {:?}", student.id, student.name);
+        }
+    }
+    if matched_files != files.len() {
+        println!(
+            "Review the blank student IDs in {} before running the assessment.",
+            path.display()
         );
     }
     Ok(())
@@ -572,7 +540,7 @@ struct RosterStudent {
 ///
 /// # Parameters
 /// - `roster`: roster identities selected for this group instance.
-fn roster_value(roster: &[RosterStudent]) -> Result<serde_yaml::Value, String> {
+fn roster_value(roster: &[&RosterStudent]) -> Result<serde_yaml::Value, String> {
     let rows = roster
         .iter()
         .map(|student| {
