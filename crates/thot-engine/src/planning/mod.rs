@@ -272,7 +272,7 @@ fn compile_resolved(
 /// Hash the executable part of a compiled plan, excluding evaluation rules.
 ///
 /// The source assessment remains available for provenance, while changes to its checks,
-/// marks, rubrics, grades, or report presentation do not change the execution digest.
+/// marks, rubrics, grades, labels, or report presentation do not change the execution digest.
 ///
 /// # Parameters
 /// - `compiled`: serialized compiled plan envelope containing `plan`.
@@ -324,6 +324,28 @@ pub(crate) fn execution_plan_digest(compiled: &JsonValue) -> Result<String> {
         });
     }
     let bytes = serde_json::to_vec(&plan).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+/// Hash the saved-output compatibility contract used to safely reevaluate a run.
+///
+/// The test workflow, roster and delivery assignments must still identify the same
+/// observations. Platform binaries and host preparation are deliberately omitted because
+/// reevaluation consumes saved evidence and never dispatches those tools again.
+///
+/// # Parameters
+/// - `compiled`: serialized compiled plan envelope containing `plan`.
+pub(crate) fn reevaluation_compatibility_digest(compiled: &JsonValue) -> Result<String> {
+    let plan = compiled.get("plan").unwrap_or(compiled);
+    let contract = serde_json::json!({
+        "project_id": plan["project_id"],
+        "project_root": plan["project_root"],
+        "group": plan["group"],
+        "students": plan["students"],
+        "deliveries": plan["deliveries"],
+        "nodes": plan["nodes"],
+    });
+    let bytes = serde_json::to_vec(&contract).map_err(|error| error.to_string())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 

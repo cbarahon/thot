@@ -27,6 +27,7 @@ fn execution_and_evaluation_plans_have_independent_digests() {
         }
     });
     let execution = execution_plan_digest(&compiled).unwrap();
+    let reevaluation_contract = reevaluation_compatibility_digest(&compiled).unwrap();
     let evaluation = evaluation_plan_snapshot(&compiled).unwrap().digest;
 
     compiled["plan"]["snapshots"]["assessment"]["checks"]["gpt"]["operation"] = json!("regex");
@@ -41,8 +42,20 @@ fn execution_and_evaluation_plans_have_independent_digests() {
         evaluation
     );
 
+    compiled["plan"]["platform"]["engine"]["sha256"] = json!("rebuilt-engine-digest");
+    assert_eq!(
+        reevaluation_compatibility_digest(&compiled).unwrap(),
+        reevaluation_contract,
+        "saved-evidence reevaluation does not dispatch the current engine binary"
+    );
+
     compiled["plan"]["nodes"][0]["operation"] = json!("bash/run");
     assert_ne!(execution_plan_digest(&compiled).unwrap(), execution);
+    assert_ne!(
+        reevaluation_compatibility_digest(&compiled).unwrap(),
+        reevaluation_contract,
+        "changing a test operation must require a new run"
+    );
 }
 
 pub(crate) struct Fixture {

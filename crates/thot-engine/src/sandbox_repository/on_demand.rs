@@ -702,7 +702,7 @@ impl RunWriter {
         Ok(self.ack())
     }
 
-    /// Replace the mutable evaluation plan after verifying its execution contract is unchanged.
+    /// Replace the mutable evaluation plan after verifying its saved-evidence contract is unchanged.
     ///
     /// # Parameters
     /// - `candidate`: freshly compiled project plan whose execution digest must match this run.
@@ -712,11 +712,11 @@ impl RunWriter {
         }
         let frozen = crate::recovery::frozen(&self.path)?;
         let candidate_json = serde_json::to_value(candidate).map_err(|error| error.to_string())?;
-        let candidate_digest = crate::planning::execution_plan_digest(&candidate_json)?;
-        let current_digest = crate::recovery::execution_digest(&frozen)?;
+        let candidate_digest = crate::planning::reevaluation_compatibility_digest(&candidate_json)?;
+        let current_digest = crate::planning::reevaluation_compatibility_digest(&frozen)?;
         if candidate_digest != current_digest {
             return Err(format!(
-                "current project execution plan {candidate_digest} differs from this run {current_digest}; start a new run to change tests, inputs, or platform settings"
+                "current project test workflow, roster, or delivery assignments {candidate_digest} differ from this run {current_digest}; start a new run to change them"
             ));
         }
         let evaluation_plan = crate::planning::evaluation_plan_snapshot(&candidate_json)?;
