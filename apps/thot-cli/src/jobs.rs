@@ -254,12 +254,21 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
     if !matches!(writer.status().state, State::Completed | State::Failed) {
         return Err("checks can only be reevaluated after a run is completed or failed".into());
     }
-    let evaluations = thot_engine::grading::evaluate_run(&run)?;
+    let project = writer.status().project.clone();
+    let group = writer.status().group.clone();
+    let candidate = thot_engine::planning::prepare_run(
+        &project,
+        true,
+        group.as_deref(),
+        &thot_core::on_demand::Installation::installed(),
+    )?;
+    writer.update_evaluation_plan(&candidate)?;
+    let evaluations = thot_engine::grading::evaluate_run_fresh(&run)?;
     for evaluation in evaluations {
-        writer.commit_evaluation(evaluation)?;
+        writer.replace_evaluation(evaluation)?;
     }
     println!(
-        "Reevaluated checks, rubrics, and grades for {}",
+        "Updated the evaluation plan and reevaluated checks, rubrics, and grades for {}",
         writer.status().run_id
     );
     Ok(())

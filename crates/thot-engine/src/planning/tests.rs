@@ -1,10 +1,49 @@
 //! Purpose: Focused validation tests for v1 project compilation and installation catalogs.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
 
 use super::*;
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+
+/// Verify evaluation-rule edits change only the evaluation digest, not test execution identity.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn execution_and_evaluation_plans_have_independent_digests() {
+    let mut compiled = json!({
+        "plan": {
+            "nodes": [{"id":"inventory", "operation":"ova/inspect_disks"}],
+            "snapshots": {"assessment": {
+                "checks": {"gpt": {"operation":"jsonpath"}},
+                "platforms": [{"id":"screening"}]
+            }},
+            "origins": {"assessment": {
+                "checks.gpt.operation":"assessment.yaml",
+                "platforms":"assessment.yaml"
+            }},
+            "evaluation": {"checks":{"gpt":{"predicate":"gpt"}}}
+        }
+    });
+    let execution = execution_plan_digest(&compiled).unwrap();
+    let evaluation = evaluation_plan_snapshot(&compiled).unwrap().digest;
+
+    compiled["plan"]["snapshots"]["assessment"]["checks"]["gpt"]["operation"] = json!("regex");
+    compiled["plan"]["snapshots"]["assessment"]["checks"]["new-check"] =
+        json!({"operation":"pass"});
+    compiled["plan"]["origins"]["assessment"]["checks.new-check.operation"] =
+        json!("assessment.yaml");
+    compiled["plan"]["evaluation"]["checks"]["gpt"]["predicate"] = json!("regex");
+    assert_eq!(execution_plan_digest(&compiled).unwrap(), execution);
+    assert_ne!(
+        evaluation_plan_snapshot(&compiled).unwrap().digest,
+        evaluation
+    );
+
+    compiled["plan"]["nodes"][0]["operation"] = json!("bash/run");
+    assert_ne!(execution_plan_digest(&compiled).unwrap(), execution);
+}
 
 pub(crate) struct Fixture {
     pub(crate) root: PathBuf,

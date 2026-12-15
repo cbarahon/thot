@@ -8,6 +8,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::Digest;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -61,7 +62,10 @@ impl ValueResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StudentEvaluation {
     pub schema_version: String,
-    pub plan_digest: String,
+    #[serde(alias = "plan_digest")]
+    pub execution_plan_digest: String,
+    #[serde(default)]
+    pub evaluation_plan_digest: String,
     pub student_id: String,
     pub missing_deliveries: Vec<String>,
     #[serde(default)]
@@ -82,28 +86,114 @@ pub struct ReviewRecord {
     pub comment: Option<String>,
 }
 
+/// Read and validate this run's separate evaluation rules and authored labels.
+///
+/// Legacy runs derive the evaluation snapshot from their combined frozen plan until an
+/// instructor explicitly replaces it through `thot run checks`.
+///
+/// # Parameters
+/// - `run`: durable assessment run directory.
+pub fn evaluation_plan(run: &Path) -> Result<Value> {
+    let frozen: Value = serde_yaml::from_slice(
+        &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let path = run.join("snapshots/evaluation-plan.yaml");
+    let snapshot = if path.is_file() {
+        serde_yaml::from_slice::<Value>(&fs::read(path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?
+    } else {
+        if frozen["schema_version"] == "thot.run-plan/v2" {
+            return Err("separate evaluation plan is missing".into());
+        }
+        serde_json::to_value(
+            crate::planning::evaluation_plan_snapshot(&frozen)
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?
+    };
+    let payload = serde_json::json!({
+        "definition": snapshot["definition"],
+        "rules": snapshot["rules"],
+    });
+    let digest = format!(
+        "{:x}",
+        sha2::Sha256::digest(serde_json::to_vec(&payload).map_err(|error| error.to_string())?)
+    );
+    if snapshot["schema_version"] != "thot.evaluation-plan/v1"
+        || snapshot["digest"].as_str() != Some(&digest)
+    {
+        return Err("evaluation plan identity or digest mismatch".into());
+    }
+    Ok(snapshot)
+}
+
+/// Return the normalized execution and current evaluation digests for a run.
+///
+/// # Parameters
+/// - `run`: durable assessment run directory.
+pub fn plan_digests(run: &Path) -> Result<(String, String)> {
+    let frozen = crate::recovery::frozen(run)?;
+    let evaluation = evaluation_plan(run)?;
+    Ok((
+        crate::recovery::execution_digest(&frozen)?,
+        evaluation["digest"]
+            .as_str()
+            .ok_or("evaluation plan digest missing")?
+            .to_owned(),
+    ))
+}
+
 /// Only complete expedient references participate. Orphan stream files are ignored.
 pub fn evaluate_run(run: &Path) -> Result<Vec<StudentEvaluation>> {
-    let frozen: Value = serde_yaml::from_slice(
-        &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let rules: Evaluation = serde_json::from_value(frozen["plan"]["evaluation"].clone())
+    evaluate_run_mode(run, true)
+}
+
+/// Recompute all checks, marks, rubrics, and grades from the run's current rules and evidence.
+///
+/// # Parameters
+/// - `run`: terminal assessment run directory.
+pub fn evaluate_run_fresh(run: &Path) -> Result<Vec<StudentEvaluation>> {
+    evaluate_run_mode(run, false)
+}
+
+/// Evaluate each student, optionally preserving resolved values from the same evaluation plan.
+///
+/// # Parameters
+/// - `run`: durable assessment run directory.
+/// - `reuse_results`: preserve resolved values when the current evaluation digest is unchanged.
+fn evaluate_run_mode(run: &Path, reuse_results: bool) -> Result<Vec<StudentEvaluation>> {
+    let frozen = crate::recovery::frozen(run)?;
+    let evaluation = evaluation_plan(run)?;
+    let rules: Evaluation = serde_json::from_value(evaluation["rules"].clone())
         .map_err(|e| format!("frozen evaluation: {e}"))?;
-    let digest = frozen["digest"]
+    let execution_digest = crate::recovery::execution_digest(&frozen)?;
+    let evaluation_digest = evaluation["digest"]
         .as_str()
-        .ok_or("frozen plan digest missing")?;
+        .ok_or("evaluation plan digest missing")?;
     repository::expedients(run)?
         .iter()
-        .map(|student| evaluate(run, &frozen["plan"], digest, &rules, student))
+        .map(|student| {
+            evaluate(
+                run,
+                &frozen["plan"],
+                &execution_digest,
+                evaluation_digest,
+                &rules,
+                student,
+                reuse_results,
+            )
+        })
         .collect()
 }
 fn evaluate(
     run: &Path,
     plan: &Value,
-    digest: &str,
+    execution_digest: &str,
+    evaluation_digest: &str,
     rules: &Evaluation,
     student: &Expedient,
+    reuse_results: bool,
 ) -> Result<StudentEvaluation> {
     let previous = if student.evaluation.is_null() {
         None
@@ -117,9 +207,18 @@ fn evaluate(
         .as_ref()
         .map(|evaluation| evaluation.reviews.clone())
         .unwrap_or_default();
+    let same_evaluation_plan = previous
+        .as_ref()
+        .is_some_and(|evaluation| evaluation.evaluation_plan_digest == evaluation_digest);
     let mut checks = BTreeMap::new();
     for (id, rule) in &rules.checks {
-        let result = check(run, plan, student, rule, reviews.get(id));
+        let result = previous
+            .as_ref()
+            .filter(|_| reuse_results && same_evaluation_plan)
+            .and_then(|evaluation| evaluation.checks.get(id))
+            .filter(|result| result.state == State::Resolved)
+            .cloned()
+            .unwrap_or_else(|| check(run, plan, student, rule, reviews.get(id)));
         checks.insert(id.clone(), result);
     }
     let mut rubrics = BTreeMap::new();
@@ -177,6 +276,16 @@ fn evaluate(
         marks.insert(id.clone(), result);
     }
     for (id, rule) in &rules.rubrics {
+        if reuse_results
+            && same_evaluation_plan
+            && let Some(result) = previous
+                .as_ref()
+                .and_then(|evaluation| evaluation.rubrics.get(id))
+                .filter(|result| result.state == State::Resolved)
+        {
+            rubrics.insert(id.clone(), result.clone());
+            continue;
+        }
         let inputs = rule
             .criteria
             .iter()
@@ -207,6 +316,16 @@ fn evaluate(
     }
     let mut grades = BTreeMap::new();
     for (id, rule) in &rules.grades {
+        if reuse_results
+            && same_evaluation_plan
+            && let Some(result) = previous
+                .as_ref()
+                .and_then(|evaluation| evaluation.grades.get(id))
+                .filter(|result| result.state == State::Resolved)
+        {
+            grades.insert(id.clone(), result.clone());
+            continue;
+        }
         let inputs = rule
             .rubrics
             .iter()
@@ -252,7 +371,8 @@ fn evaluate(
     }
     Ok(StudentEvaluation {
         schema_version: "thot.evaluation/v1".into(),
-        plan_digest: digest.into(),
+        execution_plan_digest: execution_digest.into(),
+        evaluation_plan_digest: evaluation_digest.into(),
         student_id: student.student_id.clone(),
         missing_deliveries: missing_deliveries.into_iter().collect(),
         reviews,

@@ -252,7 +252,9 @@ fn read_expedient(run: &Path, encoded_id: &str) -> Result<Expedient> {
 fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Value> {
     use serde_yaml::{Mapping, Value};
     let plan: Value = read_yaml(&run.join("snapshots/effective-plan.yaml"))?;
-    let definition: Value = read_yaml(&run.join("snapshots/definition.yaml"))?;
+    let evaluation_plan = crate::grading::evaluation_plan(run)?;
+    let definition =
+        serde_yaml::to_value(&evaluation_plan["definition"]).map_err(|error| error.to_string())?;
     let mut root = Mapping::new();
     let mut identity = Mapping::new();
     identity.insert(
@@ -648,6 +650,8 @@ impl RunWriter {
             "platform": serde_json::to_value(&source["platform"]).map_err(|error| error.to_string())?,
             "operations": serde_json::to_value(&source["operations"]).map_err(|error| error.to_string())?
         })).map_err(|error| error.to_string())?;
+        let compiled = serde_json::to_value(&value).map_err(|error| error.to_string())?;
+        let evaluation_plan = crate::planning::evaluation_plan_snapshot(&compiled)?;
         for (file, value) in [
             ("project", &source["snapshots"]["project"]),
             ("instance", &source["snapshots"]["instance"]),
@@ -659,7 +663,18 @@ impl RunWriter {
             self.yaml(&format!("snapshots/{file}.yaml"), value)?;
         }
         self.yaml("snapshots/approvals.yaml", &Vec::<String>::new())?;
-        self.yaml("snapshots/effective-plan.yaml", &value)?;
+        self.yaml("snapshots/evaluation-plan.yaml", &evaluation_plan)?;
+        let mut execution_plan = value.clone();
+        execution_plan["schema_version"] = serde_yaml::Value::from("thot.run-plan/v2");
+        execution_plan
+            .as_mapping_mut()
+            .ok_or("compiled plan envelope must be a mapping")?
+            .remove(serde_yaml::Value::from("evaluation_digest"));
+        execution_plan["plan"]
+            .as_mapping_mut()
+            .ok_or("compiled plan data must be a mapping")?
+            .remove(serde_yaml::Value::from("evaluation"));
+        self.yaml("snapshots/effective-plan.yaml", &execution_plan)?;
         for student in source["students"]
             .as_sequence()
             .ok_or("plan students missing")?
@@ -685,6 +700,47 @@ impl RunWriter {
         self.status.group = source["group"].as_str().map(str::to_owned);
         self.persist_status()?;
         Ok(self.ack())
+    }
+
+    /// Replace the mutable evaluation plan after verifying its execution contract is unchanged.
+    ///
+    /// # Parameters
+    /// - `candidate`: freshly compiled project plan whose execution digest must match this run.
+    pub fn update_evaluation_plan(&self, candidate: &CompiledPlan) -> Result<()> {
+        if !matches!(self.status.state, State::Completed | State::Failed) {
+            return Err("evaluation rules can only be updated for a terminal run".into());
+        }
+        let frozen = crate::recovery::frozen(&self.path)?;
+        let candidate_json = serde_json::to_value(candidate).map_err(|error| error.to_string())?;
+        let candidate_digest = crate::planning::execution_plan_digest(&candidate_json)?;
+        let current_digest = crate::recovery::execution_digest(&frozen)?;
+        if candidate_digest != current_digest {
+            return Err(format!(
+                "current project execution plan {candidate_digest} differs from this run {current_digest}; start a new run to change tests, inputs, or platform settings"
+            ));
+        }
+        let evaluation_plan = crate::planning::evaluation_plan_snapshot(&candidate_json)?;
+        if candidate.evaluation_digest() != evaluation_plan.digest {
+            return Err("compiled evaluation plan digest is invalid".into());
+        }
+        let previous = crate::grading::evaluation_plan(&self.path)?;
+        for student in expedients(&self.path)? {
+            if student.evaluation.is_null() {
+                continue;
+            }
+            let evaluation: crate::grading::StudentEvaluation =
+                serde_yaml::from_value(student.evaluation).map_err(|error| error.to_string())?;
+            for check_id in evaluation.reviews.keys() {
+                if previous["definition"]["checks"][check_id]
+                    != evaluation_plan.definition["checks"][check_id]
+                {
+                    return Err(format!(
+                        "evaluation update changes reviewed check {check_id:?}; its saved decision cannot be reused"
+                    ));
+                }
+            }
+        }
+        self.yaml("snapshots/evaluation-plan.yaml", &evaluation_plan)
     }
 
     pub fn node(
@@ -1087,11 +1143,10 @@ impl RunWriter {
         if !matches!(self.status.state, State::Completed | State::Failed) {
             return Err("reviews require a completed or failed run".into());
         }
-        let plan: serde_yaml::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
-        let rules: crate::planning::evaluation::Evaluation = serde_json::from_value(
-            serde_json::to_value(&plan["plan"]["evaluation"]).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| format!("frozen evaluation: {error}"))?;
+        let evaluation_plan = crate::grading::evaluation_plan(&self.path)?;
+        let rules: crate::planning::evaluation::Evaluation =
+            serde_json::from_value(evaluation_plan["rules"].clone())
+                .map_err(|error| format!("evaluation plan: {error}"))?;
         if !rules.checks.get(check_id).is_some_and(|check| {
             matches!(
                 check.predicate,
@@ -1144,17 +1199,44 @@ impl RunWriter {
     /// # Parameters
     /// - `evaluation`: complete student evaluation whose plan/student identity is verified.
     pub fn commit_evaluation(&self, evaluation: crate::grading::StudentEvaluation) -> Result<()> {
+        self.persist_evaluation(evaluation, false)
+    }
+
+    /// Replace a student's evaluation after explicitly rerunning the evaluation phase.
+    ///
+    /// # Parameters
+    /// - `evaluation`: freshly recomputed result tied to this run's execution and evaluation digests.
+    pub fn replace_evaluation(&self, evaluation: crate::grading::StudentEvaluation) -> Result<()> {
+        self.persist_evaluation(evaluation, true)
+    }
+
+    /// Validate and persist an evaluation, optionally allowing deliberate recomputation.
+    ///
+    /// # Parameters
+    /// - `evaluation`: complete evaluation for one run student.
+    /// - `allow_recompute`: permit replacing previously resolved scores when true.
+    fn persist_evaluation(
+        &self,
+        evaluation: crate::grading::StudentEvaluation,
+        allow_recompute: bool,
+    ) -> Result<()> {
         if !matches!(
             self.status.state,
             State::Running | State::Completed | State::Failed
         ) {
             return Err("evaluation requires a running or reviewable run".into());
         }
-        let plan: serde_yaml::Value = read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+        if allow_recompute && !matches!(self.status.state, State::Completed | State::Failed) {
+            return Err("evaluation replacement requires a terminal run".into());
+        }
+        let plan = crate::recovery::frozen(&self.path)?;
+        let evaluation_plan = crate::grading::evaluation_plan(&self.path)?;
         if evaluation.schema_version != "thot.evaluation/v1"
-            || plan["digest"].as_str() != Some(&evaluation.plan_digest)
+            || crate::recovery::execution_digest(&plan)? != evaluation.execution_plan_digest
+            || evaluation_plan["digest"].as_str()
+                != Some(evaluation.evaluation_plan_digest.as_str())
         {
-            return Err("evaluation belongs to another frozen plan".into());
+            return Err("evaluation belongs to another execution or evaluation plan".into());
         }
         let name = format!("{}.yaml", encode_id(&evaluation.student_id));
         let mut student = self.read_expedient(&name)?;
@@ -1169,6 +1251,24 @@ impl RunWriter {
                 serde_yaml::from_value(value.clone()).map_err(|e| e.to_string())?;
             if previous.reviews != next.reviews {
                 return Err("instructor review decisions are immutable".into());
+            }
+            if !allow_recompute {
+                for (old, new) in [
+                    (&previous.checks, &next.checks),
+                    (&previous.rubrics, &next.rubrics),
+                    (&previous.grades, &next.grades),
+                ] {
+                    for (id, result) in old {
+                        if result.state == crate::grading::State::Resolved
+                            && new.get(id) != Some(result)
+                        {
+                            return Err(
+                                "student evaluation already committed with different results"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
             }
             if student.evaluation == value {
                 return Ok(());

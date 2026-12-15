@@ -1,8 +1,8 @@
 //! Purpose: Render read-only instructor reports from committed on-demand evaluation evidence.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
 use std::{error::Error, fs, path::Path};
 use thot_engine::{
-    grading::{StudentEvaluation, ValueResult},
+    grading::{self, StudentEvaluation, ValueResult},
     sandbox_repository::on_demand as repository,
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -73,20 +73,22 @@ fn render(run: &Path) -> Result<String> {
     };
     let frozen: serde_json::Value = serde_yaml::from_slice(&bytes)?;
     let plan = &frozen["plan"];
+    let evaluation_plan = grading::evaluation_plan(run)?;
+    let (execution_digest, evaluation_digest) = grading::plan_digests(run)?;
     let mut headings = vec!["Student".to_owned(), "Completed".into(), "Elapsed".into()];
-    let mut columns = Vec::new();
+    let mut columns: Vec<(&str, String)> = Vec::new();
     for (section, label) in [
         ("checks", "Check"),
         ("rubrics", "Rubric"),
         ("grades", "Grade"),
     ] {
-        for id in plan["evaluation"][section]
+        for id in evaluation_plan["definition"][section]
             .as_object()
             .ok_or("frozen evaluation section missing")?
             .keys()
         {
             headings.push(format!("{label}: {}", cell(id)));
-            columns.push((section, id.clone()));
+            columns.push((section, id.to_owned()));
         }
     }
     output.push_str(&headings.join("\t"));
@@ -121,7 +123,10 @@ fn render(run: &Path) -> Result<String> {
             let evaluation: StudentEvaluation = serde_yaml::from_value(student.evaluation)?;
             if evaluation.schema_version != "thot.evaluation/v1"
                 || evaluation.student_id != student.student_id
-                || frozen["digest"] != evaluation.plan_digest
+                || (evaluation.execution_plan_digest != execution_digest
+                    && frozen["digest"].as_str() != Some(evaluation.execution_plan_digest.as_str()))
+                || (!evaluation.evaluation_plan_digest.is_empty()
+                    && evaluation.evaluation_plan_digest != evaluation_digest)
             {
                 return Err("committed evaluation identity mismatch".into());
             }
@@ -130,9 +135,9 @@ fn render(run: &Path) -> Result<String> {
         let mut reasons = Vec::new();
         for (section, id) in &columns {
             let value = evaluation.as_ref().and_then(|evaluation| match *section {
-                "checks" => evaluation.checks.get(id),
-                "rubrics" => evaluation.rubrics.get(id),
-                _ => evaluation.grades.get(id),
+                "checks" => evaluation.checks.get(id.as_str()),
+                "rubrics" => evaluation.rubrics.get(id.as_str()),
+                _ => evaluation.grades.get(id.as_str()),
             });
             row.push(value.map(number).unwrap_or_else(|| "pending".into()));
             if let Some(value) = value {
@@ -178,6 +183,7 @@ fn render(run: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use thot_engine::{
         grading::{Evidence, State as EvaluationState},
@@ -213,10 +219,47 @@ mod tests {
             serde_yaml::to_string(&status).unwrap(),
         )
         .unwrap();
-        let frozen = serde_json::json!({"digest":"frozen","plan":{"nodes":[{}],"evaluation":{"checks":{"zero-status":{}},"rubrics":{"correctness":{}},"grades":{"final":{}}}}});
+        let definition = serde_json::json!({
+            "checks":{"zero-status":{}},
+            "rubrics":{"correctness":{}},
+            "grades":{"final":{}}
+        });
+        let rules = serde_json::json!({
+            "checks":{"zero-status":{}},
+            "marks":{},
+            "rubrics":{"correctness":{}},
+            "grades":{"final":{}}
+        });
+        let plan = serde_json::json!({
+            "project_root":root,
+            "nodes":[{"id":"zero"}],
+            "snapshots":{"assessment":{}}
+        });
+        let execution_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&plan).unwrap()));
+        let evaluation_payload = serde_json::json!({"definition":definition,"rules":rules});
+        let evaluation_digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&evaluation_payload).unwrap())
+        );
+        let frozen = serde_json::json!({
+            "schema_version":"thot.run-plan/v2",
+            "digest":execution_digest,
+            "plan":plan
+        });
         fs::write(
             run.join("snapshots/effective-plan.yaml"),
             serde_yaml::to_string(&frozen).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            run.join("snapshots/evaluation-plan.yaml"),
+            serde_yaml::to_string(&serde_json::json!({
+                "schema_version":"thot.evaluation-plan/v1",
+                "digest":evaluation_digest,
+                "definition":definition,
+                "rules":rules
+            }))
+            .unwrap(),
         )
         .unwrap();
         let value = ValueResult {
@@ -231,7 +274,8 @@ mod tests {
         points.scale = Some(10.);
         let evaluation = StudentEvaluation {
             schema_version: "thot.evaluation/v1".into(),
-            plan_digest: "frozen".into(),
+            execution_plan_digest: execution_digest,
+            evaluation_plan_digest: evaluation_digest,
             student_id: "student\t01".into(),
             missing_deliveries: vec![],
             reviews: BTreeMap::new(),

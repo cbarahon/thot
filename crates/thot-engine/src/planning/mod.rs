@@ -1,5 +1,5 @@
 //! Compile a selected group, installed contracts and assessment into a frozen run plan.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
 
 pub(crate) mod evaluation;
 mod inputs;
@@ -13,6 +13,7 @@ use std::{
 };
 
 use serde::Serialize;
+use serde_json::Value as JsonValue;
 use serde_yaml::Value;
 use sha2::{Digest, Sha256};
 use thot_core::{
@@ -31,6 +32,7 @@ use workflow::Node;
 #[derive(Debug, Serialize)]
 pub struct CompiledPlan {
     digest: String,
+    evaluation_digest: String,
     plan: Plan,
 }
 
@@ -46,6 +48,13 @@ impl CompiledPlan {
     }
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+    /// Return the digest of the independently frozen evaluation rules.
+    ///
+    /// # Parameters
+    /// - `self`: compiled plan containing execution and evaluation phases.
+    pub fn evaluation_digest(&self) -> &str {
+        &self.evaluation_digest
     }
     pub fn project_name(&self) -> &str {
         &self.plan.project_name
@@ -251,11 +260,114 @@ fn compile_resolved(
         ]),
     };
     let canonical = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(&canonical).map_err(|error| error.to_string())?;
+    let digest = execution_plan_digest(&canonical)?;
+    let evaluation_digest = evaluation_plan_snapshot(&canonical)?.digest;
     Ok(CompiledPlan {
-        digest: format!("{:x}", Sha256::digest(bytes)),
+        digest,
+        evaluation_digest,
         plan,
     })
+}
+
+/// Hash the executable part of a compiled plan, excluding evaluation rules.
+///
+/// The source assessment remains available for provenance, while changes to its checks,
+/// marks, rubrics, grades, or report presentation do not change the execution digest.
+///
+/// # Parameters
+/// - `compiled`: serialized compiled plan envelope containing `plan`.
+pub(crate) fn execution_plan_digest(compiled: &JsonValue) -> Result<String> {
+    let mut plan = compiled
+        .get("plan")
+        .cloned()
+        .unwrap_or_else(|| compiled.clone());
+    let object = plan
+        .as_object_mut()
+        .ok_or("compiled plan data must be an object")?;
+    object.remove("evaluation");
+    if let Some(assessment) = object
+        .get_mut("snapshots")
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|snapshots| snapshots.get_mut("assessment"))
+        .and_then(JsonValue::as_object_mut)
+    {
+        for field in [
+            "checks",
+            "marks",
+            "rubrics",
+            "grades",
+            "reports",
+            "name",
+            "description",
+        ] {
+            assessment.remove(field);
+        }
+    }
+    if let Some(assessment_origins) = object
+        .get_mut("origins")
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|origins| origins.get_mut("assessment"))
+        .and_then(JsonValue::as_object_mut)
+    {
+        assessment_origins.retain(|field, _| {
+            ![
+                "checks.",
+                "marks.",
+                "rubrics.",
+                "grades.",
+                "reports.",
+                "name",
+                "description",
+            ]
+            .iter()
+            .any(|prefix| field == prefix || field.starts_with(prefix))
+        });
+    }
+    let bytes = serde_json::to_vec(&plan).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+/// Compile the mutable evaluation snapshot and digest from a full compiled plan.
+///
+/// # Parameters
+/// - `compiled`: serialized compiled plan envelope containing its source assessment.
+pub(crate) fn evaluation_plan_snapshot(compiled: &JsonValue) -> Result<EvaluationPlanSnapshot> {
+    let plan = compiled.get("plan").unwrap_or(compiled);
+    let assessment = &plan["snapshots"]["assessment"];
+    let mut definition = serde_json::Map::new();
+    for field in ["checks", "marks", "rubrics", "grades", "reports"] {
+        if let Some(value) = assessment.get(field) {
+            definition.insert(field.to_owned(), value.clone());
+        }
+    }
+    for field in ["name", "description"] {
+        if let Some(value) = assessment.get(field) {
+            definition.insert(field.to_owned(), value.clone());
+        }
+    }
+    let rules = plan.get("evaluation").cloned().unwrap_or_else(
+        || serde_json::json!({"checks": {}, "marks": {}, "rubrics": {}, "grades": {}}),
+    );
+    let payload = serde_json::json!({"definition": definition, "rules": rules});
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&payload).map_err(|error| error.to_string())?)
+    );
+    Ok(EvaluationPlanSnapshot {
+        schema_version: "thot.evaluation-plan/v1",
+        digest,
+        definition: payload["definition"].clone(),
+        rules: payload["rules"].clone(),
+    })
+}
+
+/// Independently digested evaluation rules and their authored display order.
+#[derive(Debug, Serialize)]
+pub(crate) struct EvaluationPlanSnapshot {
+    pub(crate) schema_version: &'static str,
+    pub(crate) digest: String,
+    pub(crate) definition: JsonValue,
+    pub(crate) rules: JsonValue,
 }
 
 /// Resolve preparation scripts, verify their pins, and freeze bytes and provenance.

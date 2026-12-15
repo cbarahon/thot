@@ -170,6 +170,86 @@ fn review_decisions_are_durable_immutable_and_recompute_pending_grades() {
             .contains("already recorded")
     );
 }
+
+/// Verify an existing run adopts changed evaluation rules without changing execution evidence.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn terminal_run_replaces_evaluation_plan_and_regrades_saved_evidence() {
+    let fixture = Fixture::new();
+    let mut writer = writer(&fixture);
+    commit(
+        &mut writer,
+        "student-01",
+        "divide",
+        "completed",
+        Some(0),
+        b"4\n",
+        b"",
+    );
+    writer.transition(RunState::Completed, None).unwrap();
+
+    let previous = evaluate_run_fresh(writer.path()).unwrap().remove(0);
+    assert_eq!(previous.checks["division"].value, Some(1.0));
+    writer.commit_evaluation(previous.clone()).unwrap();
+
+    let assessment_path = fixture.root.join("definition/assessment.yaml");
+    let mut assessment: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&assessment_path).unwrap()).unwrap();
+    assessment["checks"]["division"]["parameters"]["pattern"] =
+        serde_yaml::Value::from("^not four$");
+    std::fs::write(
+        &assessment_path,
+        serde_yaml::to_string(&assessment).unwrap(),
+    )
+    .unwrap();
+    let candidate = fixture.compile().unwrap();
+    let frozen_plan = crate::recovery::frozen(writer.path()).unwrap();
+    let candidate_json = serde_json::to_value(&candidate).unwrap();
+    let mut frozen_projection = frozen_plan["plan"].clone();
+    let mut candidate_projection = candidate_json["plan"].clone();
+    for projection in [&mut frozen_projection, &mut candidate_projection] {
+        projection.as_object_mut().unwrap().remove("evaluation");
+        for field in ["checks", "marks", "rubrics", "grades", "reports"] {
+            projection["snapshots"]["assessment"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+        }
+    }
+    let differing_fields = frozen_projection
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|key| frozen_projection[*key] != candidate_projection[*key])
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(
+        differing_fields.is_empty(),
+        "different execution fields: {differing_fields:?}; frozen nodes: {}; candidate nodes: {}",
+        frozen_projection["nodes"],
+        candidate_projection["nodes"]
+    );
+    assert_eq!(
+        crate::planning::execution_plan_digest(&frozen_plan).unwrap(),
+        crate::planning::execution_plan_digest(&candidate_json).unwrap(),
+        "evaluation-only assessment edits must not alter execution identity"
+    );
+    writer.update_evaluation_plan(&candidate).unwrap();
+
+    let current = evaluate_run_fresh(writer.path()).unwrap().remove(0);
+    assert_eq!(
+        current.execution_plan_digest,
+        previous.execution_plan_digest
+    );
+    assert_ne!(
+        current.evaluation_plan_digest,
+        previous.evaluation_plan_digest
+    );
+    assert_eq!(current.checks["division"].value, Some(0.0));
+    writer.replace_evaluation(current).unwrap();
+}
 /// Commit a single synthetic test observation to the run.
 ///
 /// # Parameters

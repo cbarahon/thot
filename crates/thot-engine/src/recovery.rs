@@ -1,5 +1,5 @@
 //! Frozen-plan recovery and conservative inactive-runtime cleanup.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
 use crate::{
     control::{self, AgentOwnership},
     sandbox_repository::on_demand::{self as repository, Expedient},
@@ -165,7 +165,15 @@ pub fn history(run: &Path) -> Result<History> {
         committed: repository::read_status(run)?.committed_attempts,
     })
 }
-/// Read and validate the run's immutable effective-plan snapshot.
+/// Return the normalized execution digest for a frozen execution plan.
+///
+/// # Parameters
+/// - `frozen`: frozen run-plan envelope, including legacy combined plans.
+pub(crate) fn execution_digest(frozen: &Value) -> Result<String> {
+    crate::planning::execution_plan_digest(frozen)
+}
+
+/// Read and validate the run's immutable execution-plan snapshot.
 ///
 /// # Parameters
 /// - `run`: run directory containing the frozen plan snapshot.
@@ -174,11 +182,17 @@ pub fn frozen(run: &Path) -> Result<Value> {
         &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&value["plan"]).map_err(|e| e.to_string())?)
-    );
-    if value["digest"] != digest
+    let split_digest = execution_digest(&value)?;
+    let valid_digest = if value["schema_version"] == "thot.run-plan/v2" {
+        value["digest"].as_str() == Some(&split_digest)
+    } else {
+        let legacy_digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&value["plan"]).map_err(|e| e.to_string())?)
+        );
+        value["digest"].as_str() == Some(&legacy_digest)
+    };
+    if !valid_digest
         || value["plan"]["project_root"].as_str() != repository::read_status(run)?.project.to_str()
     {
         return Err("frozen plan identity or digest mismatch; retained evidence preserved".into());
