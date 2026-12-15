@@ -1,5 +1,5 @@
 //! Purpose: Plan, launch, inspect, and supervise v1 on-demand runs from the Thot CLI.
-//! Author: Carlos; created 2026-10-22; last edited 2026-12-13.
+//! Author: Carlos; created 2026-10-22; last edited 2026-12-15.
 use std::{error::Error, fs, path::Path};
 use thot_engine::{
     control::{self, Active, Authorization, Launch},
@@ -151,6 +151,9 @@ pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
 /// # Parameters
 /// - `args`: arguments following `thot run`, including optional project, group, and plan flag.
 pub fn run(args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|arg| arg == "checks") {
+        return reevaluate_checks(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "cancel") {
         return request_cancel(Path::new("."), args.get(1).map(String::as_str));
     }
@@ -234,4 +237,30 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+/// Recompute checks, rubrics, and grades for a terminal run from committed test evidence.
+///
+/// # Parameters
+/// - `args`: optional run ID; without one, the project's selected run is used.
+fn reevaluate_checks(args: &[String]) -> Result<()> {
+    if args.len() > 1 || args.first().is_some_and(|id| id.starts_with('-')) {
+        return Err("usage: thot run checks [RUN_ID]".into());
+    }
+    let root = thot_core::on_demand::discover(Path::new("."), false)?;
+    let run = repository::select(&root, args.first().map(String::as_str))?;
+    let (runtime, _, cache) = control::paths()?;
+    let writer = repository::RunWriter::reopen(&run, &cache, &runtime)?;
+    if !matches!(writer.status().state, State::Completed | State::Failed) {
+        return Err("checks can only be reevaluated after a run is completed or failed".into());
+    }
+    let evaluations = thot_engine::grading::evaluate_run(&run)?;
+    for evaluation in evaluations {
+        writer.commit_evaluation(evaluation)?;
+    }
+    println!(
+        "Reevaluated checks, rubrics, and grades for {}",
+        writer.status().run_id
+    );
+    Ok(())
 }

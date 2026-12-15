@@ -499,7 +499,7 @@ Evaluation reads persisted observations. Use unique IDs across checks, marks, ru
 | `checks.<id>.tests` | R | Unique test ID list. Empty only for instructor review or independent CSV import |
 | `checks.<id>.operation` | O `exit_code` | `exit_code`, `regex`, `jsonpath`, `review`, `import/csv` or a compatible installed check |
 | `checks.<id>.parameters` | O `{}` | Operation-specific map below. Required children depend on operation |
-| `checks.<id>.decode` | O `none` | `none` or `stdout`. The latter parses complete JSON stdout into `observation` for predicates |
+| `checks.<id>.decode` | O `none` | `none` or `stdout`. JSONPath checks require `stdout` and parse the test's complete stdout as JSON |
 | `checks.<id>.match` | O `all` | `all`, `any`, `one`, `none` or `majority` across selected tests. Strict majority exceeds half |
 | `marks.<id>.inputs` | R | Nonempty unique list of check or other mark IDs |
 | `marks.<id>.calculation` | O `avg` | `avg`, `weighted_avg`, `min`, `max`, `median`, `formula` or a registered mark calculation |
@@ -514,11 +514,13 @@ Evaluation reads persisted observations. Use unique IDs across checks, marks, ru
 | --- | --- |
 | `exit_code` | Optional integer `equals`, default 0, range 0–255. Compare with recorded exit status |
 | `regex` | Required string `pattern`, compiled regex. Optional `field` defaults to `stdout`, also accepts `stderr`. Pass on a match |
-| `jsonpath` | Required string `predicate`, valid JSONPath against the observation record. Pass on a truthy match. With `decode: stdout` use `$.observation` for the decoded value |
+| `jsonpath` | Required string `predicate`, supported JSONPath filter against complete JSON stdout. Pass when at least one array row matches. Filters support `&&`, scalar `==`/`!=`, and numeric `>`, `>=`, `<`, `<=`; for example `$.partitions[?(@.size_bytes >= 104857600 && @.size_bytes <= 524288000)]` |
 | `review` | Optional label `prompt`, default check ID. Await a durable instructor verdict; use `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]` after the run becomes terminal |
 | `import/csv` | Required `file` under `definition/` and `column` header. Optional `key` defaults to `student_id`, also accepts `external_id` from student properties. Require one matching row with 0 or 1 |
 
-A zero divisor, out-of-range mark, missing review or unresolved required observation yields pending with a diagnostic. Check failure on complete evidence can yield zero. Infrastructure failures propagate pending to dependent results. Missing submission, timeout and operational failure remain distinct. An expression match is truthy unless its value is false, null, numeric zero or an empty string or collection.
+A zero divisor, out-of-range mark, missing review or unresolved required observation yields pending with a diagnostic. Check failure on complete evidence can yield zero. Infrastructure failures propagate pending to dependent results. Missing submission, timeout and operational failure remain distinct. JSONPath checks parse the raw complete stdout stream as JSON; they do not depend on a human-readable report or a separate observation wrapper.
+
+For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rubrics, and grades from the run's frozen evaluation rules and committed test evidence. It updates that existing run and does not execute workflow tests or create another run. Existing instructor review decisions are retained and cannot be changed by reevaluation. Without an ID, the project-selected run is used.
 
 ### Rubrics, grades and reports
 

@@ -1,6 +1,6 @@
 //! Durable run storage and ordered student-facing expedient summaries for on-demand runs.
 //! Acknowledgments are returned only after evidence, references and status are synced.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
 use crate::planning::CompiledPlan;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -1167,20 +1167,8 @@ impl RunWriter {
                 serde_yaml::from_value(student.evaluation.clone()).map_err(|e| e.to_string())?;
             let next: crate::grading::StudentEvaluation =
                 serde_yaml::from_value(value.clone()).map_err(|e| e.to_string())?;
-            for (old, new) in [
-                (&previous.checks, &next.checks),
-                (&previous.rubrics, &next.rubrics),
-                (&previous.grades, &next.grades),
-            ] {
-                for (id, result) in old {
-                    if result.state == crate::grading::State::Resolved
-                        && new.get(id) != Some(result)
-                    {
-                        return Err(
-                            "student evaluation already committed with different results".into(),
-                        );
-                    }
-                }
+            if previous.reviews != next.reviews {
+                return Err("instructor review decisions are immutable".into());
             }
             if student.evaluation == value {
                 return Ok(());

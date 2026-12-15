@@ -1,5 +1,5 @@
 //! Purpose: Evaluate frozen checks, reviews, rubrics, and grades from committed Thot evidence.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-15.
 
 use crate::{
     planning::evaluation::{Check, Evaluation, Predicate},
@@ -119,12 +119,7 @@ fn evaluate(
         .unwrap_or_default();
     let mut checks = BTreeMap::new();
     for (id, rule) in &rules.checks {
-        let result = previous
-            .as_ref()
-            .and_then(|p| p.checks.get(id))
-            .filter(|r| r.state == State::Resolved)
-            .cloned()
-            .unwrap_or_else(|| check(run, plan, student, rule, reviews.get(id)));
+        let result = check(run, plan, student, rule, reviews.get(id));
         checks.insert(id.clone(), result);
     }
     let mut rubrics = BTreeMap::new();
@@ -182,15 +177,6 @@ fn evaluate(
         marks.insert(id.clone(), result);
     }
     for (id, rule) in &rules.rubrics {
-        if let Some(resolved) = previous
-            .as_ref()
-            .and_then(|p| p.rubrics.get(id))
-            .filter(|r| r.state == State::Resolved)
-        {
-            rubrics.insert(id.clone(), resolved.clone());
-            continue;
-        }
-
         let inputs = rule
             .criteria
             .iter()
@@ -221,15 +207,6 @@ fn evaluate(
     }
     let mut grades = BTreeMap::new();
     for (id, rule) in &rules.grades {
-        if let Some(resolved) = previous
-            .as_ref()
-            .and_then(|p| p.grades.get(id))
-            .filter(|r| r.state == State::Resolved)
-        {
-            grades.insert(id.clone(), resolved.clone());
-            continue;
-        }
-
         let inputs = rule
             .rubrics
             .iter()
@@ -474,7 +451,7 @@ fn check(
     combine(&values.iter().collect::<Vec<_>>())
 }
 
-/// Evaluate an equality-filter JSONPath expression as a Boolean check.
+/// Evaluate a JSONPath filter expression as a Boolean check.
 ///
 /// # Parameters
 /// - `document`: parsed structured test output.
@@ -501,12 +478,35 @@ fn jsonpath_matches(document: &Value, path: &str) -> Result<bool> {
     for row in rows {
         let matches = filter.split(" && ").all(|condition| {
             let condition = condition.strip_prefix("@.").unwrap_or(condition);
-            let Some((key, literal)) = condition.split_once(" == ") else {
+            let Some((key, operator, literal)) =
+                crate::planning::evaluation::jsonpath_comparison(condition)
+            else {
                 return false;
             };
-            serde_json::from_str::<Value>(literal)
-                .ok()
-                .is_some_and(|expected| row.get(key).is_some_and(|actual| *actual == expected))
+            let Some(actual) = row.get(key) else {
+                return false;
+            };
+            let Ok(expected) = serde_json::from_str::<Value>(literal) else {
+                return false;
+            };
+            match operator {
+                "==" => *actual == expected,
+                "!=" => *actual != expected,
+                ">" | ">=" | "<" | "<=" => {
+                    let (Some(actual), Some(expected)) = (actual.as_f64(), expected.as_f64())
+                    else {
+                        return false;
+                    };
+                    match operator {
+                        ">" => actual > expected,
+                        ">=" => actual >= expected,
+                        "<" => actual < expected,
+                        "<=" => actual <= expected,
+                        _ => unreachable!(),
+                    }
+                }
+                _ => false,
+            }
         });
         if matches && property.is_none_or(|property| row.get(property).is_some()) {
             return Ok(true);
@@ -514,6 +514,7 @@ fn jsonpath_matches(document: &Value, path: &str) -> Result<bool> {
     }
     Ok(false)
 }
+
 fn causes(
     plan: &Value,
     student: &Expedient,

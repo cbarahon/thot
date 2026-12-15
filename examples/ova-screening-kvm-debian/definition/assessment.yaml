@@ -1,5 +1,5 @@
 # Ordered OVA screening workflow and evidence evaluation for Thot's on-demand engine.
-# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-14.
+# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-15.
 schema_version: thot.assessment/v1
 name: Arch Linux dualboot OVA libvirt screening
 settings:
@@ -132,49 +132,166 @@ checks:
     decode: stdout
     parameters:
       predicate: '$.disks[?(@.partition_scheme == "gpt")]'
-  layout_and_fstab:
-    tests: [inventory, arch-root, windows-system, import]
+  efi_partition_present:
+    name: EFI system partition present
+    description: Inventory identifies a GPT EFI System Partition backed by a FAT filesystem.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.gpt_type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" && @.filesystem_type == "vfat")]'
+  efi_partition_fat32:
+    name: EFI partition uses FAT32
+    description: The EFI System Partition is identified as FAT32.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.gpt_type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" && @.fat_variant == "FAT32")]'
+  efi_partition_size:
+    name: EFI partition size
+    description: The EFI System Partition is between 100 and 500 MiB inclusive.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.gpt_type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" && @.size_bytes >= 104857600 && @.size_bytes <= 524288000)]'
+  arch_partition_present:
+    name: Arch Linux partition present
+    description: Inventory identifies an Arch Linux partition.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.os_hint == "arch")]'
+  arch_fstab_root:
+    name: Arch root is mounted
+    description: The Arch root filesystem fstab includes the root mount point.
+    tests: [arch-root]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"mountpoint"\s*:\s*"/"'
+  arch_fstab_efi:
+    name: Arch mounts the EFI partition
+    description: The Arch root filesystem fstab includes /boot/efi.
+    tests: [arch-root]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"mountpoint"\s*:\s*"/boot/efi"'
+  windows_partition_present:
+    name: Installed Windows partition present
+    description: Inventory identifies an installed Windows system partition.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")]'
+  uefi_firmware:
+    name: Imported VM uses UEFI firmware
+    description: Import evidence records EFI firmware for the student VM.
+    tests: [import]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"firmware":"efi"'
+  dades_layout:
+    name: DADES partition layout
+    description: Verify the DADES partition size, filesystem, and intended use.
+    tests: [inventory, arch-root]
     operation: review
     parameters:
-      prompt: Review disk size, UEFI, shared FAT32 ESP, Arch root and fstab, installed Windows, and DADES size and filesystem.
+      prompt: Identify the DADES partition and verify its expected 10–15 GiB size, filesystem, and intended use.
   grub_menu:
+    name: GRUB menu detected
+    description: Both independent captures contain the GRUB menu signature.
     tests: [capture-first, capture-second]
-    operation: review
+    operation: regex
     parameters:
-      prompt: Inspect the first two independent boot captures and identify the GRUB menu entries.
+      field: stdout
+      pattern: '(?i)GNU GRUB'
   arch_boot:
+    name: Arch boot review
+    description: Instructor confirms that the Arch boot evidence reaches the expected system.
     tests: [capture-first, capture-second]
     operation: review
     parameters:
       prompt: Identify evidence that Arch Linux booted from the first two independent captures.
   windows_boot:
+    name: Windows boot review
+    description: Instructor confirms that the Windows boot evidence reaches the expected system.
     tests: [capture-first, capture-second]
     operation: review
     parameters:
       prompt: Identify evidence that Windows booted from the first two independent captures.
   pdf_review:
+    name: Worksheet review
+    description: Instructor reviews the private PDF worksheet against the activity requirements.
     tests: []
     operation: review
     parameters:
       prompt: Review the private PDF worksheet for BIOS/UEFI, MBR/GPT, installation and resizing, screenshots, administration, updates, drivers, rolling release, justifications, color coding and troubleshooting.
   alpine_challenge:
+    name: Optional Alpine challenge
+    description: Instructor reviews optional Alpine detection, shared ESP use, and GRUB regeneration.
     tests: [alpine-root, capture-first, capture-second, capture-third]
     operation: review
     parameters:
       prompt: "Optional challenge: review Alpine root, shared ESP use and regenerated GRUB evidence. This item is excluded from the base grade."
 rubrics:
+  efi_partition:
+    name: EFI partition
+    description: Aggregate the presence, FAT32 format, and reasonable size of the EFI partition.
+    calculation: weighted_sum
+    scale: 3
+    criteria:
+      - {input: efi_partition_present, weight: 1}
+      - {input: efi_partition_fat32, weight: 1}
+      - {input: efi_partition_size, weight: 1}
+  automated_layout:
+    name: Automated layout checks
+    description: Automated checks of partition scheme, OS partitions, fstab, and firmware.
+    calculation: weighted_sum
+    scale: 5
+    criteria:
+      - {input: gpt_present, weight: 1}
+      - {input: arch_partition_present, weight: 1}
+      - {input: arch_fstab_root, weight: 1}
+      - {input: windows_partition_present, weight: 1}
+      - {input: uefi_firmware, weight: 1}
   screening:
     calculation: weighted_sum
     scale: 10
     criteria:
       - {input: gpt_present, weight: 1}
-      - {input: layout_and_fstab, weight: 2}
-      - {input: grub_menu, weight: 1}
-      - {input: arch_boot, weight: 2}
-      - {input: windows_boot, weight: 2}
-      - {input: pdf_review, weight: 2}
+      - {input: efi_partition_present, weight: 0.75}
+      - {input: efi_partition_fat32, weight: 0.75}
+      - {input: efi_partition_size, weight: 0.75}
+      - {input: arch_partition_present, weight: 0.5}
+      - {input: arch_fstab_root, weight: 0.5}
+      - {input: arch_fstab_efi, weight: 0.5}
+      - {input: windows_partition_present, weight: 0.5}
+      - {input: uefi_firmware, weight: 0.5}
+      - {input: dades_layout, weight: 1}
+      - {input: grub_menu, weight: 0.75}
+      - {input: arch_boot, weight: 0.75}
+      - {input: windows_boot, weight: 0.75}
+      - {input: pdf_review, weight: 1}
 grades:
+  automated:
+    name: Automated grade
+    description: Provisional numeric grade from evidence-backed checks only; no instructor reviews.
+    rubrics: [efi_partition, automated_layout]
+    calculation: weighted_avg
+    weights: [3, 5]
+    scale: 10
+    not_delivered_mark: null
   final:
+    name: Final grade
+    description: Final grade including instructor reviews; remains pending until required reviews are recorded.
     rubrics: [screening]
+    calculation: weighted_avg
+    weights: [1]
     scale: 10
     not_delivered_mark: null

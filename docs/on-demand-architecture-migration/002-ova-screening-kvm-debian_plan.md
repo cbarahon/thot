@@ -58,14 +58,17 @@ For both `disk_id` and one-based `partition_number`, bind `from_result.test: inv
 
 | Check | Evidence and decision | Points |
 | --- | --- | ---: |
-| `gpt_present` | `inventory`, `operation: jsonpath`, `decode: stdout`, `parameters.predicate` set to `$.observation.disks[?(@.partition_scheme == "gpt")]` | 1 |
-| `layout_and_fstab` | `inventory`, `arch-root`, `windows-system`, `import`. Review 60 GB disk, UEFI, shared 500 MB FAT32 ESP, resized Arch root around 20 GB, Windows installation, shared DADES partition around 10–15 GB, filesystem choice and fstab identity | 2 |
-| `grub_menu` | First two captures, inspect GRUB and offered entries | 1 |
-| `arch_boot`, `windows_boot` | First two captures for each check, identify OS landmarks manually | 2 each |
-| `pdf_review` | `tests: []`. Review the required PDF privately for BIOS/UEFI and MBR/GPT concepts, manual installation and resizing, screenshots, administration, update policies, drivers, rolling release, justifications, color coding and troubleshooting | 2 |
+| `gpt_present`, `arch_partition_present`, `windows_partition_present` | JSONPath filters over inventory JSON stdout. Windows requires `os_hint: windows` and `role_hint: installed_system` | Automated binary checks |
+| `efi_partition_present`, `efi_partition_fat32`, `efi_partition_size` | JSONPath filters require the GPT EFI System Partition type and respectively a FAT filesystem, FAT32 variant, and size from 100 through 500 MiB | EFI rubric, scale 3 |
+| `arch_fstab_root`, `arch_fstab_efi` | Regex checks on the Arch probe's captured JSON stdout | Automated evidence checks |
+| `uefi_firmware` | Regex on import JSON stdout for EFI firmware | Automated evidence check |
+| `grub_menu` | Regex on the first two captures for the GRUB signature | Automated evidence check |
+| `dades_layout` | Instructor review of DADES partition size, filesystem and use | Final screening only |
+| `arch_boot`, `windows_boot` | Instructor confirmation of actual OS boot evidence | Final screening only |
+| `pdf_review` | `tests: []`. Review the required PDF privately for BIOS/UEFI and MBR/GPT concepts, manual installation and resizing, screenshots, administration, update policies, drivers, rolling release, justifications, color coding and troubleshooting | Final screening only |
 | `alpine_challenge` | `alpine-root` and all three captures, optional shared ESP and regenerated GRUB evidence | Excluded |
 
-All except GPT use `operation: review` with a prompt. Keep the PDF outside guest intake and link the private worksheet to student, run and OVA digest. Use `rubrics.screening` with `weighted_sum`, scale 10 and six `{input, weight}` criteria above, then `grades.final` with `rubrics: [screening]`, scale 10 and null missing-work policy. No lifecycle points, automatic OS inference, rounding or new academic thresholds. The rubric remains provisional. Gate O01–02 on a reviewed mapping and expected dual/triple, missing and malformed cases. Implement compiler checks in subsequent sprints.
+The example now defines two grades. `grades.automated` aggregates the EFI and automated-layout rubrics and has no instructor-review dependency. `grades.final` includes the screening rubric, including DADES, boot and worksheet reviews, and remains pending until those decisions are recorded. Regex is a supported built-in check operation; JSONPath filters support scalar equality/inequality and numeric comparisons. `thot run checks [RUN_ID]` recomputes an existing terminal run's evaluation from committed evidence without rerunning tests or creating a run. Keep the PDF outside guest intake and link the private worksheet to student, run and OVA digest. The rubric remains provisional pending qualification against expected dual/triple-boot, missing and malformed cases.
 
 ### Sprint 2 · Resolve and select the platform
 

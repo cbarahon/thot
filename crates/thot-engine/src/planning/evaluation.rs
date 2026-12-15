@@ -1,5 +1,5 @@
 //! Purpose: Compile frozen on-demand checks, reviews, rubrics, and grade rules.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-15.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -551,14 +551,16 @@ fn validate_jsonpath(path: &str, field: &str) -> Result<()> {
         .ok_or_else(|| format!("{field}: malformed JSONPath filter"))?;
     for condition in filter.split(" && ") {
         let condition = condition.strip_prefix("@.").unwrap_or(condition);
-        let Some((key, literal)) = condition.split_once(" == ") else {
+        let Some((key, operator, literal)) = jsonpath_comparison(condition) else {
             return Err(format!("{field}: malformed JSONPath condition"));
         };
+        let value = serde_json::from_str::<Value>(literal)
+            .map_err(|_| format!("{field}: invalid JSONPath condition"))?;
         if key.is_empty()
             || !key
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            || serde_json::from_str::<String>(literal).is_err()
+            || (matches!(operator, ">" | ">=" | "<" | "<=") && !value.is_number())
         {
             return Err(format!("{field}: invalid JSONPath condition"));
         }
@@ -573,4 +575,18 @@ fn validate_jsonpath(path: &str, field: &str) -> Result<()> {
         return Err(format!("{field}: malformed JSONPath property"));
     }
     Ok(())
+}
+
+/// Split one supported JSONPath comparison into its field, operator, and JSON literal.
+///
+/// # Parameters
+/// - `condition`: filter condition without the leading `@.` marker.
+pub(crate) fn jsonpath_comparison(condition: &str) -> Option<(&str, &str, &str)> {
+    ["==", "!=", ">=", "<=", ">", "<"]
+        .into_iter()
+        .find_map(|operator| {
+            let delimiter = format!(" {operator} ");
+            let (field, literal) = condition.split_once(delimiter.as_str())?;
+            Some((field, operator, literal))
+        })
 }

@@ -56,19 +56,21 @@ Alpine probe. Missing or ambiguous required partition bindings remain pending.
 Independent captures are still attempted when another evidence node fails;
 teardown and provider cleanup remain required.
 
-The base screening rubric is provisional and totals ten points: GPT (1),
-layout and fstab review (2), GRUB menu (1), Arch boot (2), Windows boot (2),
-and private PDF review (2). The optional Alpine challenge is excluded from
-the base grade. Reviews require instructor judgment; Thot does not infer an OS
-from a menu position or screenshot. Keep the PDF and completed review worksheet
-private, linked to the student, run, and OVA digest outside guest intake.
+The assessment separates a ten-point **Automated grade** from the ten-point
+**Final grade**. The automated grade aggregates an EFI rubric (EFI partition
+present, FAT32, and 100–500 MiB) with checks for GPT, Arch, its root fstab,
+installed Windows, and UEFI import. It does not depend on review decisions.
+The final grade includes those checks plus instructor reviews for the DADES
+partition, actual Arch and Windows boot evidence, and the private worksheet.
+GRUB menu detection is automatic. The optional Alpine challenge is excluded
+from both base grades. Keep the PDF and completed review worksheet private,
+linked to the student, run, and OVA digest outside guest intake.
 
 | Review item | Verdict | Reason and evidence references |
 | --- | --- | --- |
-| Layout and fstab | Pass / fail / unresolved | |
-| GRUB menu | Pass / fail / unresolved | |
 | Arch boot | Pass / fail / unresolved | |
 | Windows boot | Pass / fail / unresolved | |
+| DADES partition layout | Pass / fail / unresolved | |
 | PDF review | Pass / fail / unresolved | |
 | Optional Alpine challenge | Pass / fail / unresolved / not attempted | |
 
@@ -102,6 +104,18 @@ thot validate
 thot config show --effective
 thot run --plan
 ```
+
+After a run is completed or failed, refresh its evaluation from committed test
+outputs without repeating long-running tests:
+
+```sh
+thot run checks [RUN_ID]
+```
+
+Without `RUN_ID`, Thot reevaluates the selected run in this project. The command
+updates that run in place and preserves instructor review decisions. The
+`automated` grade can be reported as soon as its evidence-backed checks resolve;
+the `final` grade remains pending until required reviews are recorded.
 
 A successful configuration check does not qualify Drive access, guest boot,
 native operations, or the grading decisions. For real-provider trials, follow
