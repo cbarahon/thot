@@ -1,5 +1,5 @@
 //! Purpose: Verify evaluation, scoring, and durable instructor review behavior.
-//! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-15.
 
 use super::*;
 use crate::{
@@ -7,6 +7,25 @@ use crate::{
     sandbox_repository::on_demand::{AttemptCommit, RunWriter, State as RunState},
 };
 use chrono::Utc;
+
+/// Verify an assessment may expose an automated grade alongside its final grade.
+///
+/// # Parameters
+/// This test takes no parameters.
+#[test]
+fn planner_accepts_multiple_independent_grades() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("definition/assessment.yaml");
+    let mut assessment: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let final_grade = assessment["grades"]["final"].clone();
+    assessment["grades"]["automated"] = final_grade;
+    std::fs::write(&path, serde_yaml::to_string(&assessment).unwrap()).unwrap();
+
+    fixture
+        .compile()
+        .expect("multiple named grades should compile");
+}
 
 /// Verify JSONPath truth checks distinguish a present GPT disk from no match.
 ///

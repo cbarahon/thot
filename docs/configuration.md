@@ -520,7 +520,7 @@ Evaluation reads persisted observations. Use unique IDs across checks, marks, ru
 
 A zero divisor, out-of-range mark, missing review or unresolved required observation yields pending with a diagnostic. Check failure on complete evidence can yield zero. Infrastructure failures propagate pending to dependent results. Missing submission, timeout and operational failure remain distinct. JSONPath checks parse the raw complete stdout stream as JSON; they do not depend on a human-readable report or a separate observation wrapper.
 
-For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rubrics, and grades from the run's frozen evaluation rules and committed test evidence. It updates that existing run and does not execute workflow tests or create another run. Existing instructor review decisions are retained and cannot be changed by reevaluation. Without an ID, the project-selected run is used.
+For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rubrics, and grades from the run's frozen evaluation rules and committed test evidence. It updates that existing run and does not execute workflow tests or create another run. Existing instructor review decisions are retained and cannot be changed by reevaluation. Without an ID, the project-selected run is used. Changes to live project checks do not rewrite an older run's frozen evaluation rules; they apply to subsequently planned runs.
 
 ### Rubrics, grades and reports
 

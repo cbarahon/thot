@@ -428,9 +428,6 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         {
             return Err(format!("{path}.not_delivered_mark: only null is supported"));
         }
-        if !grades.is_empty() {
-            return Err(format!("{path}: only one final grade is supported"));
-        }
         grades.insert(
             name,
             Grade {
