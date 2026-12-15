@@ -21,6 +21,40 @@ thot report
 
 The first run downloads the pinned Alpine image and prepares an immutable baseline. Subsequent runs reuse the verified cache. Each student receives a fresh disposable overlay. Staged submissions and historical evidence remain until explicit `thot cleanup [RUN_ID]`; cleanup preserves reports and originals.
 
+## Reports
+
+Run these commands from a project directory or a directory inside it. Report
+commands use the newest saved run by default. Supply its run ID to report an
+earlier run. Reports read the frozen plans, student expedients, and saved
+evidence directly. After `thot run checks`, they use the new evaluation saved
+in the same run.
+
+| Command | Output |
+| --- | --- |
+| `thot report [RUN_ID]` or `thot report expedients [RUN_ID]` | Student matrices for tests, checks, rubrics, and final grades |
+| `thot report runs` | Run history and test progress |
+| `thot report deliveries [tests\|checks] [RUN_ID]` | Delivery summary or per-test or per-check matrix |
+| `thot report test_stats [RUN_ID]` | Test outcomes and durations |
+| `thot report checks_stats [RUN_ID]` | Check outcomes |
+| `thot report rubric_stats [RUN_ID]` | Rubric score distributions |
+| `thot report grades --evaluation-items --csv [RUN_ID]` | Moodle grades CSV on stdout |
+| `thot report grades --students --pdf [RUN_ID]` | Individual progress PDFs and linked test artifacts |
+| `thot report grades --professor --pdf [RUN_ID]` | Instructor grade and assessment matrices in a PDF |
+| `thot report grades --all [RUN_ID]` | Student and instructor PDFs plus Moodle CSV |
+
+Matrix, summary and statistics reports accept `--csv`, `--yaml`, or `--json`.
+Pending grades appear as blank cells. Test markers describe the saved process
+outcome. Check and rubric timing fields remain empty because the engine does
+not measure those durations.
+
+The grade bundle defaults to `grades/<run-id>/`. It contains
+`professor_grades.pdf`, `moodle_grades.csv`, and the `students/` directory.
+Use `--output-dir DIR` to choose another destination for the bundle or either
+PDF command. Keep a student PDF's artifact directory with the PDF to preserve
+its links. The same tool can be built on its own with
+`cargo build -p thot-reporting`. The standalone executable accepts the arguments
+that follow `thot report`.
+
 ## Build and validate
 
 Use a current stable Rust toolchain:

@@ -1,6 +1,6 @@
 //! Durable run storage and ordered student-facing expedient summaries for on-demand runs.
 //! Acknowledgments are returned only after evidence, references and status are synced.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
 use crate::planning::CompiledPlan;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -34,45 +34,8 @@ fn acquisition_source_kind(source_config: &serde_json::Value) -> Result<&'static
     }
 }
 
-pub fn encode_id(id: &str) -> String {
-    let mut output = String::from("id-");
-    for byte in id.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
-            output.push(byte as char);
-        } else {
-            output.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    output
-}
-
-pub fn decode_id(encoded: &str) -> Result<String> {
-    let mut bytes = Vec::new();
-    let mut rest = encoded
-        .strip_prefix("id-")
-        .ok_or("invalid encoded ID prefix")?
-        .as_bytes();
-    while let Some((&byte, tail)) = rest.split_first() {
-        if byte == b'%' {
-            if tail.len() < 2 {
-                return Err("invalid encoded ID".into());
-            }
-            let hex = std::str::from_utf8(&tail[..2]).map_err(|error| error.to_string())?;
-            bytes.push(u8::from_str_radix(hex, 16).map_err(|error| error.to_string())?);
-            rest = &tail[2..];
-        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
-            bytes.push(byte);
-            rest = tail;
-        } else {
-            return Err("invalid encoded ID".into());
-        }
-    }
-    let id = String::from_utf8(bytes).map_err(|error| error.to_string())?;
-    if id.is_empty() || encode_id(&id) != encoded {
-        return Err("noncanonical encoded ID".into());
-    }
-    Ok(id)
-}
+use thot_core::run_files::valid_run_id;
+pub use thot_core::run_files::{decode_id, encode_id};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1991,21 +1954,6 @@ pub fn select(project: &Path, id: Option<&str>) -> Result<PathBuf> {
     });
     paths.pop().ok_or("no persisted run found".into())
 }
-fn valid_run_id(id: &str) -> bool {
-    if !id.is_ascii()
-        || !id.starts_with("run_")
-        || id.len() < 23
-        || chrono::NaiveDateTime::parse_from_str(&id[4..23], "%Y%m%d_%H%M%S_%3f").is_err()
-    {
-        return false;
-    }
-    id.len() == 23
-        || id.as_bytes().get(23) == Some(&b'_')
-            && id[24..]
-                .parse::<u64>()
-                .is_ok_and(|suffix| suffix.to_string() == id[24..])
-}
-
 pub fn preflight(path: &Path, volatile: bool) -> Result<()> {
     let result = (|| {
         let canonical = io(path.canonicalize())?;

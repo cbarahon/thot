@@ -5,6 +5,7 @@ members = [
   "crates/thot-provider-kvm", "crates/thot-provider-debian",
   "crates/thot-engine", "crates/thot-delivery", "apps/thot-cli",
   "apps/thot-alpine-agent", "apps/thot-test-modules",
+  "crates/thot-reporting",
 ]
 exclude = ["retired"]
 

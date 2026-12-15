@@ -1,0 +1,446 @@
+//! Read Thot's persisted run status, frozen plans, and committed student records.
+//! Author: Codex; created and last edited 2026-12-15.
+
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::{Component, Path, PathBuf},
+};
+
+use chrono::{DateTime, NaiveDateTime, Utc};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use thot_core::run_files::{
+    decode_id, encode_id, evaluation_plan_snapshot, execution_plan_digest, valid_run_id,
+};
+
+use crate::Result;
+
+#[derive(Deserialize)]
+pub(crate) struct Status {
+    schema_version: String,
+    pub run_id: String,
+    project: PathBuf,
+    pub state: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Status {
+    /// Tell whether the saved state represents a run still in progress.
+    pub fn active(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "starting" | "validating" | "awaiting_authorization" | "running"
+        )
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Student {
+    pub student_id: String,
+    #[serde(default)]
+    pub name: String,
+    pub email: Option<String>,
+    #[serde(default)]
+    pub assignment: BTreeMap<String, Assignment>,
+    #[serde(default)]
+    pub availability: BTreeMap<String, DeliveryMetadata>,
+    #[serde(default)]
+    pub tests: BTreeMap<String, Vec<Attempt>>,
+    #[serde(default)]
+    pub evaluation: Value,
+    #[serde(default)]
+    pub nodes: BTreeMap<String, Progress>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Assignment {
+    pub source: String,
+    pub locator: String,
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DeliveryMetadata {
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Progress {
+    pub started_at: Option<DateTime<Utc>>,
+    pub attempt: u32,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Attempt {
+    pub number: u32,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub outcome: String,
+    pub exit_code: Option<i32>,
+    pub stdout: Stream,
+    pub stderr: Stream,
+    #[serde(default)]
+    pub artifacts: Vec<Artifact>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Stream {
+    pub path: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Artifact {
+    pub source_path: String,
+    pub stream: Stream,
+}
+
+pub(crate) struct Run {
+    pub path: PathBuf,
+    pub status: Status,
+    pub plan: Value,
+    pub assessment: Value,
+    pub rules: Value,
+    pub students: Vec<Student>,
+}
+
+/// Discover valid run directories under the project containing `cwd`, newest first.
+pub(crate) fn paths(cwd: &Path) -> Result<Vec<PathBuf>> {
+    let root = thot_core::on_demand::discover(cwd, false)?;
+    let runs = root.join("runs");
+    let entries = match fs::symlink_metadata(&runs) {
+        Ok(meta) if meta.is_dir() => fs::read_dir(&runs)?,
+        Ok(_) => return Err(format!("{} is not a run directory", runs.display()).into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry.file_name().to_str().is_some_and(valid_run_id)
+            && entry.path().join("status.yaml").is_file()
+        {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort_by_key(|path| {
+        let id = path.file_name().unwrap().to_str().unwrap();
+        std::cmp::Reverse((
+            id[..23].to_owned(),
+            id.get(24..).and_then(|n| n.parse::<u64>().ok()),
+        ))
+    });
+    Ok(paths)
+}
+
+/// Read the run selected by `id` from the project containing `cwd`, or the newest run.
+pub(crate) fn select_optional(cwd: &Path, id: Option<&str>) -> Result<Option<Run>> {
+    if let Some(id) = id
+        && !valid_run_id(id)
+    {
+        return Err(format!("invalid run ID {id:?}").into());
+    }
+    let mut paths = paths(cwd)?.into_iter();
+    if let Some(id) = id {
+        let path = paths
+            .find(|path| path.file_name().is_some_and(|name| name == id))
+            .ok_or_else(|| format!("run {id:?} was not found"))?;
+        return Ok(Some(Run::open(path)?));
+    }
+    paths.next().map(Run::open).transpose()
+}
+
+/// Require a saved run selected by `id` from the project containing `cwd`.
+pub(crate) fn select(cwd: &Path, id: Option<&str>) -> Result<Run> {
+    select_optional(cwd, id)?
+        .ok_or_else(|| "no runs are available; create a run before requesting reports".into())
+}
+
+impl Run {
+    /// Open a persisted run at `path` and verify that its records refer to its frozen plans.
+    pub(crate) fn open(path: PathBuf) -> Result<Self> {
+        let status: Status = yaml(&path, Path::new("status.yaml"))?
+            .ok_or_else(|| format!("run status is missing in {}", path.display()))?;
+        if status.schema_version != "thot.status/v1"
+            || path
+                .file_name()
+                .is_none_or(|name| name != status.run_id.as_str())
+        {
+            return Err(format!(
+                "invalid persisted run identity or schema in {}",
+                path.display()
+            )
+            .into());
+        }
+        let frozen: Value =
+            yaml(&path, Path::new("snapshots/effective-plan.yaml"))?.unwrap_or_default();
+        let evaluation: Value =
+            yaml(&path, Path::new("snapshots/evaluation-plan.yaml"))?.unwrap_or_default();
+        let (execution_digest, evaluation) = snapshots(&status, &frozen, evaluation)?;
+
+        let mut students = Vec::new();
+        for entry in fs::read_dir(&path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(encoded) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".yaml"))
+                .filter(|name| name.starts_with("id-"))
+            else {
+                continue;
+            };
+            let runtime = Path::new(encoded).join("runtime.yaml");
+            let student: Student = match yaml(&path, &runtime)? {
+                Some(student) => student,
+                None => yaml(&path, Path::new(&name))?
+                    .ok_or_else(|| format!("missing expedient {}", entry.path().display()))?,
+            };
+            if decode_id(encoded)? != student.student_id {
+                return Err(
+                    format!("expedient identity mismatch in {}", entry.path().display()).into(),
+                );
+            }
+            validate_evaluation(&student, &frozen, &execution_digest, &evaluation)?;
+            students.push(student);
+        }
+        students.sort_by(|a, b| a.student_id.cmp(&b.student_id));
+        Ok(Self {
+            path,
+            status,
+            plan: frozen["plan"].clone(),
+            assessment: evaluation["definition"].clone(),
+            rules: evaluation["rules"].clone(),
+            students,
+        })
+    }
+
+    /// Return the creation timestamp encoded in this run's validated directory name.
+    pub(crate) fn created_at(&self) -> String {
+        NaiveDateTime::parse_from_str(&self.status.run_id[4..23], "%Y%m%d_%H%M%S_%3f")
+            .unwrap()
+            .and_utc()
+            .to_rfc3339()
+    }
+
+    /// Return frozen IDs for report `section`, using workflow order for tests.
+    pub(crate) fn columns(&self, section: &str) -> Vec<String> {
+        if section == "tests" {
+            return array(&self.plan["nodes"])
+                .iter()
+                .filter_map(|node| node["id"].as_str().map(str::to_owned))
+                .collect();
+        }
+        self.assessment[section]
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.keys().cloned())
+            .collect()
+    }
+
+    /// Find a frozen workflow node by `id`.
+    pub(crate) fn node(&self, id: &str) -> &Value {
+        array(&self.plan["nodes"])
+            .iter()
+            .find(|node| node["id"] == id)
+            .unwrap_or(&Value::Null)
+    }
+}
+
+impl Student {
+    /// Return the last committed attempt for workflow node `id`.
+    pub(crate) fn latest(&self, id: &str) -> Option<&Attempt> {
+        self.tests
+            .get(id)?
+            .iter()
+            .max_by_key(|attempt| attempt.number)
+    }
+
+    /// Display a delivery's captured name or a suitable label from its saved assignment.
+    ///
+    /// `id` identifies the logical delivery and `assignment` identifies the original.
+    pub(crate) fn filename<'a>(&'a self, id: &'a str, assignment: &'a Assignment) -> &'a str {
+        self.availability
+            .get(id)
+            .and_then(|metadata| metadata.name.as_deref())
+            .or(assignment.name.as_deref())
+            .or_else(|| {
+                assignment
+                    .locator
+                    .strip_prefix("file:")
+                    .and_then(|locator| Path::new(locator).file_name()?.to_str())
+            })
+            .unwrap_or(id)
+    }
+
+    /// List this student's assigned delivery names as one legacy report cell.
+    pub(crate) fn delivery_names(&self) -> String {
+        self.assignment
+            .iter()
+            .map(|(id, assignment)| self.filename(id, assignment))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl Attempt {
+    /// Translate the operational outcome and process code into a legacy report status.
+    pub(crate) fn status(&self) -> &str {
+        match self.outcome.as_str() {
+            "completed" if self.exit_code.unwrap_or(0) == 0 => "passed",
+            "completed" | "missing" | "not_delivered" => "failed",
+            "skipped" => "skipped",
+            "timed_out" => "timed_out",
+            "cancelled" => "cancelled",
+            _ => "error",
+        }
+    }
+
+    /// Return the recorded duration in milliseconds for this attempt.
+    pub(crate) fn duration_ms(&self) -> u64 {
+        (self.finished_at - self.started_at)
+            .num_milliseconds()
+            .max(0) as u64
+    }
+}
+
+/// Validate `frozen` and `evaluation` against their digests and recorded run `status`.
+///
+/// Older persisted runs store both phases inside the execution plan.
+fn snapshots(status: &Status, frozen: &Value, mut evaluation: Value) -> Result<(String, Value)> {
+    if frozen.is_null() && evaluation.is_null() {
+        return Ok((String::new(), Value::Null));
+    }
+    let execution_digest = execution_plan_digest(frozen)?;
+    let expected = match frozen["schema_version"].as_str() {
+        Some("thot.run-plan/v2") => execution_digest.clone(),
+        None | Some("thot.run-plan/v1") => digest(&frozen["plan"])?,
+        _ => return Err("unsupported frozen execution plan schema".into()),
+    };
+    if frozen["digest"] != expected
+        || frozen["plan"]["project_root"].as_str() != status.project.to_str()
+    {
+        return Err("frozen execution plan identity or digest mismatch".into());
+    }
+    if evaluation.is_null() {
+        if frozen["schema_version"] == "thot.run-plan/v2" {
+            return Err("separate evaluation plan is missing".into());
+        }
+        evaluation = serde_json::to_value(evaluation_plan_snapshot(frozen)?)?;
+    }
+    let payload =
+        serde_json::json!({"definition": evaluation["definition"], "rules": evaluation["rules"]});
+    if evaluation["schema_version"] != "thot.evaluation-plan/v1"
+        || evaluation["digest"] != digest(&payload)?
+    {
+        return Err("frozen evaluation plan identity or digest mismatch".into());
+    }
+    Ok((execution_digest, evaluation))
+}
+
+/// Check that a committed `student` evaluation belongs to the selected frozen plans.
+///
+/// `frozen` carries the legacy digest. `execution_digest` is the normalized
+/// execution identity. `evaluation` is the currently committed evaluation plan.
+fn validate_evaluation(
+    student: &Student,
+    frozen: &Value,
+    execution_digest: &str,
+    evaluation: &Value,
+) -> Result<()> {
+    let result = &student.evaluation;
+    if result.is_null() {
+        return Ok(());
+    }
+    let execution = result
+        .get("execution_plan_digest")
+        .unwrap_or(&result["plan_digest"]);
+    let evaluation_digest = result["evaluation_plan_digest"]
+        .as_str()
+        .filter(|digest| !digest.is_empty());
+    if result["schema_version"] != "thot.evaluation/v1"
+        || result["student_id"] != student.student_id
+        || !(execution == execution_digest || execution == &frozen["digest"])
+        || evaluation_digest.is_some_and(|digest| evaluation["digest"] != digest)
+    {
+        return Err(format!(
+            "committed evaluation identity mismatch for {}",
+            student.student_id
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Hash the canonical JSON serialization of a persisted plan `value`.
+fn digest(value: &Value) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+}
+
+/// Interpret the JSON `value` as a list, defaulting to an empty list.
+pub(crate) fn array(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// Parse a saved YAML record at `relative` inside the run's `root`.
+fn yaml<T: serde::de::DeserializeOwned>(root: &Path, relative: &Path) -> Result<Option<T>> {
+    file(root, relative)?
+        .map(|file| {
+            serde_yaml::from_reader(file)
+                .map_err(|error| format!("{}: {error}", root.join(relative).display()).into())
+        })
+        .transpose()
+}
+
+/// Open a regular file beneath `root` at `relative`, rejecting links and traversal.
+fn file(root: &Path, relative: &Path) -> Result<Option<File>> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(format!("invalid run-relative path {}", relative.display()).into());
+        };
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_symlink() => {}
+            Ok(_) => return Err(format!("symlink in run file path {}", path.display()).into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)?;
+    if !file.metadata()?.is_file() {
+        return Err(format!("{} is not a regular file", path.display()).into());
+    }
+    Ok(Some(file))
+}
+
+/// Read verified `stream` bytes confined to one `student_id` and `test_id` within `run`.
+pub(crate) fn read_stream(
+    run: &Path,
+    student_id: &str,
+    test_id: &str,
+    stream: &Stream,
+) -> Result<Vec<u8>> {
+    let prefix = PathBuf::from(encode_id(student_id)).join(encode_id(test_id));
+    let path = Path::new(&stream.path);
+    if !path.starts_with(&prefix) {
+        return Err(format!("stream is outside its test directory: {}", path.display()).into());
+    }
+    let file = file(run, path)?.ok_or_else(|| format!("missing stream {}", path.display()))?;
+    let mut data = Vec::new();
+    file.take(stream.bytes.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 != stream.bytes || format!("{:x}", Sha256::digest(&data)) != stream.sha256
+    {
+        return Err(format!("stream digest or length mismatch: {}", path.display()).into());
+    }
+    Ok(data)
+}

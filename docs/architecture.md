@@ -148,6 +148,16 @@ Evaluation is a separate phase over stored observations:
 
 Use current reporting behavior as the baseline: instructor, student-redacted, and export projections, and the current signed full-evidence instructor ZIP archive format. Supported output formats include terminal, JSON, YAML, CSV, HTML, and PDF.
 
+The `thot-reporting` crate implements the `thot report` commands and can also
+be built as a standalone tool. It reads `runs/<run-id>/status.yaml`, the frozen
+plans, and the per-student expedients and runtime records directly. It shares
+the persisted ID and digest definitions in `thot-core` with the writer.
+Reports use saved scores and resolve student PDF evidence from the committed
+attempts only. They neither start the engine nor load the live assessment.
+The migrated commands produce terminal, CSV, YAML, and JSON matrices and
+statistics, student and instructor PDFs, and Moodle CSV. See the [report
+commands](../README.md#reports).
+
 ## 6. Reliability, security, and deployment
 
 Run persistence is incremental and atomic on supported local filesystems. Assessment, automatic recovery and cleanup require supported local storage. Preflight rejects known network or removable mounts and unknown storage types. Keep active run state outside synchronized folders. Each run records frozen definition/instance snapshots, inputs/digests, context, module versions, observations, and grades to explain results and compare instructor changes, not to guarantee reproducibility. A run stores the immutable execution plan in `snapshots/effective-plan.yaml` and the independently replaceable assessment rules and presentation order in `snapshots/evaluation-plan.yaml`. Each phase has its own SHA-256 digest: the execution digest covers platform, inputs, selected operations, workflow nodes, and runtime settings; the evaluation digest covers assessment definitions and their compiled rules. `thot run checks` compiles the current project assessment, verifies that workflow nodes, roster, and delivery assignments still match the run, preserves the original execution plan and its digest, replaces the evaluation snapshot in place, and recomputes results from committed observations and evidence. Changed host binaries or platform setup do not block reevaluation because the command does not dispatch them. It does not rerun tests or create another run. Run information is read-only to ordinary consumers during assessment; the local agent temporarily opens its own files for updates and restores read-only access. Manual edits are unsupported and may produce unpredictable results, though the professor owns the files and Thot cannot prevent edits. Resource manifests identify ownership; recovery reconciles conservatively and only removes verified resources.
