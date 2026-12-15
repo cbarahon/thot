@@ -705,7 +705,7 @@ impl RunWriter {
     /// Replace the mutable evaluation plan after verifying its saved-evidence contract is unchanged.
     ///
     /// # Parameters
-    /// - `candidate`: freshly compiled project plan whose execution digest must match this run.
+    /// - `candidate`: freshly compiled project plan whose workflow and evidence identity must match this run.
     pub fn update_evaluation_plan(&self, candidate: &CompiledPlan) -> Result<()> {
         if !matches!(self.status.state, State::Completed | State::Failed) {
             return Err("evaluation rules can only be updated for a terminal run".into());
@@ -740,7 +740,32 @@ impl RunWriter {
                 }
             }
         }
-        self.yaml("snapshots/evaluation-plan.yaml", &evaluation_plan)
+        self.yaml("snapshots/evaluation-plan.yaml", &evaluation_plan)?;
+        if frozen["schema_version"] != "thot.run-plan/v2" {
+            let effective_path = self.path.join("snapshots/effective-plan.yaml");
+            let mut effective: serde_yaml::Value = read_yaml(&effective_path)?;
+            let effective_json =
+                serde_json::to_value(&effective).map_err(|error| error.to_string())?;
+            let execution_digest = crate::planning::execution_plan_digest(&effective_json)?;
+            let envelope = effective
+                .as_mapping_mut()
+                .ok_or("frozen plan envelope must be a mapping")?;
+            envelope.insert(
+                serde_yaml::Value::from("schema_version"),
+                serde_yaml::Value::from("thot.run-plan/v2"),
+            );
+            envelope.insert(
+                serde_yaml::Value::from("digest"),
+                serde_yaml::Value::from(execution_digest),
+            );
+            envelope.remove(serde_yaml::Value::from("evaluation_digest"));
+            effective["plan"]
+                .as_mapping_mut()
+                .ok_or("frozen plan data must be a mapping")?
+                .remove(serde_yaml::Value::from("evaluation"));
+            self.yaml("snapshots/effective-plan.yaml", &effective)?;
+        }
+        Ok(())
     }
 
     pub fn node(
