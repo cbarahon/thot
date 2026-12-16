@@ -1,5 +1,5 @@
 //! Sequential execution of a frozen on-demand plan.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
 use crate::{
     control::{self, Active, AgentOwnership, Command},
     sandbox_repository::on_demand::{
@@ -190,22 +190,25 @@ pub fn execute(
                         "blocked".to_owned()
                     } else {
                         let action = (|| -> Result<()> {
-                            let native_bindings =
-                                if source["operations"][operation]["implementation"] == "native" {
-                                    match resolve_result_bindings(
-                                        &node["parameters"],
-                                        &source["operations"][operation],
-                                        &prior_observations,
-                                    )? {
-                                        Some(bindings) => Some(bindings),
-                                        None => {
-                                            observation.outcome = Some("skipped".into());
-                                            return Ok(());
-                                        }
+                            let native_bindings = if source["operations"][operation]["implementation"]
+                                == "native"
+                            {
+                                match resolve_result_bindings(
+                                    &node["parameters"],
+                                    &source["operations"][operation],
+                                    &prior_observations,
+                                )? {
+                                    Some(bindings) => Some(bindings),
+                                    None => {
+                                        observation.outcome = Some("skipped".into());
+                                        observation.stderr =
+                                            b"no matching row in the earlier observation".to_vec();
+                                        return Ok(());
                                     }
-                                } else {
-                                    None
-                                };
+                                }
+                            } else {
+                                None
+                            };
                             if Instant::now() >= deadline {
                                 return Err("node deadline exceeded".into());
                             }
@@ -355,33 +358,16 @@ pub fn execute(
                                     if result["available"] == true
                                         && configuration.input_mode == "share"
                                     {
-                                        let staged_path = PathBuf::from(
-                                            result["path"]
-                                                .as_str()
-                                                .ok_or("host staging handle missing")?,
-                                        );
-                                        let input =
-                                            thot_core::sandbox_contracts::provider::VerifiedInput {
-                                                staged_path,
-                                                delivery_id: delivery.into(),
-                                                sha256: result["sha256"]
-                                                    .as_str()
-                                                    .ok_or("verified intake digest missing")?
-                                                    .into(),
-                                                bytes: result["bytes"]
-                                                    .as_u64()
-                                                    .ok_or("verified intake size missing")?,
-                                            };
-                                        let guest_input = session.publish_input(
-                                            &input,
-                                            deadline.min(
-                                                Instant::now()
-                                                    + Duration::from_secs(transfer_timeout),
-                                            ),
+                                        let guest_path = publish_acquired_delivery(
+                                            session,
+                                            &result,
+                                            delivery,
+                                            deadline,
+                                            transfer_timeout,
                                         )?;
-                                        result["guest_path"] = serde_json::Value::String(
-                                            guest_input.path.to_string_lossy().into_owned(),
-                                        );
+                                        transferred.insert(delivery.into(), guest_path.clone());
+                                        result["guest_path"] =
+                                            serde_json::Value::String(guest_path);
                                     }
                                     observation.stdout = serde_json::to_vec(&result)
                                         .map_err(|error| error.to_string())?;
@@ -433,8 +419,14 @@ pub fn execute(
                                         .ok_or("acquisition attempt missing")?
                                         as u32;
                                     if let Some(mut final_guest) = guest.take() {
-                                        final_guest.detach_inputs(deadline)?;
-                                        final_guest.close(&mut ownership)?;
+                                        let warning = close_guest_for_release(
+                                            final_guest.as_mut(),
+                                            deadline,
+                                            &mut ownership,
+                                        )?;
+                                        if let Some(warning) = warning {
+                                            observation.stderr = warning.into_bytes();
+                                        }
                                     }
                                     *running.channel.lock().unwrap() = None;
                                     control::durable_rpc(
@@ -924,6 +916,28 @@ pub fn execute(
     Ok(true)
 }
 
+/// Close the owned `guest` before releasing its staged delivery.
+///
+/// A disconnected agent may prevent detach before `deadline`. Verified removal
+/// through the `ownership` journal still makes the staged file safe to release.
+fn close_guest_for_release(
+    guest: &mut dyn Guest,
+    deadline: Instant,
+    ownership: &mut dyn Ownership,
+) -> Result<Option<String>> {
+    let detach_error = guest.detach_inputs(deadline).err();
+    if let Err(close_error) = guest.close(ownership) {
+        return Err(match detach_error {
+            Some(error) => format!(
+                "guest input detach failed: {error}; verified guest removal failed: {close_error}"
+            ),
+            None => close_error,
+        });
+    }
+    Ok(detach_error
+        .map(|error| format!("guest input detach failed before verified guest removal: {error}")))
+}
+
 /// A byte-verified package set offered to one authenticated guest session.
 struct NativeModuleBundle {
     offer: ModuleOffer,
@@ -1189,21 +1203,26 @@ fn native_parameters(
                     .get(delivery)
                     .filter(|result| result["available"] == true)
                     .ok_or_else(|| format!("file delivery {delivery} is unavailable"))?;
-                let path = if context.input_mode == "share" {
-                    acquired["guest_path"]
-                        .as_str()
-                        .ok_or("shared delivery is not mounted in the guest")?
-                        .to_owned()
-                } else if let Some(path) = context.transferred.get(delivery) {
+                let path = if let Some(path) = context.transferred.get(delivery) {
                     path.clone()
                 } else {
-                    let path = stage_delivery(
-                        context.session,
-                        acquired,
-                        delivery,
-                        context.deadline,
-                        context.transfer_timeout,
-                    )?;
+                    let path = if context.input_mode == "share" {
+                        publish_acquired_delivery(
+                            context.session,
+                            acquired,
+                            delivery,
+                            context.deadline,
+                            context.transfer_timeout,
+                        )?
+                    } else {
+                        stage_delivery(
+                            context.session,
+                            acquired,
+                            delivery,
+                            context.deadline,
+                            context.transfer_timeout,
+                        )?
+                    };
                     context.transferred.insert(delivery.into(), path.clone());
                     path
                 };
@@ -1218,6 +1237,39 @@ fn native_parameters(
         parameters.insert(name.clone(), resolved);
     }
     Ok(parameters)
+}
+
+/// Publish one verified `acquired` file to this guest `session`.
+///
+/// The `delivery` binds the export to its logical ID. Publication honors both the
+/// node `deadline` and the configured `transfer_timeout` in seconds.
+fn publish_acquired_delivery(
+    session: &mut dyn Guest,
+    acquired: &Value,
+    delivery: &str,
+    deadline: Instant,
+    transfer_timeout: u64,
+) -> Result<String> {
+    let input = VerifiedInput {
+        staged_path: PathBuf::from(
+            acquired["path"]
+                .as_str()
+                .ok_or("host staging handle missing")?,
+        ),
+        delivery_id: delivery.into(),
+        sha256: acquired["sha256"]
+            .as_str()
+            .ok_or("verified intake digest missing")?
+            .into(),
+        bytes: acquired["bytes"]
+            .as_u64()
+            .ok_or("verified intake size missing")?,
+    };
+    let input = session.publish_input(
+        &input,
+        deadline.min(Instant::now() + Duration::from_secs(transfer_timeout)),
+    )?;
+    Ok(input.path.to_string_lossy().into_owned())
 }
 
 /// Build the verified observation view used by result selectors during recovery.
@@ -1921,6 +1973,7 @@ fn retryable(error: &str) -> bool {
         "Connection reset",
         "Connection refused",
         "Broken pipe",
+        "frame I/O error: failed to fill whole buffer",
         "Input/output error",
         "guest agent did not connect over VSOCK",
         "502 Bad Gateway",

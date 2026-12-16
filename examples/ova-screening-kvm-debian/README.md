@@ -94,6 +94,18 @@ after its final successful conversion, but archive extraction and conversion
 still overlap temporarily. Measure peak use with the real 25 GiB boundary
 fixture before qualification.
 
+The OVA readers accept byte counts and scaled OVF disk capacities such as
+`byte * 2^30`. For a standalone stream-optimized VMDK whose embedded filename
+differs from the archive member, Thot puts the verified disk under its
+declared name in an isolated scratch directory. A transient transport error
+during import gets one retry in
+a fresh guest using the same verified staged file. If the guest disconnects
+during release, Thot can reclaim staging after it verifies that the owned
+guest and its shared input are gone. Arch and Windows probes skip when
+successful inventory contains no matching partition. Inventory checks still
+record the missing evidence, and checks depending on an unavailable probe can
+remain pending.
+
 ## Checking the project
 
 Use a Thot build that implements v1 projects and the `debian-libvirt` profile.

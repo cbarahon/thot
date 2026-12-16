@@ -1,5 +1,5 @@
 //! Owned libvirt OVA import and teardown operations for Thot's Debian guest agent.
-//! Author: Carlos; creation date unknown; last edited 2026-12-14.
+//! Author: Carlos; creation date unknown; last edited by Codex on 2026-12-16.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 mod boot;
 #[path = "ova.rs"]
 mod ova;
+mod ovf_units;
+mod vmdk;
 use ova::{
     OvaError as Failure, invalid, open_ova, path_str, read_metadata, require_space, safe_name, tool,
 };

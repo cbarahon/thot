@@ -1,5 +1,5 @@
 # Ordered OVA screening workflow and evidence evaluation for Thot's on-demand engine.
-# Author: Thot maintainers; created 2026-12-13; last edited by Codex on 2026-12-15.
+# Author: Thot maintainers; created 2026-12-13; last edited by Codex on 2026-12-16.
 schema_version: thot.assessment/v1
 name: Arch Linux dualboot OVA libvirt screening
 settings:
@@ -68,6 +68,7 @@ platforms:
           max_vcpus: 2
           max_memory_mib: 2048
         timeout_seconds: 3600
+        retries: 1
       - id: inventory
         test: ova/inspect_disks
         requires: [import]
@@ -79,9 +80,9 @@ platforms:
         parameters:
           imported_vm: student-multiboot
           disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id', on_missing: skip}
           partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number', on_missing: skip}
         timeout_seconds: 900
       - id: windows-system
         test: libguestfs/windows_system_info
@@ -89,9 +90,9 @@ platforms:
         parameters:
           imported_vm: student-multiboot
           disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id'}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id', on_missing: skip}
           partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number'}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number', on_missing: skip}
         timeout_seconds: 900
       - id: alpine-root
         test: libguestfs/linux_rootfs_info

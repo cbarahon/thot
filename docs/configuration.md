@@ -511,9 +511,9 @@ A supplied scalar is literal except a whole string beginning with `$.student`, w
 | `from_result.field` | R | `$.stdout`, `$.stderr` or `$.exit_code` |
 | `from_result.jsonpath`, `from_result.regex` | C exactly one | JSONPath on structured content or regex on text. Convert exit status to decimal text for regex |
 | `from_result.group` | O 0 with regex only | Nonnegative capture index, 0 means the whole match. Validate index at compile time |
-| `from_result.on_missing` | O `pending` | `pending` or `skip` for a valid expression with zero matches |
+| `from_result.on_missing` | O `error` | `error` or `skip` for a valid expression with zero matches |
 
-For example, `{from_result: {test: inspect, field: "$.stdout", jsonpath: "$.partition", on_missing: skip}}` supplies a partition number. A selector with no matches uses an optional default or omits that parameter. An unresolved required value or multiple matches for a scalar leave the affected test pending. Do not dispatch it. Independent work continues. Distinguish malformed input from a valid empty selection. Pass resolved scalar values as text to the test for semantic validation. File and directory inputs require explicit delivery or artifact bindings. Reject cross-platform artifacts until a provider supports explicit publication and provenance.
+A probe can set `on_missing: skip` to skip when a successfully recorded observation has no matching row. Malformed input and ambiguous scalar selections remain errors. Paired disk and partition selectors must use the same source, row filter, and missing-result policy. Independent work continues. Pass resolved scalar values as text to the test for semantic validation. File and directory inputs require explicit delivery or artifact bindings. Reject cross-platform artifacts until a provider supports explicit publication and provenance.
 
 ### Checks and marks
 

@@ -1,5 +1,5 @@
 //! Fault injection across the scheduler, wire protocol and local-agent RPC boundary.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
 use super::*;
 use std::{
     io::Write,
@@ -12,6 +12,8 @@ struct Provider {
 struct Session {
     socket: File,
     peer: Option<std::thread::JoinHandle<()>>,
+    fail_unmount: bool,
+    fail_close: bool,
     events: Arc<Mutex<Vec<String>>>,
 }
 impl Guest for Session {
@@ -29,18 +31,19 @@ impl Guest for Session {
     ) -> Result<()> {
         panic!("no Bash node is eligible")
     }
-    /// Reject share operations because this scheduler fixture exercises Bash only.
+    /// Acknowledge the verified share receipt in the replacement-session fixture.
     ///
-    /// # Parameters
-    /// - `self`: fake session used by the scheduler test.
-    /// - `_input`: unused input fixture.
-    /// - `_deadline`: unused operation deadline.
-    fn publish_input(
-        &mut self,
-        _input: &thot_core::sandbox_contracts::provider::VerifiedInput,
-        _deadline: Instant,
-    ) -> Result<thot_core::sandbox_contracts::provider::GuestInput> {
-        Err("share operation is not expected in this fixture".into())
+    /// - `input`: file identity captured for the delivery under test.
+    /// - `_deadline`: unused because the fixture does no I/O.
+    fn publish_input(&mut self, input: &VerifiedInput, _deadline: Instant) -> Result<GuestInput> {
+        assert_eq!(input.staged_path, Path::new("/staging/attempt-1"));
+        assert_eq!(input.bytes, 42);
+        assert_eq!(input.delivery_id, "ova");
+        self.events.lock().unwrap().push("publish".into());
+        Ok(GuestInput {
+            path: "/verified/mounted.ova".into(),
+            sha256: input.sha256.clone(),
+        })
     }
     /// Reject share detach because this scheduler fixture has no share export.
     ///
@@ -48,14 +51,25 @@ impl Guest for Session {
     /// - `self`: fake session used by the scheduler test.
     /// - `_deadline`: unused operation deadline.
     fn detach_inputs(&mut self, _deadline: Instant) -> Result<()> {
+        if self.fail_unmount {
+            return Err("Broken pipe".into());
+        }
         Ok(())
     }
+    /// Close the fake session and record whether removal could be verified.
+    ///
+    /// The ownership journal is unused because the fixture has no external guest.
     fn close(&mut self, _: &mut dyn Ownership) -> Result<()> {
         unsafe {
             libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR);
         }
-        self.peer.take().unwrap().join().unwrap();
+        if let Some(peer) = self.peer.take() {
+            peer.join().unwrap();
+        }
         self.events.lock().unwrap().push("close".into());
+        if self.fail_close {
+            return Err("guest removal unverified".into());
+        }
         Ok(())
     }
 }
@@ -133,6 +147,8 @@ impl SandboxProvider for Provider {
         Ok(Box::new(Session {
             socket: File::from(std::os::fd::OwnedFd::from(socket)),
             peer: Some(worker),
+            fail_unmount: false,
+            fail_close: false,
             events: self.events.clone(),
         }))
     }
@@ -293,6 +309,8 @@ fn timeout_capture_is_retained_with_a_bounded_collection_window() {
     let mut guest = Session {
         socket: File::from(std::os::fd::OwnedFd::from(socket)),
         peer: Some(worker),
+        fail_unmount: false,
+        fail_close: false,
         events: Default::default(),
     };
     let capture = CaptureReference {
@@ -318,4 +336,73 @@ fn timeout_capture_is_retained_with_a_bounded_collection_window() {
             .is_empty()
     );
     guest.peer.take().unwrap().join().unwrap();
+}
+
+/// Reclaim staging after a lost connection only if guest teardown is verified.
+#[test]
+fn failed_detach_does_not_prevent_verified_guest_removal() {
+    let (left, _right) = UnixStream::pair().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut guest = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(left)),
+        peer: None,
+        fail_unmount: true,
+        fail_close: false,
+        events: events.clone(),
+    };
+    let mut journal = AgentOwnership {
+        runtime: PathBuf::from("/unused"),
+        run_id: "run_test".into(),
+    };
+    let result = close_guest_for_release(&mut guest, Instant::now(), &mut journal).unwrap();
+    assert!(result.unwrap().contains("Broken pipe"));
+    assert_eq!(events.lock().unwrap().as_slice(), ["close"]);
+    guest.fail_close = true;
+    let result = close_guest_for_release(&mut guest, Instant::now(), &mut journal).unwrap_err();
+    assert!(result.contains("Broken pipe"));
+    assert!(result.contains("guest removal unverified"));
+}
+
+/// Reuse the host receipt and republish the same file when an import retries in another guest.
+#[test]
+fn shared_delivery_is_republished_for_a_replacement_guest() {
+    let (left, _right) = UnixStream::pair().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut guest = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(left)),
+        peer: None,
+        fail_unmount: false,
+        fail_close: false,
+        events: events.clone(),
+    };
+    let available = BTreeMap::from([(
+        "ova".into(),
+        serde_json::json!({
+            "available":true, "path":"/staging/attempt-1", "bytes":42, "sha256":"receipt-digest",
+            "guest_path":"/retired-guest/ova"
+        }),
+    )]);
+    let bindings = serde_json::json!({"ova":{"file_delivery":"ova"}});
+    let mut transferred = BTreeMap::new();
+    for replace_session in [false, false, true] {
+        if replace_session {
+            transferred.clear();
+        }
+        let parameters = native_parameters(
+            &bindings,
+            &Value::Null,
+            NativeParameterContext {
+                available: &available,
+                transferred: &mut transferred,
+                session: &mut guest,
+                deadline: Instant::now() + Duration::from_secs(2),
+                transfer_timeout: 2,
+                input_mode: "share",
+            },
+        )
+        .unwrap();
+        assert_eq!(parameters["ova"], "/verified/mounted.ova");
+    }
+    assert_eq!(events.lock().unwrap().as_slice(), ["publish", "publish"]);
+    assert!(retryable("frame I/O error: failed to fill whole buffer"));
 }

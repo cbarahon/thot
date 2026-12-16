@@ -1,5 +1,5 @@
 //! Purpose: Safely inspect and import staged OVA archives for Thot's native test operations.
-//! Author: Carlos; creation date unknown; last edited 2026-12-14.
+//! Author: Carlos; creation date unknown; last edited by Codex on 2026-12-16.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -386,17 +386,12 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
             .attribute((OVF, "fileRef"))
             .and_then(|id| refs.get(id))
             .ok_or_else(|| invalid("missing OVF disk source"))?;
-        if disk
-            .attribute((OVF, "capacityAllocationUnits"))
-            .is_some_and(|units| !units.eq_ignore_ascii_case("byte"))
-        {
-            return Err(invalid("unsupported OVF disk capacity units"));
-        }
-        let capacity = disk
-            .attribute((OVF, "capacity"))
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|n| (1..=MAX_DISKS).contains(n))
-            .ok_or_else(|| invalid("invalid OVF disk capacity"))?;
+        let capacity = crate::ovf_units::capacity_bytes(
+            disk.attribute((OVF, "capacity")),
+            disk.attribute((OVF, "capacityAllocationUnits")),
+            MAX_DISKS,
+        )
+        .map_err(invalid)?;
         total += capacity;
         if total > MAX_DISKS {
             return Err(invalid("OVA exceeds virtual disk capacity limit"));
@@ -690,9 +685,9 @@ pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<Extracted
         if !members.contains(&disk.source) {
             return Err(invalid("OVF disk is missing from OVA"));
         }
-        let path = root.join(&disk.source);
+        let mut path = root.join(&disk.source);
         let format = if extension(&path, "vmdk") {
-            validate_vmdk_descriptor(&path)?;
+            path = crate::vmdk::prepare(&path, root)?;
             "vmdk"
         } else if extension(&path, "vdi") {
             "vdi"
@@ -731,63 +726,6 @@ pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<Extracted
         disks,
         nvram,
     })
-}
-
-// Inspect the embedded descriptor before QEMU can resolve any external extents.
-/// Validate vmdk descriptor for Thot native test module behavior.
-///
-/// # Parameters
-/// - `path`: Value consumed by this function.
-fn validate_vmdk_descriptor(path: &Path) -> Result<()> {
-    use std::io::{Seek, SeekFrom};
-    let mut file = File::open(path)?;
-    let mut header = [0; 44];
-    file.read_exact(&mut header)
-        .map_err(|e| invalid(format!("invalid VMDK header: {e}")))?;
-    let offset = u64::from_le_bytes(header[28..36].try_into().unwrap());
-    let sectors = u64::from_le_bytes(header[36..44].try_into().unwrap());
-    if &header[..4] != b"KDMV" || offset == 0 || !(1..=2048).contains(&sectors) {
-        return Err(invalid("VMDK must have a bounded embedded descriptor"));
-    }
-    let start = offset
-        .checked_mul(512)
-        .ok_or_else(|| invalid("invalid VMDK descriptor offset"))?;
-    file.seek(SeekFrom::Start(start))?;
-    let mut data = vec![0; sectors as usize * 512];
-    file.read_exact(&mut data)
-        .map_err(|e| invalid(format!("invalid VMDK descriptor: {e}")))?;
-    let descriptor = std::str::from_utf8(data.split(|b| *b == 0).next().unwrap())
-        .map_err(|_| invalid("invalid VMDK descriptor encoding"))?;
-    let mut extents = 0;
-    for line in descriptor.lines().map(str::trim) {
-        let key = line
-            .split_once('=')
-            .map(|(key, value)| (key.trim(), value.trim()));
-        if key.is_some_and(|(key, value)| {
-            key.eq_ignore_ascii_case("parentCID") && !value.eq_ignore_ascii_case("ffffffff")
-        }) || key.is_some_and(|(key, _)| key.eq_ignore_ascii_case("parentFileNameHint"))
-        {
-            return Err(invalid("VMDK references a parent image"));
-        }
-        if matches!(
-            line.split_whitespace().next(),
-            Some("RW" | "RDONLY" | "NOACCESS")
-        ) {
-            extents += 1;
-            let fields: Vec<_> = line.split('"').collect();
-            if fields.len() != 3
-                || !fields[2].trim().is_empty()
-                || fields[0].split_whitespace().nth(2) != Some("SPARSE")
-                || path.file_name().and_then(|name| name.to_str()) != Some(fields[1])
-            {
-                return Err(invalid("VMDK references an unsupported or external extent"));
-            }
-        }
-    }
-    if extents != 1 {
-        return Err(invalid("VMDK must contain a single extent"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -866,29 +804,6 @@ mod tests {
             extract(&archive, &duplicate_target, fs::metadata(&archive).unwrap().len()),
             Err(OvaError::Invalid(message)) if message.contains("duplicate")
         ));
-    }
-
-    #[test]
-    /// Rejects external vmdk extents and parents for Thot native test module behavior.
-    ///
-    /// # Parameters
-    fn rejects_external_vmdk_extents_and_parents() {
-        let temp = tempfile::tempdir().unwrap();
-        let image = temp.path().join("disk.vmdk");
-        let write = |descriptor: &str| {
-            let mut data = vec![0; 1024];
-            data[..4].copy_from_slice(b"KDMV");
-            data[28..36].copy_from_slice(&1u64.to_le_bytes());
-            data[36..44].copy_from_slice(&1u64.to_le_bytes());
-            data[512..512 + descriptor.len()].copy_from_slice(descriptor.as_bytes());
-            fs::write(&image, data).unwrap();
-        };
-        write("parentCID=ffffffff\nRW 128 SPARSE \"disk.vmdk\"\n");
-        assert!(validate_vmdk_descriptor(&image).is_ok());
-        write("parentCID=ffffffff\nRW 128 SPARSE \"../external.vmdk\"\n");
-        assert!(validate_vmdk_descriptor(&image).is_err());
-        write("parentCID=01234567\nRW 128 SPARSE \"disk.vmdk\"\n");
-        assert!(validate_vmdk_descriptor(&image).is_err());
     }
 
     #[test]

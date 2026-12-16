@@ -1,10 +1,12 @@
 //! Native disk inventory and read-only Linux/Windows partition probes for Thot.
-//! Author: Carlos; creation date unknown; last edited 2026-12-13.
+//! Author: Carlos; creation date unknown; last edited by Codex on 2026-12-16.
 
 #[path = "disk/inventory.rs"]
 mod inventory;
 #[path = "disk/ova.rs"]
 mod ova;
+mod ovf_units;
+mod vmdk;
 #[path = "disk/windows.rs"]
 mod windows;
 

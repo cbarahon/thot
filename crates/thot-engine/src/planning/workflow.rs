@@ -1,5 +1,5 @@
 //! Purpose: Compile workflow nodes into typed, provider-resolved executable operations.
-//! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -200,7 +200,7 @@ pub(super) fn compile(
                 ));
             }
         }
-        validate_result_pairs(&parameters, &params_path, test_id)?;
+        validate_result_pairs(&parameters, &params_path)?;
         if let Some(pattern) = test.get("filter_grep") {
             let pattern = string(pattern, &format!("{field}.filter_grep"))?;
             regex::Regex::new(pattern).map_err(|error| format!("{field}.filter_grep: {error}"))?;
@@ -519,11 +519,7 @@ fn validate_result_jsonpath(path: &str, field: &str) -> Result<()> {
 /// # Parameters
 /// - `parameters`: frozen node bindings indexed by parameter name.
 /// - `path`: parameter map path used for diagnostics.
-fn validate_result_pairs(
-    parameters: &BTreeMap<String, Binding>,
-    path: &str,
-    node_id: &str,
-) -> Result<()> {
+fn validate_result_pairs(parameters: &BTreeMap<String, Binding>, path: &str) -> Result<()> {
     let disk_id = parameters.get("disk_id");
     let partition_number = parameters.get("partition_number");
     let has_result_pair = matches!(disk_id, Some(Binding::FromResult(_)))
@@ -545,16 +541,6 @@ fn validate_result_pairs(
     if !same_row {
         return Err(format!(
             "{path}: disk_id and partition_number must select the same inventory row"
-        ));
-    }
-    if disk_id.on_missing == MissingResult::Skip
-        && (node_id != "alpine-root"
-            || disk_id.test != "inventory"
-            || disk_id.field != "$.stdout"
-            || !disk_id.jsonpath.contains("@.os_hint == \"alpine\""))
-    {
-        return Err(format!(
-            "{path}: skip is reserved for the optional Alpine inventory probe"
         ));
     }
     Ok(())
@@ -687,20 +673,26 @@ mod result_binding_tests {
             })
         };
         let valid = BTreeMap::from([
-            ("disk_id".into(), selector("disk_id", "arch", "error")),
+            ("disk_id".into(), selector("disk_id", "arch", "skip")),
             (
                 "partition_number".into(),
-                selector("partition_number", "arch", "error"),
+                selector("partition_number", "arch", "skip"),
             ),
         ]);
-        assert!(validate_result_pairs(&valid, "parameters", "arch-root").is_ok());
+        assert!(validate_result_pairs(&valid, "parameters").is_ok());
         let mismatched = BTreeMap::from([
-            ("disk_id".into(), selector("disk_id", "arch", "error")),
+            ("disk_id".into(), selector("disk_id", "arch", "skip")),
             (
                 "partition_number".into(),
-                selector("partition_number", "windows", "error"),
+                selector("partition_number", "windows", "skip"),
             ),
         ]);
-        assert!(validate_result_pairs(&mismatched, "parameters", "arch-root").is_err());
+        assert!(validate_result_pairs(&mismatched, "parameters").is_err());
+        let mut mixed_policy = valid;
+        mixed_policy.insert(
+            "partition_number".into(),
+            selector("partition_number", "arch", "error"),
+        );
+        assert!(validate_result_pairs(&mixed_policy, "parameters").is_err());
     }
 }
