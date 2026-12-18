@@ -747,3 +747,274 @@ fn freezes_only_assigned_resources_and_allows_distinct_roles_per_student() {
             .contains("already has an assignment for")
     );
 }
+
+#[test]
+fn external_reference_compiles_and_encodes_the_documented_arguments() {
+    let fixture = Fixture::new();
+    let executable = fixture.root.join("definition/extern/summary");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let assessment = fixture.root.join("definition/assessment.yaml");
+    let source = fs::read_to_string(&assessment).unwrap().replace(
+        "checks:\n",
+        r#"      - id: count-lines
+        test: extern/summary
+        requires: [transfer-script]
+        flags: [h, c]
+        parameters:
+          input: {delivery: script}
+          min_lines: 2
+          label: ["Part A", "-draft"]
+          strict: false
+        timeout_seconds: 15
+extern:
+  summary:
+    path: definition/extern/summary
+    flags: [h, c]
+    parameters:
+      input: {kind: file, required: true}
+      label: {kind: text, cardinality: many}
+      min_lines: {kind: integer, minimum: 0}
+      strict: {kind: boolean}
+checks:
+"#,
+    );
+    fs::write(&assessment, &source).unwrap();
+    let compiled = fixture.compile().unwrap();
+    let frozen = serde_json::to_value(&compiled).unwrap();
+    let plan = &frozen["plan"];
+    let node = plan["nodes"].as_array().unwrap().last().unwrap();
+    let operation = &plan["operations"]["extern/summary"];
+    assert_eq!(
+        node["parameters"]["input"],
+        json!({"file_delivery":"script"})
+    );
+    assert!(require_dispatchable_interfaces(plan).is_err());
+    crate::recovery::verify_tools(&frozen).unwrap();
+    let parameters = json!({
+        "input":"/work/answer file","label":["Part A","-draft"],"min_lines":2,"strict":false
+    });
+    let args = crate::execution::standalone_arguments(
+        operation,
+        node,
+        parameters.as_object().unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        [
+            "-h",
+            "-c",
+            "--input",
+            "/work/answer file",
+            "--label",
+            "Part A",
+            "--label",
+            "-draft",
+            "--min_lines",
+            "2",
+            "--strict",
+            "false"
+        ]
+    );
+    let digest = crate::recovery::execution_digest(&frozen).unwrap();
+    for (field, replacement) in [
+        ("/plan/nodes/5/flags", json!(["c", "h"])),
+        (
+            "/plan/operations/extern~1summary/interface",
+            json!("multi_v1"),
+        ),
+        (
+            "/plan/operations/extern~1summary/project_executable",
+            json!([42]),
+        ),
+    ] {
+        let mut changed = frozen.clone();
+        *changed.pointer_mut(field).unwrap() = replacement;
+        assert_ne!(crate::recovery::execution_digest(&changed).unwrap(), digest);
+        if field.ends_with("project_executable") || field.ends_with("interface") {
+            assert!(crate::recovery::verify_tools(&changed).is_err());
+        }
+    }
+
+    for flags in ["[h, h]", "[-h]", "[hc]", "[7]", "[x]"] {
+        fs::write(
+            &assessment,
+            source.replacen("flags: [h, c]", &format!("flags: {flags}"), 1),
+        )
+        .unwrap();
+        assert!(
+            fixture.compile().unwrap_err().contains("flag")
+                || fixture.compile().unwrap_err().contains("switch")
+        );
+    }
+}
+
+#[test]
+fn standalone_registry_covers_the_baselines_and_keeps_fixture_contracts() {
+    use thot_core::sandbox_contracts::planning::{standalone_contracts, validate_parameter};
+    let contracts = standalone_contracts().unwrap();
+    assert_eq!(contracts.len(), 28);
+    for contract in contracts.values() {
+        for (name, spec) in &contract.parameters {
+            thot_core::on_demand::standalone::validate_parameter_name(name).unwrap();
+            validate_parameter(spec).unwrap();
+        }
+        if !contract.output_specs.is_empty() {
+            thot_core::native_test::validate_output_specs(&contract.output_specs).unwrap();
+        }
+    }
+    assert_eq!(
+        contracts["bash/run"].parameters["args"].cardinality,
+        thot_core::sandbox_contracts::planning::Cardinality::Many
+    );
+    assert!(
+        contracts["libvirt/boot_capture"]
+            .output_specs
+            .iter()
+            .any(|output| output.required)
+    );
+    assert!(contracts["rest/request_from_result"].parameters["result_value"].required);
+}
+
+#[test]
+fn standalone_argv_keeps_empty_utf8_and_structured_values() {
+    use thot_core::on_demand::standalone::{Interface, argv};
+    let args = argv(
+        Interface::MultiV1,
+        "fixture/probe",
+        &[],
+        BTreeMap::from([
+            ("empty_list", (&json!([]), true)),
+            ("empty_value", (&json!(""), false)),
+            ("structured", (&json!({"values": ["ç", false]}), false)),
+        ]),
+        Some("/work/output dir"),
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        [
+            "fixture/probe",
+            "--empty_value",
+            "",
+            "--structured",
+            r#"{"values":["ç",false]}"#,
+            "--output_dir",
+            "/work/output dir"
+        ]
+    );
+}
+
+#[test]
+fn standalone_catalog_resolves_schema_fixtures_before_building_nodes() {
+    let fixture = Fixture::new();
+    let catalog_dir = &fixture.install.catalog;
+    let read = |name| -> JsonValue {
+        serde_json::from_slice(&fs::read(catalog_dir.join(name)).unwrap()).unwrap()
+    };
+    let write = |name, value: &JsonValue| {
+        fs::write(catalog_dir.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+    };
+    let mut platforms = read("platforms.json");
+    for platform in platforms["entries"].as_array_mut().unwrap() {
+        platform["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("module.standalone-cli/v1"));
+    }
+    write("platforms.json", &platforms);
+    let mut tests = read("tests.json");
+    let entries = tests["entries"].as_array_mut().unwrap();
+    entries.retain(|entry| entry["id"] != "bash/run");
+    let registry = thot_core::sandbox_contracts::planning::standalone_contracts().unwrap();
+    for (id, provider) in [
+        ("bash/run", "kvm-alpine"),
+        ("rest/request_from_result", "kvm-alpine"),
+        ("libvirt/boot_capture", "kvm-debian"),
+    ] {
+        let contract = &registry[id];
+        let executable = catalog_dir.join(&contract.package);
+        fs::write(&executable, b"schema fixture").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        entries.push(json!({
+            "id": id, "interface": contract.interface,
+            "parameters": contract.parameters, "flags": contract.flags,
+            "outputs": {"exit_code":"integer", "stdout":"bytes", "stderr":"bytes"},
+            "output_specs": contract.output_specs, "risks": contract.risks,
+            "implementations": {provider: {
+                "implementation":"native", "capability":contract.capability, "abi":1,
+                "binary":{"package":contract.package, "build":env!("CARGO_PKG_VERSION"),
+                    "sha256":format!("{:x}", Sha256::digest(b"schema fixture"))}
+            }}
+        }));
+    }
+    write("tests.json", &tests);
+
+    let assessment = fixture.root.join("definition/assessment.yaml");
+    let source = fs::read_to_string(&assessment).unwrap().replace(
+        "checks:\n",
+        r#"      - id: dependent
+        test: rest/request_from_result
+        requires: [divide]
+        parameters:
+          url: "http://example.invalid/items/{value}"
+          result_value: {from_result: {test: divide, field: "$.stdout", jsonpath: "$.id", on_missing: skip}}
+checks:
+"#,
+    );
+    fs::write(&assessment, &source).unwrap();
+    let compiled = fixture.compile().unwrap();
+    let plan = serde_json::to_value(compiled).unwrap();
+    assert_eq!(
+        plan["plan"]["operations"]["bash/run"]["interface"],
+        "single_v1"
+    );
+    assert_eq!(
+        plan["plan"]["nodes"][5]["parameters"]["result_value"]["from_result"]["on_missing"],
+        "skip"
+    );
+    assert_eq!(
+        plan["plan"]["nodes"][5]["parameters"]["method"],
+        json!({"text":["GET"]})
+    );
+    let catalog = InstallationCatalog::load(catalog_dir).unwrap();
+    let boot = catalog
+        .resolve_operation("libvirt/boot_capture", ProviderKind::KvmDebian)
+        .unwrap();
+    let parameters = json!({"boot_capture":true, "name":"demo vm"});
+    let args = crate::execution::standalone_arguments(
+        &json!(boot),
+        &json!({}),
+        parameters.as_object().unwrap(),
+        Some("/work/output"),
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        [
+            "libvirt/boot_capture",
+            "--boot_capture",
+            "true",
+            "--name",
+            "demo vm",
+            "--output_dir",
+            "/work/output"
+        ]
+    );
+
+    fs::write(
+        &assessment,
+        source.replace("requires: [divide]", "requires: []"),
+    )
+    .unwrap();
+    assert!(
+        fixture
+            .compile()
+            .unwrap_err()
+            .contains("earlier required test")
+    );
+}

@@ -233,6 +233,24 @@ pub fn approved(run: &Path, frozen: &Value) -> Result<()> {
 /// # Parameters
 /// - `frozen`: validated frozen plan envelope containing binary identities.
 pub fn verify_tools(frozen: &Value) -> Result<()> {
+    let operations = frozen["plan"]["operations"]
+        .as_object()
+        .ok_or("operations missing")?;
+    for (id, operation) in operations {
+        if let Some(payload) = operation.get("project_executable") {
+            let bytes: Vec<u8> =
+                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+            if !id.starts_with("extern/")
+                || operation["interface"] != "single_v1"
+                || operation["implementation"] != "external"
+                || bytes.is_empty()
+                || bytes.len() > 1024 * 1024
+                || operation["binary"]["sha256"] != format!("{:x}", Sha256::digest(&bytes))
+            {
+                return Err(format!("{id}: invalid frozen project executable"));
+            }
+        }
+    }
     let root = Path::new(
         frozen["plan"]["catalog_root"]
             .as_str()
@@ -245,10 +263,9 @@ pub fn verify_tools(frozen: &Value) -> Result<()> {
     ]
     .into_iter()
     .chain(
-        frozen["plan"]["operations"]
-            .as_object()
-            .ok_or("operations missing")?
+        operations
             .values()
+            .filter(|operation| operation.get("project_executable").is_none())
             .map(|o| o["binary"].clone()),
     ) {
         let binary: Binary = serde_json::from_value(value).map_err(|e| e.to_string())?;

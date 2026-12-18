@@ -6,7 +6,7 @@ For a new internal test, implement the [standalone contract](../tests-reference.
 
 For the dedicated LF counter below, the target invocation is `thot-test-text --input answer.txt`. Read the supplied file in bounded chunks, write the decimal count and newline directly to stdout, and return 0. Return 2 for an invalid invocation, 3 for unreadable input or 112 for a diagnosed infrastructure I/O failure. Emit diagnostics on stderr. Follow the [mandatory internal exit codes](../tests-reference.md#exit-codes). The agent owns staging containment, stream budgets, attempt identity and manifest verification.
 
-Register the standalone interface in the versioned catalog when support lands. Verify the same program in a shell and through the guest, including an empty file, a path containing spaces, invalid switches and an environment failure. The [migration decision](../../decisions/0016-standalone-test-cli.md) describes the compatibility requirements.
+Add the schema to the [standalone contract registry](../../../packaging/native-tests/contracts/standalone-v1.json) and select the interface in the versioned installation catalog when a provider can dispatch it. Verify the same program in a shell and through the guest, including an empty file, a path containing spaces, invalid switches and an environment failure. The [migration decision](../../decisions/0016-standalone-test-cli.md) describes the compatibility requirements.
 
 ## Current SDK integration during migration
 

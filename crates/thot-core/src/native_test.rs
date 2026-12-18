@@ -343,3 +343,57 @@ mod tests {
         assert!(validate_output_specs(&specs).is_err());
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StandaloneOutput {
+    pub path: String,
+    #[serde(default)]
+    pub kind: StandaloneOutputKind,
+    #[serde(default = "required_output")]
+    pub required: bool,
+    #[serde(default = "default_output_limit")]
+    pub max_bytes: u64,
+    pub max_files: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StandaloneOutputKind {
+    #[default]
+    File,
+    Directory,
+}
+
+fn required_output() -> bool {
+    true
+}
+
+fn default_output_limit() -> u64 {
+    64 * 1024 * 1024
+}
+
+pub fn validate_standalone_outputs(
+    outputs: &std::collections::BTreeMap<String, StandaloneOutput>,
+) -> crate::on_demand::Result<()> {
+    for (role, output) in outputs {
+        crate::on_demand::validate_id(role, "output role")?;
+        crate::on_demand::validate_local_path(&output.path, role)?;
+        if !(1..=2_147_483_648).contains(&output.max_bytes)
+            || match output.kind {
+                StandaloneOutputKind::File => output.max_files.is_some(),
+                StandaloneOutputKind::Directory => {
+                    !(1..=100_000).contains(&output.max_files.unwrap_or(1024))
+                }
+            }
+            || outputs.iter().any(|(other_role, other)| {
+                other_role != role
+                    && (other.path == output.path
+                        || std::path::Path::new(&other.path).starts_with(&output.path))
+            })
+        {
+            return Err(format!("{role}: invalid artifact declaration"));
+        }
+    }
+    Ok(())
+}

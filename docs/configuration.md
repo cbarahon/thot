@@ -466,7 +466,7 @@ Professors supply interpreters and dependencies through preparation and ensure e
 
 ### Ordered workflow and test settings
 
-**Approved target, pending implementation.** The current planner rejects `flags` and `extern/<id>`. Under the [standalone CLI](reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments), declare allowed switches in the installed operation or `extern.<id>.flags`. Select them only on the node. Pass resolved parameters as `--parameter_name value`, repeating the pair for lists. Preserve underscores. Flags precede parameters. Reserve `output_dir` for agent-managed artifacts. No execution context is supplied on stdin.
+The planner accepts `flags` for a standalone operation and validates project declarations under `extern`. Standalone plans require a later guest dispatcher. Under the [standalone CLI](reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments), declare allowed switches in the installed operation or `extern.<id>.flags`. Select them only on the node. Pass resolved parameters as `--parameter_name value`, repeating the pair for lists. Preserve underscores. Flags precede parameters. Reserve `output_dir` for agent-managed artifacts. No execution context is supplied on stdin.
 
 For example, given an executable declaring `h`, `c` and an integer `min_lines`, the node fragment `{flags: [h, c], parameters: {min_lines: 2}}` yields `-h -c --min_lines 2`. See the [exit-code contract](reference/tests-reference.md#exit-codes) before configuring checks on process results.
 
@@ -519,7 +519,7 @@ A supplied scalar is literal except a whole string beginning with `$.student`, w
 | `from_result.group` | O 0 with regex only | Nonnegative capture index, 0 means the whole match. Validate index at compile time |
 | `from_result.on_missing` | O `error` | `error` or `skip` for a valid expression with zero matches |
 
-A probe can set `on_missing: skip` to skip when a successfully recorded observation has no matching row. Malformed input and ambiguous scalar selections remain errors. Paired disk and partition selectors must use the same source, row filter, and missing-result policy. Independent work continues. Pass resolved scalar values as text to the test for semantic validation. File and directory inputs require explicit delivery or artifact bindings. Reject cross-platform artifacts until a provider supports explicit publication and provenance.
+The planner supports dotted and inventory-filter JSONPath bindings. The regex and artifact binding forms are pending. A probe can set `on_missing: skip` to skip when a successfully recorded observation has no matching row. Malformed input and ambiguous scalar selections remain errors. Paired disk and partition selectors must use the same source, row filter, and missing-result policy. Independent work continues. Pass resolved scalar values as text to the test for semantic validation. File and directory inputs require explicit delivery or artifact bindings. Reject cross-platform artifacts until a provider supports explicit publication and provenance.
 
 ### Checks and marks
 

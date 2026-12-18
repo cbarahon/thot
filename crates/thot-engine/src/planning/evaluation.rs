@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 use thot_core::on_demand::{Result, keys, list, map, string};
 
-use super::{id, unsupported_unless_empty, workflow::Node};
+use super::{id, workflow::Node};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Evaluation {
@@ -140,7 +140,6 @@ fn optional_text(value: &Value, key: &str, path: &str) -> Result<Option<String>>
 /// - `assessment`: resolved assessment YAML mapping.
 /// - `nodes`: workflow nodes available as check evidence.
 pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> {
-    unsupported_unless_empty(assessment, "", "extern", false)?;
     if let Some(reports) = assessment.get("reports") {
         keys(reports, "reports", &["formats", "view"])?;
         if let Some(formats) = reports.get("formats")

@@ -23,7 +23,7 @@ pub(super) enum Source {
 
 #[derive(Debug, Serialize)]
 pub(super) struct Delivery {
-    kind: &'static str,
+    pub(super) kind: &'static str,
     required: bool,
 }
 
@@ -62,20 +62,16 @@ pub(super) fn deliveries(assessment: &Value) -> Result<BTreeMap<String, Delivery
         let name = id(name, "deliveries")?;
         let path = format!("deliveries.{name}");
         keys(value, &path, &["kind", "required"])?;
-        if value["kind"].as_str() != Some("file") {
-            return Err(format!("{path}.kind: only file deliveries are supported"));
-        }
+        let kind = match value["kind"].as_str() {
+            Some("file") => "file",
+            Some("directory") => "directory",
+            _ => return Err(format!("{path}.kind: expected file or directory")),
+        };
         let required = value
             .get("required")
             .map_or(Some(true), Value::as_bool)
             .ok_or_else(|| format!("{path}.required: expected a boolean"))?;
-        deliveries.insert(
-            name.to_owned(),
-            Delivery {
-                kind: "file",
-                required,
-            },
-        );
+        deliveries.insert(name.to_owned(), Delivery { kind, required });
     }
     Ok(deliveries)
 }
@@ -273,7 +269,9 @@ pub(super) fn students(
                                 .ok_or("local source path missing")?,
                         ),
                         relative,
-                        false,
+                        deliveries
+                            .get(resource)
+                            .is_some_and(|delivery| delivery.kind == "directory"),
                         &format!("{field}.locator"),
                     )?;
                 }

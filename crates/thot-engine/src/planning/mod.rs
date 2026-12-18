@@ -2,6 +2,7 @@
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
 
 pub(crate) mod evaluation;
+mod external;
 mod inputs;
 mod workflow;
 
@@ -165,7 +166,7 @@ fn compile_resolved(
     let deliveries = inputs::deliveries(&source.assessment.value)?;
     let (students, sources) = inputs::students(&source, &deliveries)?;
 
-    let operations_for_provider: BTreeMap<_, _> = catalog
+    let mut operations_for_provider: BTreeMap<_, _> = catalog
         .operations
         .keys()
         .filter_map(|operation_id| {
@@ -175,6 +176,11 @@ fn compile_resolved(
                 .map(|operation| (operation_id.clone(), operation))
         })
         .collect();
+    operations_for_provider.extend(external::compile(
+        &source.assessment.value,
+        &source.root,
+        provider_id,
+    )?);
     let nodes = workflow::compile(
         &source.assessment,
         &source.settings,
@@ -425,6 +431,13 @@ fn label_or(doc: &Document, key: &str, fallback: &str) -> Result<String> {
 /// - `nodes`: compiled workflow nodes with provider-resolved operation IDs.
 /// - `profile`: selected installed profile, including template packages.
 /// - `settings`: effective project and platform settings.
+pub(crate) fn disk_identity_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        "libguestfs/linux_rootfs_info" | "libguestfs/windows_system_info"
+    )
+}
+
 fn validate_operation_requirements(
     nodes: &[Node],
     profile: &Document,
@@ -476,6 +489,26 @@ fn unsupported_unless_empty(value: &Value, parent: &str, key: &str, sequence: bo
 #[cfg(test)]
 pub(crate) mod tests;
 
+/// Reject an interface or input type that the current guest dispatcher cannot launch.
+pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
+    if let Some((id, _)) = plan["operations"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(_, operation)| !operation["interface"].is_null())
+    {
+        return Err(format!("{id}: standalone process dispatch is unavailable"));
+    }
+    if plan["deliveries"].as_object().is_some_and(|deliveries| {
+        deliveries
+            .values()
+            .any(|delivery| delivery["kind"] == "directory")
+    }) {
+        return Err("directory delivery staging is unavailable".into());
+    }
+    Ok(())
+}
+
 /// Build provider configuration from a frozen plan or verified recovery snapshot.
 ///
 /// # Parameters
@@ -483,6 +516,7 @@ pub(crate) mod tests;
 pub fn configuration_from_value(
     plan: &serde_json::Value,
 ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
+    require_dispatchable_interfaces(plan)?;
     let profile = &plan["profile"];
     let settings = &plan["settings"];
     let image = &profile["image"];

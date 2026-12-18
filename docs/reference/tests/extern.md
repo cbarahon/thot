@@ -2,13 +2,13 @@
 
 [Tests reference](../tests-reference.md) · [Develop an external program](develop-extern.md)
 
-**Status:** The [approved external CLI design](../../configuration.md#assessment-inputs-and-external-operations) reserves this namespace for instructor-supplied executables. Neither Alpine nor Debian currently supports registering a project test this way. The [workflow compiler](../../../crates/thot-engine/src/planning/workflow.rs) resolves operations against the installed catalog. The [catalog validator](../../../crates/thot-core/src/sandbox_contracts/planning.rs) accepts a fixed set of IDs.
+**Status:** The planner validates `extern/<id>` declarations, reads the project executable and freezes its bytes and SHA-256. Standalone execution requires later guest support. Use `thot validate` to check a declaration, its argument bindings and its dependencies.
 
 The [guest agent](../../../apps/thot-alpine-agent/src/native_plan.rs) recognizes a shell capability for external module offers. That check alone cannot discover, package or dispatch a project script. A preparation script in `definition/extern/preparation/` sets up the guest before tests. It produces no per-student test observation. [Bash execution](bash-run.md) runs a transferred delivery, so it cannot load a project-local test by path.
 
-## Approved assessment syntax
+## Assessment syntax
 
-This fragment illustrates the design only. It will not validate with the current release. The declaration key `count` identifies the executable and `count-lines` identifies one invocation. The preceding `copy` node must transfer the acquired `answer` file.
+This fragment compiles to a standalone plan. The declaration key `count` identifies the executable and `count-lines` identifies one invocation. The preceding `copy` node must transfer the acquired `answer` file.
 
 ```yaml
 deliveries:
@@ -36,9 +36,9 @@ platforms:
         timeout_seconds: 15
 ```
 
-## Approved declaration fields
+## Declaration fields
 
-Under `extern.<id>`, supply a project-relative executable `path` inside `definition/extern/`. An optional `sha256` pins expected content. Otherwise the design computes a digest when freezing the plan. Both `parameters` and `outputs` default to empty maps.
+Under `extern.<id>`, supply a project-relative executable `path` inside `definition/extern/`. An optional `sha256` pins expected content. The planner always computes a digest when freezing the plan. Use a regular executable of 1 byte to 1 MiB. Every component of the path must be free of symbolic links. Both `parameters` and `outputs` default to empty maps.
 
 | Parameter property | Meaning and limits |
 | --- | --- |

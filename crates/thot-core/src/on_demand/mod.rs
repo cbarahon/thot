@@ -2,6 +2,7 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
 mod settings;
+pub mod standalone;
 mod yaml;
 
 use std::{

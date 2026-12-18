@@ -1,6 +1,6 @@
 # Case 3 — Complete test migration
 
-**Status: planned.** No sprint below has passed qualification. This plan covers the [approved standalone CLI](../reference/tests-reference.md#standalone-cli-contract), [ADR 0016](../decisions/0016-standalone-test-cli.md), [assessment configuration](../configuration.md#ordered-workflow-and-test-settings) and all test operations identified below. The previous [Bash](001-bash-hello-world_migration-plan.md) and [OVA](002-ova-screening-kvm-debian_plan.md) cases supply regression workflows.
+**Status:** Sprint 1 planner validation is recorded in the [contract evidence](sprint-1-contract-evidence.md). Runtime and host qualification remain open. This plan covers the [approved standalone CLI](../reference/tests-reference.md#standalone-cli-contract), [ADR 0016](../decisions/0016-standalone-test-cli.md), [assessment configuration](../configuration.md#ordered-workflow-and-test-settings) and all test operations identified below. The previous [Bash](001-bash-hello-world_migration-plan.md) and [OVA](002-ova-screening-kvm-debian_plan.md) cases supply regression workflows.
 
 ## Baseline and completion target
 

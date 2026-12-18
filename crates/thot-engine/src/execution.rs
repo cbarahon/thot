@@ -65,6 +65,7 @@ pub fn execute(
     progress: impl Fn(usize),
 ) -> Result<bool> {
     let source = &plan["plan"];
+    crate::planning::require_dispatchable_interfaces(source)?;
     let transfer_timeout = source["settings"]["runtime"]["transfer_timeout_seconds"]
         .as_u64()
         .ok_or("transfer timeout missing")?;
@@ -661,6 +662,29 @@ pub fn execute(
                                         .as_u64()
                                         .ok_or("stderr limit missing")?
                                         as usize;
+                                    let output_dir =
+                                        (!offered.output_specs.is_empty()).then(|| {
+                                            format!(
+                                                "/run/thot/outputs/attempts/{}",
+                                                output_attempt_id(
+                                                    &active.run_id,
+                                                    id,
+                                                    test,
+                                                    attempt
+                                                )
+                                            )
+                                        });
+                                    let standalone_argv =
+                                        if source["operations"][operation]["interface"].is_null() {
+                                            None
+                                        } else {
+                                            Some(standalone_arguments(
+                                                &source["operations"][operation],
+                                                node,
+                                                &parameters,
+                                                output_dir.as_deref(),
+                                            )?)
+                                        };
                                     let request = TestRequest {
                                         capture: None,
                                         schema_version: if offered.output_specs.is_empty() {
@@ -682,19 +706,7 @@ pub fn execute(
                                         operation: operation.into(),
                                         parameters,
                                         prior_results: vec![],
-                                        output_dir: if offered.output_specs.is_empty() {
-                                            None
-                                        } else {
-                                            Some(format!(
-                                                "/run/thot/outputs/attempts/{}",
-                                                output_attempt_id(
-                                                    &active.run_id,
-                                                    id,
-                                                    test,
-                                                    attempt
-                                                )
-                                            ))
-                                        },
+                                        output_dir,
                                         output_specs: offered.output_specs.clone(),
                                     };
                                     let task = ExecuteTaskRequest {
@@ -702,10 +714,13 @@ pub fn execute(
                                         run_id: active.run_id.clone(),
                                         student_unit_id: id.into(),
                                         working_dir: "/work/student".into(),
-                                        argv: vec![
-                                            serde_json::to_string(&request)
-                                                .map_err(|error| error.to_string())?,
-                                        ],
+                                        argv: match standalone_argv {
+                                            Some(argv) => argv,
+                                            None => vec![
+                                                serde_json::to_string(&request)
+                                                    .map_err(|error| error.to_string())?,
+                                            ],
+                                        },
                                         limits: ExecutionLimits {
                                             cpu_time_limit: remaining(deadline)? as u64,
                                             memory_limit: u64::from(configuration.memory_mib)
@@ -1193,7 +1208,7 @@ fn native_parameters(
                     return Err(format!("native text parameter {name} is not singular"));
                 }
             }
-            "integer" | "boolean" | "scalar" => value.clone(),
+            "integer" | "boolean" | "scalar" | "json" | "list" => value.clone(),
             "file_delivery" => {
                 let delivery = value
                     .as_str()
@@ -1203,6 +1218,13 @@ fn native_parameters(
                     .get(delivery)
                     .filter(|result| result["available"] == true)
                     .ok_or_else(|| format!("file delivery {delivery} is unavailable"))?;
+                if let Some(limit) = operation["parameters"][name]["max_bytes"].as_u64()
+                    && acquired["bytes"].as_u64().is_some_and(|size| size > limit)
+                {
+                    return Err(format!(
+                        "file delivery {delivery} exceeds the limit for {name}"
+                    ));
+                }
                 let path = if let Some(path) = context.transferred.get(delivery) {
                     path.clone()
                 } else {
@@ -1237,6 +1259,88 @@ fn native_parameters(
         parameters.insert(name.clone(), resolved);
     }
     Ok(parameters)
+}
+
+/// Encode only after the staging layer has supplied attempt-local paths.
+pub(crate) fn standalone_arguments(
+    operation: &Value,
+    node: &Value,
+    parameters: &serde_json::Map<String, Value>,
+    output_dir: Option<&str>,
+) -> Result<Vec<String>> {
+    let interface = serde_json::from_value(operation["interface"].clone())
+        .map_err(|error| error.to_string())?;
+    let flags: Vec<String> = node
+        .get("flags")
+        .map(|flags| serde_json::from_value(flags.clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    for flag in &flags {
+        if !operation["flags"]
+            .as_array()
+            .is_some_and(|allowed| allowed.iter().any(|value| value.as_str() == Some(flag)))
+        {
+            return Err(format!("undeclared standalone switch {flag:?}"));
+        }
+    }
+    for (name, value) in parameters {
+        let spec = operation["parameters"]
+            .get(name)
+            .ok_or_else(|| format!("unknown standalone parameter {name:?}"))?;
+        if let Some(limit) = spec["max_bytes"].as_u64()
+            && !matches!(spec["kind"].as_str(), Some("file" | "directory"))
+        {
+            let exceeds = |value: &Value| {
+                value
+                    .as_str()
+                    .map_or_else(|| value.to_string().len(), str::len) as u64
+                    > limit
+            };
+            let too_large = if spec["cardinality"] == "many" {
+                value
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(exceeds))
+            } else {
+                exceeds(value)
+            };
+            if too_large {
+                return Err(format!(
+                    "{name}: standalone value exceeds declared byte limit"
+                ));
+            }
+        }
+    }
+    let artifacts = operation["output_specs"]
+        .as_array()
+        .is_some_and(|outputs| !outputs.is_empty())
+        || operation["standalone_outputs"]
+            .as_object()
+            .is_some_and(|outputs| !outputs.is_empty());
+    thot_core::on_demand::standalone::argv(
+        interface,
+        operation["id"]
+            .as_str()
+            .ok_or("standalone operation ID missing")?,
+        &flags,
+        parameters
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str(),
+                    (
+                        value,
+                        operation["parameters"][name]["cardinality"] == "many",
+                    ),
+                )
+            })
+            .collect(),
+        if artifacts {
+            Some(output_dir.ok_or("attempt output directory missing")?)
+        } else {
+            None
+        },
+    )
 }
 
 /// Publish one verified `acquired` file to this guest `session`.
@@ -1441,9 +1545,12 @@ fn resolve_result_bindings(
 ) -> Result<Option<Value>> {
     let mut resolved = bindings.clone();
     let source = bindings.as_object().ok_or("node bindings are missing")?;
+    let disk_identity = operation["id"]
+        .as_str()
+        .is_none_or(crate::planning::disk_identity_operation);
     let disk_id = result_selector(source.get("disk_id"));
     let partition_number = result_selector(source.get("partition_number"));
-    if let (Some(disk_id), Some(partition_number)) = (disk_id, partition_number) {
+    if disk_identity && let (Some(disk_id), Some(partition_number)) = (disk_id, partition_number) {
         let document = selector_document(disk_id, observations)?;
         let jsonpath = disk_id["jsonpath"]
             .as_str()
@@ -1481,7 +1588,7 @@ fn resolve_result_bindings(
         let Some(selector) = result_selector(Some(binding)) else {
             continue;
         };
-        if name == "disk_id" || name == "partition_number" {
+        if disk_identity && matches!(name.as_str(), "disk_id" | "partition_number") {
             continue;
         }
         let document = selector_document(selector, observations)?;
@@ -1600,6 +1707,13 @@ fn matching_rows<'a>(document: &'a Value, path: &str) -> Result<Vec<&'a Value>> 
 /// - `document`: parsed structured output selected from a committed observation.
 /// - `path`: validated JSONPath expression containing equality filters.
 fn select_values(document: &Value, path: &str) -> Result<Vec<Value>> {
+    if !path.contains("[?(") {
+        let path = path.strip_prefix("$.").ok_or("invalid result path")?;
+        let value = path
+            .split('.')
+            .try_fold(document, |value, part| value.get(part));
+        return Ok(value.into_iter().cloned().collect());
+    }
     let property = result_property(path)?;
     matching_rows(document, path)?
         .into_iter()
@@ -1629,7 +1743,18 @@ fn result_property(path: &str) -> Result<String> {
 /// - `spec`: installed parameter kind and numeric bounds.
 fn result_binding(name: &str, value: &Value, spec: &Value) -> Result<Value> {
     match spec["kind"].as_str() {
-        Some("text") if value.as_str().is_some() => Ok(serde_json::json!({"text":[value]})),
+        Some("text")
+            if value
+                .as_str()
+                .is_some_and(|text| !text.contains('\0') && text.len() <= 65_536) =>
+        {
+            Ok(serde_json::json!({"text":[value]}))
+        }
+        Some("boolean") if value.is_boolean() => Ok(serde_json::json!({"boolean":value})),
+        Some("scalar") if value.is_string() || value.is_boolean() || value.is_number() => {
+            Ok(serde_json::json!({"scalar":value}))
+        }
+        Some("json") => Ok(serde_json::json!({"json":value})),
         Some("integer") => {
             let number = value
                 .as_i64()

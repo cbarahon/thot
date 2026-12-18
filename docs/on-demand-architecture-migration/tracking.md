@@ -79,3 +79,9 @@ The engine evaluates frozen predicates against committed evidence and commits st
 
 The first Bash/Alpine/local-file migration is qualified. `make fmt`, `make lint`, `make test`, release/static builds, generated-catalog verification and clean archive installation pass. Historical inspection remains independent of live definitions and services. The installer and active workspace ship only the on-demand path; independent historical source and deployment assets are retained under `retired/`. Deferred providers and configuration features remain outside this use case.
 
+
+## Case 3 Complete test migration
+
+| Sprint | Status | Baseline and evidence |
+| --- | --- | --- |
+| 1 · Contract and plans | Local planner validation | Started from `95aa43f`. See [Sprint 1 contract and planning evidence](sprint-1-contract-evidence.md) for the frozen schema, synthetic observations and remaining runtime work. Guest and VM qualification is tracked in the later sprints. |

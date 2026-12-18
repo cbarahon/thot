@@ -10,7 +10,7 @@ For example, to adapt the Python program below, replace its argument-count condi
 
 [Tests reference](../tests-reference.md) · [External configuration and status](extern.md) · [Rust integration](develop-rust.md)
 
-A standalone test can be a shell script, Python program or compiled executable. Keep its measurement logic independent of Thot so you can test it with ordinary files. The current release requires a registered native operation to invoke a custom guest program. **There is no project-only installation path for `extern/<id>` yet.** The following example describes a release integration for a team that can build Thot.
+A standalone test can be a shell script, Python program or compiled executable. Keep its measurement logic independent of Thot so you can test it with ordinary files. The current release requires a registered native operation to invoke a custom guest program. The planner can freeze project-only declarations under `extern/<id>`. Executing those plans requires standalone guest support. The following example describes a release integration for a team that can build Thot.
 
 ## 1. Choose a small command-line interface
 

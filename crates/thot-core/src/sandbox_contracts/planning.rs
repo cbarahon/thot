@@ -12,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::on_demand::{Result, validate_id};
+use crate::on_demand::{Result, standalone::Interface, validate_id};
 
 const VERSION: u32 = 1;
 
@@ -49,6 +49,14 @@ pub struct Operation {
     #[serde(default)]
     pub output_specs: Vec<crate::native_test::OutputSpec>,
     pub risks: Vec<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Interface>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_executable: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub standalone_outputs: BTreeMap<String, crate::native_test::StandaloneOutput>,
 }
 
 /// A catalog implementation selected for one installed provider kind.
@@ -72,13 +80,19 @@ pub struct CatalogOperation {
     #[serde(default)]
     pub output_specs: Vec<crate::native_test::OutputSpec>,
     pub risks: Vec<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Interface>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
     pub kind: ParameterKind,
+    #[serde(default)]
     pub cardinality: Cardinality,
+    #[serde(default)]
     pub required: bool,
     #[serde(default)]
     pub default: Option<serde_json::Value>,
@@ -86,6 +100,8 @@ pub struct Parameter {
     pub minimum: Option<i64>,
     #[serde(default)]
     pub maximum: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,15 +110,19 @@ pub enum ParameterKind {
     DeliveryId,
     File,
     Directory,
+    #[serde(alias = "url", alias = "account")]
     Text,
     Scalar,
+    #[serde(alias = "any", alias = "query")]
+    Json,
     Integer,
     Boolean,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cardinality {
+    #[default]
     One,
     Many,
 }
@@ -175,7 +195,27 @@ impl InstallationCatalog {
             }
         }
         let mut verified = BTreeMap::new();
+        let standalone = standalone_contracts()?;
         for operation in operations.values() {
+            if operation.interface.is_some() {
+                let contract = standalone.get(&operation.id).ok_or_else(|| {
+                    format!(
+                        "catalog tests.{}: unknown standalone contract",
+                        operation.id
+                    )
+                })?;
+                contract.validate(operation, &platforms)?;
+                for implementation in operation.implementations.values() {
+                    verify_binary(directory, &implementation.binary)?;
+                }
+                continue;
+            }
+            if !operation.flags.is_empty() {
+                return Err(format!(
+                    "catalog tests.{}: SDK tests cannot declare switches",
+                    operation.id
+                ));
+            }
             let (
                 expected_implementation,
                 expected_capability,
@@ -333,6 +373,7 @@ impl InstallationCatalog {
                             default: None,
                             minimum: None,
                             maximum: None,
+                            max_bytes: None,
                         },
                     )
                 })
@@ -458,7 +499,91 @@ impl InstallationCatalog {
             outputs: declaration.outputs.clone(),
             output_specs: declaration.output_specs.clone(),
             risks: declaration.risks.clone(),
+            interface: declaration.interface,
+            flags: declaration.flags.clone(),
+            project_executable: None,
+            standalone_outputs: BTreeMap::new(),
         })
+    }
+}
+
+/// Trusted schemas for standalone operations, including future provider implementations.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandaloneContract {
+    pub package: String,
+    pub providers: BTreeSet<String>,
+    pub interface: Interface,
+    pub capability: String,
+    pub parameters: BTreeMap<String, Parameter>,
+    pub output_specs: Vec<crate::native_test::OutputSpec>,
+    pub risks: Vec<Risk>,
+    #[serde(default)]
+    pub flags: Vec<String>,
+}
+
+pub fn standalone_contracts() -> Result<BTreeMap<String, StandaloneContract>> {
+    serde_json::from_str(include_str!(
+        "../../../../packaging/native-tests/contracts/standalone-v1.json"
+    ))
+    .map_err(|error| error.to_string())
+}
+
+impl StandaloneContract {
+    fn validate(
+        &self,
+        operation: &CatalogOperation,
+        platforms: &BTreeMap<String, Platform>,
+    ) -> Result<()> {
+        if operation.interface != Some(self.interface)
+            || operation.parameters != self.parameters
+            || operation.flags != self.flags
+            || operation.output_specs != self.output_specs
+            || operation.risks != self.risks
+            || operation.outputs.len() != 3
+            || ["exit_code", "stdout", "stderr"]
+                .into_iter()
+                .zip(["integer", "bytes", "bytes"])
+                .any(|(name, kind)| {
+                    operation
+                        .outputs
+                        .get(name)
+                        .is_none_or(|value| value != kind)
+                })
+            || operation.implementations.is_empty()
+        {
+            return Err(format!(
+                "catalog tests.{}: incompatible standalone contract",
+                operation.id
+            ));
+        }
+        crate::on_demand::standalone::validate_flags(&operation.flags)?;
+        for (name, parameter) in &operation.parameters {
+            crate::on_demand::standalone::validate_parameter_name(name)?;
+            validate_parameter(parameter)?;
+        }
+        if !operation.output_specs.is_empty() {
+            crate::native_test::validate_output_specs(&operation.output_specs)?;
+        }
+        for (id, implementation) in &operation.implementations {
+            let platform = platforms
+                .get(id)
+                .ok_or_else(|| format!("unknown provider {id}"))?;
+            if !self.providers.contains(id)
+                || implementation.capability != self.capability
+                || !platform.capabilities.contains(&self.capability)
+                || implementation.implementation != "native"
+                || implementation.abi != 1
+                || implementation.binary.package != self.package
+                || implementation.binary.build != platform.provider.build
+            {
+                return Err(format!(
+                    "catalog tests.{}: incompatible standalone provider {id}",
+                    operation.id
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -515,18 +640,16 @@ fn validate_risks(risks: &[Risk]) -> Result<()> {
 ///
 /// # Parameters
 /// - `parameter`: catalog parameter declaration to validate.
-fn validate_parameter(parameter: &Parameter) -> Result<()> {
-    let supported_pair = matches!(
-        (parameter.kind, parameter.cardinality),
-        (ParameterKind::DeliveryId, Cardinality::One)
-            | (ParameterKind::File, Cardinality::One)
-            | (ParameterKind::Directory, Cardinality::One)
-            | (ParameterKind::Text, Cardinality::One | Cardinality::Many)
-            | (ParameterKind::Scalar, Cardinality::One)
-            | (ParameterKind::Integer, Cardinality::One)
-            | (ParameterKind::Boolean, Cardinality::One)
-    );
-    if !supported_pair {
+pub fn validate_parameter(parameter: &Parameter) -> Result<()> {
+    if parameter.max_bytes == Some(0) {
+        return Err("parameter max_bytes must be positive".into());
+    }
+    if parameter.cardinality == Cardinality::Many
+        && matches!(
+            parameter.kind,
+            ParameterKind::DeliveryId | ParameterKind::File | ParameterKind::Directory
+        )
+    {
         return Err("unsupported parameter kind/cardinality combination".into());
     }
     if parameter
@@ -544,24 +667,22 @@ fn validate_parameter(parameter: &Parameter) -> Result<()> {
     let Some(default) = &parameter.default else {
         return Ok(());
     };
-    let valid = match (parameter.kind, parameter.cardinality) {
-        (ParameterKind::Integer, Cardinality::One) => default
-            .as_i64()
-            .or_else(|| default.as_u64().and_then(|n| i64::try_from(n).ok()))
-            .is_some_and(|n| {
-                parameter.minimum.is_none_or(|minimum| n >= minimum)
-                    && parameter.maximum.is_none_or(|maximum| n <= maximum)
-            }),
-        (ParameterKind::Boolean, Cardinality::One) => default.is_boolean(),
-        (ParameterKind::Text, Cardinality::One) => default.is_string(),
-        (ParameterKind::Text, Cardinality::Many) => default
+    let valid_value = |value: &serde_json::Value| match parameter.kind {
+        ParameterKind::Integer => value.as_i64().is_some_and(|n| {
+            parameter.minimum.is_none_or(|minimum| n >= minimum)
+                && parameter.maximum.is_none_or(|maximum| n <= maximum)
+        }),
+        ParameterKind::Boolean => value.is_boolean(),
+        ParameterKind::Json => true,
+        ParameterKind::Text => value.is_string(),
+        ParameterKind::Scalar => value.is_string() || value.is_boolean() || value.is_number(),
+        ParameterKind::DeliveryId | ParameterKind::File | ParameterKind::Directory => false,
+    };
+    let valid = match parameter.cardinality {
+        Cardinality::One => valid_value(default),
+        Cardinality::Many => default
             .as_array()
-            .is_some_and(|values| values.iter().all(serde_json::Value::is_string)),
-        (ParameterKind::Scalar, Cardinality::One) => {
-            default.is_string() || default.is_boolean() || default.is_number()
-        }
-        (ParameterKind::DeliveryId | ParameterKind::File | ParameterKind::Directory, _) => false,
-        _ => false,
+            .is_some_and(|values| values.iter().all(valid_value)),
     };
     if !valid {
         return Err("parameter default does not match its kind, cardinality, or bounds".into());

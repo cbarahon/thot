@@ -15,7 +15,7 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`libvirt/destroy_vm`](tests/libvirt-destroy_vm.md) | Debian | Remove an imported VM and its owned files |
 | [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
 | [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Module only | Inventory a standalone disk and estimate usage |
-| [`extern/<id>`](tests/extern.md) | Approved design | Run a project-supplied executable. Neither current provider accepts this workflow declaration. |
+| [`extern/<id>`](tests/extern.md) | Planning | Freeze a project-supplied executable and its workflow bindings |
 
 The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. The libvirt dispatcher exposes no independent start or stop operation.
 
@@ -23,7 +23,7 @@ The [package declarations](../../packaging/native-tests/) and [engine workflow c
 
 ### Standalone CLI contract
 
-**Approved for implementation.** This section defines the new test interface. The operation pages describe the current binaries. The current planner rejects `flags` and project-defined `extern/<id>` operations. Current native binaries still use `name=JSON`, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for migration and compatibility.
+The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Installed native binaries continue to use `name=JSON`, context on stdin and SDK events on stdout. Standalone dispatch is scheduled for a later sprint. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
 
 Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, SDK request, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
 
@@ -145,7 +145,7 @@ Place the YAML list items from these pages under `platforms[].tests` in `definit
 
 ## Shared node settings
 
-Supply `id`, `test` and a `parameters` map. The approved [CLI contract](#from-assessment-yaml-to-command-line-arguments) also defines optional `flags` for executable tests. Unknown parameters fail planning. Optional `name` and `description` describe the node. In `requires`, list distinct earlier test IDs on the same platform or availability gates such as `{delivery: ova}`. A result source must also appear as a required test. Optional `filter_grep` takes a Rust regex and `filter_jsonpath` must begin with `$.`. Keep the original streams for diagnosis.
+Supply `id`, `test` and a `parameters` map. Standalone contracts can declare allowed short switches. Select them in order using the node’s optional `flags` list. Unknown parameters fail planning. Optional `name` and `description` describe the node. In `requires`, list distinct earlier test IDs on the same platform or availability gates such as `{delivery: ova}`. A result source must also appear as a required test. Optional `filter_grep` takes a Rust regex and `filter_jsonpath` must begin with `$.`. Keep the original streams for diagnosis.
 
 Override these integers directly on the node or set inherited values under `test` at platform level. Values below are [built-in fallbacks](../../crates/thot-core/src/on_demand/settings.rs) before profile and project overrides. All ranges are inclusive.
 

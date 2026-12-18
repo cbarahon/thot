@@ -9,7 +9,7 @@ use std::{
 use serde::Serialize;
 use serde_yaml::Value;
 use thot_core::{
-    on_demand::{Document, Result, keys, list, map, string, validate_test_settings},
+    on_demand::{Document, Result, keys, list, map, standalone, string, validate_test_settings},
     sandbox_contracts::planning::{Cardinality, Operation, ParameterKind},
 };
 
@@ -28,6 +28,8 @@ pub(super) struct Node {
     pub filter_grep: Option<String>,
     pub operation: String,
     parameters: BTreeMap<String, Binding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    flags: Vec<String>,
     requires: Vec<Requirement>,
     pub(super) settings: Value,
     pub(super) origins: BTreeMap<String, PathBuf>,
@@ -43,6 +45,8 @@ enum Binding {
     Integer(i64),
     Boolean(bool),
     Scalar(Value),
+    Json(serde_json::Value),
+    List(Vec<serde_json::Value>),
     FromResult(ResultSelector),
 }
 
@@ -95,6 +99,7 @@ pub(super) fn compile(
         "description",
         "test",
         "parameters",
+        "flags",
         "requires",
         "filter_jsonpath",
         "filter_grep",
@@ -118,6 +123,16 @@ pub(super) fn compile(
         let contract = catalog.get(name).ok_or_else(|| {
             format!("{field}.test: operation {name:?} is unsupported, uninstalled, or incompatible with provider {provider_id}")
         })?;
+        let flags: Vec<String> = test
+            .get("flags")
+            .map(|value| serde_yaml::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| format!("{field}.flags: {error}"))?
+            .unwrap_or_default();
+        standalone::validate_flags(&flags)?;
+        if flags.iter().any(|flag| !contract.flags.contains(flag)) {
+            return Err(format!("{field}.flags: undeclared switch"));
+        }
         let params_path = format!("{field}.parameters");
         let mut parameters = BTreeMap::new();
         for (key, value) in map(&test["parameters"], &params_path)? {
@@ -131,6 +146,14 @@ pub(super) fn compile(
             parameters.insert(key.to_owned(), binding);
         }
         for (key, spec) in &contract.parameters {
+            if contract.interface.is_some()
+                && name == "network/nmap"
+                && key == "top_ports"
+                && parameters.contains_key("ports")
+                && !parameters.contains_key(key)
+            {
+                continue;
+            }
             if spec.required && !parameters.contains_key(key) {
                 if let Some(default) = &spec.default {
                     parameters.insert(
@@ -200,7 +223,31 @@ pub(super) fn compile(
                 ));
             }
         }
-        validate_result_pairs(&parameters, &params_path)?;
+        if super::disk_identity_operation(name) {
+            validate_result_pairs(&parameters, &params_path)?;
+        }
+        if let Some(interface) = contract.interface {
+            for binding in parameters.values() {
+                if let Binding::FileDelivery(delivery) | Binding::DirectoryDelivery(delivery) =
+                    binding
+                {
+                    let share = settings.value["platform"]["input_mode"] == "share";
+                    let staged = if share {
+                        available.contains(delivery.as_str())
+                    } else {
+                        transfers
+                            .get(delivery)
+                            .is_some_and(|node| tested.contains(node))
+                    };
+                    if !staged {
+                        return Err(format!(
+                            "{params_path}: file delivery {delivery:?} requires an earlier transfer or shared availability gate"
+                        ));
+                    }
+                }
+            }
+            validate_standalone_bindings(interface, contract, &flags, &parameters, &params_path)?;
+        }
         if let Some(pattern) = test.get("filter_grep") {
             let pattern = string(pattern, &format!("{field}.filter_grep"))?;
             regex::Regex::new(pattern).map_err(|error| format!("{field}.filter_grep: {error}"))?;
@@ -296,7 +343,7 @@ pub(super) fn compile(
                     ));
                 }
             }
-            _ if contract.implementation == "native" => {}
+            _ if matches!(contract.implementation.as_str(), "native" | "external") => {}
             _ => return Err(format!("{field}.test: unsupported operation {name}")),
         }
         let raw_node = tests.select_index(index);
@@ -330,12 +377,107 @@ pub(super) fn compile(
                 .transpose()?,
             operation: name.to_owned(),
             parameters,
+            flags,
             requires,
             settings: effective.value,
             origins: effective.origins,
         });
     }
     Ok(nodes)
+}
+
+fn validate_standalone_bindings(
+    interface: standalone::Interface,
+    contract: &Operation,
+    flags: &[String],
+    bindings: &BTreeMap<String, Binding>,
+    field: &str,
+) -> Result<()> {
+    if contract.id == "import/csv"
+        && bindings.contains_key("delivery_name") == bindings.contains_key("external_id")
+    {
+        return Err(format!("{field}: specify exactly one CSV row selector"));
+    }
+    if contract.id == "network/nmap"
+        && bindings.contains_key("ports")
+        && bindings.contains_key("top_ports")
+    {
+        return Err(format!(
+            "{field}: ports and top_ports are mutually exclusive"
+        ));
+    }
+    if contract.id == "rest/request_from_result"
+        && !matches!(bindings.get("result_value"), Some(Binding::FromResult(_)))
+    {
+        return Err(format!(
+            "{field}.result_value: expected an earlier result binding"
+        ));
+    }
+    let source_count = ["disk_path", "ova", "imported_vm"]
+        .iter()
+        .filter(|name| bindings.contains_key(**name))
+        .count();
+    if matches!(
+        contract.id.as_str(),
+        "ova/inspect_disks" | "libguestfs/linux_rootfs_info" | "libguestfs/windows_system_info"
+    ) && source_count != 1
+    {
+        return Err(format!("{field}: expected exactly one disk source"));
+    }
+    let resolved: BTreeMap<_, _> = bindings
+        .iter()
+        .map(|(name, binding)| {
+            let many = contract.parameters[name].cardinality == Cardinality::Many;
+            let value = match binding {
+                Binding::Text(values) if many => serde_json::json!(values),
+                Binding::Text(values) => serde_json::json!(values[0]),
+                Binding::Scalar(value) => serde_json::json!(value),
+                Binding::Json(value) => value.clone(),
+                Binding::List(values) => serde_json::json!(values),
+                Binding::Integer(value) => serde_json::json!(value),
+                Binding::Boolean(value) => serde_json::json!(value),
+                Binding::FileDelivery(_)
+                | Binding::DirectoryDelivery(_)
+                | Binding::DeliveryId(_)
+                | Binding::FromResult(_) => serde_json::Value::Null,
+            };
+            (name.as_str(), (value, many))
+        })
+        .collect();
+    for (name, (value, many)) in &resolved {
+        if let Some(max) = contract.parameters[*name].max_bytes {
+            let exceeds = |value: &serde_json::Value| {
+                value
+                    .as_str()
+                    .map_or_else(|| value.to_string().len(), str::len) as u64
+                    > max
+            };
+            if !value.is_null()
+                && if *many {
+                    value
+                        .as_array()
+                        .is_some_and(|values| values.iter().any(exceeds))
+                } else {
+                    exceeds(value)
+                }
+            {
+                return Err(format!("{field}.{name}: value exceeds declared byte limit"));
+            }
+        }
+    }
+    standalone::argv(
+        interface,
+        &contract.id,
+        flags,
+        resolved
+            .iter()
+            .map(|(name, (value, many))| (*name, (value, *many)))
+            .collect(),
+        (!contract.output_specs.is_empty() || !contract.standalone_outputs.is_empty())
+            .then_some("/work/output"),
+    )
+    .map_err(|error| format!("{field}: {error}"))?;
+    Ok(())
 }
 
 /// Convert an authored parameter value into its typed frozen binding.
@@ -352,7 +494,29 @@ fn bind(
     deliveries: &BTreeMap<String, Delivery>,
 ) -> Result<Binding> {
     if let Some(selector) = value.get("from_result") {
+        keys(value, field, &["from_result"])?;
         return bind_result(selector, spec, field);
+    }
+    if spec.cardinality == Cardinality::Many && spec.kind != ParameterKind::Text {
+        let mut item_spec = spec.clone();
+        item_spec.cardinality = Cardinality::One;
+        return list(value, field)?
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let item_field = format!("{field}[{index}]");
+                match bind(item, &item_spec, &item_field, deliveries)? {
+                    Binding::Integer(value) => Ok(serde_json::json!(value)),
+                    Binding::Boolean(value) => Ok(serde_json::json!(value)),
+                    Binding::Scalar(value) => {
+                        serde_json::to_value(value).map_err(|error| error.to_string())
+                    }
+                    Binding::Json(value) => Ok(value),
+                    _ => Err(format!("{item_field}: expected a literal list item")),
+                }
+            })
+            .collect::<Result<_>>()
+            .map(Binding::List);
     }
     match (spec.kind, spec.cardinality) {
         (ParameterKind::DeliveryId, Cardinality::One) => Ok(Binding::DeliveryId(
@@ -362,10 +526,12 @@ fn bind(
             keys(value, field, &["delivery"])?;
             let delivery =
                 delivery(&value["delivery"], &format!("{field}.delivery"), deliveries)?.to_owned();
-            if spec.kind == ParameterKind::File {
-                Ok(Binding::FileDelivery(delivery))
-            } else {
-                Ok(Binding::DirectoryDelivery(delivery))
+            match (spec.kind, deliveries[&delivery].kind) {
+                (ParameterKind::File, "file") => Ok(Binding::FileDelivery(delivery)),
+                (ParameterKind::Directory, "directory") => Ok(Binding::DirectoryDelivery(delivery)),
+                _ => Err(format!(
+                    "{field}: delivery kind does not match the parameter"
+                )),
             }
         }
         (ParameterKind::Text, Cardinality::Many) => Ok(Binding::Text(
@@ -394,6 +560,9 @@ fn bind(
             .as_bool()
             .map(Binding::Boolean)
             .ok_or_else(|| format!("{field}: expected a Boolean scalar")),
+        (ParameterKind::Json, Cardinality::One) => serde_json::to_value(value)
+            .map(Binding::Json)
+            .map_err(|error| format!("{field}: {error}")),
         (ParameterKind::Scalar, Cardinality::One) => {
             if !value.is_string() && !value.is_bool() && !value.is_number() {
                 return Err(format!("{field}: expected a scalar value"));
@@ -418,12 +587,16 @@ fn bind_result(
     if !matches!(
         (spec.kind, spec.cardinality),
         (
-            ParameterKind::Text | ParameterKind::Integer,
+            ParameterKind::Text
+                | ParameterKind::Integer
+                | ParameterKind::Boolean
+                | ParameterKind::Scalar
+                | ParameterKind::Json,
             Cardinality::One
         )
     ) {
         return Err(format!(
-            "{field}: result bindings require a single text or integer parameter"
+            "{field}: result bindings require a single value parameter"
         ));
     }
     let path = format!("{field}.from_result");
@@ -432,8 +605,16 @@ fn bind_result(
     let field_path = string(&value["field"], &format!("{path}.field"))?;
     validate_field_path(field_path, &format!("{path}.field"))?;
     let jsonpath = string(&value["jsonpath"], &format!("{path}.jsonpath"))?;
-    validate_result_jsonpath(jsonpath, &format!("{path}.jsonpath"))?;
-    let on_missing = match value.get("on_missing").and_then(Value::as_str) {
+    if jsonpath.contains("[?(") {
+        validate_result_jsonpath(jsonpath, &format!("{path}.jsonpath"))?;
+    } else {
+        validate_field_path(jsonpath, &format!("{path}.jsonpath"))?;
+    }
+    let on_missing = match value
+        .get("on_missing")
+        .map(|value| string(value, &format!("{path}.on_missing")))
+        .transpose()?
+    {
         None | Some("error") => MissingResult::Error,
         Some("skip") => MissingResult::Skip,
         Some(_) => return Err(format!("{path}.on_missing: expected error or skip")),
@@ -534,7 +715,9 @@ fn validate_result_pairs(parameters: &BTreeMap<String, Binding>, path: &str) -> 
             "{path}: disk_id and partition_number must both use result bindings"
         ));
     };
-    let same_row = disk_id.test == partition_number.test
+    let same_row = disk_id.jsonpath.contains("[?(@.")
+        && partition_number.jsonpath.contains("[?(@.")
+        && disk_id.test == partition_number.test
         && disk_id.field == partition_number.field
         && disk_id.on_missing == partition_number.on_missing
         && result_filter(&disk_id.jsonpath) == result_filter(&partition_number.jsonpath);
@@ -627,6 +810,7 @@ mod result_binding_tests {
             default: None,
             minimum: Some(1),
             maximum: Some(128),
+            max_bytes: None,
         };
         let selector: Value = serde_yaml::from_str(
             "{from_result: {test: inventory, field: '$.stdout', jsonpath: '$.partitions[?(@.os_hint == \"arch\")].partition_number'}}",
