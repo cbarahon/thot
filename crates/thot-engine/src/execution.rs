@@ -186,14 +186,18 @@ pub fn execute(
                             },
                         },
                     )?;
-                    let mut observation = Observation::default();
+                    let mut observation = Observation {
+                        standalone: !source["operations"][operation]["interface"].is_null(),
+                        ..Observation::default()
+                    };
                     let mut outcome = if blocked {
                         "blocked".to_owned()
                     } else {
                         let action = (|| -> Result<()> {
-                            let native_bindings = if source["operations"][operation]["implementation"]
-                                == "native"
-                            {
+                            let native_bindings = if matches!(
+                                source["operations"][operation]["implementation"].as_str(),
+                                Some("native" | "external")
+                            ) {
                                 match resolve_result_bindings(
                                     &node["parameters"],
                                     &source["operations"][operation],
@@ -442,7 +446,9 @@ pub fn execute(
                                         },
                                     )?;
                                 }
-                                "bash/run" => {
+                                "bash/run"
+                                    if source["operations"][operation]["interface"].is_null() =>
+                                {
                                     let delivery = node["parameters"]["script"]["file_delivery"]
                                         .as_str()
                                         .ok_or("script binding missing")?;
@@ -544,6 +550,7 @@ pub fn execute(
                                         stdout_limit,
                                         stderr_limit,
                                         is_preparation: false,
+                                        standalone: None,
                                         module: Some(ModuleLaunch {
                                             module_id: offered.module_id.clone(),
                                             version: offered.version.clone(),
@@ -623,8 +630,10 @@ pub fn execute(
                                     }
                                 }
                                 operation
-                                    if source["operations"][operation]["implementation"]
-                                        == "native" =>
+                                    if matches!(
+                                        source["operations"][operation]["implementation"].as_str(),
+                                        Some("native" | "external")
+                                    ) =>
                                 {
                                     if !modules_ready {
                                         let bundle =
@@ -662,18 +671,14 @@ pub fn execute(
                                         .as_u64()
                                         .ok_or("stderr limit missing")?
                                         as usize;
-                                    let output_dir =
-                                        (!offered.output_specs.is_empty()).then(|| {
-                                            format!(
-                                                "/run/thot/outputs/attempts/{}",
-                                                output_attempt_id(
-                                                    &active.run_id,
-                                                    id,
-                                                    test,
-                                                    attempt
-                                                )
-                                            )
-                                        });
+                                    let has_outputs = !offered.output_specs.is_empty()
+                                        || !offered.standalone_outputs.is_empty();
+                                    let output_dir = has_outputs.then(|| {
+                                        format!(
+                                            "/run/thot/outputs/attempts/{}",
+                                            output_attempt_id(&active.run_id, id, test, attempt)
+                                        )
+                                    });
                                     let standalone_argv =
                                         if source["operations"][operation]["interface"].is_null() {
                                             None
@@ -735,6 +740,18 @@ pub fn execute(
                                         stdout_limit,
                                         stderr_limit,
                                         is_preparation: false,
+                                        standalone: offered.interface.map(|interface| {
+                                            StandaloneLaunch {
+                                                timeout_ms: deadline
+                                                    .saturating_duration_since(Instant::now())
+                                                    .as_millis()
+                                                    .max(1)
+                                                    as u64,
+                                                interface,
+                                                operation: operation.into(),
+                                                attempt,
+                                            }
+                                        }),
                                         module: Some(ModuleLaunch {
                                             module_id: offered.module_id.clone(),
                                             version: offered.version.clone(),
@@ -748,8 +765,16 @@ pub fn execute(
                                         &AgentRequest::ExecuteTaskWithProgress(task),
                                     )
                                     .map_err(|error| error.to_string())?;
+                                    let result_deadline = if offered.interface.is_some() {
+                                        deadline + Duration::from_secs(3)
+                                    } else {
+                                        deadline
+                                    };
                                     let result = loop {
-                                        socket_deadline(session.channel(), remaining(deadline)?)?;
+                                        socket_deadline(
+                                            session.channel(),
+                                            remaining(result_deadline)?,
+                                        )?;
                                         match read_frame::<_, AgentResponse>(session.channel())
                                             .map_err(|error| error.to_string())?
                                         {
@@ -772,12 +797,35 @@ pub fn execute(
                                         return Err("native observation identity mismatch".into());
                                     }
                                     observation.exit_code = result.exit_code;
+                                    observation.signal =
+                                        result.signal.filter(|_| offered.interface.is_some());
+                                    observation.standalone = offered.interface.is_some();
+                                    if observation.standalone && !result.diagnostics.is_empty() {
+                                        observation.process_diagnostic =
+                                            Some(result.diagnostics.clone());
+                                    }
+                                    let infrastructure = offered
+                                        .interface
+                                        .and(result.exit_code)
+                                        .filter(|code| (101..=114).contains(code));
+                                    let internal_failure = infrastructure.is_some()
+                                        && !operation.starts_with("extern/");
+                                    if let Some(code) = infrastructure {
+                                        let diagnostic = if internal_failure {
+                                            "probable infrastructure error"
+                                        } else {
+                                            "external test status matches a reserved infrastructure code"
+                                        };
+                                        observation.process_diagnostic =
+                                            Some(format!("{diagnostic} ({code})"));
+                                    }
                                     observation.retryable =
                                         result.platform_error && retryable(&result.diagnostics);
                                     observation.outcome = Some(
                                         if result.timed_out {
                                             "timed_out"
-                                        } else if result.platform_error
+                                        } else if internal_failure
+                                            || result.platform_error
                                             || result.status != ExecutionStatus::Completed
                                         {
                                             "platform_error"
@@ -786,24 +834,58 @@ pub fn execute(
                                         }
                                         .into(),
                                     );
-                                    observation.stdout = result.stdout.into_bytes();
-                                    observation.stderr = if result.platform_error {
-                                        result.diagnostics.into_bytes()
+                                    if let Some(capture) = result.capture {
+                                        if capture.stdout_bytes > stdout_limit as u64
+                                            || capture.stderr_bytes > stderr_limit as u64
+                                        {
+                                            return Err(
+                                                "raw capture exceeds frozen stream limits".into()
+                                            );
+                                        }
+                                        let collection = output_collection_deadline(deadline);
+                                        observation.stdout =
+                                            pull_capture(session, &capture, false, collection)?;
+                                        observation.stderr =
+                                            pull_capture(session, &capture, true, collection)?;
+                                        observation.stdout_truncated = capture.stdout_truncated;
+                                        observation.stderr_truncated = capture.stderr_truncated;
                                     } else {
-                                        result.stderr.into_bytes()
+                                        if offered.interface.is_some()
+                                            && result.status == ExecutionStatus::Completed
+                                        {
+                                            return Err(
+                                                "standalone result omitted its raw streams".into(),
+                                            );
+                                        }
+                                        observation.stdout = result.stdout.into_bytes();
+                                        observation.stderr = if result.platform_error {
+                                            result.diagnostics.as_bytes().to_vec()
+                                        } else {
+                                            result.stderr.into_bytes()
+                                        };
+                                        observation.stdout_truncated = result.truncated;
+                                        observation.stderr_truncated = result.truncated;
+                                    }
+                                    let specs = if offered.standalone_outputs.is_empty() {
+                                        offered.output_specs.clone()
+                                    } else {
+                                        thot_core::native_test::standalone_transfer_specs(
+                                            &offered.standalone_outputs,
+                                        )?
                                     };
-                                    observation.stdout_truncated = result.truncated;
-                                    observation.stderr_truncated = result.truncated;
                                     if let Some(manifest) = result.output_manifest.as_ref() {
                                         observation.artifacts = pull_native_outputs(
                                             session,
                                             &output_attempt_id(&active.run_id, id, test, attempt),
                                             manifest,
-                                            &offered.output_specs,
+                                            &specs,
                                             output_collection_deadline(deadline),
+                                            offered.interface.is_some(),
                                         )?;
-                                    } else if offered.output_specs.iter().any(|spec| spec.required)
+                                    } else if specs.iter().any(|spec| spec.required)
                                         && result.status == ExecutionStatus::Completed
+                                        && (offered.interface.is_none()
+                                            || result.exit_code == Some(0))
                                     {
                                         return Err(
                                             "native result omitted its required output manifest"
@@ -816,13 +898,19 @@ pub fn execute(
                             Ok(())
                         })();
                         match action {
-                            Ok(()) if Instant::now() >= deadline => "timed_out".into(),
+                            Ok(()) if !observation.standalone && Instant::now() >= deadline => {
+                                "timed_out".into()
+                            }
                             Ok(()) => observation.outcome.clone().unwrap_or("completed".into()),
                             Err(error) => {
                                 observation.retryable = retryable(&error);
                                 let timed_out = Instant::now() >= deadline
                                     || error.starts_with("input transfer deadline exceeded");
-                                observation.stderr = error.into_bytes();
+                                if observation.standalone {
+                                    observation.process_diagnostic = Some(error);
+                                } else {
+                                    observation.stderr = error.into_bytes();
+                                }
                                 if running.cancel.load(Ordering::SeqCst) {
                                     "cancelled".into()
                                 } else if timed_out {
@@ -882,6 +970,9 @@ pub fn execute(
                                 finished_at: Utc::now(),
                                 outcome: outcome.clone(),
                                 exit_code: observation.exit_code,
+                                signal: observation.signal,
+                                standalone: observation.standalone,
+                                process_diagnostic: observation.process_diagnostic,
                                 stdout: observation.stdout,
                                 stderr: observation.stderr,
                                 stdout_truncated: observation.stdout_truncated,
@@ -978,24 +1069,33 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
         let test_id = node["id"].as_str().ok_or("test ID missing")?;
         let operation_id = node["operation"].as_str().ok_or("operation ID missing")?;
         let operation = &plan["operations"][operation_id];
-        if operation["implementation"] != "native" {
+        if !matches!(
+            operation["implementation"].as_str(),
+            Some("native" | "external")
+        ) {
             continue;
         }
         let binary = &operation["binary"];
         let package = binary["package"].as_str().ok_or("module package missing")?;
         let build = binary["build"].as_str().ok_or("module build missing")?;
         let digest = binary["sha256"].as_str().ok_or("module digest missing")?;
-        let path = catalog_root.join(package);
-        let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
-        if metadata.file_type().is_symlink()
-            || !metadata.is_file()
-            || metadata.len() > 32 * 1024 * 1024
-        {
-            return Err(format!(
-                "native module {package} is not a bounded regular file"
-            ));
-        }
-        let blob = fs::read(&path).map_err(|error| error.to_string())?;
+        let external = operation["implementation"] == "external";
+        let blob: Vec<u8> = if external {
+            serde_json::from_value(operation["project_executable"].clone())
+                .map_err(|error| error.to_string())?
+        } else {
+            let path = catalog_root.join(package);
+            let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.len() > 32 * 1024 * 1024
+            {
+                return Err(format!(
+                    "native module {package} is not a bounded regular file"
+                ));
+            }
+            fs::read(&path).map_err(|error| error.to_string())?
+        };
         if format!("{:x}", Sha256::digest(&blob)) != digest {
             return Err(format!("native module {package} digest mismatch"));
         }
@@ -1022,6 +1122,14 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
         {
             return Err("invalid frozen native output declarations".into());
         }
+        let interface = serde_json::from_value(operation["interface"].clone())
+            .map_err(|error| error.to_string())?;
+        let standalone_outputs = if operation["standalone_outputs"].is_null() {
+            BTreeMap::new()
+        } else {
+            serde_json::from_value(operation["standalone_outputs"].clone())
+                .map_err(|error| error.to_string())?
+        };
         let offered = OfferedOperation {
             test_id: test_id.into(),
             operation: operation_id.into(),
@@ -1032,7 +1140,12 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
             length: blob.len() as u64,
             capabilities: vec![
                 PlatformCapability {
-                    id: "module.linux-x86_64-elf".into(),
+                    id: if external && !blob.starts_with(b"\x7fELF") {
+                        "module.posix-shell"
+                    } else {
+                        "module.linux-x86_64-elf"
+                    }
+                    .into(),
                     version: 1,
                 },
                 PlatformCapability {
@@ -1041,6 +1154,8 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
                 },
             ],
             output_specs,
+            interface,
+            standalone_outputs,
         };
         if by_test.insert(test_id.into(), offered).is_some() {
             return Err(format!("duplicate native module test ID {test_id}"));
@@ -1062,18 +1177,6 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
     })
 }
 
-/// Derive a stable unique guest output directory identity for one run attempt.
-///
-/// # Parameters
-/// - `run_id`: active run identity.
-/// - `student_id`: student unit producing the output.
-/// - `test_id`: workflow node producing the output.
-/// - `attempt`: positive attempt number.
-fn output_attempt_id(run_id: &str, student_id: &str, test_id: &str, attempt: u32) -> String {
-    let identity = format!("{run_id}\0{student_id}\0{test_id}\0{attempt}");
-    format!("{:x}", Sha256::digest(identity.as_bytes()))
-}
-
 /// Verify a guest output manifest and retrieve each declared file over authenticated VSOCK.
 ///
 /// # Parameters
@@ -1088,6 +1191,7 @@ fn pull_native_outputs(
     manifest: &thot_core::native_test::OutputManifest,
     specs: &[thot_core::native_test::OutputSpec],
     deadline: Instant,
+    standalone: bool,
 ) -> Result<Vec<ArtifactCommit>> {
     manifest
         .validate()
@@ -1111,7 +1215,11 @@ fn pull_native_outputs(
                     output_id: output_id.into(),
                     path: output.path.clone(),
                     offset: bytes.len() as u64,
-                    max_bytes: spec.max_bytes,
+                    max_bytes: if standalone {
+                        output.size_bytes.max(1)
+                    } else {
+                        spec.max_bytes
+                    },
                 },
             )
             .map_err(|error| error.to_string())?;
@@ -1996,6 +2104,9 @@ mod native_dispatch_tests {
 
 #[derive(Default)]
 struct Observation {
+    process_diagnostic: Option<String>,
+    signal: Option<i32>,
+    standalone: bool,
     retryable: bool,
     stdout: Vec<u8>,
     stderr: Vec<u8>,

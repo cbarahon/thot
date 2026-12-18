@@ -18,11 +18,26 @@ def digest_file(path):
     return digest.hexdigest()
 
 
+def specifications():
+    root = Path(__file__).parent
+    registry = json.loads((root / "contracts/standalone-v1.json").read_text())
+    for spec_path in sorted(root.glob("*.json")):
+        spec = json.loads(spec_path.read_text())
+        if spec.get("standalone"):
+            contracts = {operation: registry[operation] for operation in spec["operations"]}
+            for operation, contract in contracts.items():
+                if contract["package"] != spec["package"]:
+                    raise ValueError(f"{operation}: standalone package differs from the registry")
+            spec["parameter_specs"] = {name: contract["parameters"] for name, contract in contracts.items()}
+            spec["output_specs"] = {name: contract["output_specs"] for name, contract in contracts.items()}
+            spec["contracts"] = contracts
+        yield spec
+
+
 def distribution(directory, version):
     manifests = {}
     catalogue = {}
-    for spec_path in sorted(Path(__file__).parent.glob("*.json")):
-        spec = json.loads(spec_path.read_text())
+    for spec in specifications():
         package = spec["package"]
         manifest_name = f"{package}.json"
         path = directory / package
@@ -43,11 +58,11 @@ def distribution(directory, version):
             {"id": name, "version": 1}
             for name in [
                 "module.linux-x86_64-elf",
-                "module.native-args-context",
+                "module.standalone-cli" if spec.get("standalone") else "module.native-args-context",
                 *spec["capabilities"],
             ]
         ]
-        if any(spec.get("output_specs", {}).values()):
+        if not spec.get("standalone") and any(spec.get("output_specs", {}).values()):
             capabilities.append({"id": "module.native-args-context", "version": 2})
         manifest = {
             "manifest_version": 1,
@@ -79,6 +94,7 @@ def distribution(directory, version):
                 "prior_results_parameter": spec.get("prior_results_parameters", {}).get(operation),
                 "parameter_specs": spec.get("parameter_specs", {}).get(operation, {}),
                 "output_specs": spec.get("output_specs", {}).get(operation, []),
+                **({"interface": spec["contracts"][operation]["interface"]} if spec.get("standalone") else {}),
             }
     return {**manifests, "catalogue.json": catalogue}
 
@@ -113,12 +129,12 @@ def plan_catalogs(directory, version):
     platform_declarations = {
         "kvm-alpine": {
             "agent": binary("thot-alpine-agent"),
-            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "module.native-args-context/v1", "module.native-args-context/v2"],
+            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "module.native-args-context/v1", "module.native-args-context/v2", "module.standalone-cli/v1"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
         },
         "kvm-debian": {
             "agent": binary("thot-debian-agent"),
-            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "virtiofs.input/v1", "module.native-args-context/v1", "module.native-args-context/v2"],
+            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "virtiofs.input/v1", "module.native-args-context/v1", "module.native-args-context/v2", "module.standalone-cli/v1"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}],
         },
     }
@@ -164,11 +180,25 @@ def plan_catalogs(directory, version):
 
     # Native planner declarations come from the same package specifications used
     # to produce module manifests; packages without planner metadata remain SDK-only.
-    for spec_path in sorted(Path(__file__).parent.glob("*.json")):
-        spec = json.loads(spec_path.read_text())
+    for spec in specifications():
         package = spec["package"]
         module_binary = binary(package)
-        for operation, parameter in spec["operations"].items():
+        for operation in spec["operations"]:
+            if spec.get("standalone"):
+                contract = spec["contracts"][operation]
+                implementations = {
+                    provider_id: {"implementation": "native", "capability": contract["capability"],
+                                  "abi": 1, "binary": module_binary}
+                    for provider_id in contract["providers"] if provider_id in platform_declarations
+                }
+                if not implementations:
+                    raise ValueError(f"{operation}: standalone operation has no packaged provider")
+                declare(operation, contract["parameters"],
+                        {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+                        implementations, contract["output_specs"])
+                operations[operation].update(interface=contract["interface"], risks=contract["risks"],
+                                             flags=contract.get("flags", []))
+                continue
             if operation not in spec.get("planner_outputs", {}):
                 continue
             parameters = spec.get("parameter_specs", {}).get(operation, {})

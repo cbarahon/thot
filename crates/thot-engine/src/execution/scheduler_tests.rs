@@ -406,3 +406,74 @@ fn shared_delivery_is_republished_for_a_replacement_guest() {
     assert_eq!(events.lock().unwrap().as_slice(), ["publish", "publish"]);
     assert!(retryable("frame I/O error: failed to fill whole buffer"));
 }
+
+#[test]
+fn standalone_artifact_transfer_rejects_disconnect_and_tampering() {
+    use thot_core::native_test::{OutputFile, OutputManifest, OutputSpec};
+    let artifact = b"a\0\xffb";
+    let size = artifact.len() as u64;
+    let manifest = OutputManifest::from_files(vec![OutputFile {
+        role: "fixture".into(),
+        path: "fixture.bin".into(),
+        size_bytes: size,
+        sha256: format!("{:x}", Sha256::digest(artifact)),
+    }])
+    .unwrap();
+    let specs = [OutputSpec {
+        role: "fixture".into(),
+        path: "fixture.bin".into(),
+        required: true,
+        max_bytes: 1024,
+    }];
+    for (chunks, accepted) in [
+        (vec![artifact[..2].to_vec(), artifact[2..].to_vec()], true),
+        (vec![artifact[..2].to_vec()], false),
+        (vec![b"bad!".to_vec()], false),
+    ] {
+        let (left, mut right) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut offset = 0;
+            for bytes in chunks {
+                let request = read_frame::<_, AgentRequest>(&mut right).unwrap();
+                assert!(matches!(request, AgentRequest::ReadOutput {
+                    offset: received, max_bytes, ..
+                } if received == offset && max_bytes == size));
+                let complete = offset + bytes.len() as u64 == size;
+                let next = offset + bytes.len() as u64;
+                write_frame(
+                    &mut right,
+                    &AgentResponse::OutputChunk {
+                        output_id: "attempt".into(),
+                        path: "fixture.bin".into(),
+                        offset,
+                        complete,
+                        bytes,
+                    },
+                )
+                .unwrap();
+                offset = next;
+            }
+        });
+        let mut guest = Session {
+            socket: File::from(std::os::fd::OwnedFd::from(left)),
+            peer: None,
+            fail_unmount: false,
+            fail_close: false,
+            events: Default::default(),
+        };
+        let result = pull_native_outputs(
+            &mut guest,
+            "attempt",
+            &manifest,
+            &specs,
+            Instant::now() + Duration::from_secs(2),
+            true,
+        );
+        peer.join().unwrap();
+        if accepted {
+            assert_eq!(result.unwrap()[0].bytes, artifact);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

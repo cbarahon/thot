@@ -36,6 +36,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let student = &args[5];
     let mut socket = vsock::connect_to_vsock(args[1].parse()?, args[2].parse()?)?;
     let mut authenticated = false;
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
     let mut plan = native_plan::NativePlan::default();
     let mut staging = executor::StageStore::new();
     loop {
@@ -125,25 +128,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if task.run_id != *run || task.student_unit_id != *student {
                     return Err("task outside authenticated clone".into());
                 }
-                plan.check_task(&task)?;
+                let standalone = plan.check_task(&task)?;
+                plan.discard_standalone_evidence();
                 let id = task.task_id.clone();
                 let fallback = task.clone();
                 let started = std::time::Instant::now();
-                let execution = executor::execute_task(task);
+                let progress = std::sync::Mutex::new(None);
+                let execution = executor::execute_task(task, standalone, &progress);
                 tokio::pin!(execution);
+                let mut probes = tokio::time::interval(std::time::Duration::from_millis(250));
+                let mut last_heartbeat = started;
                 loop {
                     tokio::select! {
                         result = &mut execution => {
-                            break AgentResponse::ExecuteTaskResult(execution_result(&fallback, result));
+                            let result = execution_result(&fallback, result);
+                            plan.complete_standalone(&fallback, &result);
+                            break AgentResponse::ExecuteTaskResult(result);
                         }
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
-                            write_frame(
-                                &mut socket,
-                                &AgentResponse::TaskProgress {
-                                    task_id: id.clone(),
-                                    elapsed_seconds: started.elapsed().as_secs(),
-                                },
-                            )?;
+                        _ = probes.tick() => {
+                            check_peer(&socket)?;
+                            if last_heartbeat.elapsed().as_secs() >= 5 {
+                                write_frame(
+                                    &mut socket,
+                                    &AgentResponse::TaskProgress {
+                                        task_id: id.clone(),
+                                        elapsed_seconds: started.elapsed().as_secs(),
+                                        message: progress.lock().expect("progress mutex poisoned").take(),
+                                    },
+                                )?;
+                                last_heartbeat = std::time::Instant::now();
+                            }
                         }
                     }
                 }
@@ -155,6 +169,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_frame(&mut socket, &response)?;
     }
 }
+fn check_peer(socket: &fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let closed = libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR;
+    let mut descriptor = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: closed,
+        revents: 0,
+    };
+    if unsafe { libc::poll(&mut descriptor, 1, 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if descriptor.revents & closed != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "guest channel closed",
+        ));
+    }
+    Ok(())
+}
+
 /// Build a protocol error response with the supplied diagnostic.
 ///
 /// # Parameters
@@ -225,6 +259,7 @@ mod tests {
             stdout_limit: 1024,
             stderr_limit: 1024,
             is_preparation: false,
+            standalone: None,
             module: None,
         };
 

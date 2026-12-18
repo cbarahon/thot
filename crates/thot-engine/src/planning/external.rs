@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_yaml::Value;
 use sha2::{Digest, Sha256};
 use thot_core::{
-    native_test::{StandaloneOutput, validate_standalone_outputs},
+    native_test::{StandaloneOutput, standalone_transfer_specs},
     on_demand::{Result, standalone, validate_id, validate_local_path},
     sandbox_contracts::planning::{
         Binary, Operation, Parameter, ParameterKind, validate_parameter,
@@ -56,7 +56,7 @@ pub(super) fn compile(
                     return Err(format!("{field}.{name}: delivery IDs are engine-owned"));
                 }
             }
-            validate_standalone_outputs(&declaration.outputs)?;
+            standalone_transfer_specs(&declaration.outputs)?;
             let bytes = executable(root, &declaration.path)?;
             let sha256 = format!("{:x}", Sha256::digest(&bytes));
             if declaration

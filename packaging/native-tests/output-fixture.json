@@ -1,0 +1,7 @@
+{
+  "module_id": "thot.test.output-fixture",
+  "package": "thot-test-output-fixture",
+  "capabilities": [],
+  "operations": {"test/output_fixture": null},
+  "standalone": true
+}

@@ -15,7 +15,8 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`libvirt/destroy_vm`](tests/libvirt-destroy_vm.md) | Debian | Remove an imported VM and its owned files |
 | [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
 | [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Module only | Inventory a standalone disk and estimate usage |
-| [`extern/<id>`](tests/extern.md) | Planning | Freeze a project-supplied executable and its workflow bindings |
+| [`test/output_fixture`](tests/test-output_fixture.md) | Both | Generate deterministic bytes for artifact qualification |
+| [`extern/<id>`](tests/extern.md) | Both | Run a frozen project-supplied executable in the guest |
 
 The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. The libvirt dispatcher exposes no independent start or stop operation.
 
@@ -23,7 +24,7 @@ The [package declarations](../../packaging/native-tests/) and [engine workflow c
 
 ### Standalone CLI contract
 
-The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Installed native binaries continue to use `name=JSON`, context on stdin and SDK events on stdout. Standalone dispatch is scheduled for a later sprint. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
+The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. The packaged output fixture and project executables use standalone dispatch. Existing Bash and disk or VM modules use the SDK interface with `name=JSON` arguments, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
 
 Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, SDK request, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
 
@@ -62,7 +63,7 @@ The agent passes an argument vector directly. Shell quotes above show argument b
 
 ### Streams and execution ownership
 
-The engine retains run, student, platform, test, repetition and attempt identities. The agent supervises deadlines, child processes, stream capture and resource limits. **Stdin receives EOF by default** and is reserved for future explicit input data. No SDK context, prompts or hidden control messages are required. Optional progress goes to a separate agent-provided file descriptor when available. Execution must succeed without that channel.
+The engine retains run, student, platform, test, repetition and attempt identities. The agent supervises deadlines, child processes, stream capture and resource limits. **Stdin receives EOF by default** and is reserved for future explicit input data. No SDK context, prompts or hidden control messages are required. The agent provides a nonblocking datagram descriptor in `THOT_PROGRESS_FD`. Send short UTF-8 messages of at most 1,024 bytes. The agent can relay the latest message with its heartbeat. Execution must succeed without that channel.
 
 Thot captures the process exit status, stdout and stderr separately, including truncation information. Keep the original bytes. Tests that execute submitted programs must distinguish the child's outcome from the test executable's own status. For example, a successful Bash runner can observe a child exit of 99 or 101. Preserve that value as the child observation for checks and retain the runner status separately. Never classify student-controlled exit codes as infrastructure reports.
 

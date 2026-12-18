@@ -95,6 +95,8 @@ pub enum AgentResponse {
     TaskProgress {
         task_id: String,
         elapsed_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     SyncResult(SyncResult),
     AcknowledgeResult(AcknowledgeResult),
@@ -224,6 +226,11 @@ pub struct OfferedOperation {
     pub capabilities: Vec<PlatformCapability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output_specs: Vec<crate::native_test::OutputSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<crate::on_demand::standalone::Interface>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub standalone_outputs:
+        std::collections::BTreeMap<String, crate::native_test::StandaloneOutput>,
 }
 
 impl OfferedOperation {
@@ -259,6 +266,23 @@ pub struct InstallPackageRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandaloneLaunch {
+    pub timeout_ms: u64,
+    pub interface: crate::on_demand::standalone::Interface,
+    pub operation: String,
+    pub attempt: u32,
+}
+
+pub fn output_attempt_id(run_id: &str, unit_id: &str, test_id: &str, attempt: u32) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{run_id}\0{unit_id}\0{test_id}\0{attempt}"))
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecuteTaskRequest {
     pub task_id: String,
     pub run_id: String,
@@ -272,6 +296,8 @@ pub struct ExecuteTaskRequest {
     pub is_preparation: bool,
     #[serde(default)]
     pub module: Option<ModuleLaunch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone: Option<StandaloneLaunch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

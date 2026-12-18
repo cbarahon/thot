@@ -35,6 +35,8 @@ fn resume_rebuilds_committed_import_for_outstanding_descendant() {
                 finished_at: now,
                 outcome: "completed".into(),
                 exit_code: Some(0),
+                signal: None,
+                process_diagnostic: None,
                 stdout: repository::Stream {
                     path: String::new(),
                     bytes: 0,
@@ -94,6 +96,8 @@ fn resume_reuses_import_when_no_dependent_work_remains() {
                 finished_at: now,
                 outcome: "completed".into(),
                 exit_code: Some(0),
+                signal: None,
+                process_diagnostic: None,
                 stdout: repository::Stream {
                     path: String::new(),
                     bytes: 0,
@@ -304,6 +308,9 @@ fn commit(w: &mut RunWriter, number: u32, outcome: &str, stdout: &[u8]) {
         finished_at: Utc::now(),
         outcome: outcome.into(),
         exit_code: (outcome == "completed").then_some(0),
+        standalone: false,
+        signal: None,
+        process_diagnostic: None,
         stdout: stdout.into(),
         stderr: vec![],
         stdout_truncated: false,

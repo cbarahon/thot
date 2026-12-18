@@ -466,7 +466,7 @@ Professors supply interpreters and dependencies through preparation and ensure e
 
 ### Ordered workflow and test settings
 
-The planner accepts `flags` for a standalone operation and validates project declarations under `extern`. Standalone plans require a later guest dispatcher. Under the [standalone CLI](reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments), declare allowed switches in the installed operation or `extern.<id>.flags`. Select them only on the node. Pass resolved parameters as `--parameter_name value`, repeating the pair for lists. Preserve underscores. Flags precede parameters. Reserve `output_dir` for agent-managed artifacts. No execution context is supplied on stdin.
+The planner accepts `flags` for a standalone operation and validates project declarations under `extern`. Both KVM agents can dispatch the standalone interface. Directory input acquisition and artifact-to-input bindings remain pending. Under the [standalone CLI](reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments), declare allowed switches in the installed operation or `extern.<id>.flags`. Select them only on the node. Pass resolved parameters as `--parameter_name value`, repeating the pair for lists. Preserve underscores. Flags precede parameters. Reserve `output_dir` for agent-managed artifacts. No execution context is supplied on stdin.
 
 For example, given an executable declaring `h`, `c` and an integer `min_lines`, the node fragment `{flags: [h, c], parameters: {min_lines: 2}}` yields `-h -c --min_lines 2`. See the [exit-code contract](reference/tests-reference.md#exit-codes) before configuring checks on process results.
 

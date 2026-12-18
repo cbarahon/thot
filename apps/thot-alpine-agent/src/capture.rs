@@ -93,3 +93,29 @@ pub fn read(id: &str, stderr: bool, offset: u64) -> Result<AgentResponse, String
         complete: offset + count as u64 == size,
     })
 }
+
+/// Persist agent-captured bytes under an agent-owned handle.
+pub fn store(
+    stdout: &[u8],
+    stderr: &[u8],
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+) -> Result<CaptureReference, String> {
+    let id = uuid_id()?;
+    let path = directory(&id)?;
+    let parent = path.parent().ok_or("capture root missing")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir(&path).map_err(|e| e.to_string())?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    fs::write(path.join("stdout"), stdout).map_err(|e| e.to_string())?;
+    fs::write(path.join("stderr"), stderr).map_err(|e| e.to_string())?;
+    Ok(CaptureReference {
+        id,
+        stdout_bytes: stdout.len() as u64,
+        stderr_bytes: stderr.len() as u64,
+        stdout_sha256: format!("{:x}", Sha256::digest(stdout)),
+        stderr_sha256: format!("{:x}", Sha256::digest(stderr)),
+        stdout_truncated,
+        stderr_truncated,
+    })
+}

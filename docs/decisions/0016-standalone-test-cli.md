@@ -16,4 +16,4 @@ The [exit-code table](../reference/tests-reference.md#exit-codes) is binding for
 
 ## Consequences
 
-Instructors can reproduce measurements outside Thot using the same executable and documented dependencies. The agent assumes responsibility for capture and manifest creation previously handled by modules. Current binaries still follow the earlier protocol. The planner can freeze standalone contracts for future dispatch.
+Instructors can reproduce measurements outside Thot using the same executable and documented dependencies. The agent assumes responsibility for capture and manifest creation previously handled by modules. The packaged output fixture and project executables use standalone dispatch. Earlier binaries and frozen plans retain the SDK protocol.

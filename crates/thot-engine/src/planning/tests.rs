@@ -791,7 +791,7 @@ checks:
         node["parameters"]["input"],
         json!({"file_delivery":"script"})
     );
-    assert!(require_dispatchable_interfaces(plan).is_err());
+    assert!(require_dispatchable_interfaces(plan).is_ok());
     crate::recovery::verify_tools(&frozen).unwrap();
     let parameters = json!({
         "input":"/work/answer file","label":["Part A","-draft"],"min_lines":2,"strict":false

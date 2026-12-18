@@ -6,11 +6,11 @@ Use the [same CLI as internal tests](../tests-reference.md#standalone-cli-contra
 
 For example, to adapt the Python program below, replace its argument-count condition with `if len(args) != 2 or args[0] != "--input":` and open `args[1]`. Run `./count-lines --input "$PWD/two lines"`. This accepts filenames beginning with a dash. For additional switches, implement only those explicitly declared and test each both present and absent. With standalone dispatch, the agent invokes the verified program directly and collects its streams and declared artifacts.
 
-## Current release integration
+## Legacy SDK integration
 
 [Tests reference](../tests-reference.md) · [External configuration and status](extern.md) · [Rust integration](develop-rust.md)
 
-A standalone test can be a shell script, Python program or compiled executable. Keep its measurement logic independent of Thot so you can test it with ordinary files. The current release requires a registered native operation to invoke a custom guest program. The planner can freeze project-only declarations under `extern/<id>`. Executing those plans requires standalone guest support. The following example describes a release integration for a team that can build Thot.
+A standalone test can be a shell script, Python program or compiled executable. Keep its measurement logic independent of Thot so you can test it with ordinary files. Use a project declaration under `extern/<id>` for standalone programs. The SDK adapter below applies to frozen plans that selected the legacy interface. The following example describes a release integration for a team that can build Thot.
 
 ## 1. Choose a small command-line interface
 

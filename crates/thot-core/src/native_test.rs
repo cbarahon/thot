@@ -397,3 +397,54 @@ pub fn validate_standalone_outputs(
     }
     Ok(())
 }
+
+/// Transfer directory outputs as deterministic archives with one manifest entry per role.
+pub fn standalone_transfer_specs(
+    outputs: &std::collections::BTreeMap<String, StandaloneOutput>,
+) -> crate::on_demand::Result<Vec<OutputSpec>> {
+    validate_standalone_outputs(outputs)?;
+    let specs: Vec<_> = outputs
+        .iter()
+        .map(|(role, output)| OutputSpec {
+            role: role.clone(),
+            path: match output.kind {
+                StandaloneOutputKind::File => output.path.clone(),
+                StandaloneOutputKind::Directory => format!("{}.tar", output.path),
+            },
+            required: output.required,
+            max_bytes: output.max_bytes,
+        })
+        .collect();
+    if !specs.is_empty() {
+        validate_output_specs(&specs)?;
+    }
+    for (role, output) in outputs {
+        let archive = format!("{}.tar", output.path);
+        if output.kind == StandaloneOutputKind::Directory
+            && outputs.values().any(|other| {
+                std::path::Path::new(&archive).starts_with(&other.path)
+                    || std::path::Path::new(&other.path).starts_with(&archive)
+            })
+        {
+            return Err(format!(
+                "{role}: directory archive conflicts with a declared path"
+            ));
+        }
+    }
+    Ok(specs)
+}
+
+impl OutputManifest {
+    pub fn from_files(files: Vec<OutputFile>) -> crate::on_demand::Result<Self> {
+        let schema_version = OUTPUT_ABI_VERSION;
+        let payload =
+            serde_json::to_vec(&(schema_version, &files)).map_err(|error| error.to_string())?;
+        let manifest = Self {
+            schema_version,
+            files,
+            sha256: format!("{:x}", sha2::Sha256::digest(payload)),
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+}

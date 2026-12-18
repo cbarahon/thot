@@ -491,14 +491,6 @@ pub(crate) mod tests;
 
 /// Reject an interface or input type that the current guest dispatcher cannot launch.
 pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
-    if let Some((id, _)) = plan["operations"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .find(|(_, operation)| !operation["interface"].is_null())
-    {
-        return Err(format!("{id}: standalone process dispatch is unavailable"));
-    }
     if plan["deliveries"].as_object().is_some_and(|deliveries| {
         deliveries
             .values()

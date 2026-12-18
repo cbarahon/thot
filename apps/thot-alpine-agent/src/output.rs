@@ -113,6 +113,12 @@ fn read_from(
     }
     let canonical_base = base.canonicalize().map_err(|error| error.to_string())?;
     let output_root = canonical_base.join(output_id);
+    let archives = output_root.with_extension("archives");
+    let output_root = if archives.join(path).is_file() {
+        archives
+    } else {
+        output_root
+    };
     let canonical_root = output_root
         .canonicalize()
         .map_err(|error| error.to_string())?;
@@ -161,6 +167,258 @@ fn read_from(
         complete: offset + count as u64 == metadata.len(),
         bytes,
     })
+}
+
+/// A quota-limited guest filesystem writable for the lifetime of one process.
+pub struct AttemptOutput {
+    root: PathBuf,
+    retained: bool,
+}
+
+impl AttemptOutput {
+    pub fn prepare(
+        id: &str,
+        specs: &[thot_core::native_test::OutputSpec],
+        max_files: u64,
+    ) -> Result<Self, String> {
+        prepare(id)?;
+        let root = Path::new("/run/thot/outputs/attempts").join(id);
+        let output = Self {
+            root,
+            retained: false,
+        };
+        let path = std::ffi::CString::new(output.root.as_os_str().as_encoded_bytes())
+            .map_err(|e| e.to_string())?;
+        let bytes = specs
+            .iter()
+            .map(|spec| spec.max_bytes.next_multiple_of(4096))
+            .sum::<u64>();
+        let options = std::ffi::CString::new(format!(
+            "size={bytes},nr_inodes={},mode=0700,uid=1001,gid=1001",
+            max_files + 128
+        ))
+        .map_err(|e| e.to_string())?;
+        if unsafe {
+            libc::mount(
+                c"tmpfs".as_ptr(),
+                path.as_ptr(),
+                c"tmpfs".as_ptr(),
+                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+                options.as_ptr().cast(),
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(output)
+    }
+
+    pub fn seal(
+        mut self,
+        specs: &[thot_core::native_test::OutputSpec],
+        outputs: &std::collections::BTreeMap<String, thot_core::native_test::StandaloneOutput>,
+    ) -> Result<thot_core::native_test::OutputManifest, String> {
+        let path = std::ffi::CString::new(self.root.as_os_str().as_encoded_bytes())
+            .map_err(|e| e.to_string())?;
+        // Freeze what the process produced before inspecting any pathname.
+        if unsafe {
+            libc::mount(
+                std::ptr::null(),
+                path.as_ptr(),
+                std::ptr::null(),
+                libc::MS_REMOUNT
+                    | libc::MS_RDONLY
+                    | libc::MS_NOSUID
+                    | libc::MS_NODEV
+                    | libc::MS_NOEXEC,
+                std::ptr::null(),
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let manifest = collect(&self.root, specs, outputs)?;
+        self.retained = true;
+        Ok(manifest)
+    }
+}
+
+impl Drop for AttemptOutput {
+    fn drop(&mut self) {
+        if !self.retained {
+            discard(&self.root);
+        }
+    }
+}
+
+pub fn discard(path: &Path) {
+    if let Ok(name) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) {
+        unsafe { libc::umount2(name.as_ptr(), libc::MNT_DETACH) };
+    }
+    let _ = fs::remove_dir_all(path);
+    let _ = fs::remove_dir_all(path.with_extension("archives"));
+}
+
+fn collect(
+    root: &Path,
+    specs: &[thot_core::native_test::OutputSpec],
+    outputs: &std::collections::BTreeMap<String, thot_core::native_test::StandaloneOutput>,
+) -> Result<thot_core::native_test::OutputManifest, String> {
+    use sha2::{Digest, Sha256};
+    use thot_core::native_test::{OutputFile, OutputManifest, StandaloneOutputKind};
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
+            let kind = entry.file_type().map_err(|error| error.to_string())?;
+            let inside_output = specs.iter().any(|spec| {
+                let declared = outputs
+                    .get(&spec.role)
+                    .map_or(spec.path.as_str(), |output| output.path.as_str());
+                relative == Path::new(declared)
+                    || (kind.is_dir() && Path::new(declared).starts_with(relative))
+                    || outputs.get(&spec.role).is_some_and(|output| {
+                        output.kind == StandaloneOutputKind::Directory
+                            && relative.starts_with(declared)
+                    })
+            });
+            if !inside_output || !(kind.is_dir() || kind.is_file()) {
+                return Err(
+                    "artifact tree contains an undeclared path or unsupported file type".into(),
+                );
+            }
+            if kind.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for spec in specs {
+        let directory = outputs
+            .get(&spec.role)
+            .filter(|output| output.kind == StandaloneOutputKind::Directory);
+        let source = directory.map_or(spec.path.as_str(), |output| output.path.as_str());
+        let Some(path) = confined(root, source)? else {
+            if spec.required {
+                return Err(format!("required artifact {source} is missing"));
+            }
+            continue;
+        };
+        let path = if let Some(output) = directory {
+            let archives = root.with_extension("archives");
+            let destination = archives.join(&spec.path);
+            fs::create_dir_all(destination.parent().ok_or("invalid archive path")?)
+                .map_err(|e| e.to_string())?;
+            archive(
+                &path,
+                &destination,
+                output.max_files.unwrap_or(1024),
+                spec.max_bytes,
+            )?;
+            destination
+        } else {
+            path
+        };
+        let mut file = regular_file(&path, spec.max_bytes)?;
+        let mut hash = Sha256::new();
+        let size_bytes = std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+        files.push(OutputFile {
+            path: spec.path.clone(),
+            role: spec.role.clone(),
+            size_bytes,
+            sha256: format!("{:x}", hash.finalize()),
+        });
+    }
+    OutputManifest::from_files(files)
+}
+
+fn confined(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
+    thot_core::on_demand::validate_local_path(relative, "artifact path")?;
+    let mut path = root.to_path_buf();
+    for part in relative.split('/') {
+        path.push(part);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => {
+                return Err("artifact path contains a symbolic link".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(Some(path))
+}
+
+fn regular_file(path: &Path, max_bytes: u64) -> Result<fs::File, String> {
+    use std::os::unix::fs::MetadataExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > max_bytes {
+        return Err("artifact is linked, oversized, or not a regular file".into());
+    }
+    Ok(file)
+}
+
+fn archive(root: &Path, path: &Path, max_files: u32, max_bytes: u64) -> Result<(), String> {
+    if !root.is_dir() {
+        return Err("declared artifact directory is not a directory".into());
+    }
+    let mut archive = tar::Builder::new(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| e.to_string())?,
+    );
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = 0;
+    let mut budget = max_bytes
+        .checked_sub(1024)
+        .ok_or("artifact archive limit too small")?;
+    while let Some(directory) = pending.pop() {
+        let mut entries = fs::read_dir(directory)
+            .map_err(|e| e.to_string())?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        entries.sort();
+        for entry in entries {
+            if entry
+                .symlink_metadata()
+                .map_err(|e| e.to_string())?
+                .is_dir()
+            {
+                pending.push(entry);
+                continue;
+            }
+            files += 1;
+            if files > max_files {
+                return Err("artifact directory exceeds its file count limit".into());
+            }
+            let mut file = regular_file(&entry, budget)?;
+            let length = file.metadata().map_err(|e| e.to_string())?.len();
+            let relative = entry.strip_prefix(root).map_err(|e| e.to_string())?;
+            // Use the ustar header directly so a long path cannot add unbudgeted headers.
+            let mut header = tar::Header::new_ustar();
+            header.set_path(relative).map_err(|e| e.to_string())?;
+            header.set_mode(0o644);
+            header.set_size(length);
+            header.set_cksum();
+            budget = budget
+                .checked_sub(512 + length.next_multiple_of(512))
+                .ok_or("artifact archive exceeds byte limit")?;
+            archive
+                .append(&header, &mut file)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    archive.finish().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -251,5 +509,84 @@ mod tests {
         assert!(read_from(&base, &output_id, "link.bin", 0, 64).is_err());
         assert!(read_from(&base, &output_id, "large.bin", 0, 4).is_err());
         fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn standalone_artifacts_reject_missing_links_and_undeclared_paths() {
+        use thot_core::native_test::OutputSpec;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fixture.bin");
+        let specs = [OutputSpec {
+            role: "fixture".into(),
+            path: "fixture.bin".into(),
+            required: true,
+            max_bytes: 10,
+        }];
+        let declarations = Default::default();
+        assert!(collect(temp.path(), &specs, &declarations).is_err());
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        assert!(collect(temp.path(), &specs, &declarations).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, [0xa5]).unwrap();
+        fs::hard_link(&path, temp.path().join("extra")).unwrap();
+        assert!(collect(temp.path(), &specs, &declarations).is_err());
+        fs::remove_file(temp.path().join("extra")).unwrap();
+        let manifest = collect(temp.path(), &specs, &declarations).unwrap();
+        assert_eq!(manifest.files[0].size_bytes, 1);
+        assert_eq!(
+            manifest.files[0].sha256,
+            "6922e93e3827642ce4b883c756b31abf80036649d3614bf5fcb3adda43b8ea32"
+        );
+    }
+    #[test]
+    fn standalone_directory_output_is_bounded_and_archived_deterministically() {
+        use thot_core::native_test::{
+            StandaloneOutput, StandaloneOutputKind, standalone_transfer_specs,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attempt");
+        fs::create_dir_all(root.join("tree/sub")).unwrap();
+        fs::write(root.join("tree/sub/raw"), [0, 0xff]).unwrap();
+        let mut outputs = std::collections::BTreeMap::from([(
+            "tree".to_owned(),
+            StandaloneOutput {
+                path: "tree".into(),
+                kind: StandaloneOutputKind::Directory,
+                max_files: Some(1),
+                max_bytes: 4096,
+                required: true,
+            },
+        )]);
+        let specs = standalone_transfer_specs(&outputs).unwrap();
+        let manifest = collect(&root, &specs, &outputs).unwrap();
+        assert_eq!(manifest.files[0].path, "tree.tar");
+        let archive = root.with_extension("archives").join("tree.tar");
+        let mut archive_file = tar::Archive::new(fs::File::open(&archive).unwrap());
+        let mut entries = archive_file.entries().unwrap();
+        let mut entry = entries.next().unwrap().unwrap();
+        assert_eq!(entry.path().unwrap(), Path::new("sub/raw"));
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, [0, 0xff]);
+        assert!(entries.next().is_none());
+        fs::remove_file(&archive).unwrap();
+        assert_eq!(collect(&root, &specs, &outputs).unwrap(), manifest);
+        fs::remove_file(&archive).unwrap();
+        fs::write(root.join("tree/extra"), []).unwrap();
+        assert!(
+            collect(&root, &specs, &outputs)
+                .unwrap_err()
+                .contains("file count")
+        );
+        outputs.insert(
+            "conflict".to_owned(),
+            StandaloneOutput {
+                path: "tree.tar".into(),
+                kind: StandaloneOutputKind::File,
+                max_files: None,
+                max_bytes: 4096,
+                required: true,
+            },
+        );
+        assert!(standalone_transfer_specs(&outputs).is_err());
     }
 }

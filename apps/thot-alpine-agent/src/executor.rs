@@ -5,17 +5,20 @@ use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::PermissionsExt, net::UnixDatagram, process::CommandExt},
+    },
     path::{Component, Path, PathBuf},
     process::Stdio,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 use thot_core::{
     native_test,
     sandbox_contracts::PlatformCapability,
     sandbox_protocol::{
-        ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, ModuleLaunch,
-        StageFileChunkRequest, StageFileChunkResult,
+        ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, ModuleLaunch, OfferedOperation,
+        StageFileChunkRequest, StageFileChunkResult, output_attempt_id,
     },
 };
 use tokio::{
@@ -108,6 +111,8 @@ fn execution_group_names(
 /// - `task`: authenticated task containing its module, request, working directory, and limits.
 pub async fn execute_task(
     mut task: ExecuteTaskRequest,
+    standalone: Option<OfferedOperation>,
+    progress: &Mutex<Option<String>>,
 ) -> Result<ExecuteTaskResult, Box<dyn std::error::Error>> {
     if task.task_id.is_empty()
         || task.run_id.is_empty()
@@ -132,6 +137,9 @@ pub async fn execute_task(
             ));
         }
     };
+    if let Some(entry) = standalone {
+        return execute_standalone(task, program, args, entry, progress).await;
+    }
     let operation = task
         .argv
         .first()
@@ -452,6 +460,294 @@ pub async fn execute_task(
     })
 }
 
+async fn execute_standalone(
+    task: ExecuteTaskRequest,
+    program: PathBuf,
+    args: Vec<String>,
+    entry: OfferedOperation,
+    progress: &Mutex<Option<String>>,
+) -> Result<ExecuteTaskResult, Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let launch = task
+        .standalone
+        .as_ref()
+        .ok_or("missing standalone launch")?;
+    let output_id = output_attempt_id(
+        &task.run_id,
+        &task.student_unit_id,
+        &task.task_id,
+        launch.attempt,
+    );
+    let specs = if entry.standalone_outputs.is_empty() {
+        entry.output_specs
+    } else {
+        native_test::standalone_transfer_specs(&entry.standalone_outputs)?
+    };
+    let max_files = specs.len() as u64
+        + entry
+            .standalone_outputs
+            .values()
+            .filter(|output| output.kind == native_test::StandaloneOutputKind::Directory)
+            .map(|output| u64::from(output.max_files.unwrap_or(1024)))
+            .sum::<u64>();
+    let output = if specs.is_empty() {
+        None
+    } else {
+        Some(crate::output::AttemptOutput::prepare(
+            &output_id, &specs, max_files,
+        )?)
+    };
+    let cwd = task.working_dir.canonicalize()?;
+    if !cwd.starts_with("/work") || !cwd.is_dir() {
+        return Err("working directory is outside /work".into());
+    }
+    let stdout_limit = task
+        .stdout_limit
+        .min(task.limits.output_limits.stdout)
+        .min(64 * 1024 * 1024);
+    let stderr_limit = task
+        .stderr_limit
+        .min(task.limits.output_limits.stderr)
+        .min(64 * 1024 * 1024);
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    command.process_group(0);
+    let groups =
+        execution_groups(&entry.operation, &entry.capabilities).map_err(io::Error::other)?;
+    let (reader, writer) = UnixDatagram::pair()?;
+    reader.set_nonblocking(true)?;
+    writer.set_nonblocking(true)?;
+    let reader = tokio::net::UnixDatagram::from_std(reader)?;
+    let progress_fd = writer.as_raw_fd();
+    command.env("THOT_PROGRESS_FD", progress_fd.to_string());
+    let memory = task.limits.memory_limit;
+    let cpu = task.limits.cpu_time_limit;
+    unsafe {
+        command.as_std_mut().pre_exec(move || {
+            for (resource, value) in [(libc::RLIMIT_AS, memory), (libc::RLIMIT_CPU, cpu)] {
+                let limit = libc::rlimit {
+                    rlim_cur: value,
+                    rlim_max: value,
+                };
+                if value == 0 || libc::setrlimit(resource, &limit) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            if libc::setgroups(groups.len(), groups.as_ptr()) != 0
+                || libc::setgid(1001) != 0
+                || libc::setuid(1001) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::fcntl(progress_fd, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            prevent_group_escape()
+        });
+    }
+    let execution = supervise(
+        command,
+        stdout_limit,
+        stderr_limit,
+        started + Duration::from_millis(launch.timeout_ms),
+    );
+    tokio::pin!(execution);
+    let mut message = [0; 1024];
+    let result = loop {
+        tokio::select! {
+            biased;
+            result = &mut execution => break result,
+            received = reader.recv(&mut message) => {
+                if let Ok(count) = received {
+                    *progress.lock().expect("progress mutex poisoned") =
+                        Some(String::from_utf8_lossy(&message[..count]).into_owned());
+                }
+            }
+        }
+    };
+    drop(writer);
+    let (status, stdout, stderr) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            return Ok(early_result(
+                &task,
+                ExecutionStatus::PlatformError,
+                &error.to_string(),
+            ));
+        }
+    };
+    let timed_out = status.is_none();
+    let exit_code = status.as_ref().and_then(std::process::ExitStatus::code);
+    let signal = status
+        .as_ref()
+        .and_then(std::os::unix::process::ExitStatusExt::signal);
+    let mut result = early_result(
+        &task,
+        if timed_out {
+            ExecutionStatus::TimedOut
+        } else {
+            ExecutionStatus::Completed
+        },
+        "",
+    );
+    result.timed_out = timed_out;
+    result.exit_code = exit_code;
+    result.signal = signal;
+    result.elapsed_ms = started.elapsed().as_millis();
+    result.capture = Some(crate::capture::store(
+        &stdout.bytes,
+        &stderr.bytes,
+        stdout.truncated,
+        stderr.truncated,
+    )?);
+    result.truncated = stdout.truncated || stderr.truncated;
+    if timed_out {
+        result.diagnostics = "standalone process exceeded its wall deadline".into();
+    } else if signal.is_some() {
+        result.diagnostics = format!(
+            "standalone process terminated by signal {}",
+            signal.unwrap_or_default()
+        );
+    } else if exit_code == Some(0)
+        && let Some(output) = output
+    {
+        match output.seal(&specs, &entry.standalone_outputs) {
+            Ok(manifest) => result.output_manifest = Some(manifest),
+            Err(error) => {
+                result.status = ExecutionStatus::PlatformError;
+                result.platform_error = true;
+                result.diagnostics = error;
+            }
+        }
+    }
+    Ok(result)
+}
+
+struct Captured {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl Captured {
+    async fn drain(
+        &mut self,
+        mut reader: impl tokio::io::AsyncRead + Unpin,
+        limit: usize,
+    ) -> io::Result<()> {
+        let mut buffer = [0; 8192];
+        loop {
+            let count = reader.read(&mut buffer).await?;
+            if count == 0 {
+                return Ok(());
+            }
+            let retained = count.min(limit.saturating_sub(self.bytes.len()));
+            self.bytes.extend_from_slice(&buffer[..retained]);
+            self.truncated |= retained != count;
+        }
+    }
+}
+
+struct ProcessGroup(u32);
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        unsafe { libc::kill(-(self.0 as i32), libc::SIGKILL) };
+    }
+}
+
+async fn supervise(
+    mut command: Command,
+    stdout_limit: usize,
+    stderr_limit: usize,
+    deadline: Instant,
+) -> io::Result<(Option<std::process::ExitStatus>, Captured, Captured)> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn()?;
+    let group = ProcessGroup(
+        child
+            .id()
+            .ok_or_else(|| io::Error::other("child identity missing"))?,
+    );
+    let stdout_pipe = child.stdout.take().expect("piped stdout");
+    let stderr_pipe = child.stderr.take().expect("piped stderr");
+    let mut stdout = Captured {
+        bytes: Vec::new(),
+        truncated: false,
+    };
+    let mut stderr = Captured {
+        bytes: Vec::new(),
+        truncated: false,
+    };
+    let group_id = group.0 as i32;
+    let wait = async {
+        let status = tokio::time::timeout_at(deadline, child.wait()).await;
+        // Descendants may still hold pipes after the group leader has exited.
+        drop(group);
+        match status {
+            Ok(status) => status.map(Some),
+            Err(_) => child.wait().await.map(|_| None),
+        }
+    };
+    let capture = async {
+        tokio::time::timeout_at(deadline + Duration::from_secs(1), async {
+            tokio::try_join!(
+                stdout.drain(stdout_pipe, stdout_limit),
+                stderr.drain(stderr_pipe, stderr_limit)
+            )
+        })
+        .await
+        .map_err(io::Error::other)?
+    };
+    let (status, _) = tokio::try_join!(wait, capture)?;
+    let reap_deadline = Instant::now() + Duration::from_millis(100);
+    loop {
+        let result = unsafe { libc::waitpid(-group_id, std::ptr::null_mut(), libc::WNOHANG) };
+        if result < 0 || Instant::now() >= reap_deadline {
+            break;
+        }
+        if result == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+    Ok((status, stdout, stderr))
+}
+
+/// Keep descendants in the process group that owns the attempt.
+fn prevent_group_escape() -> io::Result<()> {
+    // seccomp_data starts with the syscall number and audit architecture.
+    // Reject compat ABIs as their syscall numbering differs from x86-64.
+    let instruction = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+    let filter = [
+        instruction(0x20, 0, 0, 4),
+        instruction(0x15, 1, 0, 0xc000_003e),
+        instruction(0x06, 0, 0, 0x8000_0000),
+        instruction(0x20, 0, 0, 0),
+        instruction(0x45, 2, 0, 0x4000_0000),
+        instruction(0x15, 1, 0, libc::SYS_setsid as u32),
+        instruction(0x15, 0, 1, libc::SYS_setpgid as u32),
+        instruction(0x06, 0, 0, 0x0005_0000 | libc::EPERM as u32),
+        instruction(0x06, 0, 0, 0x7fff_0000),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_ptr().cast_mut(),
+    };
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0
+        || unsafe { libc::prctl(libc::PR_SET_SECCOMP, 2, &program) } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Truncate UTF-8 text at a character boundary and report whether it changed.
 ///
 /// # Parameters
@@ -567,10 +863,13 @@ fn validate_module_launch_at(
             "module path resolves outside its staging area".into(),
         ));
     }
-    if module
-        .capabilities
-        .iter()
-        .any(|c| c.id == "module.linux-x86_64-elf" && c.version == 1)
+    let has = |name| {
+        module
+            .capabilities
+            .iter()
+            .any(|cap| cap.id == name && cap.version == 1)
+    };
+    if has("module.linux-x86_64-elf") || (has("module.posix-shell") && has("module.standalone-cli"))
     {
         let traversable_boundary = canonical_root.parent().ok_or((
             ExecutionStatus::PlatformError,
@@ -658,6 +957,8 @@ pub(crate) fn early_result(
 pub fn capabilities() -> Vec<PlatformCapability> {
     let mut capabilities = [
         "module.linux-x86_64-elf",
+        "module.standalone-cli",
+        "module.posix-shell",
         "task.progress",
         "files.stage",
         "files.sha256",
@@ -1115,5 +1416,53 @@ mod tests {
             Err((ExecutionStatus::Unsupported, _))
         ));
         fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn standalone_supervisor_bounds_binary_streams_and_kills_pipe_holders() {
+        let mut command = Command::new("/bin/sh");
+        command.process_group(0).args([
+            "-c",
+            r#"
+            if read -r line; then exit 5; fi
+            (printf '\377left'; yes a | head -c 100000) &
+            (printf '\376right'; yes b | head -c 100000) >&2 &
+            wait
+            sleep 30 &
+            exit 7
+        "#,
+        ]);
+        let started = Instant::now();
+        let (status, out, err) = supervise(command, 7, 9, started + Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(status.unwrap().code(), Some(7));
+        assert_eq!(&out.bytes[..5], b"\xffleft");
+        assert_eq!(&err.bytes[..6], b"\xferight");
+        assert_eq!((out.bytes.len(), err.bytes.len()), (7, 9));
+        assert!(out.truncated && err.truncated);
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .process_group(0)
+            .args(["-c", "printf started; sleep 30"]);
+        let (status, out, _) =
+            supervise(command, 32, 32, Instant::now() + Duration::from_millis(150))
+                .await
+                .unwrap();
+        assert!(status.is_none());
+        assert_eq!(out.bytes, b"started");
+    }
+    #[tokio::test]
+    async fn standalone_signal_keeps_the_process_exit_status_absent() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut command = Command::new("/bin/sh");
+        command.process_group(0).args(["-c", "kill -TERM $$"]);
+        let (status, _, _) = supervise(command, 16, 16, Instant::now() + Duration::from_secs(2))
+            .await
+            .unwrap();
+        let status = status.unwrap();
+        assert_eq!(status.code(), None);
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
     }
 }

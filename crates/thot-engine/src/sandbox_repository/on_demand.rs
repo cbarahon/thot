@@ -82,6 +82,10 @@ pub struct Attempt {
     pub finished_at: DateTime<Utc>,
     pub outcome: String,
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_diagnostic: Option<String>,
     pub stdout: Stream,
     pub stderr: Stream,
     #[serde(default)]
@@ -257,27 +261,32 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
             Value::from("outcome"),
             Value::from(attempt.outcome.as_str()),
         );
-        let diagnosis =
-            if attempt.outcome != "completed" || attempt.exit_code.is_some_and(|code| code != 0) {
-                let detail = String::from_utf8_lossy(&stderr).trim().to_owned();
-                if !detail.is_empty() {
-                    Value::from(detail)
-                } else if let Some(code) = attempt.exit_code.filter(|code| *code != 0) {
-                    Value::from(format!("test exited with code {code}"))
-                } else {
-                    Value::from(format!(
-                        "infrastructure prevented execution ({})",
-                        attempt.outcome
-                    ))
-                }
+        let diagnosis = if let Some(diagnostic) = &attempt.process_diagnostic {
+            Value::from(diagnostic.as_str())
+        } else if attempt.outcome != "completed" || attempt.exit_code.is_some_and(|code| code != 0)
+        {
+            let detail = String::from_utf8_lossy(&stderr).trim().to_owned();
+            if !detail.is_empty() {
+                Value::from(detail)
+            } else if let Some(code) = attempt.exit_code.filter(|code| *code != 0) {
+                Value::from(format!("test exited with code {code}"))
             } else {
-                Value::Null
-            };
+                Value::from(format!(
+                    "infrastructure prevented execution ({})",
+                    attempt.outcome
+                ))
+            }
+        } else {
+            Value::Null
+        };
         record.insert(Value::from("diagnosis"), diagnosis);
         record.insert(
             Value::from("exit_code"),
             serde_yaml::to_value(attempt.exit_code).map_err(|error| error.to_string())?,
         );
+        if let Some(signal) = attempt.signal {
+            record.insert(Value::from("signal"), Value::from(i64::from(signal)));
+        }
         record.insert(
             Value::from("stdout"),
             Value::from(filtered_stdout(&String::from_utf8_lossy(&stdout), node)),
@@ -472,6 +481,12 @@ pub struct AttemptCommit {
     pub finished_at: DateTime<Utc>,
     pub outcome: String,
     pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub standalone: bool,
+    #[serde(default)]
+    pub signal: Option<i32>,
+    #[serde(default)]
+    pub process_diagnostic: Option<String>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
@@ -1333,6 +1348,9 @@ impl RunWriter {
                     finished_at: Utc::now(),
                     outcome: outcome.into(),
                     exit_code: Some(if outcome == "cancelled" { 130 } else { 143 }),
+                    standalone: false,
+                    signal: None,
+                    process_diagnostic: None,
                     stdout: vec![],
                     stderr: format!("work {outcome} before a committed observation").into_bytes(),
                     stdout_truncated: false,
@@ -1530,9 +1548,13 @@ impl RunWriter {
             &commit.test,
             &relative,
             &commit.artifacts,
-            commit.outcome == "completed",
+            commit.outcome == "completed" && (!commit.standalone || commit.exit_code == Some(0)),
         )?;
-        let exit_code = reported_exit_code(&commit.outcome, commit.exit_code);
+        let exit_code = if commit.standalone {
+            commit.exit_code
+        } else {
+            reported_exit_code(&commit.outcome, commit.exit_code)
+        };
         let attempt = Attempt {
             number: commit.number,
             prerequisites: commit.prerequisites,
@@ -1540,6 +1562,8 @@ impl RunWriter {
             finished_at: commit.finished_at,
             outcome: commit.outcome,
             exit_code,
+            signal: commit.signal,
+            process_diagnostic: commit.process_diagnostic,
             stdout: stream("stdout", &commit.stdout, commit.stdout_truncated),
             stderr: stream("stderr", &commit.stderr, commit.stderr_truncated),
             artifacts,
@@ -1866,11 +1890,17 @@ fn validate_artifact_commits(
     let operation = node["operation"]
         .as_str()
         .ok_or("artifact attempt operation is missing")?;
+    let declaration = &plan["plan"]["operations"][operation];
+    let standalone = !declaration["interface"].is_null();
     let specs: Vec<thot_core::native_test::OutputSpec> =
-        if plan["plan"]["operations"][operation]["output_specs"].is_null() {
+        if !declaration["standalone_outputs"].is_null() {
+            let outputs = serde_yaml::from_value(declaration["standalone_outputs"].clone())
+                .map_err(|error| format!("invalid frozen artifact declarations: {error}"))?;
+            thot_core::native_test::standalone_transfer_specs(&outputs)?
+        } else if declaration["output_specs"].is_null() {
             Vec::new()
         } else {
-            serde_yaml::from_value(plan["plan"]["operations"][operation]["output_specs"].clone())
+            serde_yaml::from_value(declaration["output_specs"].clone())
                 .map_err(|error| format!("invalid frozen artifact declarations: {error}"))?
         };
     if (!specs.is_empty() && thot_core::native_test::validate_output_specs(&specs).is_err())
@@ -1885,7 +1915,7 @@ fn validate_artifact_commits(
             .iter()
             .find(|spec| spec.role == artifact.role && spec.path == artifact.source_path)
             .ok_or("guest returned an undeclared artifact")?;
-        if artifact.bytes.is_empty()
+        if (!standalone && artifact.bytes.is_empty())
             || artifact.bytes.len() as u64 > spec.max_bytes
             || !seen.insert(artifact.role.as_str())
         {
@@ -2136,6 +2166,9 @@ mod tests {
             finished_at: now,
             outcome: "completed".into(),
             exit_code: Some(99),
+            standalone: false,
+            signal: None,
+            process_diagnostic: None,
             stdout: vec![0, 255, 1],
             stderr: b"Division by 0\n".to_vec(),
             stdout_truncated: true,

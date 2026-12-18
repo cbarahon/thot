@@ -2,13 +2,11 @@
 
 [Tests reference](../tests-reference.md) · [Develop an external program](develop-extern.md)
 
-**Status:** The planner validates `extern/<id>` declarations, reads the project executable and freezes its bytes and SHA-256. Standalone execution requires later guest support. Use `thot validate` to check a declaration, its argument bindings and its dependencies.
-
-The [guest agent](../../../apps/thot-alpine-agent/src/native_plan.rs) recognizes a shell capability for external module offers. That check alone cannot discover, package or dispatch a project script. A preparation script in `definition/extern/preparation/` sets up the guest before tests. It produces no per-student test observation. [Bash execution](bash-run.md) runs a transferred delivery, so it cannot load a project-local test by path.
+The planner validates each declaration and freezes the executable bytes and SHA-256. The agent checks the sealed offer before starting the process under the restricted guest account. Use `thot validate` to check a declaration, its argument bindings and its dependencies. Both KVM agent builds have passed local process simulation. Real guest qualification is tracked in the migration plan.
 
 ## Assessment syntax
 
-This fragment compiles to a standalone plan. The declaration key `count` identifies the executable and `count-lines` identifies one invocation. The preceding `copy` node must transfer the acquired `answer` file.
+This fragment runs a standalone executable on a compatible provider. The declaration key `count` identifies the executable and `count-lines` identifies one invocation. The preceding `copy` node must transfer the acquired `answer` file.
 
 ```yaml
 deliveries:
@@ -56,6 +54,8 @@ Under `extern.<id>`, supply a project-relative executable `path` inside `definit
 | `max_bytes` | 1–2,147,483,648 per output, default 67,108,864, subject to provider limits |
 | `max_files` | Directories only, 1–100,000 regular files, default 1,024 |
 
+Directories declared as outputs are transferred as uncompressed `.tar` files, one artifact per declared role. The byte limit includes archive headers and padding. File and directory output limits share a 64 MiB ceiling per attempt on these providers. The agent uses a size- and inode-bounded filesystem and verifies the tree before transfer. Directory input acquisition and artifact-to-input bindings remain pending.
+
 ## Evidence and requirements
 
 The intended evidence consists of exit status, separate stdout and stderr, and declared artifacts. A program can print a scalar for a regex check or structured data for field selection. Plan for bounded capture and interruption. Prepare the interpreter, libraries and tools in the target guest. Keep credentials and host paths out of arguments and logs.
@@ -64,4 +64,4 @@ The intended evidence consists of exit status, separate stdout and stderr, and d
 
 The example resolves to `./count-lines --input /work/answer` if the agent stages the delivery at `/work/answer`. No operation ID or SDK context is passed to this dedicated executable. To support short switches, declare `flags: [h, c]` alongside `path` on `extern.count` and select `flags: [c]` alongside `test` on the node. The resulting command starts with `./count-lines -c --input`. An omitted declaration permits no switches.
 
-Use the [parameter and flag rules](../tests-reference.md#from-assessment-yaml-to-command-line-arguments) and the [recommended exit codes](../tests-reference.md#exit-codes). A reserved status from an external program is a diagnostic hint. Document any different meanings for instructors. The [developer guide](develop-extern.md) also explains the adapter needed with the current release.
+Use the [parameter and flag rules](../tests-reference.md#from-assessment-yaml-to-command-line-arguments) and the [recommended exit codes](../tests-reference.md#exit-codes). A reserved status from an external program is a diagnostic hint. Document any different meanings for instructors. The [developer guide](develop-extern.md) shows a standalone implementation and explains the legacy adapter.
