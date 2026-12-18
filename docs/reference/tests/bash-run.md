@@ -18,16 +18,22 @@ Native Alpine KVM operation (`thot-test-bash`).
 | Key | Value |
 | --- | --- |
 | `script` | One file binding to a declared delivery. Require the exact earlier [transfer](delivery-transfer.md) node for it. |
-| `args` | Ordered text list. Supply `[]` for no arguments. Each element follows the shared text limits. |
+| `args` | Optional ordered text list. Omission and `[]` both yield no arguments. Each element follows the shared text limits. |
 
-The engine resolves the file to an absolute guest path. The module runs as UID 1001 and invokes `/bin/bash -- SCRIPT ARG...`. The file must be readable. No executable bit is needed. Each element becomes one positional argument, so an argument containing spaces stays intact. The module clears inherited environment variables, sets `PATH=/usr/bin:/bin` and `LC_ALL=C`, and connects stdin to the null device. Install any additional commands during guest preparation.
+The engine resolves the file to an absolute, verified guest path. The restricted guest runner invokes `/bin/bash -- SCRIPT ARG...`. The file needs read permission. Each list item becomes one positional argument, including empty values and strings beginning with a dash. Bash receives EOF on stdin and runs with `PATH=/usr/bin:/bin` and `LC_ALL=C`.
+
+For a direct invocation, create an output directory and pass it with the script and arguments.
+
+```sh
+out=$(mktemp -d)
+thot-test-bash --script ./divide.sh --args 12 --args 0 --output_dir "$out"
+cat "$out/child-result.json"
+```
 
 ## Evidence and termination
 
-Under the [approved standalone CLI](../tests-reference.md#standalone-cli-contract), a successful runner that observes a script exit of 101 returns 0 itself. The script’s 101 remains available to checks. The infrastructure code for missing tools applies only to the runner. Node flags target the runner. Pass options intended for the script through `args`. The following describes current capture behavior.
+The runner returns 0 after observing the submitted process. The versioned `child-result.json` artifact records `schema_version: 1` and exactly one of `exit_code` or `signal`. The agent publishes the artifact after collecting the runner's record through a descriptor reserved for the runner. The submitted program's raw stdout and stderr are captured independently by the agent.
 
-The script's exit status and separate raw stdout and stderr become evidence. For the [division example](../../../examples/bash-hello-world/definition/assessment.yaml), check stdout for 4 and independently test the expected exit status. Nonzero codes can describe valid error handling.
+Checks continue to read the submitted process status from `exit_code`. The saved attempt also records `runner_exit_code` and can record separate child and runner signals. The division example expects a child exit of 99 and the diagnostic `Division by 0`. A submitted script exiting 101 also produces a child observation. When the runner returns 101 because Bash itself is missing, dependent checks and grades stay pending.
 
-The agent supplies a fresh directory under `/work/.thot/captures/`. The module creates private stream files, drains both concurrently and retains each prefix up to its byte budget. Its internal response carries `stdout_truncated`, `stderr_truncated` and `timed_out`. The engine retrieves the script bytes separately.
-
-The deadline includes draining pipes held by descendants. On timeout the module kills the process group and uses internal exit code 0 with `timed_out: true`. Always check the timeout outcome. Remaining group members are killed even on normal completion. Unexpected signal termination, launch and capture I/O errors are infrastructure failures.
+The agent enforces the attempt deadline, bounds each stream separately and terminates descendants on expiry or completion. A supervisor timeout can preserve partial stdout and stderr. It leaves the child status unavailable. Existing SDK plans retain their historical evidence and launch contract.

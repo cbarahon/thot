@@ -86,3 +86,4 @@ The first Bash/Alpine/local-file migration is qualified. `make fmt`, `make lint`
 | --- | --- | --- |
 | 1 · Contract and plans | Local planner validation | Started from `95aa43f`. See [Sprint 1 contract and planning evidence](sprint-1-contract-evidence.md) for the frozen schema, synthetic observations and remaining runtime work. Guest and VM qualification is tracked in the later sprints. |
 | 2 · Process execution and evidence | Local agent simulation | See [Sprint 2 process evidence](sprint-2-process-evidence.md) for executable, stream, artifact and package validation. |
+| 3 · Bash and delivery outcomes | Local planner, agent and saved-evidence validation | See [Sprint 3 Bash and delivery evidence](sprint-3-bash-evidence.md) for the execution, recovery and grading tests. |

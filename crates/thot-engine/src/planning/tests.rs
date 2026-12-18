@@ -162,6 +162,32 @@ impl Fixture {
         compile(&self.root, true, None, &self.install)
     }
 
+    pub(crate) fn configure_standalone_bash(&self) {
+        let path = self.install.catalog.join("platforms.json");
+        let mut platforms: JsonValue = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        platforms["entries"][0]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("module.standalone-cli/v1"));
+        fs::write(&path, serde_json::to_vec(&platforms).unwrap()).unwrap();
+
+        let path = self.install.catalog.join("tests.json");
+        let mut tests: JsonValue = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let bash = tests["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["id"] == "bash/run")
+            .unwrap();
+        let registry = thot_core::sandbox_contracts::planning::standalone_contracts().unwrap();
+        let contract = &registry["bash/run"];
+        bash["interface"] = json!(contract.interface);
+        bash["parameters"] = json!(contract.parameters);
+        bash["output_specs"] = json!(contract.output_specs);
+        bash["implementations"]["kvm-alpine"]["capability"] = json!(contract.capability);
+        fs::write(&path, serde_json::to_vec(&tests).unwrap()).unwrap();
+    }
+
     /// Add a synthetic Debian profile and matching native operation for resolver tests.
     ///
     /// # Parameters

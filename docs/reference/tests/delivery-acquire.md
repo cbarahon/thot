@@ -18,6 +18,6 @@ Local originals stay under the instance deliveries directory. For remote assignm
 
 ## Output and dependencies
 
-The catalog output is `availability` (delivery). Successful acquisition records size and SHA-256 for subsequent staging. In share mode the engine also makes the file visible in the guest. In transfer mode follow with [transfer](delivery-transfer.md). Gate consumers with `requires: [{delivery: script}]`.
+The catalog output is `availability` (delivery). Successful acquisition records its attempt, size and SHA-256 for subsequent staging and release. Recovery verifies an unreleased retained copy before reuse. In share mode the engine also makes the file visible in the guest. In transfer mode follow with [transfer](delivery-transfer.md). Gate consumers with `requires: [{delivery: script}]`.
 
 An available result yields exit 0. An unavailable acquisition result yields 1 with the reason on stderr. A missing assignment can end earlier with outcome `missing`. A timeout is recorded separately. An unavailable file cannot satisfy the delivery gate.

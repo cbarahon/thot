@@ -213,6 +213,17 @@ impl AttemptOutput {
         Ok(output)
     }
 
+    pub fn write_agent_file(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(self.root.join(name))
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(|error| format!("cannot publish child result: {error}"))
+    }
+
     pub fn seal(
         mut self,
         specs: &[thot_core::native_test::OutputSpec],

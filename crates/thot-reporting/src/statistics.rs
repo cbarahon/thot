@@ -171,6 +171,9 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
     let mut skipped = 0;
     let mut pending = 0;
     let mut running = 0;
+    let mut observed_signals = 0;
+    let mut runner_errors = 0;
+    let mut review_hints = 0;
     let mut durations = Vec::new();
     for expedient in expedients {
         let result = expedient.report["test_results"]
@@ -188,6 +191,15 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
             "skipped" => skipped += 1,
             "running" => running += 1,
             _ => pending += 1,
+        }
+        if let Some(result) = result {
+            observed_signals += usize::from(status == "failed" && result["signal"].is_i64());
+            runner_errors += usize::from(status == "error" && result["runner_exit_code"].is_i64());
+            review_hints += usize::from(
+                result["process_diagnostic"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("external status ")),
+            );
         }
         if let Some(duration) = result.and_then(|row| row["duration_ms"].as_u64()) {
             durations.push(duration as f64);
@@ -231,6 +243,9 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
         "completed_successfully": passed,
         "failed": failed,
         "errors": errors,
+        "runner_errors": runner_errors,
+        "observed_signals": observed_signals,
+        "review_hints": review_hints,
         "skipped": skipped,
         "pending": pending,
         "running": running,

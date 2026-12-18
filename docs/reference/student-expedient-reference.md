@@ -41,7 +41,8 @@ A list containing the latest recorded attempt for each test that has an attempt.
 - `outcome`: execution outcome, such as `completed`, `timed_out`, `cancelled`, or an infrastructure-related outcome.
 - `diagnosis`: explanatory text when execution failed or returned a non-zero exit code; otherwise null.
 - `exit_code`: process exit code, or null when a standalone process did not exit normally.
-- `signal`: terminating signal number when a standalone process was killed by a signal.
+- `signal`: terminating signal number when the observed process was killed by a signal.
+- `runner_exit_code` and `runner_signal`: standalone runner termination, when available. Bash checks and the compatibility `exit_code` field use the submitted process status.
 - `diagnosis`: a process, supervisor or infrastructure diagnostic. Captured stderr remains separate.
 - `stdout`: captured standard output, optionally filtered for display by test configuration.
 - `stderr`: captured standard error.

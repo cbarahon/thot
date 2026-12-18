@@ -359,6 +359,12 @@ pub fn retained(run: &Path, student: &Expedient) -> Result<BTreeMap<String, Valu
             .join(repository::encode_id(&student.student_id))
             .join(repository::encode_id(delivery))
             .join(format!("attempt-{}", availability.attempt));
+        if availability.release_error.as_deref() == Some("release_pending")
+            && fs::symlink_metadata(&path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         let mut current = run.to_path_buf();
         for part in path
             .strip_prefix(run)
@@ -397,7 +403,7 @@ pub fn retained(run: &Path, student: &Expedient) -> Result<BTreeMap<String, Valu
         .map_err(|error| format!("{error}; originals will not be substituted"))?;
         values.insert(
             delivery.clone(),
-            serde_json::json!({"available":true,"bytes":bytes,"sha256":hash,"path":path}),
+            serde_json::json!({"available":true,"bytes":bytes,"sha256":hash,"path":path,"attempt":availability.attempt}),
         );
     }
     Ok(values)

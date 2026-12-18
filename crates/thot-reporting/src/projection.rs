@@ -59,6 +59,11 @@ impl Run {
                 "test_reference": node["operation"],
                 "status": if running { "running" } else { attempt.unwrap().status() },
                 "exit_code": attempt.filter(|_| !running).and_then(|attempt| attempt.exit_code),
+                "attempt": attempt.filter(|_| !running).map(|attempt| attempt.number),
+                "runner_exit_code": attempt.filter(|_| !running).and_then(|attempt| attempt.runner_exit_code),
+                "runner_signal": attempt.filter(|_| !running).and_then(|attempt| attempt.runner_signal),
+                "signal": attempt.filter(|_| !running).and_then(|attempt| attempt.signal),
+                "process_diagnostic": attempt.filter(|_| !running).and_then(|attempt| attempt.process_diagnostic.as_deref()),
                 "duration_ms": attempt.filter(|_| !running).map(|attempt| attempt.duration_ms()),
             }))
         }).collect()

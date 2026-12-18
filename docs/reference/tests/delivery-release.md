@@ -19,6 +19,6 @@ Place [VM destruction](libvirt-destroy_vm.md) and all other guest consumers firs
 
 ## Effects and result
 
-The engine closes any remaining guest, clears its channel and requests release from the local agent using the run, student, delivery and acquisition attempt. A guest shutdown warning can appear on stderr. Missing acquisition state or a failed release request prevents normal completion.
+The engine closes any remaining guest, clears its channel and requests release from the local agent using the run, student, delivery and acquisition attempt. If the guest has already closed, release proceeds without creating a replacement. Recovery can replay a terminal release from its recorded acquisition receipt. A guest shutdown warning can appear on stderr. Missing acquisition state or a failed release request prevents normal completion.
 
 The catalog result `released` identifies the delivery. Release removes staging for that acquisition. Original submissions and committed evidence remain available. Use explicit run cleanup for retained staging when release was omitted or skipped.

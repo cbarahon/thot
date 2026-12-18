@@ -24,7 +24,7 @@ The [package declarations](../../packaging/native-tests/) and [engine workflow c
 
 ### Standalone CLI contract
 
-The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. The packaged output fixture and project executables use standalone dispatch. Existing Bash and disk or VM modules use the SDK interface with `name=JSON` arguments, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
+The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Bash, the output fixture and project executables use standalone dispatch. Legacy Bash plans and the existing disk and VM modules use the SDK interface with `name=JSON` arguments, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
 
 Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, SDK request, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
 
@@ -121,9 +121,9 @@ Reserve **101–119** for infrastructure. Use a specific code below when a known
 | 114 | Required artifact storage unavailable | Attempt output mount and writability |
 | 115–119 | Reserved for future assignments | Leave unused |
 
-Internal tests must use assigned codes only. Other values, including 11–100 and 120–255, have no Thot test meaning. Preserve raw statuses from external programs. Do not infer infrastructure failure merely because a value is above 100. Record signal termination, launch failures and supervisor timeouts separately, without inventing a process exit code.
+Internal tests must use assigned codes only. Unassigned internal values are contract violations and leave dependent grades pending. Preserve raw statuses from external programs. Do not infer infrastructure failure merely because a value is above 100. Record signal termination, launch failures and supervisor timeouts separately, without inventing a process exit code.
 
-For a reserved diagnostic, show the instructor **probable infrastructure error**, the original exit code, its meaning, the affected test and attempt, and available stderr. Keep dependent grades pending for internal infrastructure failures. External programs may assign different meanings. Flag a matching external status for review, preserve its evidence and avoid automatic penalties, retries or definitive classification based solely on that number. Confirmed agent failures take precedence. Apply the configured retry policy only to failures independently classified as retryable.
+For a reserved diagnostic, show the instructor **probable infrastructure error**, the original exit code, its meaning, the affected test and attempt, and available stderr. Keep dependent grades pending for internal infrastructure failures. External programs may assign different meanings. Flag a matching external status for review and preserve its evidence. An exit-code check that would fail solely on that number stays pending. Independent stream checks can still resolve. Confirmed agent failures take precedence. Apply the configured retry policy only to failures independently classified as retryable.
 
 ### Reliability and repeatability
 

@@ -287,13 +287,21 @@ fn compile_resolved(
 /// - `compiled`: serialized compiled plan envelope containing `plan`.
 pub(crate) fn reevaluation_compatibility_digest(compiled: &JsonValue) -> Result<String> {
     let plan = compiled.get("plan").unwrap_or(compiled);
+    let mut nodes = plan["nodes"].clone();
+    if let Some(nodes) = nodes.as_array_mut() {
+        for node in nodes.iter_mut().filter_map(JsonValue::as_object_mut) {
+            // Resolved values stay in the comparison. Their installation paths
+            // are provenance and can change across installations.
+            node.remove("origins");
+        }
+    }
     let contract = serde_json::json!({
         "project_id": plan["project_id"],
         "project_root": plan["project_root"],
         "group": plan["group"],
         "students": plan["students"],
         "deliveries": plan["deliveries"],
-        "nodes": plan["nodes"],
+        "nodes": nodes,
     });
     let bytes = serde_json::to_vec(&contract).map_err(|error| error.to_string())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))

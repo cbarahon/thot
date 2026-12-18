@@ -86,6 +86,12 @@ pub struct Attempt {
     pub signal: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_diagnostic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_signal: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_result: Option<thot_core::native_test::ChildResult>,
     pub stdout: Stream,
     pub stderr: Stream,
     #[serde(default)]
@@ -287,6 +293,24 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
         if let Some(signal) = attempt.signal {
             record.insert(Value::from("signal"), Value::from(i64::from(signal)));
         }
+        if attempt.runner_exit_code.is_some()
+            || attempt.runner_signal.is_some()
+            || attempt.process_diagnostic.is_some()
+        {
+            record.insert(
+                Value::from("attempt"),
+                Value::from(u64::from(attempt.number)),
+            );
+        }
+        if let Some(code) = attempt.runner_exit_code {
+            record.insert(
+                Value::from("runner_exit_code"),
+                Value::from(i64::from(code)),
+            );
+        }
+        if let Some(signal) = attempt.runner_signal {
+            record.insert(Value::from("runner_signal"), Value::from(i64::from(signal)));
+        }
         record.insert(
             Value::from("stdout"),
             Value::from(filtered_stdout(&String::from_utf8_lossy(&stdout), node)),
@@ -487,6 +511,12 @@ pub struct AttemptCommit {
     pub signal: Option<i32>,
     #[serde(default)]
     pub process_diagnostic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_signal: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_result: Option<thot_core::native_test::ChildResult>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
@@ -1351,6 +1381,9 @@ impl RunWriter {
                     standalone: false,
                     signal: None,
                     process_diagnostic: None,
+                    runner_exit_code: None,
+                    runner_signal: None,
+                    child_result: None,
                     stdout: vec![],
                     stderr: format!("work {outcome} before a committed observation").into_bytes(),
                     stdout_truncated: false,
@@ -1548,8 +1581,25 @@ impl RunWriter {
             &commit.test,
             &relative,
             &commit.artifacts,
-            commit.outcome == "completed" && (!commit.standalone || commit.exit_code == Some(0)),
+            commit.outcome == "completed"
+                && (!commit.standalone || commit.runner_exit_code.or(commit.exit_code) == Some(0)),
         )?;
+        if let Some(child) = &commit.child_result {
+            use thot_core::native_test::{CHILD_RESULT_ROLE, ChildResult};
+            let record = commit
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.role == CHILD_RESULT_ROLE)
+                .ok_or("child result has no committed artifact")?;
+            if !commit.standalone
+                || commit.runner_exit_code != Some(0)
+                || child != &ChildResult::decode(&record.bytes)?
+                || child.exit_code != commit.exit_code
+                || child.signal != commit.signal
+            {
+                return Err("child result contradicts the attempt evidence".into());
+            }
+        }
         let exit_code = if commit.standalone {
             commit.exit_code
         } else {
@@ -1564,6 +1614,9 @@ impl RunWriter {
             exit_code,
             signal: commit.signal,
             process_diagnostic: commit.process_diagnostic,
+            runner_exit_code: commit.runner_exit_code,
+            runner_signal: commit.runner_signal,
+            child_result: commit.child_result,
             stdout: stream("stdout", &commit.stdout, commit.stdout_truncated),
             stderr: stream("stderr", &commit.stderr, commit.stderr_truncated),
             artifacts,
@@ -2169,6 +2222,9 @@ mod tests {
             standalone: false,
             signal: None,
             process_diagnostic: None,
+            runner_exit_code: None,
+            runner_signal: None,
+            child_result: None,
             stdout: vec![0, 255, 1],
             stderr: b"Division by 0\n".to_vec(),
             stdout_truncated: true,

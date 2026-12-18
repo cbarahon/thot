@@ -81,6 +81,10 @@ pub(crate) struct Attempt {
     pub finished_at: DateTime<Utc>,
     pub outcome: String,
     pub exit_code: Option<i32>,
+    pub runner_exit_code: Option<i32>,
+    pub runner_signal: Option<i32>,
+    pub signal: Option<i32>,
+    pub process_diagnostic: Option<String>,
     pub stdout: Stream,
     pub stderr: Stream,
     #[serde(default)]
@@ -292,7 +296,15 @@ impl Attempt {
     /// Translate the operational outcome and process code into a legacy report status.
     pub(crate) fn status(&self) -> &str {
         match self.outcome.as_str() {
-            "completed" if self.exit_code.unwrap_or(0) == 0 => "passed",
+            "completed"
+                if self
+                    .process_diagnostic
+                    .as_deref()
+                    .is_some_and(|diagnostic| diagnostic.starts_with("external status ")) =>
+            {
+                "review"
+            }
+            "completed" if self.signal.is_none() && self.exit_code.unwrap_or(0) == 0 => "passed",
             "completed" | "missing" | "not_delivered" => "failed",
             "skipped" => "skipped",
             "timed_out" => "timed_out",

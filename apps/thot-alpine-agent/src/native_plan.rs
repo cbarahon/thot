@@ -730,4 +730,176 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    #[ignore = "requires an isolated root mount namespace and a built Bash runner"]
+    async fn staged_bash_division_keeps_runner_and_child_statuses_separate() {
+        use std::{os::unix::fs::PermissionsExt, sync::Mutex};
+        use thot_core::{
+            native_test::{
+                CHILD_RESULT_MAX_BYTES, CHILD_RESULT_PATH, CHILD_RESULT_ROLE, ChildResult,
+            },
+            on_demand::standalone::Interface,
+            sandbox_protocol::{
+                AgentResponse, ExecutionLimits, ExecutionStatus, ModuleLaunch, StandaloneLaunch,
+                StreamOutputLimits,
+            },
+        };
+
+        crate::executor::configure_provider("kvm-alpine").unwrap();
+        let executable = fs::read(std::env::var("THOT_TEST_BASH").unwrap()).unwrap();
+        let mut plan = NativePlan::default();
+        let mut offer = offer();
+        let entry = &mut offer.operations[0];
+        entry.interface = Some(Interface::SingleV1);
+        entry.operation = "bash/run".into();
+        entry.length = executable.len() as u64;
+        entry.executable_sha256 = format!("{:x}", Sha256::digest(&executable));
+        entry.capabilities[0].id = "module.standalone-cli".into();
+        entry.output_specs = vec![native_test::OutputSpec {
+            role: CHILD_RESULT_ROLE.into(),
+            path: CHILD_RESULT_PATH.into(),
+            required: true,
+            max_bytes: CHILD_RESULT_MAX_BYTES as u64,
+        }];
+        let entry = entry.clone();
+        let path = plan.blob_path(&entry);
+        let mut stage = crate::executor::StageStore::new();
+        let (digest, missing) = plan
+            .offer(offer, "run", "unit", &crate::executor::capabilities())
+            .unwrap();
+        let digest = digest.to_owned();
+        assert_eq!(
+            missing.as_slice(),
+            std::slice::from_ref(&entry.executable_sha256)
+        );
+        let parts = executable.chunks(64 * 1024);
+        let count = parts.len();
+        for (index, bytes) in parts.enumerate() {
+            let last = index + 1 == count;
+            let chunk = StageFileChunkRequest {
+                task_id: "bash-module".into(),
+                file_path: path.display().to_string(),
+                total_size: entry.length,
+                expected_sha256: entry.executable_sha256.clone(),
+                chunk_index: index as u64,
+                final_chunk: last,
+                bytes: bytes.to_vec(),
+            };
+            plan.check_chunk(&chunk).unwrap();
+            assert_eq!(stage.stage(chunk).unwrap().complete, last);
+        }
+        plan.seal(&digest).unwrap();
+        fs::create_dir_all("/work/student").unwrap();
+        fs::set_permissions("/work/student", fs::Permissions::from_mode(0o755)).unwrap();
+        let reference = fs::read(std::env::var("THOT_TEST_DIVIDE").unwrap()).unwrap();
+        let unrelated = b"printf '\\377'; exit 101";
+        for (index, (script, values, code)) in [
+            (reference.as_slice(), vec!["12", "3"], 0),
+            (reference.as_slice(), vec!["12", "0"], 99),
+            (unrelated.as_slice(), vec![], 101),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let attempt = index as u32 + 1;
+            let file = format!("/work/.thot/inputs/script-{attempt}");
+            assert!(
+                stage
+                    .stage(StageFileChunkRequest {
+                        task_id: format!("script-{attempt}"),
+                        file_path: file.clone(),
+                        total_size: script.len() as u64,
+                        expected_sha256: format!("{:x}", Sha256::digest(script)),
+                        chunk_index: 0,
+                        final_chunk: true,
+                        bytes: script.to_vec(),
+                    })
+                    .unwrap()
+                    .complete
+            );
+            let output = output_attempt_id("run", "unit", &entry.test_id, attempt);
+            let mut argv = vec!["--script".into(), file];
+            for value in values {
+                argv.extend(["--args".into(), value.into()]);
+            }
+            argv.extend([
+                "--output_dir".into(),
+                format!("/run/thot/outputs/attempts/{output}"),
+            ]);
+            let task = ExecuteTaskRequest {
+                task_id: entry.test_id.clone(),
+                run_id: "run".into(),
+                student_unit_id: "unit".into(),
+                working_dir: "/work/student".into(),
+                argv,
+                limits: ExecutionLimits {
+                    cpu_time_limit: 10,
+                    memory_limit: 64 * 1024 * 1024,
+                    output_limits: StreamOutputLimits {
+                        stdout: 1024,
+                        stderr: 1024,
+                    },
+                },
+                timeout: 10,
+                stdout_limit: 1024,
+                stderr_limit: 1024,
+                is_preparation: false,
+                standalone: Some(StandaloneLaunch {
+                    interface: Interface::SingleV1,
+                    operation: "bash/run".into(),
+                    attempt,
+                    timeout_ms: 10000,
+                }),
+                module: Some(ModuleLaunch {
+                    module_id: entry.module_id.clone(),
+                    version: entry.version.clone(),
+                    package_sha256: entry.executable_sha256.clone(),
+                    package_path: path.clone(),
+                    capabilities: entry.capabilities.clone(),
+                }),
+            };
+            let sealed = plan.check_task(&task).unwrap();
+            plan.discard_standalone_evidence();
+            let result = crate::executor::execute_task(task.clone(), sealed, &Mutex::new(None))
+                .await
+                .unwrap();
+            assert_eq!(
+                result.status,
+                ExecutionStatus::Completed,
+                "{}",
+                result.diagnostics
+            );
+            assert_eq!(result.exit_code, Some(0));
+            plan.complete_standalone(&task, &result);
+            let manifest = result.output_manifest.as_ref().unwrap();
+            let bytes = match crate::output::read(
+                &output,
+                CHILD_RESULT_PATH,
+                0,
+                manifest.files[0].size_bytes,
+            )
+            .unwrap()
+            {
+                AgentResponse::OutputChunk {
+                    bytes,
+                    complete: true,
+                    ..
+                } => bytes,
+                _ => panic!("missing child record"),
+            };
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                manifest.files[0].sha256
+            );
+            assert_eq!(ChildResult::decode(&bytes).unwrap().exit_code, Some(code));
+            let handle = &result.capture.as_ref().unwrap().id;
+            let (stderr, expected): (bool, &[u8]) = match code {
+                0 => (false, b"4\n"),
+                99 => (true, b"Division by 0\n"),
+                _ => (false, b"\xff"),
+            };
+            assert!(matches!(crate::capture::read(handle, stderr, 0).unwrap(),
+                AgentResponse::CaptureChunk { bytes, complete:true } if bytes == expected));
+        }
+    }
 }

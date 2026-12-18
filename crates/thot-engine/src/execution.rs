@@ -11,8 +11,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek},
     os::fd::AsRawFd,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -21,7 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 use thot_core::{
-    native_test::{AttemptKey, CaptureOptions, TestRequest},
+    native_test::{
+        AttemptKey, CHILD_RESULT_ROLE, CaptureOptions, ChildResult, TestRequest,
+        standalone_exit_meaning,
+    },
     sandbox_contracts::{PlatformCapability, provider::*},
     sandbox_protocol::*,
 };
@@ -145,17 +150,40 @@ pub fn execute(
                 {
                     results.insert(
                         test.into(),
-                        crate::sandbox_requirements::successful(&prior.outcome, prior.exit_code),
+                        prior.signal.is_none()
+                            && crate::sandbox_requirements::successful(
+                                &prior.outcome,
+                                prior.exit_code,
+                            ),
                     );
                     if matches!(
                         prior.outcome.as_str(),
-                        "platform_error" | "timed_out" | "inaccessible" | "invalid_input"
+                        "platform_error"
+                            | "test_error"
+                            | "contract_error"
+                            | "timed_out"
+                            | "inaccessible"
+                            | "invalid_input"
                     ) {
                         infrastructure.push(format!("{id}/{test}: {}", prior.outcome));
                     }
                     continue;
                 }
                 let start_attempt = prior.map(|a| a.number + 1).unwrap_or(1);
+                // A crash between durable release and the attempt commit leaves
+                // only the receipt. Admit it solely to the final release node.
+                if operation == "delivery/release"
+                    && let Some(delivery) = node["parameters"]["delivery"]["delivery_id"].as_str()
+                    && let Some(receipt) =
+                        previous.and_then(|student| student.availability.get(delivery))
+                    && receipt.available
+                    && (receipt.released
+                        || receipt.release_error.as_deref() == Some("release_pending"))
+                {
+                    available.entry(delivery.into()).or_insert_with(
+                        || serde_json::json!({"available":true,"attempt":receipt.attempt}),
+                    );
+                }
                 let blocked_reason = recovery_blocked
                     .or_else(|| prerequisite_failure(prerequisites, &results, &available));
                 let blocked = blocked_reason.is_some();
@@ -216,6 +244,51 @@ pub fn execute(
                             };
                             if Instant::now() >= deadline {
                                 return Err("node deadline exceeded".into());
+                            }
+                            if operation == "delivery/release" {
+                                deadline = *node_deadline.get_or_insert_with(|| {
+                                    (Instant::now()
+                                        + Duration::from_secs(
+                                            node["settings"]["timeout_seconds"].as_u64().unwrap(),
+                                        ))
+                                    .min(student_deadline)
+                                });
+                                let delivery = node["parameters"]["delivery"]["delivery_id"]
+                                    .as_str()
+                                    .ok_or("logical delivery missing")?;
+                                let acquired =
+                                    available.get(delivery).ok_or("delivery unavailable")?;
+                                let acquisition_attempt = acquired["attempt"]
+                                    .as_u64()
+                                    .ok_or("acquisition attempt missing")?
+                                    as u32;
+                                if let Some(mut final_guest) = guest.take() {
+                                    let warning = close_guest_for_release(
+                                        final_guest.as_mut(),
+                                        deadline,
+                                        &mut ownership,
+                                    )?;
+                                    if let Some(warning) = warning {
+                                        observation.stderr = warning.into_bytes();
+                                    }
+                                }
+                                *running.channel.lock().unwrap() = None;
+                                if running.cancel.load(Ordering::SeqCst) {
+                                    return Err("cancelled".into());
+                                }
+                                control::durable_rpc(
+                                    &runtime,
+                                    &Command::Release {
+                                        run_id: active.run_id.clone(),
+                                        student: id.into(),
+                                        test: test.into(),
+                                        delivery: delivery.into(),
+                                        attempt,
+                                        acquisition_attempt,
+                                    },
+                                )?;
+                                available.remove(delivery);
+                                return Ok(());
                             }
                             if baseline.is_none() {
                                 let mut config = configuration.clone();
@@ -341,6 +414,7 @@ pub fn execute(
                                                         .is_some_and(|a| a.available)
                                                 })
                                         }) {
+                                        verify_retained_delivery(retained, deadline)?;
                                         retained.clone()
                                     } else {
                                         control::durable_rpc(
@@ -412,39 +486,6 @@ pub fn execute(
                                         transfer_timeout,
                                     )?;
                                     transferred.insert(delivery.into(), destination);
-                                }
-                                "delivery/release" => {
-                                    let delivery = node["parameters"]["delivery"]["delivery_id"]
-                                        .as_str()
-                                        .ok_or("logical delivery missing")?;
-                                    let acquired =
-                                        available.get(delivery).ok_or("delivery unavailable")?;
-                                    let acquisition_attempt = acquired["attempt"]
-                                        .as_u64()
-                                        .ok_or("acquisition attempt missing")?
-                                        as u32;
-                                    if let Some(mut final_guest) = guest.take() {
-                                        let warning = close_guest_for_release(
-                                            final_guest.as_mut(),
-                                            deadline,
-                                            &mut ownership,
-                                        )?;
-                                        if let Some(warning) = warning {
-                                            observation.stderr = warning.into_bytes();
-                                        }
-                                    }
-                                    *running.channel.lock().unwrap() = None;
-                                    control::durable_rpc(
-                                        &runtime,
-                                        &Command::Release {
-                                            run_id: active.run_id.clone(),
-                                            student: id.into(),
-                                            test: test.into(),
-                                            delivery: delivery.into(),
-                                            attempt,
-                                            acquisition_attempt,
-                                        },
-                                    )?;
                                 }
                                 "bash/run"
                                     if source["operations"][operation]["interface"].is_null() =>
@@ -799,41 +840,23 @@ pub fn execute(
                                     observation.exit_code = result.exit_code;
                                     observation.signal =
                                         result.signal.filter(|_| offered.interface.is_some());
-                                    observation.standalone = offered.interface.is_some();
-                                    if observation.standalone && !result.diagnostics.is_empty() {
-                                        observation.process_diagnostic =
-                                            Some(result.diagnostics.clone());
-                                    }
-                                    let infrastructure = offered
-                                        .interface
-                                        .and(result.exit_code)
-                                        .filter(|code| (101..=114).contains(code));
-                                    let internal_failure = infrastructure.is_some()
-                                        && !operation.starts_with("extern/");
-                                    if let Some(code) = infrastructure {
-                                        let diagnostic = if internal_failure {
-                                            "probable infrastructure error"
-                                        } else {
-                                            "external test status matches a reserved infrastructure code"
-                                        };
-                                        observation.process_diagnostic =
-                                            Some(format!("{diagnostic} ({code})"));
-                                    }
+                                    let (outcome, diagnostic) = standalone_outcome(
+                                        &result,
+                                        offered.interface.is_some(),
+                                        operation.starts_with("extern/"),
+                                    );
+                                    observation.outcome = Some(outcome.into());
+                                    observation.process_diagnostic = diagnostic;
                                     observation.retryable =
                                         result.platform_error && retryable(&result.diagnostics);
-                                    observation.outcome = Some(
-                                        if result.timed_out {
-                                            "timed_out"
-                                        } else if internal_failure
-                                            || result.platform_error
-                                            || result.status != ExecutionStatus::Completed
-                                        {
-                                            "platform_error"
-                                        } else {
-                                            "completed"
+                                    if offered.interface.is_some() {
+                                        observation.runner_exit_code = result.exit_code;
+                                        observation.runner_signal = result.signal;
+                                        if operation == "bash/run" {
+                                            observation.exit_code = None;
+                                            observation.signal = None;
                                         }
-                                        .into(),
-                                    );
+                                    }
                                     if let Some(capture) = result.capture {
                                         if capture.stdout_bytes > stdout_limit as u64
                                             || capture.stderr_bytes > stderr_limit as u64
@@ -892,6 +915,22 @@ pub fn execute(
                                                 .into(),
                                         );
                                     }
+                                    if operation == "bash/run"
+                                        && offered.interface.is_some()
+                                        && observation.outcome.as_deref() == Some("completed")
+                                    {
+                                        let record = observation
+                                            .artifacts
+                                            .iter()
+                                            .find(|artifact| artifact.role == CHILD_RESULT_ROLE)
+                                            .ok_or(
+                                                "successful Bash runner omitted its child result",
+                                            )?;
+                                        let child = ChildResult::decode(&record.bytes)?;
+                                        observation.exit_code = child.exit_code;
+                                        observation.signal = child.signal;
+                                        observation.child_result = Some(child);
+                                    }
                                 }
                                 _ => return Err("unsupported frozen operation".into()),
                             }
@@ -907,6 +946,7 @@ pub fn execute(
                                 let timed_out = Instant::now() >= deadline
                                     || error.starts_with("input transfer deadline exceeded");
                                 if observation.standalone {
+                                    observation.artifacts.clear();
                                     observation.process_diagnostic = Some(error);
                                 } else {
                                     observation.stderr = error.into_bytes();
@@ -945,7 +985,11 @@ pub fn execute(
                         // Keep the import prerequisite satisfied so its mandatory destroy node runs.
                         true
                     } else {
-                        crate::sandbox_requirements::successful(&outcome, observation.exit_code)
+                        observation.signal.is_none()
+                            && crate::sandbox_requirements::successful(
+                                &outcome,
+                                observation.exit_code,
+                            )
                     };
                     let output_record = serde_json::json!({
                         "outcome": outcome,
@@ -973,6 +1017,9 @@ pub fn execute(
                                 signal: observation.signal,
                                 standalone: observation.standalone,
                                 process_diagnostic: observation.process_diagnostic,
+                                runner_exit_code: observation.runner_exit_code,
+                                runner_signal: observation.runner_signal,
+                                child_result: observation.child_result,
                                 stdout: observation.stdout,
                                 stderr: observation.stderr,
                                 stdout_truncated: observation.stdout_truncated,
@@ -996,7 +1043,12 @@ pub fn execute(
                     if !retry {
                         if matches!(
                             outcome.as_str(),
-                            "platform_error" | "inaccessible" | "invalid_input" | "timed_out"
+                            "platform_error"
+                                | "test_error"
+                                | "contract_error"
+                                | "inaccessible"
+                                | "invalid_input"
+                                | "timed_out"
                         ) {
                             infrastructure.push(format!("{id}/{test}: {outcome}"));
                         }
@@ -1333,6 +1385,14 @@ fn native_parameters(
                         "file delivery {delivery} exceeds the limit for {name}"
                     ));
                 }
+                if operation["id"] == "bash/run" && context.transferred.contains_key(delivery) {
+                    verify_retained_delivery(
+                        acquired,
+                        context
+                            .deadline
+                            .min(Instant::now() + Duration::from_secs(context.transfer_timeout)),
+                    )?;
+                }
                 let path = if let Some(path) = context.transferred.get(delivery) {
                     path.clone()
                 } else {
@@ -1477,11 +1537,18 @@ fn publish_acquired_delivery(
             .as_u64()
             .ok_or("verified intake size missing")?,
     };
-    let input = session.publish_input(
+    let published = session.publish_input(
         &input,
         deadline.min(Instant::now() + Duration::from_secs(transfer_timeout)),
     )?;
-    Ok(input.path.to_string_lossy().into_owned())
+    if published.sha256 != input.sha256 || !published.path.is_absolute() {
+        return Err("published delivery path or digest mismatch".into());
+    }
+    published
+        .path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "published path is not UTF-8".into())
 }
 
 /// Build the verified observation view used by result selectors during recovery.
@@ -2104,6 +2171,9 @@ mod native_dispatch_tests {
 
 #[derive(Default)]
 struct Observation {
+    runner_exit_code: Option<i32>,
+    runner_signal: Option<i32>,
+    child_result: Option<ChildResult>,
     process_diagnostic: Option<String>,
     signal: Option<i32>,
     standalone: bool,
@@ -2219,6 +2289,63 @@ fn retryable(error: &str) -> bool {
     .any(|cause| error.contains(cause))
 }
 
+fn standalone_outcome(
+    result: &ExecuteTaskResult,
+    standalone: bool,
+    external: bool,
+) -> (&'static str, Option<String>) {
+    let diagnostic =
+        (standalone && !result.diagnostics.is_empty()).then(|| result.diagnostics.clone());
+    if result.cancelled || result.status == ExecutionStatus::Cancelled {
+        return ("cancelled", diagnostic);
+    }
+    if result.interrupted || result.status == ExecutionStatus::Interrupted {
+        return ("interrupted", diagnostic);
+    }
+    if result.timed_out || result.status == ExecutionStatus::TimedOut {
+        return ("timed_out", diagnostic);
+    }
+    if result.platform_error || result.status != ExecutionStatus::Completed {
+        return ("platform_error", diagnostic);
+    }
+    if !standalone {
+        return ("completed", diagnostic);
+    }
+    if result.signal.is_some() {
+        return (
+            if external { "completed" } else { "test_error" },
+            diagnostic,
+        );
+    }
+    let Some(code) = result.exit_code else {
+        return (
+            "contract_error",
+            Some("missing standalone process status".into()),
+        );
+    };
+    if external {
+        let hint = (101..=119).contains(&code).then(|| {
+            format!(
+                "external status {code} matches a reserved infrastructure code and merits review"
+            )
+        });
+        return ("completed", hint.or(diagnostic));
+    }
+    match (code, standalone_exit_meaning(code)) {
+        (0, _) => ("completed", diagnostic),
+        (101..=114, Some(cause)) => (
+            "platform_error",
+            Some(format!("probable infrastructure error ({code}): {cause}")),
+        ),
+        (6, Some(cause)) => ("timed_out", Some(format!("test exit {code}: {cause}"))),
+        (_, Some(cause)) => ("test_error", Some(format!("test exit {code}: {cause}"))),
+        _ => (
+            "contract_error",
+            Some(format!("unassigned internal test exit code {code}")),
+        ),
+    }
+}
+
 fn prerequisite_failure(
     prerequisites: &[Value],
     results: &BTreeMap<String, bool>,
@@ -2300,6 +2427,44 @@ mod tests {
     }
 }
 
+fn verify_retained_delivery(acquired: &Value, deadline: Instant) -> Result<File> {
+    let path = acquired["path"].as_str().ok_or("staging handle missing")?;
+    let bytes = acquired["bytes"].as_u64().ok_or("staged size missing")?;
+    let hash = acquired["sha256"].as_str().ok_or("staged digest missing")?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() != bytes {
+        return Err("retained delivery type or size mismatch".into());
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(
+                "input transfer deadline exceeded while verifying retained delivery".into(),
+            );
+        }
+        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        size += count as u64;
+        if size > bytes {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    if size != bytes || format!("{:x}", digest.finalize()) != hash {
+        return Err("retained delivery digest mismatch".into());
+    }
+    Ok(file)
+}
+
 fn stage_delivery(
     session: &mut dyn Guest,
     acquired: &Value,
@@ -2308,25 +2473,17 @@ fn stage_delivery(
     transfer_timeout_seconds: u64,
 ) -> Result<String> {
     let deadline = deadline.min(Instant::now() + Duration::from_secs(transfer_timeout_seconds));
-    let path = Path::new(acquired["path"].as_str().ok_or("staging handle missing")?);
+    let mut file = verify_retained_delivery(acquired, deadline)?;
+    file.rewind().map_err(|error| error.to_string())?;
     let bytes = acquired["bytes"].as_u64().ok_or("staged size missing")?;
     let hash = acquired["sha256"].as_str().ok_or("staged digest missing")?;
-    let mut digest = Sha256::new();
-    let size = std::io::copy(
-        &mut File::open(path).map_err(|error| error.to_string())?,
-        &mut digest,
-    )
-    .map_err(|error| error.to_string())?;
-    if size != bytes || format!("{:x}", digest.finalize()) != hash {
-        return Err("retained delivery digest mismatch".into());
-    }
     let destination = format!(
         "/work/.thot/inputs/{}",
         crate::sandbox_repository::on_demand::encode_id(delivery)
     );
     thot_core::sandbox_transfer::stage_stream(
         session.channel(),
-        File::open(path).map_err(|error| error.to_string())?,
+        file,
         &destination,
         bytes,
         hash,

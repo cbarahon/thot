@@ -29,6 +29,10 @@ pub struct Evidence {
     pub attempt: u32,
     pub outcome: String,
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
     pub stream: Option<Stream>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -449,6 +453,8 @@ fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence 
         attempt: attempt.number,
         outcome: attempt.outcome.clone(),
         exit_code: attempt.exit_code,
+        runner_exit_code: attempt.runner_exit_code,
+        signal: attempt.signal,
         stream,
     }
 }
@@ -503,6 +509,24 @@ fn check(
             } else {
                 match &rule.predicate {
                     Predicate::ExitCode { equals } => match attempt.exit_code {
+                        Some(code)
+                            if code != i32::from(*equals)
+                                && (101..=119).contains(&code)
+                                && plan["nodes"].as_array().into_iter().flatten().any(|node| {
+                                    node["id"] == *test
+                                        && node["operation"].as_str().is_some_and(|operation| {
+                                            operation.starts_with("extern/")
+                                        })
+                                }) =>
+                        {
+                            ValueResult::unresolved(
+                                State::Pending,
+                                format!(
+                                    "{test}, attempt {}: external exit {code} merits review",
+                                    attempt.number
+                                ),
+                            )
+                        }
                         Some(code) if (0..=255).contains(&code) => {
                             ValueResult::resolved(f64::from(code == i32::from(*equals)))
                         }
@@ -719,10 +743,15 @@ fn causes(
                 .and_then(|node| node["parameters"]["delivery"]["delivery_id"].as_str())
                 .and_then(|delivery| student.availability.get(delivery))
                 .and_then(|availability| availability.reason.as_deref());
-            let reason = acquisition_reason.unwrap_or(&attempt.outcome);
+            let reason = acquisition_reason
+                .or(attempt.process_diagnostic.as_deref())
+                .unwrap_or(&attempt.outcome);
             ValueResult::unresolved(
                 State::Pending,
-                format!("{test}: {reason} (see {})", attempt.stderr.path),
+                format!(
+                    "{test}, attempt {}: {reason} (see {})",
+                    attempt.number, attempt.stderr.path
+                ),
             )
         }
         None => ValueResult::unresolved(

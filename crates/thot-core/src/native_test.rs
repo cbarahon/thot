@@ -448,3 +448,67 @@ impl OutputManifest {
         Ok(manifest)
     }
 }
+
+pub const CHILD_RESULT_ROLE: &str = "child_result";
+pub const CHILD_RESULT_PATH: &str = "child-result.json";
+pub const CHILD_RESULT_FD: &str = "THOT_CHILD_RESULT_FD";
+pub const CHILD_RESULT_MAX_BYTES: usize = 1024;
+
+/// A finished submitted process, independent of the wrapper's execution status.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChildResult {
+    pub schema_version: u32,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl ChildResult {
+    pub fn decode(bytes: &[u8]) -> crate::on_demand::Result<Self> {
+        if bytes.len() > CHILD_RESULT_MAX_BYTES {
+            return Err("child result exceeds its byte limit".into());
+        }
+        let result: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        if result.schema_version != 1
+            || !matches!(
+                (result.exit_code, result.signal),
+                (Some(0..=255), None) | (None, Some(1..=64))
+            )
+        {
+            return Err("invalid child result version or termination status".into());
+        }
+        Ok(result)
+    }
+}
+
+/// Diagnostic meanings for assigned standalone internal test exit codes.
+pub fn standalone_exit_meaning(code: i32) -> Option<&'static str> {
+    Some(match code {
+        0 => "measurement completed",
+        1 => "measurement failed",
+        2 => "invalid invocation",
+        3 => "input could not be read",
+        4 => "unsupported or malformed input",
+        5 => "required dependency unavailable",
+        6 => "measurement deadline expired",
+        7 => "unexpected internal test error",
+        8 => "insufficient permissions",
+        9 => "insufficient resources",
+        10 => "output generation failed",
+        101 => "required executable, interpreter or library missing",
+        102 => "network unavailable or no route",
+        103 => "DNS resolution failed",
+        104 => "required service unavailable",
+        105 => "authentication or authorization failed",
+        106 => "sandbox permission or isolation restriction",
+        107 => "storage exhausted or quota exceeded",
+        108 => "memory or process capacity exhausted",
+        109 => "required virtualization or hardware feature unavailable",
+        110 => "incompatible runtime, tool version or platform",
+        111 => "verified input missing or corrupted during staging",
+        112 => "infrastructure I/O failure",
+        113 => "required infrastructure operation timed out",
+        114 => "required artifact storage unavailable",
+        _ => return None,
+    })
+}

@@ -580,6 +580,24 @@ fn render_student_report(
             display_value(&test["exit_code"]),
             display_value(&test["duration_ms"])
         ));
+        if let Some(code) = test["runner_exit_code"].as_i64() {
+            pdf.text(&format!("Runner exit code: {code}"));
+        }
+        if let Some(signal) = test["signal"].as_i64() {
+            pdf.text(&format!("Process signal: {signal}"));
+        }
+        if let Some(signal) = test["runner_signal"]
+            .as_i64()
+            .filter(|_| test["signal"].is_null())
+        {
+            pdf.text(&format!("Runner signal: {signal}"));
+        }
+        if let Some(diagnostic) = test["process_diagnostic"].as_str() {
+            pdf.text(&format!(
+                "Attempt {}: {diagnostic}",
+                display_value(&test["attempt"])
+            ));
+        }
         append_output(pdf, "Output", test["stdout"].as_str().unwrap_or_default());
         append_output(
             pdf,
@@ -1634,6 +1652,7 @@ fn friendly_status(status: &str) -> &'static str {
         "failed" | "error" | "timed_out" => "Did not pass",
         "skipped" | "not_run" => "Not run",
         "running" => "In progress",
+        "review" => "Review advised",
         _ => "No result",
     }
 }

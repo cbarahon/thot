@@ -134,13 +134,21 @@
   "bash/run": {
     "capability": "module.standalone-cli/v1",
     "interface": "single_v1",
-    "output_specs": [],
+    "output_specs": [
+      {
+        "max_bytes": 1024,
+        "path": "child-result.json",
+        "required": true,
+        "role": "child_result"
+      }
+    ],
     "package": "thot-test-bash",
     "parameters": {
       "args": {
         "cardinality": "many",
+        "default": [],
         "kind": "text",
-        "required": true
+        "required": false
       },
       "script": {
         "cardinality": "one",

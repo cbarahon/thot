@@ -119,6 +119,9 @@ fn formula_mark_calculates_relative_error_from_test_json() {
         exit_code: Some(0),
         signal: None,
         process_diagnostic: None,
+        runner_exit_code: None,
+        runner_signal: None,
+        child_result: None,
         stdout: stream,
         stderr: Stream {
             path: "student-1/disk/attempt-1/stderr".into(),
@@ -384,6 +387,9 @@ fn commit(
             standalone: false,
             signal: None,
             process_diagnostic: None,
+            runner_exit_code: None,
+            runner_signal: None,
+            child_result: None,
             stdout: out.into(),
             stderr: err.into(),
             stdout_truncated: false,
@@ -638,6 +644,9 @@ fn latest_retry_is_selected_and_timeout_stays_pending() {
             standalone: false,
             signal: None,
             process_diagnostic: None,
+            runner_exit_code: None,
+            runner_signal: None,
+            child_result: None,
             stdout: b"4\n".to_vec(),
             stderr: vec![],
             stdout_truncated: false,
@@ -755,4 +764,209 @@ fn irrelevant_binary_streams_do_not_hold_complete_checks_pending() {
         b"Incorrect parameter format\n",
     );
     assert_eq!(student(writer.path()).grades["final"].value, Some(10.));
+}
+
+#[test]
+fn offline_checks_accept_legacy_and_wrapped_bash_and_leave_runner_failures_pending() {
+    use thot_core::native_test::{CHILD_RESULT_PATH, CHILD_RESULT_ROLE, ChildResult};
+    let fixture = Fixture::new();
+    let mut legacy = writer(&fixture);
+    reference_student(&mut legacy, "student-01");
+    legacy.transition(RunState::Completed, None).unwrap();
+
+    fixture.configure_standalone_bash();
+    legacy
+        .update_evaluation_plan(&fixture.compile().unwrap())
+        .unwrap();
+    assert_eq!(
+        student(legacy.path()).checks["zero-status"].value,
+        Some(1.0)
+    );
+
+    let mut standalone = writer(&fixture);
+    for (test, code, stdout, stderr) in [
+        ("divide", Some(0), b"4\n".as_slice(), b"".as_slice()),
+        (
+            "divide-by-zero",
+            Some(99),
+            b"".as_slice(),
+            b"Division by 0\n".as_slice(),
+        ),
+        (
+            "invalid-format",
+            Some(101),
+            b"".as_slice(),
+            b"Incorrect parameter format\n".as_slice(),
+        ),
+    ] {
+        let child = ChildResult {
+            schema_version: 1,
+            exit_code: code,
+            signal: None,
+        };
+        standalone
+            .commit_attempt(AttemptCommit {
+                student: "student-01".into(),
+                test: test.into(),
+                number: 1,
+                prerequisites: vec![],
+                started_at: Utc::now(),
+                finished_at: Utc::now(),
+                outcome: "completed".into(),
+                exit_code: code,
+                standalone: true,
+                signal: None,
+                process_diagnostic: None,
+                runner_exit_code: Some(0),
+                runner_signal: None,
+                artifacts: vec![repository::ArtifactCommit {
+                    role: CHILD_RESULT_ROLE.into(),
+                    source_path: CHILD_RESULT_PATH.into(),
+                    bytes: serde_json::to_vec(&child).unwrap(),
+                }],
+                child_result: Some(child),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                evaluation: serde_yaml::Value::Null,
+            })
+            .unwrap();
+    }
+    standalone.transition(RunState::Completed, None).unwrap();
+    standalone
+        .update_evaluation_plan(&fixture.compile().unwrap())
+        .unwrap();
+    let fresh = evaluate_run_fresh(standalone.path()).unwrap();
+    let graded = fresh
+        .iter()
+        .find(|evaluation| evaluation.student_id == "student-01")
+        .unwrap();
+    assert_eq!(graded.checks["zero-status"].value, Some(1.0));
+    assert_eq!(graded.checks["format-status"].value, Some(0.0));
+    assert_eq!(
+        graded.checks["format-status"].evidence[0].exit_code,
+        Some(101)
+    );
+    assert_eq!(
+        graded.checks["format-status"].evidence[0].runner_exit_code,
+        Some(0)
+    );
+
+    let mut broken = writer(&fixture);
+    broken
+        .commit_attempt(AttemptCommit {
+            student: "student-01".into(),
+            test: "divide".into(),
+            number: 1,
+            prerequisites: vec![],
+            started_at: Utc::now(),
+            finished_at: Utc::now(),
+            outcome: "platform_error".into(),
+            exit_code: None,
+            standalone: true,
+            signal: None,
+            process_diagnostic: Some(
+                "probable infrastructure error (101): interpreter missing".into(),
+            ),
+            runner_exit_code: Some(101),
+            runner_signal: None,
+            child_result: None,
+            stdout: vec![],
+            stderr: b"Bash unavailable\n".to_vec(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            artifacts: vec![],
+            evaluation: serde_yaml::Value::Null,
+        })
+        .unwrap();
+    let pending = student(broken.path());
+    assert_eq!(pending.checks["normal-exit"].state, State::Pending);
+    assert_eq!(pending.grades["final"].state, State::Pending);
+    assert!(
+        pending.checks["normal-exit"]
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("attempt 1") && reason.contains("101"))
+    );
+    if let Some(cli) = std::env::var_os("THOT_TEST_REPLAY_CLI") {
+        let run_ids = [
+            legacy.status().run_id.clone(),
+            standalone.status().run_id.clone(),
+        ];
+        drop(legacy);
+        drop(standalone);
+        let runtime = fixture.root.join("cli-runtime");
+        std::fs::create_dir_all(runtime.join("thot")).unwrap();
+        std::fs::create_dir_all(fixture.root.join(".cache/thot")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for run_id in run_ids {
+            let output = std::process::Command::new(&cli)
+                .current_dir(&fixture.root)
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("HOME", &fixture.root)
+                .env("XDG_CONFIG_HOME", fixture.root.join("cli-config"))
+                .args(["run", "checks", &run_id])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("reevaluated checks"));
+        }
+    }
+}
+
+#[test]
+fn advisory_external_status_requires_review_only_when_it_would_fail_a_status_check() {
+    let fixture = Fixture::new();
+    let mut writer = writer(&fixture);
+    commit(
+        &mut writer,
+        "student-01",
+        "divide",
+        "completed",
+        Some(101),
+        b"4\n",
+        b"notice\n",
+    );
+    let student = repository::expedients(writer.path())
+        .unwrap()
+        .into_iter()
+        .find(|item| item.student_id == "student-01")
+        .unwrap();
+    let plan = serde_json::json!({"nodes":[{"id":"divide","operation":"extern/example"}]});
+    let rule = |predicate| Check {
+        name: None,
+        description: None,
+        tests: vec!["divide".into()],
+        predicate,
+    };
+    for (equals, expected) in [(0, State::Pending), (101, State::Resolved)] {
+        assert_eq!(
+            check(
+                writer.path(),
+                &plan,
+                &student,
+                &rule(Predicate::ExitCode { equals }),
+                None
+            )
+            .state,
+            expected
+        );
+    }
+    let stream = check(
+        writer.path(),
+        &plan,
+        &student,
+        &rule(Predicate::Regex {
+            field: "stdout".into(),
+            pattern: regex::Regex::new("^4").unwrap(),
+        }),
+        None,
+    );
+    assert_eq!(stream.value, Some(1.0));
 }

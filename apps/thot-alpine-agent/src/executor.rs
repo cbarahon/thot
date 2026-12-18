@@ -501,6 +501,12 @@ async fn execute_standalone(
     if !cwd.starts_with("/work") || !cwd.is_dir() {
         return Err("working directory is outside /work".into());
     }
+    let bash = entry.operation == "bash/run";
+    let work_dir = if bash {
+        Some(StandaloneWorkDir::new(&cwd, &output_id)?)
+    } else {
+        None
+    };
     let stdout_limit = task
         .stdout_limit
         .min(task.limits.output_limits.stdout)
@@ -512,7 +518,11 @@ async fn execute_standalone(
     let mut command = Command::new(program);
     command
         .args(args)
-        .current_dir(cwd)
+        .current_dir(
+            work_dir
+                .as_ref()
+                .map_or(cwd.as_path(), |directory| directory.0.as_path()),
+        )
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin");
     command.process_group(0);
@@ -524,6 +534,15 @@ async fn execute_standalone(
     let reader = tokio::net::UnixDatagram::from_std(reader)?;
     let progress_fd = writer.as_raw_fd();
     command.env("THOT_PROGRESS_FD", progress_fd.to_string());
+    let child_result = if bash {
+        Some(UnixDatagram::pair()?)
+    } else {
+        None
+    };
+    let child_fd = child_result.as_ref().map(|(_, sender)| sender.as_raw_fd());
+    if let Some(fd) = child_fd {
+        command.env(native_test::CHILD_RESULT_FD, fd.to_string());
+    }
     let memory = task.limits.memory_limit;
     let cpu = task.limits.cpu_time_limit;
     unsafe {
@@ -544,6 +563,11 @@ async fn execute_standalone(
                 return Err(io::Error::last_os_error());
             }
             if libc::fcntl(progress_fd, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if let Some(fd) = child_fd
+                && libc::fcntl(fd, libc::F_SETFD, 0) < 0
+            {
                 return Err(io::Error::last_os_error());
             }
             prevent_group_escape()
@@ -615,7 +639,21 @@ async fn execute_standalone(
     } else if exit_code == Some(0)
         && let Some(output) = output
     {
-        match output.seal(&specs, &entry.standalone_outputs) {
+        let manifest = (|| {
+            if let Some((receiver, _)) = child_result {
+                receiver
+                    .set_nonblocking(true)
+                    .map_err(|error| error.to_string())?;
+                let mut bytes = [0; native_test::CHILD_RESULT_MAX_BYTES + 1];
+                let count = receiver
+                    .recv(&mut bytes)
+                    .map_err(|_| "runner omitted its child result")?;
+                native_test::ChildResult::decode(&bytes[..count])?;
+                output.write_agent_file(native_test::CHILD_RESULT_PATH, &bytes[..count])?;
+            }
+            output.seal(&specs, &entry.standalone_outputs)
+        })();
+        match manifest {
             Ok(manifest) => result.output_manifest = Some(manifest),
             Err(error) => {
                 result.status = ExecutionStatus::PlatformError;
@@ -625,6 +663,28 @@ async fn execute_standalone(
         }
     }
     Ok(result)
+}
+
+struct StandaloneWorkDir(PathBuf);
+
+impl StandaloneWorkDir {
+    fn new(base: &Path, id: &str) -> io::Result<Self> {
+        let path = base.join(id);
+        fs::create_dir(&path)?;
+        let directory = Self(path);
+        fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o700))?;
+        let name = std::ffi::CString::new(directory.0.as_os_str().as_encoded_bytes())?;
+        if unsafe { libc::chown(name.as_ptr(), 1001, 1001) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(directory)
+    }
+}
+
+impl Drop for StandaloneWorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 struct Captured {

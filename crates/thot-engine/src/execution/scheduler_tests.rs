@@ -477,3 +477,78 @@ fn standalone_artifact_transfer_rejects_disconnect_and_tampering() {
         }
     }
 }
+
+#[test]
+fn internal_and_external_exit_policies_respect_supervisor_precedence() {
+    let mut result = ExecuteTaskResult {
+        capture: None,
+        task_id: "test".into(),
+        run_id: "run".into(),
+        student_unit_id: "student".into(),
+        exit_code: None,
+        signal: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        diagnostics: String::new(),
+        elapsed_ms: 1,
+        status: ExecutionStatus::Completed,
+        timed_out: false,
+        resource_exceeded: false,
+        platform_error: false,
+        cancelled: false,
+        interrupted: false,
+        truncated: false,
+        output_manifest: None,
+    };
+    for code in 0..=255 {
+        result.exit_code = Some(code);
+        let expected = match code {
+            0 => "completed",
+            6 => "timed_out",
+            1..=10 => "test_error",
+            101..=114 => "platform_error",
+            _ => "contract_error",
+        };
+        assert_eq!(
+            standalone_outcome(&result, true, false).0,
+            expected,
+            "exit {code}"
+        );
+        let (external, hint) = standalone_outcome(&result, true, true);
+        assert_eq!(external, "completed");
+        assert_eq!(hint.is_some(), (101..=119).contains(&code));
+        assert_eq!(standalone_outcome(&result, false, false).0, "completed");
+    }
+    result.exit_code = Some(101);
+    result.cancelled = true;
+    assert_eq!(standalone_outcome(&result, true, false).0, "cancelled");
+    result.cancelled = false;
+    result.timed_out = true;
+    assert_eq!(standalone_outcome(&result, true, false).0, "timed_out");
+    result.timed_out = false;
+    result.interrupted = true;
+    assert_eq!(standalone_outcome(&result, true, false).0, "interrupted");
+    assert!(!retryable(
+        "probable infrastructure error (101): interpreter missing"
+    ));
+}
+
+#[test]
+fn retained_input_recheck_rejects_same_length_corruption_before_staging() {
+    let directory = crate::planning::tests::Fixture::new();
+    let path = directory.root.join("retained");
+    fs::write(&path, b"valid").unwrap();
+    let receipt = serde_json::json!({
+        "path":path, "bytes":5, "sha256":format!("{:x}", Sha256::digest(b"valid"))
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    verify_retained_delivery(&receipt, deadline).unwrap();
+    fs::write(&path, b"wrong").unwrap();
+    assert_eq!(
+        verify_retained_delivery(&receipt, deadline).unwrap_err(),
+        "retained delivery digest mismatch"
+    );
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+    assert!(verify_retained_delivery(&receipt, deadline).is_err());
+}

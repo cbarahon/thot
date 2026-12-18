@@ -1,33 +1,9 @@
 {
   "module_id": "thot-test-bash",
   "package": "thot-test-bash",
-  "capabilities": [
-    "observation.raw-files"
-  ],
+  "capabilities": [],
   "operations": {
     "bash/run": "script"
   },
-  "parameter_specs": {
-    "bash/run": {
-      "script": {
-        "kind": "file",
-        "required": true,
-        "cardinality": "one"
-      },
-      "args": {
-        "kind": "text",
-        "required": true,
-        "cardinality": "many"
-      }
-    }
-  },
-  "planner_platforms": ["kvm-alpine"],
-  "planner_capability": "module.native-args-context/v1",
-  "planner_outputs": {
-    "bash/run": {
-      "exit_code": "integer",
-      "stdout": "bytes",
-      "stderr": "bytes"
-    }
-  }
+  "standalone": true
 }
