@@ -231,6 +231,13 @@ pub(super) fn compile(
                 if let Binding::FileDelivery(delivery) | Binding::DirectoryDelivery(delivery) =
                     binding
                 {
+                    if matches!(binding, Binding::DirectoryDelivery(_))
+                        && settings.value["platform"]["input_mode"] == "share"
+                    {
+                        return Err(format!(
+                            "{params_path}: directory deliveries require transfer input mode"
+                        ));
+                    }
                     let share = settings.value["platform"]["input_mode"] == "share";
                     let staged = if share {
                         available.contains(delivery.as_str())

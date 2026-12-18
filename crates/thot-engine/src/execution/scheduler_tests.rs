@@ -5,6 +5,88 @@ use std::{
     io::Write,
     os::unix::net::{UnixListener, UnixStream},
 };
+
+#[test]
+fn directory_delivery_wire_transfers_archive_before_guest_extraction() {
+    let staging =
+        std::env::temp_dir().join(format!("thot-directory-wire-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&staging).unwrap();
+    let archive_path = staging.join("archive.tar");
+    let archive_bytes = b"bounded synthetic archive bytes";
+    fs::write(&archive_path, archive_bytes).unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(archive_bytes));
+
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let expected_hash = sha256.clone();
+    let worker = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        loop {
+            let request: AgentRequest = read_frame(&mut peer).unwrap();
+            match request {
+                AgentRequest::StageFileChunk(chunk) => {
+                    assert_eq!(chunk.file_path, "/work/.thot/inputs/id-tree.tar");
+                    received.extend_from_slice(&chunk.bytes);
+                    write_frame(
+                        &mut peer,
+                        &AgentResponse::StageFileChunkResult(StageFileChunkResult {
+                            task_id: chunk.task_id,
+                            complete: chunk.final_chunk,
+                            sha256: chunk.final_chunk.then_some(chunk.expected_sha256),
+                        }),
+                    )
+                    .unwrap();
+                    if chunk.final_chunk {
+                        break;
+                    }
+                }
+                _ => panic!("expected a directory archive chunk"),
+            }
+        }
+        assert_eq!(received, archive_bytes);
+        assert_eq!(format!("{:x}", Sha256::digest(&received)), expected_hash);
+        match read_frame::<_, AgentRequest>(&mut peer).unwrap() {
+            AgentRequest::ExtractDirectoryInput(request) => {
+                assert_eq!(request.archive_path, "/work/.thot/inputs/id-tree.tar");
+                assert_eq!(request.target_path, "/work/.thot/inputs/id-tree");
+                assert_eq!(request.expected_sha256, expected_hash);
+                assert_eq!(request.max_bytes, 64);
+                assert_eq!(request.max_files, 5);
+                write_frame(
+                    &mut peer,
+                    &AgentResponse::DirectoryInputStaged {
+                        path: request.target_path,
+                        sha256: request.expected_sha256,
+                    },
+                )
+                .unwrap();
+            }
+            _ => panic!("expected a directory extraction request"),
+        }
+    });
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut session = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(socket)),
+        peer: None,
+        fail_unmount: false,
+        fail_close: false,
+        events,
+    };
+    let staged = stage_delivery(
+        &mut session,
+        &serde_json::json!({"path":archive_path,"bytes":archive_bytes.len(),"sha256":sha256}),
+        "tree",
+        Instant::now() + Duration::from_secs(2),
+        2,
+        true,
+        64,
+        5,
+    )
+    .unwrap();
+    assert_eq!(staged, "/work/.thot/inputs/id-tree");
+    unsafe { libc::shutdown(session.socket.as_raw_fd(), libc::SHUT_RDWR) };
+    worker.join().unwrap();
+    fs::remove_dir_all(staging).unwrap();
+}
 struct Provider {
     root: PathBuf,
     events: Arc<Mutex<Vec<String>>>,
@@ -398,6 +480,8 @@ fn shared_delivery_is_republished_for_a_replacement_guest() {
                 deadline: Instant::now() + Duration::from_secs(2),
                 transfer_timeout: 2,
                 input_mode: "share",
+                max_delivery_bytes: 64 * 1024 * 1024,
+                max_delivery_files: 1024,
             },
         )
         .unwrap();

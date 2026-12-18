@@ -2,7 +2,7 @@
 
 [Tests reference](../tests-reference.md) · [Develop an external program](develop-extern.md)
 
-The planner validates each declaration and freezes the executable bytes and SHA-256. The agent checks the sealed offer before starting the process under the restricted guest account. Use `thot validate` to check a declaration, its argument bindings and its dependencies. The payload may be a shebang script whose interpreter is installed during platform preparation, or a compiled Linux x86-64 executable. It is not executed during host validation. Both KVM agent builds have passed local process simulation. Real guest qualification is tracked in the migration plan.
+The planner validates each declaration and freezes the executable bytes and SHA-256. The agent checks the sealed offer before starting the process under the restricted guest account. Use `thot validate` to check a declaration, its argument bindings and its dependencies. The payload may be a shebang script whose interpreter is installed during platform preparation, or a compiled Linux x86-64 executable. It is not executed during host validation. External file and directory inputs use the transfer input mode. Directory assignments use a local `file:` locator that names a directory; the host snapshots its regular files into a bounded deterministic archive, and the guest verifies and extracts it into a read-only attempt input directory. Symbolic links and special files are rejected. Drive directory assignments and artifact-to-input bindings are not supported. Both KVM agent builds have passed local process simulation. Real guest qualification is tracked in the migration plan.
 
 ## Assessment syntax
 
@@ -54,7 +54,7 @@ Under `extern.<id>`, supply a project-relative executable `path` inside `definit
 | `max_bytes` | 1–2,147,483,648 per output, default 67,108,864, subject to provider limits |
 | `max_files` | Directories only, 1–100,000 regular files, default 1,024 |
 
-Directories declared as outputs are transferred as uncompressed `.tar` files, one artifact per declared role. The byte limit includes archive headers and padding. File and directory output limits share a 64 MiB ceiling per attempt on these providers. The agent uses a size- and inode-bounded filesystem and verifies the tree before transfer. Directory-valued delivery acquisition and artifact-to-input bindings remain pending; external inputs currently bind regular file deliveries.
+Directories declared as outputs are transferred as uncompressed `.tar` files, one artifact per declared role. The byte limit includes archive headers and padding. File and directory output limits share a 64 MiB ceiling per attempt on these providers. The agent uses a size- and inode-bounded filesystem and verifies the tree before transfer. Artifact-to-input bindings remain pending.
 
 ## Evidence and requirements
 

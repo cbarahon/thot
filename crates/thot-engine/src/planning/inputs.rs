@@ -276,6 +276,14 @@ pub(super) fn students(
                     )?;
                 }
                 Some("gdrive") => {
+                    if deliveries
+                        .get(resource)
+                        .is_some_and(|delivery| delivery.kind == "directory")
+                    {
+                        return Err(format!(
+                            "{field}: directory deliveries currently require a local source"
+                        ));
+                    }
                     let file_id = locator
                         .strip_prefix("gdrive:")
                         .ok_or_else(|| format!("{field}.locator: expected a gdrive: file ID"))?;

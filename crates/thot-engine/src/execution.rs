@@ -484,6 +484,13 @@ pub fn execute(
                                         delivery,
                                         deadline,
                                         transfer_timeout,
+                                        source["deliveries"][delivery]["kind"] == "directory",
+                                        source["settings"]["delivery"]["max_bytes"]
+                                            .as_u64()
+                                            .ok_or("delivery byte limit missing")?,
+                                        source["settings"]["delivery"]["max_files"]
+                                            .as_u64()
+                                            .ok_or("delivery file limit missing")?,
                                     )?;
                                     transferred.insert(delivery.into(), destination);
                                 }
@@ -504,6 +511,13 @@ pub fn execute(
                                             delivery,
                                             deadline,
                                             transfer_timeout,
+                                            false,
+                                            source["settings"]["delivery"]["max_bytes"]
+                                                .as_u64()
+                                                .ok_or("delivery byte limit missing")?,
+                                            source["settings"]["delivery"]["max_files"]
+                                                .as_u64()
+                                                .ok_or("delivery file limit missing")?,
                                         )?;
                                         transferred.insert(delivery.into(), destination);
                                     }
@@ -702,6 +716,14 @@ pub fn execute(
                                             deadline,
                                             transfer_timeout,
                                             input_mode: &configuration.input_mode,
+                                            max_delivery_bytes:
+                                                source["settings"]["delivery"]["max_bytes"]
+                                                    .as_u64()
+                                                    .ok_or("delivery byte limit missing")?,
+                                            max_delivery_files:
+                                                source["settings"]["delivery"]["max_files"]
+                                                    .as_u64()
+                                                    .ok_or("delivery file limit missing")?,
                                         },
                                     )?;
                                     let stdout_limit = node["settings"]["stdout_bytes"]
@@ -1334,6 +1356,8 @@ struct NativeParameterContext<'a> {
     deadline: Instant,
     transfer_timeout: u64,
     input_mode: &'a str,
+    max_delivery_bytes: u64,
+    max_delivery_files: u64,
 }
 
 /// Resolve one node's frozen catalog bindings into native module JSON parameters.
@@ -1411,8 +1435,51 @@ fn native_parameters(
                             delivery,
                             context.deadline,
                             context.transfer_timeout,
+                            false,
+                            context.max_delivery_bytes,
+                            context.max_delivery_files,
                         )?
                     };
+                    context.transferred.insert(delivery.into(), path.clone());
+                    path
+                };
+                Value::String(path)
+            }
+            "directory_delivery" => {
+                if context.input_mode == "share" {
+                    return Err("directory deliveries require transfer input mode".into());
+                }
+                let delivery = value
+                    .as_str()
+                    .ok_or("directory delivery binding has no logical ID")?;
+                let acquired = context
+                    .available
+                    .get(delivery)
+                    .filter(|result| result["available"] == true)
+                    .ok_or_else(|| format!("directory delivery {delivery} is unavailable"))?;
+                let limit = operation["parameters"][name]["max_bytes"]
+                    .as_u64()
+                    .unwrap_or(context.max_delivery_bytes)
+                    .min(context.max_delivery_bytes);
+                verify_retained_delivery(
+                    acquired,
+                    context
+                        .deadline
+                        .min(Instant::now() + Duration::from_secs(context.transfer_timeout)),
+                )?;
+                let path = if let Some(path) = context.transferred.get(delivery) {
+                    path.clone()
+                } else {
+                    let path = stage_delivery(
+                        context.session,
+                        acquired,
+                        delivery,
+                        context.deadline,
+                        context.transfer_timeout,
+                        true,
+                        limit,
+                        context.max_delivery_files,
+                    )?;
                     context.transferred.insert(delivery.into(), path.clone());
                     path
                 };
@@ -2465,22 +2532,31 @@ fn verify_retained_delivery(acquired: &Value, deadline: Instant) -> Result<File>
     Ok(file)
 }
 
+#[allow(clippy::too_many_arguments)] // Transfer policy and identity are frozen at each caller.
 fn stage_delivery(
     session: &mut dyn Guest,
     acquired: &Value,
     delivery: &str,
     deadline: Instant,
     transfer_timeout_seconds: u64,
+    is_directory: bool,
+    max_bytes: u64,
+    max_files: u64,
 ) -> Result<String> {
     let deadline = deadline.min(Instant::now() + Duration::from_secs(transfer_timeout_seconds));
     let mut file = verify_retained_delivery(acquired, deadline)?;
     file.rewind().map_err(|error| error.to_string())?;
     let bytes = acquired["bytes"].as_u64().ok_or("staged size missing")?;
     let hash = acquired["sha256"].as_str().ok_or("staged digest missing")?;
-    let destination = format!(
+    let target = format!(
         "/work/.thot/inputs/{}",
         crate::sandbox_repository::on_demand::encode_id(delivery)
     );
+    let destination = if is_directory {
+        format!("{target}.tar")
+    } else {
+        target.clone()
+    };
     thot_core::sandbox_transfer::stage_stream(
         session.channel(),
         file,
@@ -2489,7 +2565,24 @@ fn stage_delivery(
         hash,
         deadline,
     )?;
-    Ok(destination)
+    if is_directory {
+        let request = AgentRequest::ExtractDirectoryInput(ExtractDirectoryInputRequest {
+            archive_path: destination,
+            target_path: target.clone(),
+            expected_sha256: hash.into(),
+            max_bytes,
+            max_files,
+        });
+        write_frame(session.channel(), &request).map_err(|error| error.to_string())?;
+        match read_frame::<_, AgentResponse>(session.channel())
+            .map_err(|error| error.to_string())?
+        {
+            AgentResponse::DirectoryInputStaged { path, sha256 }
+                if path == target && sha256 == hash => {}
+            _ => return Err("guest did not acknowledge the verified directory input".into()),
+        }
+    }
+    Ok(target)
 }
 
 #[cfg(test)]

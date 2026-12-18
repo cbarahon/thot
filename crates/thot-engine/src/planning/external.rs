@@ -143,3 +143,72 @@ fn executable(root: &Path, path: &str) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    };
+
+    fn root() -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("thot-extern-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("definition/extern")).unwrap();
+        root
+    }
+
+    #[test]
+    fn payload_resolution_rejects_traversal_links_nonexecutables_and_oversize() {
+        let root = root();
+        let executable_path = root.join("definition/extern/tool");
+        fs::write(&executable_path, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&executable_path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            executable(&root, "definition/extern/tool").unwrap(),
+            b"#!/bin/sh\nexit 0\n"
+        );
+        assert!(executable(&root, "definition/extern/../tool").is_err());
+
+        std::os::unix::fs::symlink("tool", root.join("definition/extern/link")).unwrap();
+        assert!(executable(&root, "definition/extern/link").is_err());
+
+        let plain = root.join("definition/extern/plain");
+        fs::write(&plain, b"not executable").unwrap();
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(executable(&root, "definition/extern/plain").is_err());
+
+        let large = root.join("definition/extern/large");
+        fs::write(&large, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        fs::set_permissions(&large, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(executable(&root, "definition/extern/large").is_err());
+
+        let fifo = root.join("definition/extern/fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o700) }, 0);
+        assert!(executable(&root, "definition/extern/fifo").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn executable_digest_pin_is_checked_without_running_the_payload() {
+        let root = root();
+        let path = root.join("definition/extern/tool");
+        let bytes = b"#!/bin/sh\nexit 0\n";
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let wrong_pin = format!("{:x}", Sha256::digest(b"different bytes"));
+        let assessment: Value = serde_yaml::from_str(&format!(
+            "extern:\n  tool:\n    path: definition/extern/tool\n    sha256: {wrong_pin}\n"
+        ))
+        .unwrap();
+        assert!(compile(&assessment, &root, "kvm-alpine").is_err());
+        let right_pin = format!("{:x}", Sha256::digest(bytes));
+        let assessment: Value = serde_yaml::from_str(&format!(
+            "extern:\n  tool:\n    path: definition/extern/tool\n    sha256: {right_pin}\n"
+        ))
+        .unwrap();
+        assert!(compile(&assessment, &root, "kvm-alpine").is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -605,13 +605,64 @@ mod tests {
         let executable = std::env::var("THOT_TEST_FIXTURE").unwrap();
         fs::create_dir_all("/work/student").unwrap();
         fs::set_permissions("/work/student", fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all("/work/.thot/inputs").unwrap();
+        let input_archive = "/work/.thot/inputs/external-fixture.tar";
+        let archive_file = fs::File::create(input_archive).unwrap();
+        let mut archive = tar::Builder::new(archive_file);
+        let mut directory_header = tar::Header::new_ustar();
+        directory_header.set_entry_type(tar::EntryType::Directory);
+        directory_header.set_size(0);
+        directory_header.set_mode(0o755);
+        directory_header.set_cksum();
+        archive
+            .append_data(&mut directory_header, "nested/", std::io::empty())
+            .unwrap();
+        let mut file_header = tar::Header::new_ustar();
+        file_header.set_size(7);
+        file_header.set_mode(0o444);
+        file_header.set_cksum();
+        archive
+            .append_data(&mut file_header, "nested/input.txt", &b"payload"[..])
+            .unwrap();
+        archive.finish().unwrap();
+        let archive_digest = format!("{:x}", Sha256::digest(fs::read(input_archive).unwrap()));
+        let directory_path = "/work/.thot/inputs/external-fixture";
+        crate::executor::extract_directory_archive(
+            Path::new(input_archive),
+            Path::new(directory_path),
+            64,
+            4,
+            &archive_digest,
+        )
+        .unwrap();
         let fixture = fs::read(executable).unwrap();
-        let shell = b"#!/bin/sh\nif read -r line; then exit 4; fi\nprintf '\\377left'\nprintf '\\376right' >&2\n";
-        for (operation, blob, size) in [
+        let shell = b"#!/bin/sh\n[ \"$#\" -eq 5 ] || exit 90\n[ \"$1\" = -q ] || exit 91\n[ \"$2\" = --item ] || exit 92\n[ \"$3\" = 'two words' ] || exit 93\n[ \"$4\" = --item ] || exit 94\n[ \"$5\" = -draft ] || exit 95\nif read -r line; then exit 4; fi\nprintf '\\377left'\nprintf '\\376right' >&2\n";
+        let python = b"#!/usr/bin/python3\nimport pathlib, sys\na=sys.argv[1:]\nassert a[:5] == ['-q','--item','two words','--item','-draft']\nassert a[5] == '--directory' and a[7] == '--output_dir'\ndata=pathlib.Path(a[6], 'nested', 'input.txt').read_bytes()\npathlib.Path(a[8], 'report.txt').write_bytes(data)\nsys.stdout.buffer.write(b'\\xffpython')\nsys.stderr.buffer.write(b'\\xfepython')\n";
+        let missing_interpreter = b"#!/thot-test-missing-python\nexit 0\n";
+        let reserved_external_status = b"#!/bin/sh\nprintf observation\nexit 101\n";
+        let binding_fixture =
+            include_bytes!("../../../examples/sandbox-contracts/extern/tests/binding-fixture.sh");
+        for (index, (operation, blob, size)) in [
             ("extern/plain", shell.as_slice(), None),
+            ("extern/python", python.as_slice(), None),
+            (
+                "extern/missing-interpreter",
+                missing_interpreter.as_slice(),
+                None,
+            ),
+            (
+                "extern/status-101",
+                reserved_external_status.as_slice(),
+                None,
+            ),
+            ("extern/binding-fixture", binding_fixture.as_slice(), None),
+            ("extern/compiled", fixture.as_slice(), Some(1_u64)),
             ("test/output_fixture", fixture.as_slice(), Some(1_u64)),
             ("test/output_fixture", fixture.as_slice(), Some(65011712)),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut plan = NativePlan::default();
             let mut offer = offer();
             let entry = &mut offer.operations[0];
@@ -621,7 +672,7 @@ mod tests {
             entry.executable_sha256 = format!("{:x}", Sha256::digest(blob));
             entry.capabilities = [
                 "module.standalone-cli",
-                if size.is_some() {
+                if size.is_some() || blob.starts_with(b"\x7fELF") {
                     "module.linux-x86_64-elf"
                 } else {
                     "module.posix-shell"
@@ -633,24 +684,75 @@ mod tests {
                 version: 1,
             })
             .collect();
-            let attempt = if size == Some(65011712) { 2 } else { 1 };
+            let attempt = index as u32 + 1;
             let output_id = output_attempt_id("run", "unit", &entry.test_id, attempt);
             let mut argv = Vec::new();
-            if let Some(size) = size {
+            if operation == "extern/plain" {
+                argv = vec![
+                    "-q".into(),
+                    "--item".into(),
+                    "two words".into(),
+                    "--item".into(),
+                    "-draft".into(),
+                ];
+            }
+            if operation == "extern/binding-fixture" {
+                argv = vec![
+                    "--label".into(),
+                    "Part A".into(),
+                    "--label".into(),
+                    "-draft".into(),
+                    "--empty".into(),
+                    String::new(),
+                    "--leading".into(),
+                    "-leading".into(),
+                ];
+            }
+            let has_output = size.is_some() || operation == "extern/python";
+            if has_output {
                 entry.output_specs = vec![native_test::OutputSpec {
-                    role: "fixture".into(),
-                    path: "fixture.bin".into(),
+                    role: if operation == "extern/python" {
+                        "report"
+                    } else {
+                        "fixture"
+                    }
+                    .into(),
+                    path: if operation == "extern/python" {
+                        "report.txt"
+                    } else {
+                        "fixture.bin"
+                    }
+                    .into(),
                     required: true,
                     max_bytes: 65011712,
                 }];
-                argv = vec![
-                    "--size_bytes".into(),
-                    size.to_string(),
-                    "--output_dir".into(),
-                    format!("/run/thot/outputs/attempts/{output_id}"),
-                ];
+                if let Some(size) = size {
+                    argv = vec![
+                        "--size_bytes".into(),
+                        size.to_string(),
+                        "--output_dir".into(),
+                        format!("/run/thot/outputs/attempts/{output_id}"),
+                    ];
+                } else {
+                    argv = vec![
+                        "-q".into(),
+                        "--item".into(),
+                        "two words".into(),
+                        "--item".into(),
+                        "-draft".into(),
+                        "--directory".into(),
+                        directory_path.into(),
+                        "--output_dir".into(),
+                        format!("/run/thot/outputs/attempts/{output_id}"),
+                    ];
+                }
             }
             let entry = entry.clone();
+            let stream_limit = if operation == "extern/binding-fixture" {
+                128
+            } else {
+                4
+            };
             let blob_path = plan.blob_path(&entry);
             fs::create_dir_all(blob_path.parent().unwrap()).unwrap();
             fs::write(&blob_path, blob).unwrap();
@@ -670,12 +772,12 @@ mod tests {
                     cpu_time_limit: 10,
                     memory_limit: 256 * 1024 * 1024,
                     output_limits: StreamOutputLimits {
-                        stdout: 4,
+                        stdout: stream_limit,
                         stderr: 16,
                     },
                 },
                 timeout: 10,
-                stdout_limit: 4,
+                stdout_limit: stream_limit,
                 stderr_limit: 16,
                 is_preparation: false,
                 standalone: Some(StandaloneLaunch {
@@ -700,15 +802,31 @@ mod tests {
             let result = crate::executor::execute_task(task.clone(), sealed, &Mutex::new(None))
                 .await
                 .unwrap();
+            if operation == "extern/missing-interpreter" {
+                assert_eq!(result.status, ExecutionStatus::PlatformError);
+                assert!(result.platform_error);
+                assert_eq!(result.exit_code, None);
+                continue;
+            }
             assert_eq!(
                 result.status,
                 ExecutionStatus::Completed,
                 "{}",
                 result.diagnostics
             );
-            assert_eq!(result.exit_code, Some(0));
+            assert_eq!(
+                result.exit_code,
+                Some(if operation == "extern/status-101" {
+                    101
+                } else {
+                    0
+                })
+            );
             let capture = result.capture.as_ref().unwrap();
-            assert!(capture.stdout_truncated);
+            assert_eq!(
+                capture.stdout_truncated,
+                operation != "extern/binding-fixture"
+            );
             assert!(!capture.stderr_truncated);
             plan.complete_standalone(&task, &result);
             if let Some(size) = size {
@@ -721,12 +839,34 @@ mod tests {
                 }
                 assert_eq!(file.sha256, format!("{:x}", reference.finalize()));
                 assert!(plan.check_output(&output_id, "fixture.bin", size).is_ok());
+            } else if operation == "extern/python" {
+                let manifest = result.output_manifest.as_ref().unwrap();
+                let output = &manifest.files[0];
+                assert_eq!(output.size_bytes, 7);
+                assert_eq!(output.sha256, format!("{:x}", Sha256::digest(b"payload")));
+                assert!(plan.check_output(&output_id, "report.txt", 7).is_ok());
+            } else if operation == "extern/binding-fixture" {
+                let bytes = match crate::capture::read(&capture.id, false, 0).unwrap() {
+                    thot_core::sandbox_protocol::AgentResponse::CaptureChunk { bytes, .. } => bytes,
+                    _ => panic!("missing binding fixture stdout"),
+                };
+                assert_eq!(
+                    bytes,
+                    b"--label\0Part A\0--label\0-draft\0--empty\0\0--leading\0-leading\0"
+                );
             } else {
                 let bytes = match crate::capture::read(&capture.id, false, 0).unwrap() {
                     thot_core::sandbox_protocol::AgentResponse::CaptureChunk { bytes, .. } => bytes,
                     _ => panic!("missing stdout"),
                 };
-                assert_eq!(bytes, b"\xfflef");
+                assert_eq!(
+                    bytes,
+                    if operation == "extern/status-101" {
+                        &b"obse"[..]
+                    } else {
+                        &b"\xfflef"[..]
+                    }
+                );
             }
         }
     }

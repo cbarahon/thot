@@ -938,13 +938,24 @@ impl RunWriter {
                     &delivery_limits,
                 )
                 .map_err(|error| error.to_string())?;
-                match local.acquire_assignment(
-                    group,
-                    source_directory,
-                    locator,
-                    &path,
-                    std::time::Duration::from_millis(timeout_ms),
-                ) {
+                let acquisition = if plan["deliveries"][delivery]["kind"] == "directory" {
+                    local.acquire_directory_assignment(
+                        group,
+                        source_directory,
+                        locator,
+                        &path,
+                        std::time::Duration::from_millis(timeout_ms),
+                    )
+                } else {
+                    local.acquire_assignment(
+                        group,
+                        source_directory,
+                        locator,
+                        &path,
+                        std::time::Duration::from_millis(timeout_ms),
+                    )
+                };
+                match acquisition {
                     Ok((bytes, hash)) => (
                         true,
                         Some(hash.clone()),
@@ -984,6 +995,9 @@ impl RunWriter {
                 }
             }
             "gdrive" => {
+                if plan["deliveries"][delivery]["kind"] == "directory" {
+                    return Err("directory deliveries currently require a local source".into());
+                }
                 let folder_url = source_config["folder_url"]
                     .as_str()
                     .ok_or("frozen Drive folder URL missing")?;

@@ -11,6 +11,10 @@ extern:
     path: definition/extern/check-sum.sh
     parameters:
       script: {kind: file, required: true}
+  module_sum:
+    path: definition/extern/sum-module.sh
+    parameters:
+      script: {kind: file, required: true}
 platforms:
   - id: alpine
     profile: alpine
@@ -34,6 +38,11 @@ platforms:
         requires: [syntax]
         parameters:
           script: {delivery: sum_script}
+      - id: module-sum
+        test: extern/module_sum
+        requires: [syntax]
+        parameters:
+          script: {delivery: sum_script}
 checks:
   syntax-valid:
     tests: [syntax]
@@ -42,11 +51,16 @@ checks:
     tests: [sum]
     operation: regex
     parameters: {pattern: '^42\n?$'}
+  module-sum-is-42:
+    tests: [module-sum]
+    operation: regex
+    parameters: {pattern: '^42\n?$'}
 rubrics:
   correctness:
     calculation: weighted_sum
     criteria:
       - {input: syntax-valid, weight: 2}
-      - {input: sum-is-42, weight: 8}
+      - {input: sum-is-42, weight: 4}
+      - {input: module-sum-is-42, weight: 4}
 grades:
   final: {rubrics: [correctness]}

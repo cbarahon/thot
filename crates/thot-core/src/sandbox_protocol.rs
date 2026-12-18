@@ -44,6 +44,7 @@ pub enum AgentRequest {
         student_unit_id: String,
     },
     StageFileChunk(StageFileChunkRequest),
+    ExtractDirectoryInput(ExtractDirectoryInputRequest),
     OfferModules(ModuleOffer),
     SealModules {
         plan_sha256: String,
@@ -91,6 +92,10 @@ pub enum AgentResponse {
     },
     InstallPackageResult(InstallPackageResult),
     StageFileChunkResult(StageFileChunkResult),
+    DirectoryInputStaged {
+        path: String,
+        sha256: String,
+    },
     ExecuteTaskResult(ExecuteTaskResult),
     TaskProgress {
         task_id: String,
@@ -250,6 +255,15 @@ pub struct StageFileChunkRequest {
     pub chunk_index: u64,
     pub final_chunk: bool,
     pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractDirectoryInputRequest {
+    pub archive_path: String,
+    pub target_path: String,
+    pub expected_sha256: String,
+    pub max_bytes: u64,
+    pub max_files: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

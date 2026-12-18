@@ -7,6 +7,7 @@ license.workspace=true
 libc="0.2"
 serde.workspace=true
 sha2.workspace=true
+tar = "0.4"
 thot-core={path="../thot-core"}
 uuid.workspace=true
 base64 = "0.22"

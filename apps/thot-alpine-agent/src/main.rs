@@ -124,6 +124,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 plan.check_chunk(&chunk)?;
                 AgentResponse::StageFileChunkResult(staging.stage(chunk)?)
             }
+            AgentRequest::ExtractDirectoryInput(request) => {
+                match executor::extract_directory_input(request) {
+                    Ok((path, sha256)) => AgentResponse::DirectoryInputStaged { path, sha256 },
+                    Err(error) => protocol_error(&error),
+                }
+            }
             AgentRequest::ExecuteTaskWithProgress(task) | AgentRequest::ExecuteTask(task) => {
                 if task.run_id != *run || task.student_unit_id != *student {
                     return Err("task outside authenticated clone".into());

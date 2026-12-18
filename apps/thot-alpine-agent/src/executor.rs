@@ -17,8 +17,9 @@ use thot_core::{
     native_test,
     sandbox_contracts::PlatformCapability,
     sandbox_protocol::{
-        ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, ModuleLaunch, OfferedOperation,
-        StageFileChunkRequest, StageFileChunkResult, output_attempt_id,
+        ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, ExtractDirectoryInputRequest,
+        ModuleLaunch, OfferedOperation, StageFileChunkRequest, StageFileChunkResult,
+        output_attempt_id,
     },
 };
 use tokio::{
@@ -28,6 +29,182 @@ use tokio::{
 };
 const MODULE_INFRASTRUCTURE_EXIT_CODE: i32 = 75;
 static GUEST_PROVIDER: OnceLock<thot_core::sandbox_contracts::ProviderKind> = OnceLock::new();
+
+/// Verify and unpack one host-created tar archive into a read-only attempt input directory.
+pub(crate) fn extract_directory_input(
+    request: ExtractDirectoryInputRequest,
+) -> Result<(String, String), String> {
+    let archive_path = Path::new(&request.archive_path);
+    let target_path = Path::new(&request.target_path);
+    let root = Path::new("/work/.thot/inputs");
+    let valid_path = |path: &Path| {
+        path.starts_with(root)
+            && path
+                .components()
+                .all(|component| matches!(component, Component::RootDir | Component::Normal(_)))
+    };
+    if !valid_path(archive_path)
+        || !archive_path.extension().is_some_and(|ext| ext == "tar")
+        || !valid_path(target_path)
+        || archive_path == target_path
+        || archive_path.parent() != Some(root)
+        || target_path.parent() != Some(root)
+        || request.expected_sha256.len() != 64
+        || !request
+            .expected_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+        || request.max_bytes == 0
+        || request.max_files == 0
+        || request.max_files > 100_000
+    {
+        return Err("invalid directory input extraction request".into());
+    }
+    let root_metadata = fs::symlink_metadata(root).map_err(|error| error.to_string())?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err("directory input root is not a private directory".into());
+    }
+    let archive_metadata = fs::symlink_metadata(archive_path).map_err(|error| error.to_string())?;
+    if archive_metadata.file_type().is_symlink() || !archive_metadata.is_file() {
+        return Err("directory archive is not a regular file".into());
+    }
+    let result = extract_directory_archive(
+        archive_path,
+        target_path,
+        request.max_bytes,
+        request.max_files,
+        &request.expected_sha256,
+    );
+    if result.is_err() {
+        let _ = fs::remove_file(archive_path);
+    }
+    result
+}
+
+pub(crate) fn extract_directory_archive(
+    archive_path: &Path,
+    target_path: &Path,
+    max_bytes: u64,
+    max_files: u64,
+    expected_sha256: &str,
+) -> Result<(String, String), String> {
+    use std::{collections::BTreeSet, io::Seek, os::unix::fs::OpenOptionsExt};
+
+    let mut archive_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(archive_path)
+        .map_err(|error| error.to_string())?;
+    let archive_size = archive_file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .len();
+    if archive_size
+        > max_bytes.saturating_add(max_files.saturating_mul(1024).saturating_add(1024 * 1024))
+    {
+        return Err("directory archive exceeds the transfer bound".into());
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let count = archive_file
+            .read(&mut buffer)
+            .map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    let sha256 = format!("{:x}", digest.finalize());
+    if sha256 != expected_sha256 {
+        return Err("directory archive SHA-256 mismatch".into());
+    }
+    archive_file.rewind().map_err(|error| error.to_string())?;
+    let root = target_path
+        .parent()
+        .ok_or("directory destination has no parent")?;
+    if fs::symlink_metadata(root).is_err() {
+        fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    }
+    if fs::symlink_metadata(target_path).is_ok() {
+        return Err("directory input destination already exists".into());
+    }
+    fs::create_dir(target_path).map_err(|error| error.to_string())?;
+    fs::set_permissions(target_path, fs::Permissions::from_mode(0o700))
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        let mut archive = tar::Archive::new(archive_file);
+        let entries = archive.entries().map_err(|error| error.to_string())?;
+        let mut seen = BTreeSet::new();
+        let mut directories = Vec::new();
+        let mut files = 0u64;
+        let mut total_bytes = 0u64;
+        for entry in entries {
+            let mut entry = entry.map_err(|error| error.to_string())?;
+            let entry_type = entry.header().entry_type();
+            let relative = entry
+                .path()
+                .map_err(|error| error.to_string())?
+                .into_owned();
+            if relative.as_os_str().is_empty()
+                || relative
+                    .components()
+                    .any(|component| !matches!(component, Component::Normal(_)))
+                || !seen.insert(relative.clone())
+                || !(entry_type.is_file() || entry_type.is_dir())
+            {
+                return Err(
+                    "directory archive contains an unsafe, duplicate, or unsupported entry".into(),
+                );
+            }
+            let destination = target_path.join(&relative);
+            if !destination.starts_with(target_path) {
+                return Err("directory archive path escapes its destination".into());
+            }
+            if entry_type.is_dir() {
+                fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
+                directories.push(destination);
+                continue;
+            }
+            files += 1;
+            total_bytes = total_bytes.saturating_add(entry.size());
+            if files > max_files || total_bytes > max_bytes {
+                return Err("directory contents exceed declared limits".into());
+            }
+            let parent = destination
+                .parent()
+                .ok_or("directory entry has no parent")?;
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&destination)
+                .map_err(|error| error.to_string())?;
+            io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
+            let executable = entry.header().mode().unwrap_or(0) & 0o111;
+            output
+                .set_permissions(fs::Permissions::from_mode(0o444 | executable))
+                .and_then(|_| output.sync_all())
+                .map_err(|error| error.to_string())?;
+        }
+        directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+        for directory in directories {
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o555))
+                .map_err(|error| error.to_string())?;
+        }
+        fs::set_permissions(target_path, fs::Permissions::from_mode(0o555))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::set_permissions(target_path, fs::Permissions::from_mode(0o700));
+        let _ = fs::remove_dir_all(target_path);
+        return Err(error);
+    }
+    fs::remove_file(archive_path).map_err(|error| error.to_string())?;
+    Ok((target_path.to_string_lossy().into_owned(), sha256))
+}
 
 /// Bind guest operation policy to the provider identity supplied by its NoCloud seed.
 ///
@@ -1291,6 +1468,64 @@ impl Drop for StageStore {
 mod tests {
     use super::*;
 
+    #[test]
+    fn directory_input_extraction_verifies_digest_tree_limits_and_paths() {
+        use sha2::{Digest, Sha256};
+        use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let archive_path = temporary.path().join("input.tar");
+        let archive_file = fs::File::create(&archive_path).unwrap();
+        let mut builder = tar::Builder::new(archive_file);
+        let mut header = tar::Header::new_ustar();
+        header.set_size(5);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "nested/run.sh", &b"hello"[..])
+            .unwrap();
+        builder.finish().unwrap();
+        let bytes = fs::read(&archive_path).unwrap();
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let target = temporary.path().join("inputs/project");
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        let (path, actual_hash) =
+            extract_directory_archive(&archive_path, &target, 16, 2, &hash).unwrap();
+        assert_eq!(PathBuf::from(path), target);
+        assert_eq!(actual_hash, hash);
+        assert_eq!(fs::read(target.join("nested/run.sh")).unwrap(), b"hello");
+        assert_eq!(
+            fs::metadata(target.join("nested/run.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o555
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+
+        let unsafe_path = temporary.path().join("unsafe.tar");
+        let mut builder = tar::Builder::new(fs::File::create(&unsafe_path).unwrap());
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_cksum();
+        builder
+            .append_link(&mut header, "link", "../escape")
+            .unwrap();
+        builder.finish().unwrap();
+        let unsafe_bytes = fs::read(&unsafe_path).unwrap();
+        let unsafe_hash = format!("{:x}", Sha256::digest(&unsafe_bytes));
+        let unsafe_target = temporary.path().join("inputs/unsafe");
+        assert!(
+            extract_directory_archive(&unsafe_path, &unsafe_target, 16, 2, &unsafe_hash).is_err()
+        );
+        assert!(!unsafe_target.exists());
+    }
+
     /// Keep Bash and non-native operations free of nested virtualization groups.
     #[test]
     fn execution_groups_are_empty_for_bash_and_untrusted_modules() {
@@ -1524,5 +1759,49 @@ mod tests {
         let status = status.unwrap();
         assert_eq!(status.code(), None);
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    #[tokio::test]
+    async fn dropping_standalone_supervision_kills_the_child_process_group() {
+        use std::{process::Command as StdCommand, time::Duration};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let pid_path = temporary.path().join("child.pid");
+        let mut command = Command::from(StdCommand::new("/bin/sh"));
+        command.arg("-c").arg(format!(
+            "sleep 30 & echo $! > '{}' ; wait",
+            pid_path.display()
+        ));
+        command.as_std_mut().process_group(0);
+        let task = tokio::spawn(supervise(
+            command,
+            1024,
+            1024,
+            Instant::now() + Duration::from_secs(30),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !pid_path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("external child started");
+        let child_pid: i32 = fs::read_to_string(&pid_path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        task.abort();
+        let _ = task.await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if unsafe { libc::kill(child_pid, 0) } != 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cancelled process group was reaped");
     }
 }

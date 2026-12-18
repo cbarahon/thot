@@ -824,6 +824,8 @@ checks:
         "validation executed a project payload on the host"
     );
     let frozen = serde_json::to_value(&compiled).unwrap();
+    fs::write(&executable, b"changed after compilation").unwrap();
+    crate::recovery::verify_tools(&frozen).unwrap();
     let plan = &frozen["plan"];
     let node = plan["nodes"].as_array().unwrap().last().unwrap();
     let operation = &plan["operations"]["extern/summary"];
@@ -893,6 +895,89 @@ checks:
                 || fixture.compile().unwrap_err().contains("switch")
         );
     }
+}
+
+#[test]
+fn external_directory_delivery_is_a_checked_predecessor_and_uses_its_guest_directory() {
+    let fixture = Fixture::new();
+    let executable = fixture.root.join("definition/extern/read-tree.sh");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let tree = fixture
+        .root
+        .join("instances/demo/deliveries/student-01/tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("input.txt"), b"synthetic\n").unwrap();
+
+    let assessment = fixture.root.join("definition/assessment.yaml");
+    let source = fs::read_to_string(&assessment).unwrap().replace(
+        "deliveries:\n  script: {kind: file}",
+        "deliveries:\n  script: {kind: file}\n  tree: {kind: directory}",
+    );
+    let source = source.replace(
+        "      - id: transfer-script\n",
+        r#"      - id: acquire-tree
+        test: delivery/acquire
+        parameters: {delivery: tree}
+      - id: transfer-tree
+        test: delivery/transfer
+        requires: [{delivery: tree}]
+        parameters: {delivery: tree}
+      - id: inspect-tree
+        test: extern/tree-reader
+        requires: [transfer-tree]
+        parameters: {input: {delivery: tree}, label: "a folder"}
+      - id: transfer-script
+"#,
+    );
+    let source = source.replace(
+        "checks:\n",
+        r#"extern:
+  tree-reader:
+    path: definition/extern/read-tree.sh
+    parameters:
+      input: {kind: directory, required: true}
+      label: {kind: text}
+checks:
+"#,
+    );
+    fs::write(&assessment, source).unwrap();
+    let instance = fixture.root.join("instances/demo/instance.yaml");
+    let mut assignment = fs::read_to_string(&instance).unwrap();
+    assignment.push_str(
+        "\n  - student_id: student-01\n    resources: {tree: {source: submissions, locator: 'file:student-01/tree'}}\n",
+    );
+    fs::write(instance, assignment).unwrap();
+
+    let frozen = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+    let plan = &frozen["plan"];
+    let node = plan["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "inspect-tree")
+        .unwrap();
+    assert_eq!(
+        node["parameters"]["input"],
+        json!({"directory_delivery":"tree"})
+    );
+    assert_eq!(plan["deliveries"]["tree"]["kind"], "directory");
+    assert_eq!(node["requires"], json!([{"test":"transfer-tree"}]));
+    let args = crate::execution::standalone_arguments(
+        &plan["operations"]["extern/tree-reader"],
+        node,
+        &json!({"input":"/work/.thot/inputs/tree","label":"a folder"})
+            .as_object()
+            .unwrap()
+            .clone(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        ["--input", "/work/.thot/inputs/tree", "--label", "a folder"]
+    );
 }
 
 #[test]
