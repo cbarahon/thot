@@ -890,8 +890,7 @@
         "cardinality": "one",
         "kind": "text",
         "required": false
-      }
-    },
+      }, "idempotency_key": {"kind": "text", "cardinality": "one", "required": false, "max_bytes": 110}},
     "providers": [
       "kvm-alpine",
       "kvm-debian"
@@ -982,8 +981,7 @@
         "cardinality": "one",
         "kind": "text",
         "required": false
-      }
-    },
+      }, "idempotency_key": {"kind": "text", "cardinality": "one", "required": false, "max_bytes": 110}},
     "providers": [
       "kvm-alpine",
       "kvm-debian"
@@ -1095,40 +1093,7 @@
       "value_body_field": {
         "kind": "text",
         "required": false
-      }
-    },
-    "providers": [
-      "kvm-alpine",
-      "kvm-debian"
-    ],
-    "risks": [
-      {
-        "id": "student-network",
-        "when": "student_network_allowed"
-      }
-    ]
-  },
-  "ssh/get_host_info": {
-    "capability": "module.standalone-cli/v1",
-    "interface": "single_v1",
-    "output_specs": [],
-    "package": "thot-test-ssh",
-    "parameters": {
-      "host": {
-        "default": "127.0.0.1",
-        "kind": "text",
-        "required": false
-      },
-      "port": {
-        "default": 2222,
-        "kind": "integer",
-        "required": false
-      },
-      "user": {
-        "kind": "text",
-        "required": true
-      }
-    },
+      }, "idempotency_key": {"kind": "text", "cardinality": "one", "required": false, "max_bytes": 110}},
     "providers": [
       "kvm-alpine",
       "kvm-debian"

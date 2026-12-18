@@ -1705,6 +1705,7 @@ dependencies = [
  "thot-provider-alpine",
  "thot-provider-debian",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -1801,6 +1802,7 @@ dependencies = [
  "thot-core",
  "thot-test-logic",
  "thot-test-sdk",
+ "url",
 ]
 
 [[package]]

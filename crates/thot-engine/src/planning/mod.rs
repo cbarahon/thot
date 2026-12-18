@@ -459,7 +459,13 @@ fn validate_operation_requirements(
     let network_operation = nodes.iter().any(|node| {
         matches!(
             node.operation.as_str(),
-            "network/nmap" | "ssh/get_host_info" | "http/request" | "http/collect"
+            "network/nmap"
+                | "ssh/get_host_info"
+                | "http/request"
+                | "http/collect"
+                | "rest/request"
+                | "rest/collect"
+                | "rest/request_from_result"
         )
     });
     if network_operation
@@ -531,27 +537,6 @@ fn validate_operation_requirements(
             "{}: bash/run requires Bash in template_packages or platform.preparation.packages",
             settings.location("platform.preparation.packages")
         ));
-    }
-    Ok(())
-}
-
-fn unsupported_unless_empty(value: &Value, parent: &str, key: &str, sequence: bool) -> Result<()> {
-    if let Some(value) = value.get(key) {
-        let field = if parent.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{parent}.{key}")
-        };
-        let empty = if sequence {
-            on_demand::list(value, &field)?.is_empty()
-        } else {
-            on_demand::map(value, &field)?.is_empty()
-        };
-        if !empty {
-            return Err(format!(
-                "{field}: unsupported in the Bash assessment workflow"
-            ));
-        }
     }
     Ok(())
 }
@@ -651,7 +636,13 @@ pub fn configuration_from_value(
                     matches!(
                         node["operation"].as_str(),
                         Some(
-                            "network/nmap" | "ssh/get_host_info" | "http/request" | "http/collect"
+                            "network/nmap"
+                                | "ssh/get_host_info"
+                                | "http/request"
+                                | "http/collect"
+                                | "rest/request"
+                                | "rest/collect"
+                                | "rest/request_from_result"
                         )
                     )
                 })

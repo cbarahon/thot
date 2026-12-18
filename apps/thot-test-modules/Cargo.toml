@@ -29,6 +29,7 @@ sha1="0.10"
 tempfile="3"
 image={version="0.25",default-features=false,features=["jpeg","png"]}
 reqwest = { workspace = true, features = ["blocking", "cookies"] }
+url = "2"
 
 [[bin]]
 name = "thot-test-output-fixture"
@@ -49,6 +50,10 @@ path = "src/ssh.rs"
 [[bin]]
 name = "thot-test-http"
 path = "src/http_bin.rs"
+
+[[bin]]
+name = "thot-test-rest"
+path = "src/rest_bin.rs"
 
 [lib]
 path = "src/lib.rs"

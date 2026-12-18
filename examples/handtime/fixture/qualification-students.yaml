@@ -1,11 +1,7 @@
-schema_version: thot.dev/v2
-identity_field: student_id
+schema_version: thot.instance/v1
+group_id: qualification
 students:
   - student_id: synthetic
     name: Synthetic qualification student
     properties:
-      handtime_url: https://example.com/
-      handtime_host: example.com
-      site_marker: Example Domain
-      api_url: https://dummyjson.com/products?limit=1
-      api_host: dummyjson.com
+      handtime_url: https://handtime.com

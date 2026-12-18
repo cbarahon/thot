@@ -739,6 +739,38 @@ pub fn execute(
                                                     .ok_or("delivery file limit missing")?,
                                         },
                                     )?;
+                                    for value in parameters.values_mut() {
+                                        if let Some(property) =
+                                            value.get("student_property").and_then(Value::as_str)
+                                        {
+                                            *value = student["properties"][property]
+                                                .as_str()
+                                                .ok_or_else(|| format!(
+                                                    "student property {property} is missing for {id}"
+                                                ))?
+                                                .into();
+                                        }
+                                    }
+                                    if matches!(
+                                        operation,
+                                        "rest/request"
+                                            | "rest/collect"
+                                            | "rest/request_from_result"
+                                    ) && let Some(key) = parameters
+                                        .get_mut("idempotency_key")
+                                        .and_then(|value| value.as_str())
+                                        .map(str::to_owned)
+                                    {
+                                        parameters.insert(
+                                            "idempotency_key".into(),
+                                            Value::String(scope_idempotency_key(
+                                                &key,
+                                                source["project_id"].as_str().unwrap_or_default(),
+                                                id,
+                                                source["platform_id"].as_str().unwrap_or_default(),
+                                            )),
+                                        );
+                                    }
                                     if matches!(
                                         operation,
                                         "stats/regex_extract"
@@ -1145,6 +1177,12 @@ pub fn execute(
     Ok(true)
 }
 
+fn scope_idempotency_key(key: &str, project: &str, student: &str, platform: &str) -> String {
+    let scope = format!("{project}:{student}:{platform}");
+    let digest = format!("{:x}", Sha256::digest(scope.as_bytes()));
+    format!("{key}-{}", &digest[..16])
+}
+
 /// Close the owned `guest` before releasing its staged delivery.
 ///
 /// A disconnected agent may prevent detach before `deadline`. Verified removal
@@ -1442,6 +1480,7 @@ fn native_parameters(
                 }
             }
             "integer" | "boolean" | "scalar" | "json" | "list" => value.clone(),
+            "student_property" => serde_json::json!({"student_property": value}),
             "file_delivery" => {
                 let delivery = value
                     .as_str()
@@ -1572,7 +1611,16 @@ pub(crate) fn standalone_arguments(
         let spec = operation["parameters"]
             .get(name)
             .ok_or_else(|| format!("unknown standalone parameter {name:?}"))?;
-        if let Some(limit) = spec["max_bytes"].as_u64()
+        let runtime_limit = if name == "idempotency_key"
+            && matches!(
+                operation["id"].as_str(),
+                Some("rest/request" | "rest/collect" | "rest/request_from_result")
+            ) {
+            Some(127)
+        } else {
+            spec["max_bytes"].as_u64()
+        };
+        if let Some(limit) = runtime_limit
             && !matches!(spec["kind"].as_str(), Some("file" | "directory"))
         {
             let exceeds = |value: &Value| {
@@ -1627,7 +1675,13 @@ pub(crate) fn standalone_arguments(
     )?;
     if matches!(
         operation["id"].as_str(),
-        Some("http/request" | "http/collect")
+        Some(
+            "http/request"
+                | "http/collect"
+                | "rest/request"
+                | "rest/collect"
+                | "rest/request_from_result"
+        )
     ) && parameters.contains_key("session")
     {
         // The guest clone is private to one student and platform. Keep cookie
@@ -2112,9 +2166,49 @@ fn matching_rows<'a>(document: &'a Value, path: &str) -> Result<Vec<&'a Value>> 
 fn select_values(document: &Value, path: &str) -> Result<Vec<Value>> {
     if !path.contains("[?(") {
         let path = path.strip_prefix("$.").ok_or("invalid result path")?;
-        let value = path
-            .split('.')
-            .try_fold(document, |value, part| value.get(part));
+        let mut current = document;
+        let mut index = 0;
+        while index < path.len() {
+            let start = index;
+            while index < path.len()
+                && (path.as_bytes()[index].is_ascii_alphanumeric()
+                    || path.as_bytes()[index] == b'_')
+            {
+                index += 1;
+            }
+            if start == index {
+                return Err("invalid result path".into());
+            }
+            current = match current.get(&path[start..index]) {
+                Some(value) => value,
+                None => return Ok(Vec::new()),
+            };
+            while index < path.len() && path.as_bytes()[index] == b'[' {
+                index += 1;
+                let start = index;
+                while index < path.len() && path.as_bytes()[index].is_ascii_digit() {
+                    index += 1;
+                }
+                if start == index || index >= path.len() || path.as_bytes()[index] != b']' {
+                    return Err("invalid result array index".into());
+                }
+                let item = path[start..index]
+                    .parse::<usize>()
+                    .map_err(|_| "invalid result array index")?;
+                index += 1;
+                current = match current.as_array().and_then(|values| values.get(item)) {
+                    Some(value) => value,
+                    None => return Ok(Vec::new()),
+                };
+            }
+            if index < path.len() {
+                if path.as_bytes()[index] != b'.' {
+                    return Err("invalid result path".into());
+                }
+                index += 1;
+            }
+        }
+        let value = Some(current);
         return Ok(value.into_iter().cloned().collect());
     }
     let property = result_property(path)?;
@@ -2147,9 +2241,15 @@ fn result_property(path: &str) -> Result<String> {
 fn result_binding(name: &str, value: &Value, spec: &Value) -> Result<Value> {
     match spec["kind"].as_str() {
         Some("text")
-            if value
-                .as_str()
-                .is_some_and(|text| !text.contains('\0') && text.len() <= 65_536) =>
+            if value.as_str().is_some_and(|text| {
+                !text.contains('\0')
+                    && text.len() <= 65_536
+                    && (name != "result_value"
+                        || (!text.is_empty()
+                            && !matches!(text, "." | "..")
+                            && !text.contains('/')
+                            && !text.contains('\\')))
+            }) =>
         {
             Ok(serde_json::json!({"text":[value]}))
         }
@@ -2183,6 +2283,24 @@ fn result_binding(name: &str, value: &Value, spec: &Value) -> Result<Value> {
 #[cfg(test)]
 mod native_dispatch_tests {
     use super::*;
+
+    #[test]
+    fn idempotency_keys_are_stable_but_scoped_to_student_and_platform() {
+        let first = scope_idempotency_key("order", "handtime", "student-01", "alpine");
+        assert_eq!(
+            first,
+            scope_idempotency_key("order", "handtime", "student-01", "alpine")
+        );
+        assert_ne!(
+            first,
+            scope_idempotency_key("order", "handtime", "student-02", "alpine")
+        );
+        assert_ne!(
+            first,
+            scope_idempotency_key("order", "handtime", "student-01", "debian")
+        );
+        assert!(first.len() <= 127);
+    }
 
     /// Resolve a unique complete disk identity pair from one earlier committed inventory row.
     ///
@@ -2221,6 +2339,43 @@ mod native_dispatch_tests {
         assert_eq!(
             resolved["partition_number"],
             serde_json::json!({"integer":3})
+        );
+    }
+
+    #[test]
+    fn rest_result_bindings_select_indexed_json_values_and_reject_dot_segments() {
+        let binding = serde_json::json!({"result_value":{"from_result":{
+            "test":"catalog","field":"$.stdout","jsonpath":"$.json.items[0].id","on_missing":"error"
+        }}});
+        let operation = serde_json::json!({"id":"rest/request_from_result","parameters":{"result_value":{"kind":"text"}}});
+        let observations = BTreeMap::from([(
+            "catalog".into(),
+            serde_json::json!({
+                "outcome":"completed","exit_code":0,"stdout":r#"{"json":{"items":[{"id":"watch-1"}]}}"#,"stdout_truncated":false
+            }),
+        )]);
+        let resolved = resolve_result_bindings(&binding, &operation, &observations)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resolved["result_value"],
+            serde_json::json!({"text":["watch-1"]})
+        );
+        assert!(
+            result_binding(
+                "result_value",
+                &Value::String("..".into()),
+                &serde_json::json!({"kind":"text"})
+            )
+            .is_err()
+        );
+        assert!(
+            result_binding(
+                "result_value",
+                &Value::String("".into()),
+                &serde_json::json!({"kind":"text"})
+            )
+            .is_err()
         );
     }
 

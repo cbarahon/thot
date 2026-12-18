@@ -2,67 +2,47 @@
 
 ## Prepare the assessment host
 
-Use a KVM host with libvirt, a working default network and virtiofs. Follow
-the [main professor guide](../../docs/guides/professor.md) for host setup
-and the [Alpine runtime guide](../../docs/implementation/kvm-alpine-runtime.md)
-for agent and artifact transport requirements.
-
-Install the CLI, Alpine guest agent and native HTTP and REST modules from
-the same compatible build. The v0.1.76 installer used for the earlier
-pilot lacked the HTTP and REST modules and its guest agent lacked their
-network capability. The expanded project also requires the catalogue
-entries and output declarations for `http/collect`, `rest/collect` and
-`rest/request_from_result`. Package the native binaries and manifests
-with [the catalogue generator](../../packaging/native-tests/catalogue.py).
-The project enables virtiofs to retrieve response files from the guest.
+Use an approved KVM host and isolated network. Install the CLI, Alpine guest
+agent and native HTTP and REST modules from one compatible build. The
+`network.student_tests: allow` setting and an explicit network are both
+required. The default profile does not make loopback or port 8080 reachable
+from the guest. The fixture's local server is for direct service testing; the
+module's fake transport covers client behavior without relaxing address
+policy.
 
 ## Prepare the project
 
-Copy the [project configuration](configuration.thot.yaml) and
-[assignments file](assignments.yaml) to a private project directory, and
-create an empty `deliveries/` directory. Put the roster in `students.csv`.
-Use the course's usual identity fields and one delivery column,
-`handtime_url`, as in this illustrative row:
+The project is a v1 assessment in `definition/assessment.yaml`, selected through
+`project.yaml`. The demo instance contains one synthetic student. In a real
+private instance, supply an instructor-approved `properties.handtime_url` for
+each student:
 
-```csv
-student_id,Nom,Cognoms,Adreça electrònica,handtime_url
-sample,Sample,Student,student@example.invalid,http://203.0.113.10
+```yaml
+students:
+  - student_id: student-01
+    name: Example Student
+    properties:
+      handtime_url: https://handtime.com
 ```
 
-Replace the example address with the authorized public endpoint. If an
-older roster has `handtime_ip`, derive `handtime_url` from it and remove
-the per-page URL columns. Set the request paths and virtual host in
-`configuration.thot.yaml`. The Host header does not change the connection
-destination or TLS server name. Guest outbound access is broad, so use the
-assessment network and instructor-assigned destinations.
+The planner accepts this property only as an HTTP(S) URL without credentials,
+query or fragment. It is an instructor-managed property, not submitted by the
+student. Keep the assessment's paths, allowed hosts, methods, expected results
+and network policy fixed. A URL-only activity requires no delivery assignment.
 
-The suite creates anonymous sessions, modifies a cart, places a test
-order, and submits a synthetic contact message. Use disposable assessment
-data and enough stock for the cart and checkout checks. Reset stock and
-remove synthetic records between runs using the deployment's tooling.
+The workflow collects pages, reads the catalog, creates separate named
+sessions, mutates disposable cart state, creates and reads one test order, and
+submits one synthetic contact. Use disposable data. Before retrying a real
+write after interruption, reconcile its result with the service. The included
+fixture uses deterministic idempotency for cart, order and contact writes.
 
 ## Run and inspect
 
-From the project directory, run:
+From the project directory, run `thot validate`, `thot run`, `thot status`,
+`thot log` and `thot report`. Collections publish `response.body` and redacted
+`response.json` artifacts, bounded to 8 MiB and 1 MiB respectively. Keep
+response artifacts private because they can contain application data.
 
-```sh
-thot validate
-thot run
-thot status
-thot log
-thot report
-```
-
-The first run prepares an Alpine baseline. Review results in the project
-`results/` directory. Unreachable sites remain pending for infrastructure
-review. Each collection operation records response status, headers and a
-bounded body preview in stdout. The full body and metadata are available
-as `response.body` and `response.json` artifacts, with credential headers
-redacted and an 8 MiB body limit. Keep the results private because response
-bodies can contain application data.
-
-The [coverage table](README.md) lists the automated checks. Use the
-[review worksheet](review_worksheet.md) for AWS setup, database
-persistence and monitoring. The earlier remote pilot used nine checks
-and a ten-point rubric. The current workspace configuration has 26 checks
-and requires the updated modules and artifact transport described above.
+The [coverage table](README.md) lists the automated checks. The [REST
+reference](../../docs/reference/tests/rest-request.md) describes request
+construction and deferred result values.

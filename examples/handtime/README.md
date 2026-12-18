@@ -1,28 +1,21 @@
-# HandTime cloud assessment
+# HandTime synthetic REST assessment
 
-The project collects live website and API responses and grades them with
-evaluation checks. Each student supplies one `handtime_url` delivery base.
-The project defines the request paths and sends `Host: handtime.com`.
-See the [professor guide](professor-guide.md) for setup and run instructions.
+This versioned Thot project demonstrates the HTTP and REST workflow. A roster
+record supplies `properties.handtime_url`; the assessment fixes paths, methods,
+virtual host and allowed network policy. The included instance is synthetic
+and uses `https://handtime.com` as a placeholder. Replace it only with an
+instructor-approved endpoint in an isolated assessment environment.
 
-| Area | Automated checks |
-| --- | --- |
-| Website | Home, products, contact and cart pages |
-| Catalogue | Listing, pagination, a search with no matches, product details and missing product |
-| Sessions | Missing session, creation, cookie reuse and separate cart state |
-| Cart | Add, read, update, remove, empty state and invalid quantity |
-| Checkout | Order creation and retrieval, cart clearing and order isolation |
-| Contact | Synthetic message submission |
+The 26 automated checks each award one point. They cover four website captures,
+listing and pagination, search, product detail, missing products, cookie
+sessions, cart isolation and mutations, order creation and retrieval, and a
+contact submission. The REST operations are also tested directly for request
+facts and JSON assertions, which are not used in the workflow.
 
-The 26 checks award one point each. Use a deployment with disposable
-assessment data because the project creates sessions, modifies a cart,
-places an order and submits a contact message. The project configuration
-and operation reference describe how the evidence is collected and graded.
-See [configuration](configuration.thot.yaml) and [operation reference](../../docs/reference.md).
+Writes to orders and contact are never retried automatically by the fixture
+without deterministic idempotency behavior. Assessments against real systems
+must reconcile an ambiguous write before resubmitting it. The fixture's
+in-memory service resets on restart and has idempotent cart, order and contact
+semantics. See the [fixture docs](fixture/README.md).
 
-Cloud architecture, database persistence and monitoring are professor
-review items. Browser interactions, duplicate order handling and stock
-reconciliation still lack automated coverage. See the [review worksheet](review_worksheet.md).
-
-The [synthetic fixture](fixture/README.md) supports development and documents
-the earlier smoke pilot. It does not cover the current 26-check workflow.
+Start with [the assessment](definition/assessment.yaml), [synthetic instance](instances/demo/instance.yaml), and [professor guide](professor-guide.md). The root `configuration.thot.yaml` is a same-content compatibility copy of the v1 assessment.

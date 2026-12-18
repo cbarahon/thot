@@ -1,47 +1,29 @@
-# HandTime synthetic HTTP fixture
+# HandTime synthetic HTTP and REST fixture
 
-This local fixture is the repeatable target for Sprint 0 and later HTTP/REST
-module development. It uses only Python's standard library and returns
-synthetic data. It does not connect to AWS or use student records.
-
-Start it with Python 3:
+This standard-library server provides disposable synthetic responses for the
+26-node HandTime workflow. Start it with:
 
 ```sh
 python3 examples/handtime/fixture/server.py
 ```
 
-The default listener is `127.0.0.1:8080`. Use `--host` and `--port` to change
-it. Keep it on loopback unless a development sandbox specifically needs access.
-Stop it with Ctrl-C.
+The default listener is `127.0.0.1:8080`. It intentionally remains loopback;
+production HTTP policy rejects loopback and port 8080. Use the injected
+transport tests for module verification and the server's own direct tests for
+route semantics. No AWS service or student data is used. Process memory is the
+entire database; restarting it resets all sessions, carts, orders and counters.
 
-| Request | Expected response |
+| Request | Behavior |
 | --- | --- |
-| `GET /` | `200`, HTML containing `HandTime catalogue`. |
-| `GET /products` | `200`, JSON array with two synthetic products. |
-| `GET /products/1` | `200`, the Classic Watch JSON object. |
-| `GET /products/999` | `404`, `{"error":"not_found"}`. |
-| `GET /fixture/timeout` | Waits two seconds before responding, exercising client timeout handling. |
-| `GET /fixture/oversized` | `200`, a one MiB text body, exercising client response limits. |
-| `GET /fixture/malformed-json` | `200`, invalid JSON, exercising parse diagnostics. |
-| `GET /session/start` | Sets a synthetic HttpOnly session cookie. |
-| `GET /session/check` | Returns `200` only when the session cookie is sent. |
-| Any other path | `404`, JSON not-found response. |
+| `GET /`, `/product.html`, `/contact.html`, `/cart.html` | Deterministic HTML pages containing HandTime text. |
+| `GET /api/v1/products` | Product listing with `limit`, `page` and `q` query fields. |
+| `GET /api/v1/products/{id}` | Product detail or a structured 404. |
+| `POST /api/v1/sessions`, `GET /api/v1/sessions/current` | Creates a synthetic cookie session; named client jars remain independent. |
+| `GET /api/v1/cart` | Reads the cookie session's cart and totals. |
+| `POST /api/v1/cart/items` | Adds/replaces one product quantity; repeated identical writes are idempotent. Quantity below one returns 422. |
+| `PATCH` or `DELETE /api/v1/cart/items/{id}` | Updates or removes one cart product. |
+| `POST /api/v1/orders`, `GET /api/v1/orders/{id}` | Creates a deterministic order ID from the cart and request body. Repeating the same order returns it without creating another record. |
+| `POST /contact` | Uses a deterministic payload digest so an ambiguous retry reuses its synthetic submission. |
+| `/fixture/timeout`, `/fixture/oversized`, `/fixture/malformed-json`, `/fixture/requests` | Timeout, over-limit, malformed JSON and request-count fixtures. |
 
-The fixture intentionally has no contact, cart, order, cookie or AWS behavior in
-Sprint 0. Those paths require approved side-effect and session contracts first.
-
-## Acceptance cases for the first HTTP client
-
-- A successful request reports the HTTP status, effective URL and elapsed time.
-- A connection failure or timeout is reported as a transport diagnostic, not
-  fabricated as an HTTP status.
-- An unexpected status remains observable and can be assessed as an application
-  result rather than being collapsed into a module/infrastructure error.
-- The client stops reading at its configured response-size limit and reports
-  truncation or a size-limit result without retaining an unbounded body.
-- Invalid JSON is distinguished from a successful transport response.
-- Diagnostics and captured output do not include credentials or cookie values.
-
-For acceptance testing, set a short client timeout against `/fixture/timeout`
-and a response cap below one MiB against `/fixture/oversized`. The fixture is a
-development target, not a production HTTP server or a security boundary.
+Committed expected response examples are in [`responses.json`](responses.json).

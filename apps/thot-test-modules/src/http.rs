@@ -403,7 +403,7 @@ pub fn normalize_allowed_host(value: &str) -> Result<String, Failure> {
     Ok(host)
 }
 
-fn validate_host_header(value: &str, allowed: &[String]) -> Result<HeaderValue, Failure> {
+pub fn validate_host_header(value: &str, allowed: &[String]) -> Result<HeaderValue, Failure> {
     let header = HeaderValue::from_str(value)
         .ok()
         .filter(|header| !header.is_empty())

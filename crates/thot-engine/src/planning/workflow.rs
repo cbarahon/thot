@@ -48,6 +48,7 @@ enum Binding {
     Json(serde_json::Value),
     List(Vec<serde_json::Value>),
     FromResult(ResultSelector),
+    StudentProperty(String),
 }
 
 #[derive(Debug, Serialize)]
@@ -510,6 +511,9 @@ fn validate_standalone_bindings(
                 | Binding::DirectoryDelivery(_)
                 | Binding::DeliveryId(_)
                 | Binding::FromResult(_) => serde_json::Value::Null,
+                Binding::StudentProperty(_) => {
+                    serde_json::json!("https://student-property.invalid")
+                }
             };
             (name.as_str(), (value, many))
         })
@@ -563,6 +567,20 @@ fn bind(
     field: &str,
     deliveries: &BTreeMap<String, Delivery>,
 ) -> Result<Binding> {
+    if let Some(property) = value
+        .as_str()
+        .and_then(|value| value.strip_prefix("$.student."))
+    {
+        if property != "handtime_url"
+            || !field.ends_with(".base_url")
+            || spec.kind != ParameterKind::Text
+        {
+            return Err(format!(
+                "{field}: only $.student.handtime_url is supported for base_url"
+            ));
+        }
+        return Ok(Binding::StudentProperty(property.to_owned()));
+    }
     if let Some(selector) = value.get("from_result") {
         keys(value, field, &["from_result"])?;
         return bind_result(selector, spec, field);
@@ -703,15 +721,42 @@ fn bind_result(
 /// - `path`: authored object path, rooted at `$`.
 /// - `field`: YAML path used to report invalid input.
 fn validate_field_path(path: &str, field: &str) -> Result<()> {
-    if !path.starts_with("$.")
-        || path[2..].is_empty()
-        || path[2..].split('.').any(|part| {
-            part.is_empty()
-                || !part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        })
-    {
+    let valid = path.strip_prefix("$.").is_some_and(|path| {
+        let bytes = path.as_bytes();
+        let mut index = 0;
+        let mut need_name = true;
+        while index < bytes.len() {
+            if need_name {
+                let start = index;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                {
+                    index += 1;
+                }
+                if start == index {
+                    return false;
+                }
+                need_name = false;
+            } else if bytes[index] == b'.' {
+                index += 1;
+                need_name = true;
+            } else if bytes[index] == b'[' {
+                index += 1;
+                let start = index;
+                while index < bytes.len() && bytes[index].is_ascii_digit() {
+                    index += 1;
+                }
+                if start == index || index >= bytes.len() || bytes[index] != b']' {
+                    return false;
+                }
+                index += 1;
+            } else {
+                return false;
+            }
+        }
+        !need_name
+    });
+    if !valid {
         return Err(format!("{field}: expected a dotted observation field path"));
     }
     Ok(())
@@ -908,6 +953,16 @@ mod result_binding_tests {
         assert!(
             super::super::validate_operation_requirements(
                 std::slice::from_ref(&nmap),
+                &profile,
+                &settings
+            )
+            .unwrap_err()
+            .contains("student_tests: allow")
+        );
+        let rest = requirement_node("rest/request");
+        assert!(
+            super::super::validate_operation_requirements(
+                std::slice::from_ref(&rest),
                 &profile,
                 &settings
             )

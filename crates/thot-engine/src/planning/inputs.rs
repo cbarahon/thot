@@ -33,6 +33,8 @@ pub(super) struct Student {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    properties: BTreeMap<String, String>,
     assignments: BTreeMap<String, Assignment>,
 }
 
@@ -157,10 +159,35 @@ pub(super) fn students(
             &field,
             &["student_id", "name", "email", "properties"],
         )?;
-        if record.get("properties").is_some() {
-            super::unsupported_unless_empty(record, &field, "properties", false).map_err(|_| {
-                format!("{field}.properties: unsupported in the Bash assessment workflow")
-            })?;
+        let mut properties = BTreeMap::new();
+        if let Some(raw) = record.get("properties") {
+            for (key, value) in map(raw, &format!("{field}.properties"))? {
+                let key = string(key, &format!("{field}.properties key"))?;
+                if key != "handtime_url" {
+                    return Err(format!(
+                        "{field}.properties.{key}: unsupported student property"
+                    ));
+                }
+                let value = string(value, &format!("{field}.properties.{key}"))?;
+                let url = url::Url::parse(value).map_err(|_| {
+                    format!("{field}.properties.handtime_url: expected an HTTP(S) URL")
+                })?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || url.host_str().is_none()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err(format!(
+                        "{field}.properties.handtime_url: expected an HTTP(S) URL without credentials, query, or fragment"
+                    ));
+                }
+                properties.insert(
+                    key.to_owned(),
+                    url.to_string().trim_end_matches('/').to_owned(),
+                );
+            }
         }
         let student_id = string(&record["student_id"], &format!("{field}.student_id"))?;
         if student_id.is_empty()
@@ -188,6 +215,7 @@ pub(super) fn students(
             student_id: student_id.to_owned(),
             name: name.to_owned(),
             email,
+            properties,
             assignments: BTreeMap::new(),
         });
     }

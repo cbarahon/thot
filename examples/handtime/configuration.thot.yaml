@@ -1,71 +1,76 @@
-schema_version: thot.dev/v4
-project_id: handtime-cloud-assessment
-name: HandTime cloud serverless assessment
-language: en
-students_file: students.csv
-assignments_file: assignments.yaml
-delivery_folder: deliveries
-sandbox_platforms:
+schema_version: thot.assessment/v1
+name: HandTime synthetic REST assessment
+settings:
+  delivery:
+    max_bytes: 1048576
+  runtime:
+    transfer_timeout_seconds: 60
+platforms:
 - id: handtime
-  kind: kvm-alpine
-  resources:
-    cpus: 2
-    memory_mib: 2048
-    disk_gib: 12
-  limits:
-    student_timeout_seconds: 240
+  profile: alpine
+  platform:
+    resources:
+      cpus: 2
+      memory_mib: 2048
+      disk_gib: 12
+    network:
+      student_tests: allow
+      default: isolated-lab
+  student_timeout_seconds: 600
+  test:
+    timeout_seconds: 10
     stdout_bytes: 131072
-    stderr_bytes: 2048
-  network:
-    student_tests: allow
+    stderr_bytes: 8192
   tests:
   - id: home
-    action: builtin
-    builtin: http/collect
     parameters:
       base_url: $.student.handtime_url
       path: /
       host_header: handtime.com
       timeout_ms: 5000
       max_body_bytes: 24000
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: http/collect
   - id: products-page
-    action: builtin
-    builtin: http/collect
     parameters:
       base_url: $.student.handtime_url
       path: /product.html
       host_header: handtime.com
       timeout_ms: 5000
       max_body_bytes: 24000
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: http/collect
   - id: contact-page
-    action: builtin
-    builtin: http/collect
     parameters:
       base_url: $.student.handtime_url
       path: /contact.html
       host_header: handtime.com
       timeout_ms: 5000
       max_body_bytes: 24000
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: http/collect
   - id: cart-page
-    action: builtin
-    builtin: http/collect
     parameters:
       base_url: $.student.handtime_url
       path: /cart.html
       host_header: handtime.com
       timeout_ms: 5000
       max_body_bytes: 24000
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: http/collect
   - id: catalog
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/products
@@ -75,11 +80,12 @@ sandbox_platforms:
       method: GET
       query:
         limit: 1
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: catalog-page-two
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/products
@@ -90,11 +96,12 @@ sandbox_platforms:
       query:
         limit: 1
         page: 2
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: catalog-filter
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/products
@@ -104,11 +111,12 @@ sandbox_platforms:
       method: GET
       query:
         q: thot-assessment-no-matching-product-8a60
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: product-detail
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/products
@@ -116,14 +124,18 @@ sandbox_platforms:
       timeout_ms: 5000
       max_body_bytes: 24000
       method: GET
-      source_test: catalog
-      value_selector: $.json.items[0].id
+      result_value:
+        from_result:
+          test: catalog
+          field: $.stdout
+          jsonpath: $.json.items[0].id
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - catalog
+    test: rest/request_from_result
   - id: missing-product
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/products/thot-nonexistent-product
@@ -131,11 +143,12 @@ sandbox_platforms:
       timeout_ms: 5000
       max_body_bytes: 24000
       method: GET
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: no-session
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/sessions/current
@@ -143,11 +156,12 @@ sandbox_platforms:
       timeout_ms: 5000
       max_body_bytes: 24000
       method: GET
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: session-create
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/sessions
@@ -156,11 +170,13 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: POST
       session: shop
+      allowed_hosts:
+      - handtime.com
+      idempotency_key: session-shop
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: session-current
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/sessions/current
@@ -169,12 +185,13 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: GET
       session: shop
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - session-create
+    test: rest/collect
   - id: session-other
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/sessions
@@ -183,11 +200,13 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: POST
       session: other
+      allowed_hosts:
+      - handtime.com
+      idempotency_key: session-other
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: cart-add
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart/items
@@ -199,16 +218,21 @@ sandbox_platforms:
       body:
         quantity: 1
       session: shop
-      source_test: catalog
-      value_selector: $.json.items[0].id
       value_body_field: product_id
+      result_value:
+        from_result:
+          test: catalog
+          field: $.stdout
+          jsonpath: $.json.items[0].id
+      allowed_hosts:
+      - handtime.com
+      idempotency_key: cart-add
     timeout_seconds: 10
     requires:
     - session-current
     - catalog
+    test: rest/request_from_result
   - id: cart-read
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart
@@ -217,12 +241,13 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: GET
       session: shop
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - cart-add
+    test: rest/collect
   - id: cart-isolation
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart
@@ -231,13 +256,14 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: GET
       session: other
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - session-other
     - cart-add
+    test: rest/collect
   - id: cart-update
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart/items
@@ -249,14 +275,19 @@ sandbox_platforms:
       body:
         quantity: 2
       session: shop
-      source_test: catalog
-      value_selector: $.json.items[0].id
+      result_value:
+        from_result:
+          test: catalog
+          field: $.stdout
+          jsonpath: $.json.items[0].id
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - cart-read
+    - catalog
+    test: rest/request_from_result
   - id: cart-remove
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart/items
@@ -265,14 +296,19 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: DELETE
       session: shop
-      source_test: catalog
-      value_selector: $.json.items[0].id
+      result_value:
+        from_result:
+          test: catalog
+          field: $.stdout
+          jsonpath: $.json.items[0].id
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - cart-update
+    - catalog
+    test: rest/request_from_result
   - id: cart-empty
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart
@@ -281,12 +317,13 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: GET
       session: shop
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - cart-remove
+    test: rest/collect
   - id: cart-refill
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart/items
@@ -298,15 +335,21 @@ sandbox_platforms:
       body:
         quantity: 1
       session: shop
-      source_test: catalog
-      value_selector: $.json.items[0].id
       value_body_field: product_id
+      result_value:
+        from_result:
+          test: catalog
+          field: $.stdout
+          jsonpath: $.json.items[0].id
+      allowed_hosts:
+      - handtime.com
+      idempotency_key: cart-refill
     timeout_seconds: 10
     requires:
     - cart-empty
+    - catalog
+    test: rest/request_from_result
   - id: order-create
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/orders
@@ -325,12 +368,14 @@ sandbox_platforms:
           postal_code: 08001
           country: ES
       session: shop
+      allowed_hosts:
+      - handtime.com
+      idempotency_key: order-create
     timeout_seconds: 10
     requires:
     - cart-refill
+    test: rest/collect
   - id: order-read
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/orders
@@ -339,14 +384,18 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: GET
       session: shop
-      source_test: order-create
-      value_selector: $.json.order.id
+      result_value:
+        from_result:
+          test: order-create
+          field: $.stdout
+          jsonpath: $.json.order.id
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - order-create
+    test: rest/request_from_result
   - id: cart-after-order
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart
@@ -355,12 +404,13 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: GET
       session: shop
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - order-create
+    test: rest/collect
   - id: order-isolation
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/orders
@@ -369,15 +419,19 @@ sandbox_platforms:
       max_body_bytes: 24000
       method: GET
       session: other
-      source_test: order-create
-      value_selector: $.json.order.id
+      result_value:
+        from_result:
+          test: order-create
+          field: $.stdout
+          jsonpath: $.json.order.id
+      allowed_hosts:
+      - handtime.com
     timeout_seconds: 10
     requires:
     - session-other
     - order-create
+    test: rest/request_from_result
   - id: contact-submit
-    action: builtin
-    builtin: rest/collect
     parameters:
       base_url: $.student.handtime_url
       path: /contact
@@ -390,11 +444,14 @@ sandbox_platforms:
         name: Thot Assessment
         email: assessment@example.invalid
         message: Synthetic assessment record
+      allowed_hosts:
+      - handtime.com
+      idempotency_key: contact-submit
+      session: shop
     timeout_seconds: 10
     requires: []
+    test: rest/collect
   - id: cart-invalid-quantity
-    action: builtin
-    builtin: rest/request_from_result
     parameters:
       base_url: $.student.handtime_url
       path: /api/v1/cart/items
@@ -406,216 +463,288 @@ sandbox_platforms:
       body:
         quantity: 0
       session: other
-      source_test: catalog
-      value_selector: $.json.items[0].id
       value_body_field: product_id
+      result_value:
+        from_result:
+          test: catalog
+          field: $.stdout
+          jsonpath: $.json.items[0].id
+      allowed_hosts:
+      - handtime.com
+      idempotency_key: cart-invalid-quantity
     timeout_seconds: 10
     requires:
     - session-other
     - catalog
-  evaluation:
-    home:
-      tests:
-      - home
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
-    products-page:
-      tests:
-      - products-page
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
-    contact-page:
-      tests:
-      - contact-page
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
-    cart-page:
-      tests:
-      - cart-page
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && search(@.observation.body, "HandTime"))]
-    catalog:
-      tests:
-      - catalog
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.items[0].id
-        && @.observation.json.items[0].price && @.observation.json.pagination)]
-    catalog-page-two:
-      tests:
-      - catalog-page-two
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.pagination.page
-        == 2)]
-    catalog-filter:
-      tests:
-      - catalog-filter
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.pagination.total_items
-        == 0)]
-    product-detail:
-      tests:
-      - product-detail
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.id && @.observation.json.currency
-        == "EUR")]
-    missing-product:
-      tests:
-      - missing-product
-      decode: stdout
-      predicate: $[?(@.observation.status == 404 && @.observation.json.error.code)]
-    no-session:
-      tests:
-      - no-session
-      decode: stdout
-      predicate: $[?(@.observation.status == 401 && @.observation.json.error.code)]
-    session-create:
-      tests:
-      - session-create
-      decode: stdout
-      predicate: $[?(@.observation.status == 201 && @.observation.json.session.id)]
-    session-current:
-      tests:
-      - session-current
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.session.id)]
-    session-other:
-      tests:
-      - session-other
-      decode: stdout
-      predicate: $[?(@.observation.status == 201 && @.observation.json.session.id)]
-    cart-add:
-      tests:
-      - cart-add
-      decode: stdout
-      predicate: $[?(@.observation.status == 201 && @.observation.json.item.quantity
-        == 1)]
-    cart-read:
-      tests:
-      - cart-read
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
-        == 1 && @.observation.json.currency == "EUR")]
-    cart-isolation:
-      tests:
-      - cart-isolation
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
-        == 0)]
-    cart-update:
-      tests:
-      - cart-update
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.item.quantity
-        == 2)]
-    cart-remove:
-      tests:
-      - cart-remove
-      decode: stdout
-      predicate: $[?(@.observation.status == 204 && @.observation.body_bytes == 0)]
-    cart-empty:
-      tests:
-      - cart-empty
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
-        == 0 && @.observation.json.total == "0.00")]
-    cart-refill:
-      tests:
-      - cart-refill
-      decode: stdout
-      predicate: $[?(@.observation.status == 201 && @.observation.json.item.quantity
-        == 1)]
-    order-create:
-      tests:
-      - order-create
-      decode: stdout
-      predicate: $[?(@.observation.status == 201 && @.observation.json.order.id &&
-        @.observation.json.order.items[0].quantity == 1)]
-    order-read:
-      tests:
-      - order-read
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.order.id)]
-    cart-after-order:
-      tests:
-      - cart-after-order
-      decode: stdout
-      predicate: $[?(@.observation.status == 200 && @.observation.json.total_items
-        == 0)]
-    order-isolation:
-      tests:
-      - order-isolation
-      decode: stdout
-      predicate: $[?(@.observation.status == 404 && @.observation.json.error.code)]
-    contact-submit:
-      tests:
-      - contact-submit
-      decode: stdout
-      predicate: $[?(@.observation.status == 201)]
-    cart-invalid-quantity:
-      tests:
-      - cart-invalid-quantity
-      decode: stdout
-      predicate: $[?(@.observation.status == 422 && @.observation.json.error.code)]
-    rubric:
-      calculation: weighted_sum
-      scale: 26
-      criteria:
-      - check: home
-        points: 1
-      - check: products-page
-        points: 1
-      - check: contact-page
-        points: 1
-      - check: cart-page
-        points: 1
-      - check: catalog
-        points: 1
-      - check: catalog-page-two
-        points: 1
-      - check: catalog-filter
-        points: 1
-      - check: product-detail
-        points: 1
-      - check: missing-product
-        points: 1
-      - check: no-session
-        points: 1
-      - check: session-create
-        points: 1
-      - check: session-current
-        points: 1
-      - check: session-other
-        points: 1
-      - check: cart-add
-        points: 1
-      - check: cart-read
-        points: 1
-      - check: cart-isolation
-        points: 1
-      - check: cart-update
-        points: 1
-      - check: cart-remove
-        points: 1
-      - check: cart-empty
-        points: 1
-      - check: cart-refill
-        points: 1
-      - check: order-create
-        points: 1
-      - check: order-read
-        points: 1
-      - check: cart-after-order
-        points: 1
-      - check: order-isolation
-        points: 1
-      - check: contact-submit
-        points: 1
-      - check: cart-invalid-quantity
-        points: 1
-    infrastructure_errors:
-      grade: pending
-      never_convert_to_zero: true
-runtime:
-  virtiofs_enabled: true
-  virtiofs_output_bytes: 16777216
-  virtiofs_output_inodes: 16
+    test: rest/request_from_result
+checks:
+  home:
+    name: Home
+    tests:
+    - home
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"HandTime".*"status":200'
+  products-page:
+    name: Products Page
+    tests:
+    - products-page
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"HandTime".*"status":200'
+  contact-page:
+    name: Contact Page
+    tests:
+    - contact-page
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"HandTime".*"status":200'
+  cart-page:
+    name: Cart Page
+    tests:
+    - cart-page
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"HandTime".*"status":200'
+  catalog:
+    name: Catalog
+    tests:
+    - catalog
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"items".*"price".*"pagination".*"status":200'
+  catalog-page-two:
+    name: Catalog Page Two
+    tests:
+    - catalog-page-two
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"page":2.*"status":200'
+  catalog-filter:
+    name: Catalog Filter
+    tests:
+    - catalog-filter
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"total_items":0.*"status":200'
+  product-detail:
+    name: Product Detail
+    tests:
+    - product-detail
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"currency":"EUR".*"id":"watch-classic".*"status":200'
+  missing-product:
+    name: Missing Product
+    tests:
+    - missing-product
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"code":"not_found".*"status":404'
+  no-session:
+    name: No Session
+    tests:
+    - no-session
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"code":"session_required".*"status":401'
+  session-create:
+    name: Session Create
+    tests:
+    - session-create
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"session".*"id".*"status":201'
+  session-current:
+    name: Session Current
+    tests:
+    - session-current
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"session".*"id".*"status":200'
+  session-other:
+    name: Session Other
+    tests:
+    - session-other
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"session".*"id".*"status":201'
+  cart-add:
+    name: Cart Add
+    tests:
+    - cart-add
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"quantity":1.*"status":201'
+  cart-read:
+    name: Cart Read
+    tests:
+    - cart-read
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"currency":"EUR".*"total_items":1.*"status":200'
+  cart-isolation:
+    name: Cart Isolation
+    tests:
+    - cart-isolation
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"total_items":0.*"status":200'
+  cart-update:
+    name: Cart Update
+    tests:
+    - cart-update
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"quantity":2.*"status":200'
+  cart-remove:
+    name: Cart Remove
+    tests:
+    - cart-remove
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_bytes":0.*"status":204'
+  cart-empty:
+    name: Cart Empty
+    tests:
+    - cart-empty
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"total":"0.00".*"total_items":0.*"status":200'
+  cart-refill:
+    name: Cart Refill
+    tests:
+    - cart-refill
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"quantity":1.*"status":201'
+  order-create:
+    name: Order Create
+    tests:
+    - order-create
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"order".*"id".*"items".*"quantity":1.*"status":201'
+  order-read:
+    name: Order Read
+    tests:
+    - order-read
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"order".*"id".*"status":200'
+  cart-after-order:
+    name: Cart After Order
+    tests:
+    - cart-after-order
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"total_items":0.*"status":200'
+  order-isolation:
+    name: Order Isolation
+    tests:
+    - order-isolation
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"code":"not_found".*"status":404'
+  contact-submit:
+    name: Contact Submit
+    tests:
+    - contact-submit
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"accepted":true.*"status":201'
+  cart-invalid-quantity:
+    name: Cart Invalid Quantity
+    tests:
+    - cart-invalid-quantity
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"code":"invalid_quantity".*"status":422'
+rubrics:
+  handtime:
+    name: HandTime checks
+    calculation: weighted_sum
+    scale: 26
+    criteria:
+    - input: home
+      weight: 1
+    - input: products-page
+      weight: 1
+    - input: contact-page
+      weight: 1
+    - input: cart-page
+      weight: 1
+    - input: catalog
+      weight: 1
+    - input: catalog-page-two
+      weight: 1
+    - input: catalog-filter
+      weight: 1
+    - input: product-detail
+      weight: 1
+    - input: missing-product
+      weight: 1
+    - input: no-session
+      weight: 1
+    - input: session-create
+      weight: 1
+    - input: session-current
+      weight: 1
+    - input: session-other
+      weight: 1
+    - input: cart-add
+      weight: 1
+    - input: cart-read
+      weight: 1
+    - input: cart-isolation
+      weight: 1
+    - input: cart-update
+      weight: 1
+    - input: cart-remove
+      weight: 1
+    - input: cart-empty
+      weight: 1
+    - input: cart-refill
+      weight: 1
+    - input: order-create
+      weight: 1
+    - input: order-read
+      weight: 1
+    - input: cart-after-order
+      weight: 1
+    - input: order-isolation
+      weight: 1
+    - input: contact-submit
+      weight: 1
+    - input: cart-invalid-quantity
+      weight: 1
+grades:
+  final:
+    rubrics:
+    - handtime

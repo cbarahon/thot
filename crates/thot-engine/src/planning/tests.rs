@@ -1082,13 +1082,17 @@ fn standalone_catalog_resolves_schema_fixtures_before_building_nodes() {
     write("tests.json", &tests);
 
     let assessment = fixture.root.join("definition/assessment.yaml");
-    let source = fs::read_to_string(&assessment).unwrap().replace(
+    let source = fs::read_to_string(&assessment)
+        .unwrap()
+        .replace("network: {student_tests: deny}", "network: {student_tests: allow, default: lab}")
+        .replace(
         "checks:\n",
         r#"      - id: dependent
         test: rest/request_from_result
         requires: [divide]
         parameters:
-          url: "http://example.invalid/items/{value}"
+          base_url: "http://example.invalid"
+          path: /items
           result_value: {from_result: {test: divide, field: "$.stdout", jsonpath: "$.id", on_missing: skip}}
 checks:
 "#,
@@ -1143,5 +1147,98 @@ checks:
             .compile()
             .unwrap_err()
             .contains("earlier required test")
+    );
+}
+
+#[test]
+fn handtime_v1_example_compiles_with_student_url_and_deferred_rest_inputs() {
+    let fixture = Fixture::new();
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in [
+        "project.yaml",
+        "definition/assessment.yaml",
+        "instances/demo/instance.yaml",
+    ] {
+        fs::copy(
+            repository.join("examples/handtime").join(file),
+            fixture.root.join(file),
+        )
+        .unwrap();
+    }
+    let registry = thot_core::sandbox_contracts::planning::standalone_contracts().unwrap();
+    let mut tests: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.install.catalog.join("tests.json")).unwrap())
+            .unwrap();
+    let mut platforms: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.install.catalog.join("platforms.json")).unwrap())
+            .unwrap();
+    let capabilities = platforms["entries"][0]["capabilities"]
+        .as_array_mut()
+        .unwrap();
+    capabilities.push(json!("module.standalone-cli/v1"));
+    capabilities.push(json!("network.http-request/v1"));
+    for operation in [
+        "http/collect",
+        "rest/collect",
+        "rest/request",
+        "rest/request_from_result",
+    ] {
+        let contract = &registry[operation];
+        let package = contract.package.as_str();
+        fs::write(
+            fixture.install.catalog.join(package),
+            b"fixture standalone module",
+        )
+        .unwrap();
+        fs::set_permissions(
+            fixture.install.catalog.join(package),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"fixture standalone module"));
+        tests["entries"].as_array_mut().unwrap().push(json!({
+            "id":operation,
+            "interface":contract.interface,
+            "parameters":contract.parameters,
+            "output_specs":contract.output_specs,
+            "outputs":{"exit_code":"integer","stdout":"bytes","stderr":"bytes"},
+            "risks":contract.risks,
+            "implementations":{"kvm-alpine":{
+                "implementation":"native","capability":contract.capability,"abi":1,
+                "binary":{"package":package,"build":env!("CARGO_PKG_VERSION"),"sha256":digest}
+            }}
+        }));
+    }
+    fs::write(
+        fixture.install.catalog.join("tests.json"),
+        serde_json::to_vec(&tests).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        fixture.install.catalog.join("platforms.json"),
+        serde_json::to_vec(&platforms).unwrap(),
+    )
+    .unwrap();
+
+    let plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+    assert_eq!(plan["plan"]["nodes"].as_array().unwrap().len(), 26);
+    assert_eq!(
+        plan["plan"]["evaluation"]["checks"]
+            .as_object()
+            .unwrap()
+            .len(),
+        26
+    );
+    assert_eq!(
+        plan["plan"]["students"][0]["properties"]["handtime_url"],
+        "https://handtime.com"
+    );
+    assert_eq!(
+        plan["plan"]["nodes"][0]["parameters"]["base_url"],
+        json!({"student_property":"handtime_url"})
+    );
+    assert_eq!(
+        plan["plan"]["nodes"][7]["parameters"]["result_value"]["from_result"]["jsonpath"],
+        "$.json.items[0].id"
     );
 }
