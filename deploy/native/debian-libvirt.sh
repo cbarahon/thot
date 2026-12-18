@@ -80,7 +80,8 @@ systemctl enable --now libvirtd.service || fail 'cannot start libvirtd'
 
 mkdir -p /work
 chmod 0755 /work
-# Student networking is denied. Do not define, activate, or autostart a nested network.
+# Imported nested student VMs stay disconnected. The outer Debian guest may join
+# an administrator-provisioned isolated lab network for network test operations.
 
 socket=/run/libvirt/libvirt-sock
 test -S "$socket" || fail "libvirt socket is missing at $socket"

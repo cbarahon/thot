@@ -50,20 +50,22 @@ impl SandboxProvider for AlpineProvider {
         if config.firmware != "bios"
             || config.input_mode != "transfer"
             || !config.network_mappings.is_empty()
-            || config.network_default != "disconnected"
+            || (config.network_default != "disconnected"
+                && !config
+                    .network_default
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
             || !config.preparation_scripts.is_empty()
         {
             return Err("AlpineProvider does not implement the selected firmware, sharing, network mapping, or preparation scripts".into());
-        }
-        if config.student_network {
-            return Err(
-                "platform.network.student_tests: this Alpine provider requires deny".into(),
-            );
         }
         if std::env::consts::OS != "linux" || unsafe { libc::geteuid() } == 0 {
             return Err(
                 "Alpine requires an ordinary Linux user with KVM and qemu:///session access".into(),
             );
+        }
+        if config.student_network {
+            thot_provider_kvm::verify_isolated_network(config, &config.network_default)?;
         }
         for path in ["/dev/kvm", "/dev/vhost-vsock"] {
             OpenOptions::new()

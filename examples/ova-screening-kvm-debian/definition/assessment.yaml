@@ -45,7 +45,7 @@ platforms:
           - virtinst
         scripts:
           - path: builtin/debian-libvirt.sh
-            sha256: 2cd078f3d43bb89e6a0c1791aba39d32e2af5badff0e9604bd28c6f29863114a
+            sha256: 92507225f94b10db16326dd2fd99ae8441514dd8e6667cae2b439ab452062d49
             timeout_seconds: 180
           - path: definition/extern/preparation/prepare-disk-inspection.sh
             sha256: d488c1dfab0e5aefb2b8066347a89eb103383d0d5cbcc2800ae3ea76442d8c01

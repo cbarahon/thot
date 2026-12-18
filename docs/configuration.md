@@ -352,7 +352,7 @@ Platform disk capacity is independent of delivery limits. Generic defaults reser
 | `host.max_memory_mib` | O half physical RAM rounded down | Positive integer MiB ceiling per guest. Also check currently available RAM |
 | `host.max_disk_gib` | O 128 | Positive integer GiB ceiling per writable guest disk. This is a platform capacity ceiling; delivery limits are separate project settings |
 | `host.allow_sharing` | O false | Boolean, permits supported read-only input shares |
-| `host.allow_guest_credentials` | O false | Boolean, permits requesting the guest credential capability |
+| `host.allow_guest_credentials` | O false | Boolean, host authorization required with `platform.guest_credentials` before SSH guest credentials can be read |
 | `supervisor.authorization_timeout_seconds` | O 300 | Duration to receive run-specific authorization. Expiry records a failed startup |
 | `supervisor.restart_attempts` | O 5 | 0–20 automatic restarts per recovery episode. Zero disables automatic retry |
 
@@ -397,9 +397,9 @@ These are the complete children of `settings.platform` and `platforms[].platform
 | `network.default` | O disconnected | Permitted sandbox network ID for unmapped or unsupported OVA adapters. Record each fallback |
 | `student_timeout_seconds` | O 3600 | Duration per student on this platform, including retries |
 | `input_mode` | O `transfer` | `transfer` requires a transfer node for each acquired guest input. `share` exposes verified staging read-only, subject to host and provider support |
-| `guest_credentials` | O false | Boolean enabling the approved guest token mode for this platform |
+| `guest_credentials` | O false | Boolean; requires system host authorization for `ssh/get_host_info` protected key references |
 
-A higher-level package list replaces the whole lower list. Include all preparation dependencies still required by the course. Reject unsupported phase restrictions. Keep broker credentials on the host by default. Guest credential mode requires host permission, a supporting provider and fresh per-run approval for creation or reuse. Every student clone inherits the token and the private template retains it until cleanup. Keep the token itself out of all configuration. See [ADR 0013](decisions/0013-acquisition-boundary-and-risk-authorization.md).
+A higher-level package list replaces the whole lower list. Include all preparation dependencies still required by the course. Reject unsupported phase restrictions. Keep broker credentials on the host by default. `ssh/get_host_info` requires both credential settings and produces a `guest-credentials` plan risk. Its opaque references resolve to root-owned, read-only files provisioned in the guest baseline; the private key is group-readable only by the operation-specific `thot-credentials` group. Do not place credential contents in project configuration. Other guest token modes remain unavailable. See [ADR 0013](decisions/0013-acquisition-boundary-and-risk-authorization.md).
 
 Script paths are resolved by their declaring layer. Project-authored scripts must be below `definition/`; system, account, profile, and release layers can name installed `builtin/<name>` scripts only. Reject symlinked path components and hard links, require a regular file, verify an optional declared digest, and always freeze the resolved bytes, SHA-256 digest, origin, order, and timeout in the run plan. Editing the source after planning does not alter that run.
 

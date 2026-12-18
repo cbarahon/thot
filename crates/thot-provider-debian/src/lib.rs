@@ -39,11 +39,11 @@ impl SandboxProvider for DebianProvider {
                 "the Debian cloud baseline currently supports BIOS outer guests only".into(),
             );
         }
-        if config.student_network
-            || config.network_default != "disconnected"
-            || !config.network_mappings.is_empty()
-        {
-            return Err("Debian student guests require disconnected networking".into());
+        if !config.network_mappings.is_empty() {
+            return Err("Debian provider does not implement network mappings".into());
+        }
+        if config.student_network {
+            thot_provider_kvm::verify_isolated_network(config, &config.network_default)?;
         }
         if std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64" {
             return Err("kvm-debian requires an x86-64 Linux host".into());

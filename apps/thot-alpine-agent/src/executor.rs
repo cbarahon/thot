@@ -268,6 +268,13 @@ fn execution_group_names(
     operation: &str,
     capabilities: &[PlatformCapability],
 ) -> &'static [&'static str] {
+    let protected_credentials = operation == "ssh/get_host_info"
+        && capabilities.iter().any(|capability| {
+            capability.id == "security.protected-credential-read" && capability.version >= 1
+        });
+    if protected_credentials {
+        return &["thot-credentials"];
+    }
     let native_context = capabilities
         .iter()
         .any(|capability| capability.id == "module.native-args-context" && capability.version >= 1);
@@ -1195,6 +1202,7 @@ pub fn capabilities() -> Vec<PlatformCapability> {
     let mut capabilities = [
         "module.linux-x86_64-elf",
         "module.standalone-cli",
+        "network.tcp-connect",
         "module.posix-shell",
         "task.progress",
         "files.stage",
@@ -1560,6 +1568,20 @@ mod tests {
             execution_group_names(true, "libvirt/capture_boot", &[native_context]),
             ["kvm", "libvirt", "libvirt-qemu"]
         );
+    }
+
+    #[test]
+    fn protected_credential_group_is_limited_to_the_ssh_operation() {
+        let protected = PlatformCapability {
+            id: "security.protected-credential-read".into(),
+            version: 1,
+        };
+        assert_eq!(
+            execution_group_names(false, "ssh/get_host_info", std::slice::from_ref(&protected)),
+            ["thot-credentials"]
+        );
+        assert!(execution_group_names(false, "bash/run", &[protected]).is_empty());
+        assert!(execution_group_names(false, "ssh/get_host_info", &[]).is_empty());
     }
     use tokio::io::BufReader;
     #[test]

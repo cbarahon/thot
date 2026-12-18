@@ -223,6 +223,11 @@ fn compile_resolved(
                 source.settings.value["platform"]["network"]["student_tests"].as_str()
                     == Some("allow")
             }
+            RiskCondition::GuestCredentialsAllowed => {
+                source.settings.value["platform"]["guest_credentials"].as_bool() == Some(true)
+                    && source.settings.value["host"]["allow_guest_credentials"].as_bool()
+                        == Some(true)
+            }
         })
         .map(|risk| risk.id.clone())
         .collect();
@@ -451,6 +456,63 @@ fn validate_operation_requirements(
     profile: &Document,
     settings: &Document,
 ) -> Result<()> {
+    let network_operation = nodes.iter().any(|node| {
+        matches!(
+            node.operation.as_str(),
+            "network/nmap" | "ssh/get_host_info"
+        )
+    });
+    if network_operation
+        && (settings.value["platform"]["network"]["student_tests"].as_str() != Some("allow")
+            || settings.value["platform"]["network"]["default"]
+                .as_str()
+                .is_none_or(|name| name == "disconnected"))
+    {
+        return Err(format!(
+            "{}: network/nmap and ssh/get_host_info require an explicitly configured isolated network and platform.network.student_tests: allow",
+            settings.location("platform.network")
+        ));
+    }
+    if nodes
+        .iter()
+        .any(|node| node.operation == "ssh/get_host_info")
+        && (settings.value["platform"]["guest_credentials"].as_bool() != Some(true)
+            || settings.value["host"]["allow_guest_credentials"].as_bool() != Some(true))
+    {
+        return Err(format!(
+            "{}: ssh/get_host_info requires explicit host and platform approval for protected guest credentials",
+            settings.location("platform.guest_credentials")
+        ));
+    }
+    let has_package = |package: &str| {
+        [
+            &profile.value["template_packages"],
+            &profile.value["settings"]["platform"]["preparation"]["packages"],
+            &settings.value["platform"]["preparation"]["packages"],
+        ]
+        .iter()
+        .any(|packages| {
+            packages
+                .as_sequence()
+                .is_some_and(|packages| packages.iter().any(|item| item.as_str() == Some(package)))
+        })
+    };
+    if nodes.iter().any(|node| node.operation == "network/nmap") && !has_package("nmap") {
+        return Err(format!(
+            "{}: network/nmap requires nmap in the profile or platform preparation packages",
+            settings.location("platform.preparation.packages")
+        ));
+    }
+    if nodes
+        .iter()
+        .any(|node| node.operation == "ssh/get_host_info")
+        && !has_package("openssh-client")
+    {
+        return Err(format!(
+            "{}: ssh/get_host_info requires openssh-client in the profile or platform preparation packages",
+            settings.location("platform.preparation.packages")
+        ));
+    }
     if !nodes.iter().any(|node| node.operation == "bash/run") {
         return Ok(());
     }
@@ -584,7 +646,14 @@ pub fn configuration_from_value(
             guest_boot_timeout_seconds: settings["runtime"]["guest_boot_timeout_seconds"]
                 .as_u64()
                 .unwrap() as u32,
-            student_network: settings["platform"]["network"]["student_tests"].as_str()
+            student_network: plan["nodes"].as_array().is_some_and(|nodes| {
+                nodes.iter().any(|node| {
+                    matches!(
+                        node["operation"].as_str(),
+                        Some("network/nmap" | "ssh/get_host_info")
+                    )
+                })
+            }) && settings["platform"]["network"]["student_tests"].as_str()
                 == Some("allow"),
             firmware: profile["firmware"].as_str().unwrap_or("bios").into(),
             input_mode: settings["platform"]["input_mode"]

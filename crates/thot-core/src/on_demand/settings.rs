@@ -280,9 +280,10 @@ fn leaf(value: &Value, path: &str, field: &str, doc: &Document) -> Result<()> {
         }
         "platform.preparation.scripts" => validate_scripts(value, field, doc),
         "platform.preparation.packages" => package_list(value, field),
-        "platform.guest_credentials" | "host.allow_guest_credentials" => {
-            empty(value.as_bool() == Some(false), field)
-        }
+        "platform.guest_credentials" | "host.allow_guest_credentials" => value
+            .as_bool()
+            .map(|_| ())
+            .ok_or_else(|| format!("{field}: expected a Boolean")),
         "host.allow_sharing" => value
             .as_bool()
             .map(|_| ())
@@ -408,18 +409,6 @@ fn one_of(value: &Value, field: &str, choices: &[&str]) -> Result<()> {
             "{field}: supported values are {}",
             choices.join(", ")
         ));
-    }
-    Ok(())
-}
-
-/// Require a configuration value to remain at its unsupported-feature default.
-///
-/// # Parameters
-/// - `is_default`: whether the value has the supported default form.
-/// - `field`: field location for diagnostics.
-fn empty(is_default: bool, field: &str) -> Result<()> {
-    if !is_default {
-        return Err(format!("{field}: non-default value is unsupported"));
     }
     Ok(())
 }

@@ -1,0 +1,7 @@
+{
+  "module_id": "thot-test-network",
+  "package": "thot-test-network",
+  "capabilities": ["network.tcp-connect"],
+  "operations": {"network/nmap": null},
+  "standalone": true
+}

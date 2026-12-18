@@ -21,6 +21,8 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`aggr/select`](tests/data-operations.md#aggrselect) | Both | Return one selected earlier observation |
 | [`aggr/join`](tests/data-operations.md#aggrjoin) | Both | Join selected earlier stdout and stderr streams |
 | [`import/csv`](tests/data-operations.md#importcsv) | Both | Import one bounded CSV observation row |
+| [`network/nmap`](tests/network-nmap.md) | Alpine and Debian, isolated lab only | Measure TCP port and service observations on a permitted target |
+| [`ssh/get_host_info`](tests/ssh-get_host_info.md) | Alpine and Debian, isolated lab only | Read host, OS, kernel, memory and disk observations over verified SSH |
 | [`extern/<id>`](tests/extern.md) | Both | Run a frozen project-supplied executable in the guest |
 
 The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. The libvirt dispatcher exposes no independent start or stop operation.

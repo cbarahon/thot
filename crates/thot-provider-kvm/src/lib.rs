@@ -46,6 +46,46 @@ pub(crate) fn run(
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
 }
 
+/// Require a pre-created, active libvirt network with no forwarding rule.
+/// This admits isolated L2 lab services while rejecting NAT/route/bridge uplinks.
+pub fn verify_isolated_network(config: &ProviderConfiguration, name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "disconnected"
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    {
+        return Err("student networking requires an explicit isolated libvirt network name".into());
+    }
+    let info = run(
+        config,
+        "virsh",
+        &["-c", "qemu:///session", "net-info", name],
+    )?;
+    if !info.lines().any(|line| line.trim() == "Active: yes") {
+        return Err(format!("libvirt network {name:?} is not active"));
+    }
+    let xml = run(
+        config,
+        "virsh",
+        &["-c", "qemu:///session", "net-dumpxml", name],
+    )?;
+    validate_isolated_network_xml(name, &xml)
+}
+
+fn validate_isolated_network_xml(name: &str, xml: &str) -> Result<(), String> {
+    let document = roxmltree::Document::parse(xml).map_err(|_| "invalid libvirt network XML")?;
+    if document
+        .descendants()
+        .any(|node| node.has_tag_name("forward"))
+    {
+        return Err(format!(
+            "libvirt network {name:?} forwards traffic and is not isolated"
+        ));
+    }
+    Ok(())
+}
+
 /// Convert an operating-system path to UTF-8 for external tools.
 ///
 /// # Parameters
@@ -165,4 +205,23 @@ pub fn check_space(path: &Path, bytes: u64) -> Result<(), String> {
         return Err("insufficient free disk space for KVM staging and overlays".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod isolated_network_tests {
+    use super::*;
+
+    #[test]
+    fn only_non_forwarding_network_xml_is_accepted() {
+        validate_isolated_network_xml(
+            "lab",
+            "<network><name>lab</name><bridge name='virbr9'/></network>",
+        )
+        .unwrap();
+        assert!(
+            validate_isolated_network_xml("lab", "<network><forward mode='nat'/></network>")
+                .is_err()
+        );
+        assert!(validate_isolated_network_xml("lab", "<network").is_err());
+    }
 }

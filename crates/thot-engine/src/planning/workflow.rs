@@ -136,14 +136,23 @@ pub(super) fn compile(
         let params_path = format!("{field}.parameters");
         let mut parameters = BTreeMap::new();
         for (key, value) in map(&test["parameters"], &params_path)? {
-            let key = string(key, &params_path)?;
-            let field = format!("{params_path}.{key}");
+            let raw_key = string(key, &params_path)?;
+            let key = if name == "network/nmap" && raw_key == "exclude-ports" {
+                "exclude_ports"
+            } else {
+                raw_key
+            };
+            let field = format!("{params_path}.{raw_key}");
             let parameter = contract
                 .parameters
                 .get(key)
                 .ok_or_else(|| format!("{field}: unknown parameter"))?;
             let binding = bind(value, parameter, &field, deliveries)?;
-            parameters.insert(key.to_owned(), binding);
+            if parameters.insert(key.to_owned(), binding).is_some() {
+                return Err(format!(
+                    "{params_path}: exclude_ports and exclude-ports cannot both be set"
+                ));
+            }
         }
         for (key, spec) in &contract.parameters {
             if contract.interface.is_some()
@@ -857,6 +866,83 @@ fn text(value: &Value, field: &str) -> Result<String> {
 #[cfg(test)]
 mod result_binding_tests {
     use super::*;
+    use std::path::Path;
+
+    fn requirement_node(operation: &str) -> Node {
+        Node {
+            id: "network-test".into(),
+            name: None,
+            description: None,
+            filter_jsonpath: None,
+            filter_grep: None,
+            operation: operation.into(),
+            parameters: BTreeMap::new(),
+            flags: Vec::new(),
+            requires: Vec::new(),
+            settings: Value::Null,
+            origins: BTreeMap::new(),
+        }
+    }
+
+    fn requirement_documents(
+        network: &str,
+        packages: &str,
+        credentials: bool,
+    ) -> (Document, Document) {
+        let profile = serde_yaml::from_str::<Value>(&format!(
+            "template_packages: [{packages}]\nsettings: {{platform: {{preparation: {{packages: []}}}}}}\n"
+        )).unwrap();
+        let settings = serde_yaml::from_str::<Value>(&format!(
+            "platform:\n  network: {{student_tests: {network}, default: lab}}\n  guest_credentials: {credentials}\n  preparation: {{packages: []}}\nhost: {{allow_guest_credentials: {credentials}}}\n"
+        )).unwrap();
+        (
+            Document::new(profile, Path::new("profile.yaml")),
+            Document::new(settings, Path::new("settings.yaml")),
+        )
+    }
+
+    #[test]
+    fn network_requirements_fail_closed_on_policy_packages_and_credentials() {
+        let nmap = requirement_node("network/nmap");
+        let (profile, settings) = requirement_documents("deny", "nmap", false);
+        assert!(
+            super::super::validate_operation_requirements(
+                std::slice::from_ref(&nmap),
+                &profile,
+                &settings
+            )
+            .unwrap_err()
+            .contains("student_tests: allow")
+        );
+
+        let (profile, settings) = requirement_documents("allow", "", false);
+        assert!(
+            super::super::validate_operation_requirements(
+                std::slice::from_ref(&nmap),
+                &profile,
+                &settings
+            )
+            .unwrap_err()
+            .contains("requires nmap")
+        );
+
+        let ssh = requirement_node("ssh/get_host_info");
+        let (profile, settings) = requirement_documents("allow", "openssh-client", false);
+        assert!(
+            super::super::validate_operation_requirements(
+                std::slice::from_ref(&ssh),
+                &profile,
+                &settings
+            )
+            .unwrap_err()
+            .contains("host and platform approval")
+        );
+
+        let (profile, settings) = requirement_documents("allow", "nmap", true);
+        assert!(
+            super::super::validate_operation_requirements(&[nmap], &profile, &settings).is_ok()
+        );
+    }
 
     /// Validate typed result selectors and reject malformed paths and unsupported kinds.
     ///

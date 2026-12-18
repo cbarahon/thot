@@ -461,7 +461,7 @@ pub fn create(
 ) -> Result<Box<dyn Guest>, String> {
     config.validate()?;
     if config.student_network {
-        return Err("KVM provider currently requires student network denial".into());
+        crate::verify_isolated_network(config, &config.network_default)?;
     }
     if !matches!(
         config.kind,
@@ -659,13 +659,15 @@ pub fn create(
         }
         // The agent launches native modules with UID/GID 1001; declare that
         // group ID so libvirt's NSS lookup can resolve the demoted process.
-        let user = serde_json::json!({
-            "network":{"config":"disabled"},
-            "groups":[{"thot-student":{"gid":1001}}],
+        let mut user = serde_json::json!({
+            "groups":[{"thot-student":{"gid":1001}},{"thot-credentials":{"gid":1002}}],
             "users":[{"name":"thot-student","uid":1001,"primary_group":"thot-student","shell":"/bin/bash","lock_passwd":true,"sudo":[]}],
             "write_files":files,
             "runcmd":commands
         });
+        if !config.student_network {
+            user["network"] = serde_json::json!({"config":"disabled"});
+        }
         let user_path = directory.join("user-data");
         let meta_path = directory.join("meta-data");
         write(
@@ -713,6 +715,11 @@ pub fn create(
         });
         let memory = config.memory_mib.to_string();
         let cpus = config.cpus.to_string();
+        let network_argument = if config.student_network {
+            format!("network={}", config.network_default)
+        } else {
+            "none".to_owned()
+        };
         let mut args = vec![
             "--connect",
             "qemu:///session",
@@ -734,7 +741,7 @@ pub fn create(
             "--disk",
             &seed,
             "--network",
-            "none",
+            &network_argument,
             "--vsock",
             "cid.auto=yes",
             "--graphics",

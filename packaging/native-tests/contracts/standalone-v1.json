@@ -758,6 +758,24 @@
       }
     ]
   },
+  "ssh/get_host_info": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "single_v1",
+    "output_specs": [],
+    "package": "thot-test-ssh",
+    "parameters": {
+      "credential_ref": {"kind": "text", "required": true},
+      "host": {"default": "127.0.0.1", "kind": "text", "required": false},
+      "port": {"default": 2222, "kind": "integer", "minimum": 1, "maximum": 65535, "required": false},
+      "trust_store_ref": {"kind": "text", "required": true},
+      "user": {"kind": "text", "required": true}
+    },
+    "providers": ["kvm-alpine", "kvm-debian"],
+    "risks": [
+      {"id": "student-network", "when": "student_network_allowed"},
+      {"id": "guest-credentials", "when": "guest_credentials_allowed"}
+    ]
+  },
   "ova/inspect_disks": {
     "capability": "module.standalone-cli/v1",
     "interface": "multi_v1",

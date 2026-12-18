@@ -1,0 +1,7 @@
+{
+  "module_id": "thot-test-ssh",
+  "package": "thot-test-ssh",
+  "capabilities": ["network.tcp-connect", "security.protected-credential-read"],
+  "operations": {"ssh/get_host_info": null},
+  "standalone": true
+}

@@ -138,6 +138,7 @@ pub struct Risk {
 #[serde(rename_all = "snake_case")]
 pub enum RiskCondition {
     StudentNetworkAllowed,
+    GuestCredentialsAllowed,
 }
 
 #[derive(Deserialize)]
