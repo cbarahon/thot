@@ -12,6 +12,8 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`libguestfs/linux_rootfs_info`](tests/libguestfs-linux_rootfs_info.md) | Debian | Identify a Linux root and read release and mount information |
 | [`libguestfs/windows_system_info`](tests/libguestfs-windows_system_info.md) | Debian | Identify Windows installations and read offline version data |
 | [`libvirt/boot_capture`](tests/libvirt-boot_capture.md) | Debian | Cold-boot a disposable copy and record menu and screen evidence |
+| [`libvirt/start_vm`](tests/libvirt-vm-lifecycle.md#libvirtstart_vm) | Debian | Start an imported, owned VM and verify its running state |
+| [`libvirt/stop_vm`](tests/libvirt-vm-lifecycle.md#libvirtstop_vm) | Debian | Gracefully stop an owned VM with a bounded force fallback |
 | [`libvirt/destroy_vm`](tests/libvirt-destroy_vm.md) | Debian | Remove an imported VM and its owned files |
 | [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
 | [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Debian | Inventory a standalone disk and estimate usage |
@@ -31,13 +33,13 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`rest/request_from_result`](tests/rest-request.md#restrequest_from_result) | Alpine and Debian, approved network only | Safely use one committed result value in a REST request |
 | [`extern/<id>`](tests/extern.md) | Both | Run a frozen project-supplied executable in the guest |
 
-The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. The libvirt dispatcher exposes no independent start or stop operation.
+The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification.
 
 ## Global guidelines for tests
 
 ### Standalone CLI contract
 
-The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Bash, disk inspection, the output fixture and project executables use standalone dispatch. The disk executable retains its SDK request path when launched without an operation selector for older callers. VM lifecycle modules still use the SDK interface with `name=JSON` arguments, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
+The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Bash, disk inspection, libvirt tests, the output fixture and project executables use standalone dispatch. The disk and libvirt executables retain their SDK request path when launched without an operation selector for older callers. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
 
 Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, SDK request, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
 
@@ -155,7 +157,7 @@ For a reserved diagnostic, show the instructor **probable infrastructure error**
 Place the YAML list items from these pages under `platforms[].tests` in `definition/assessment.yaml` (`thot.assessment/v1`). Declare file IDs in `deliveries` and assign sources in the instance. Use the full examples for platform setup and checks.
 
 - [Bash division](../../examples/bash-hello-world/definition/assessment.yaml) acquires and transfers one file, then calls it repeatedly with different arguments.
-- [OVA screening](../../examples/ova-screening-kvm-debian/definition/assessment.yaml) shares the acquired input read-only, imports it once, inventories it, probes selected partitions, captures boot attempts, destroys the import and releases staging. Enable sharing on the host for this configuration. Size guest storage separately from the delivery limit.
+- [OVA screening](../../examples/ova-screening-kvm-debian/definition/assessment.yaml) shares the acquired input read-only, imports it once, inventories and probes selected partitions, exercises explicit start and stop operations, captures boot attempts, destroys the import and releases staging. Enable sharing on the host for this configuration. Size guest storage separately from the delivery limit.
 
 ## Shared node settings
 

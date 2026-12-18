@@ -580,6 +580,246 @@
         "path": "diagnostic-frame-16.jpg",
         "required": false,
         "role": "diagnostic_frame_16"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-17.jpg",
+        "required": false,
+        "role": "diagnostic_frame_17"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-18.jpg",
+        "required": false,
+        "role": "diagnostic_frame_18"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-19.jpg",
+        "required": false,
+        "role": "diagnostic_frame_19"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-20.jpg",
+        "required": false,
+        "role": "diagnostic_frame_20"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-21.jpg",
+        "required": false,
+        "role": "diagnostic_frame_21"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-22.jpg",
+        "required": false,
+        "role": "diagnostic_frame_22"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-23.jpg",
+        "required": false,
+        "role": "diagnostic_frame_23"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-24.jpg",
+        "required": false,
+        "role": "diagnostic_frame_24"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-25.jpg",
+        "required": false,
+        "role": "diagnostic_frame_25"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-26.jpg",
+        "required": false,
+        "role": "diagnostic_frame_26"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-27.jpg",
+        "required": false,
+        "role": "diagnostic_frame_27"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-28.jpg",
+        "required": false,
+        "role": "diagnostic_frame_28"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-29.jpg",
+        "required": false,
+        "role": "diagnostic_frame_29"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-30.jpg",
+        "required": false,
+        "role": "diagnostic_frame_30"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-31.jpg",
+        "required": false,
+        "role": "diagnostic_frame_31"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-32.jpg",
+        "required": false,
+        "role": "diagnostic_frame_32"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-33.jpg",
+        "required": false,
+        "role": "diagnostic_frame_33"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-34.jpg",
+        "required": false,
+        "role": "diagnostic_frame_34"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-35.jpg",
+        "required": false,
+        "role": "diagnostic_frame_35"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-36.jpg",
+        "required": false,
+        "role": "diagnostic_frame_36"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-37.jpg",
+        "required": false,
+        "role": "diagnostic_frame_37"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-38.jpg",
+        "required": false,
+        "role": "diagnostic_frame_38"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-39.jpg",
+        "required": false,
+        "role": "diagnostic_frame_39"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-40.jpg",
+        "required": false,
+        "role": "diagnostic_frame_40"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-41.jpg",
+        "required": false,
+        "role": "diagnostic_frame_41"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-42.jpg",
+        "required": false,
+        "role": "diagnostic_frame_42"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-43.jpg",
+        "required": false,
+        "role": "diagnostic_frame_43"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-44.jpg",
+        "required": false,
+        "role": "diagnostic_frame_44"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-45.jpg",
+        "required": false,
+        "role": "diagnostic_frame_45"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-46.jpg",
+        "required": false,
+        "role": "diagnostic_frame_46"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-47.jpg",
+        "required": false,
+        "role": "diagnostic_frame_47"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-48.jpg",
+        "required": false,
+        "role": "diagnostic_frame_48"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-49.jpg",
+        "required": false,
+        "role": "diagnostic_frame_49"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-50.jpg",
+        "required": false,
+        "role": "diagnostic_frame_50"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-51.jpg",
+        "required": false,
+        "role": "diagnostic_frame_51"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-52.jpg",
+        "required": false,
+        "role": "diagnostic_frame_52"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-53.jpg",
+        "required": false,
+        "role": "diagnostic_frame_53"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-54.jpg",
+        "required": false,
+        "role": "diagnostic_frame_54"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-55.jpg",
+        "required": false,
+        "role": "diagnostic_frame_55"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-56.jpg",
+        "required": false,
+        "role": "diagnostic_frame_56"
       }
     ],
     "package": "thot-test-libvirt",
@@ -587,7 +827,8 @@
       "boot_capture": {
         "cardinality": "one",
         "kind": "boolean",
-        "required": true
+        "required": false,
+        "default": true
       },
       "boot_option": {
         "cardinality": "one",
@@ -601,21 +842,24 @@
         "kind": "integer",
         "maximum": 2000,
         "minimum": 100,
-        "required": false
+        "required": false,
+        "default": 400
       },
       "detection_timeout_ms": {
         "cardinality": "one",
         "kind": "integer",
         "maximum": 150000,
         "minimum": 1,
-        "required": false
+        "required": false,
+        "default": 60000
       },
       "diagnostic_frame_count": {
         "cardinality": "one",
         "kind": "integer",
-        "maximum": 16,
+        "maximum": 56,
         "minimum": 0,
-        "required": false
+        "required": false,
+        "default": 16
       },
       "name": {
         "cardinality": "one",
@@ -627,7 +871,8 @@
         "kind": "integer",
         "maximum": 150000,
         "minimum": 0,
-        "required": true
+        "required": false,
+        "default": 60000
       }
     },
     "providers": [
@@ -764,16 +1009,44 @@
     "output_specs": [],
     "package": "thot-test-ssh",
     "parameters": {
-      "credential_ref": {"kind": "text", "required": true},
-      "host": {"default": "127.0.0.1", "kind": "text", "required": false},
-      "port": {"default": 2222, "kind": "integer", "minimum": 1, "maximum": 65535, "required": false},
-      "trust_store_ref": {"kind": "text", "required": true},
-      "user": {"kind": "text", "required": true}
+      "credential_ref": {
+        "kind": "text",
+        "required": true
+      },
+      "host": {
+        "default": "127.0.0.1",
+        "kind": "text",
+        "required": false
+      },
+      "port": {
+        "default": 2222,
+        "kind": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "required": false
+      },
+      "trust_store_ref": {
+        "kind": "text",
+        "required": true
+      },
+      "user": {
+        "kind": "text",
+        "required": true
+      }
     },
-    "providers": ["kvm-alpine", "kvm-debian"],
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
     "risks": [
-      {"id": "student-network", "when": "student_network_allowed"},
-      {"id": "guest-credentials", "when": "guest_credentials_allowed"}
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      },
+      {
+        "id": "guest-credentials",
+        "when": "guest_credentials_allowed"
+      }
     ]
   },
   "ova/inspect_disks": {
@@ -890,7 +1163,14 @@
         "cardinality": "one",
         "kind": "text",
         "required": false
-      }, "idempotency_key": {"kind": "text", "cardinality": "one", "required": false, "max_bytes": 110}},
+      },
+      "idempotency_key": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "max_bytes": 110
+      }
+    },
     "providers": [
       "kvm-alpine",
       "kvm-debian"
@@ -981,7 +1261,14 @@
         "cardinality": "one",
         "kind": "text",
         "required": false
-      }, "idempotency_key": {"kind": "text", "cardinality": "one", "required": false, "max_bytes": 110}},
+      },
+      "idempotency_key": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "max_bytes": 110
+      }
+    },
     "providers": [
       "kvm-alpine",
       "kvm-debian"
@@ -1093,7 +1380,14 @@
       "value_body_field": {
         "kind": "text",
         "required": false
-      }, "idempotency_key": {"kind": "text", "cardinality": "one", "required": false, "max_bytes": 110}},
+      },
+      "idempotency_key": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "max_bytes": 110
+      }
+    },
     "providers": [
       "kvm-alpine",
       "kvm-debian"

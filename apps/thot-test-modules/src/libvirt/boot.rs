@@ -20,7 +20,6 @@ use std::{
     time::{Duration, Instant},
 };
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
-use thot_test_sdk::TestContext;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,9 +253,9 @@ impl Drop for SerialCapture {
 pub(super) fn run(
     params: BootCaptureParams,
     request: &TestRequest,
-    ctx: &mut TestContext<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> std::result::Result<Observation, ModuleError> {
-    match capture(params, request, ctx) {
+    match capture(params, request, progress) {
         Ok(value) => Ok(Observation {
             exit_code: value.get("exit_code").and_then(Value::as_i64).unwrap_or(0) as i32,
             stdout: {
@@ -289,7 +288,7 @@ pub(super) fn run(
 fn capture(
     params: BootCaptureParams,
     request: &TestRequest,
-    ctx: &mut TestContext<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<Value> {
     if !safe_name(&params.name)
         || params
@@ -338,13 +337,12 @@ fn capture(
         "preparing boot-capture output directory",
     )?;
     let started = Instant::now();
-    ctx.progress("boot-attempt-prepare")
-        .map_err(|e| Failure::Platform(e.to_string()))?;
+    progress("boot-attempt-prepare")?;
     let attempt = context(
         prepare_attempt(&parent_dir, &parent, &parent_uuid, &parent_xml),
         "creating a disposable boot-capture VM",
     )?;
-    let result = run_attempt(&attempt, &params, &out, started, ctx);
+    let result = run_attempt(&attempt, &params, &out, started, progress);
     let cleanup = cleanup_attempt(&attempt);
     match (result, cleanup) {
         (Ok(mut observation), Ok(cleanup)) => {
@@ -720,10 +718,9 @@ fn run_attempt(
     params: &BootCaptureParams,
     out: &Option<PathBuf>,
     began: Instant,
-    ctx: &mut TestContext<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<Value> {
-    ctx.progress("boot-attempt-start")
-        .map_err(|e| Failure::Platform(e.to_string()))?;
+    progress("boot-attempt-start")?;
     let mut last_frame = false;
     let mut capture_diagnostic = None;
     let mut serial = SerialCapture::start(&attempt.owner.uuid);

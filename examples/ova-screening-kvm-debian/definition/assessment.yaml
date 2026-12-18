@@ -104,19 +104,27 @@ platforms:
           partition_number:
             from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
         timeout_seconds: 900
+      - id: start-baseline
+        test: libvirt/start_vm
+        requires: [import]
+        parameters: {name: student-multiboot}
+      - id: stop-baseline
+        test: libvirt/stop_vm
+        requires: [start-baseline]
+        parameters: {name: student-multiboot}
       - id: capture-first
         test: libvirt/boot_capture
-        requires: [import]
+        requires: [stop-baseline]
         parameters: {name: student-multiboot, boot_capture: true, boot_option: 1, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
         timeout_seconds: 600
       - id: capture-second
         test: libvirt/boot_capture
-        requires: [import]
+        requires: [stop-baseline]
         parameters: {name: student-multiboot, boot_capture: true, boot_option: 2, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
         timeout_seconds: 600
       - id: capture-third
         test: libvirt/boot_capture
-        requires: [import]
+        requires: [stop-baseline]
         parameters: {name: student-multiboot, boot_capture: true, boot_option: 3, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
         timeout_seconds: 600
       - id: destroy

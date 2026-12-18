@@ -301,10 +301,11 @@ impl Fixture {
         };
         let output = json!({"exit_code":"integer","stdout":"bytes","stderr":"bytes"});
         let module_spec: serde_json::Value = serde_json::from_slice(
-            &fs::read(repository.join("packaging/native-tests/ova-libvirt.json")).unwrap(),
+            &fs::read(repository.join("packaging/native-tests/contracts/standalone-v1.json"))
+                .unwrap(),
         )
         .unwrap();
-        let capture_specs = module_spec["output_specs"]["libvirt/boot_capture"].clone();
+        let capture_specs = module_spec["libvirt/boot_capture"]["output_specs"].clone();
         let operations = vec![
             (
                 "libvirt/import_ova",
@@ -312,8 +313,8 @@ impl Fixture {
                 json!({
                     "ova":{"kind":"file","cardinality":"one","required":true},
                     "name":{"kind":"text","cardinality":"one","required":true},
-                    "max_vcpus":{"kind":"integer","cardinality":"one","required":true,"minimum":1,"maximum":32},
-                    "max_memory_mib":{"kind":"integer","cardinality":"one","required":true,"minimum":128,"maximum":65536}
+                    "max_vcpus":{"kind":"integer","cardinality":"one","required":false,"minimum":1,"maximum":32},
+                    "max_memory_mib":{"kind":"integer","cardinality":"one","required":false,"minimum":128,"maximum":65536}
                 }),
             ),
             (
@@ -321,13 +322,23 @@ impl Fixture {
                 "thot-test-libvirt",
                 json!({
                     "name":{"kind":"text","cardinality":"one","required":true},
-                    "boot_capture":{"kind":"boolean","cardinality":"one","required":true},
-                    "boot_option":{"kind":"integer","cardinality":"one","required":true,"minimum":1,"maximum":256},
-                    "time_to_capture_ms":{"kind":"integer","cardinality":"one","required":true,"minimum":0,"maximum":150000},
+                    "boot_capture":{"kind":"boolean","cardinality":"one","required":false},
+                    "boot_option":{"kind":"integer","cardinality":"one","required":false,"minimum":1,"maximum":32},
+                    "time_to_capture_ms":{"kind":"integer","cardinality":"one","required":false,"minimum":0,"maximum":150000},
                     "detection_timeout_ms":{"kind":"integer","cardinality":"one","required":false,"minimum":1,"maximum":150000},
                     "capture_interval_ms":{"kind":"integer","cardinality":"one","required":false,"minimum":100,"maximum":2000},
-                    "diagnostic_frame_count":{"kind":"integer","cardinality":"one","required":false,"minimum":0,"maximum":16}
+                    "diagnostic_frame_count":{"kind":"integer","cardinality":"one","required":false,"minimum":0,"maximum":56}
                 }),
+            ),
+            (
+                "libvirt/start_vm",
+                "thot-test-libvirt",
+                json!({"name":{"kind":"text","cardinality":"one","required":true}}),
+            ),
+            (
+                "libvirt/stop_vm",
+                "thot-test-libvirt",
+                json!({"name":{"kind":"text","cardinality":"one","required":true}}),
             ),
             (
                 "libvirt/destroy_vm",
@@ -366,9 +377,15 @@ impl Fixture {
             serde_json::from_slice(&fs::read(self.install.catalog.join("tests.json")).unwrap())
                 .unwrap();
         for (id, package, parameters) in operations {
+            if catalog["entries"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == id))
+            {
+                continue;
+            }
             let mut implementation = native(package);
-            if id == "libvirt/boot_capture" {
-                implementation["capability"] = json!("module.native-args-context/v2");
+            if id.starts_with("libvirt/") {
+                implementation["capability"] = json!("module.standalone-cli/v1");
             }
             catalog["entries"].as_array_mut().unwrap().push(json!({
                 "id":id,
@@ -395,6 +412,10 @@ impl Fixture {
             .as_array_mut()
             .unwrap()
             .push(json!("module.native-args-context/v2"));
+        platforms["entries"][1]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("module.standalone-cli/v1"));
         fs::write(platforms_path, serde_json::to_vec(&platforms).unwrap()).unwrap();
     }
 
@@ -433,7 +454,7 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     let startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
 
     assert_eq!(offline.digest(), startup.digest());
-    assert_eq!(offline.node_count(), 11);
+    assert_eq!(offline.node_count(), 13);
     assert_eq!(offline.student_count(), 1);
     assert_eq!(
         offline.provider_configuration().unwrap().kind,

@@ -12,6 +12,8 @@ Native Debian KVM operation (`thot-test-libvirt`). Use the [Debian preparation e
   timeout_seconds: 3600
 ```
 
+The direct standalone form is `thot-test-libvirt libvirt/import_ova --ova /work/appliance.ova --name lab --max_vcpus 2 --max_memory_mib 2048`.
+
 ## Required project parameters
 
 | Key | Accepted input |
@@ -21,7 +23,7 @@ Native Debian KVM operation (`thot-test-libvirt`). Use the [Debian preparation e
 | `max_vcpus` | Integer 1–32. |
 | `max_memory_mib` | Integer 128–65,536 MiB. |
 
-The VM gets the smaller of each declared quantity and its cap. Missing OVF quantities default to 1 CPU and 1,024 MiB. Zero CPUs or memory below 128 MiB fail validation. Direct module requests default omitted caps to 32 and 65,536. Both are mandatory in assessments. Leave resources for the enclosing Debian guest.
+The VM gets the smaller of each declared quantity and its cap. Missing OVF quantities default to 1 CPU and 1,024 MiB. Zero CPUs or memory below 128 MiB fail validation. Omitted caps default to 32 vCPUs and 65,536 MiB. Leave resources for the enclosing Debian guest.
 
 ## Appliance requirements
 

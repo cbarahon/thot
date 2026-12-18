@@ -261,7 +261,7 @@ impl InstallationCatalog {
                 ),
                 "libvirt/import_ova" => (
                     "native",
-                    "module.native-args-context/v1",
+                    "module.standalone-cli/v1",
                     "thot-test-libvirt",
                     &[
                         ("ova", ParameterKind::File, Cardinality::One),
@@ -277,7 +277,7 @@ impl InstallationCatalog {
                 ),
                 "libvirt/boot_capture" => (
                     "native",
-                    "module.native-args-context/v2",
+                    "module.standalone-cli/v1",
                     "thot-test-libvirt",
                     &[
                         ("name", ParameterKind::Text, Cardinality::One),
@@ -312,7 +312,18 @@ impl InstallationCatalog {
                 ),
                 "libvirt/destroy_vm" => (
                     "native",
-                    "module.native-args-context/v1",
+                    "module.standalone-cli/v1",
+                    "thot-test-libvirt",
+                    &[("name", ParameterKind::Text, Cardinality::One)],
+                    &[
+                        ("exit_code", "integer"),
+                        ("stdout", "bytes"),
+                        ("stderr", "bytes"),
+                    ],
+                ),
+                "libvirt/start_vm" | "libvirt/stop_vm" => (
+                    "native",
+                    "module.standalone-cli/v1",
                     "thot-test-libvirt",
                     &[("name", ParameterKind::Text, Cardinality::One)],
                     &[
@@ -366,10 +377,13 @@ impl InstallationCatalog {
                                 (operation.id.as_str(), *name),
                                 (
                                     "libvirt/boot_capture",
-                                    "detection_timeout_ms"
+                                    "boot_capture"
+                                        | "boot_option"
+                                        | "time_to_capture_ms"
+                                        | "detection_timeout_ms"
                                         | "capture_interval_ms"
                                         | "diagnostic_frame_count"
-                                )
+                                ) | ("libvirt/import_ova", "max_vcpus" | "max_memory_mib")
                             ),
                             default: None,
                             minimum: None,

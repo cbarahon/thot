@@ -1,64 +1,17 @@
 {
   "module_id": "thot-test-libvirt",
   "package": "thot-test-libvirt",
-  "capabilities": ["libvirt.ova-import", "libvirt.owned-lifecycle", "libvirt.boot-capture"],
+  "capabilities": [
+    "libvirt.ova-import",
+    "libvirt.owned-lifecycle",
+    "libvirt.boot-capture"
+  ],
   "operations": {
     "libvirt/import_ova": "ova",
     "libvirt/boot_capture": null,
+    "libvirt/start_vm": null,
+    "libvirt/stop_vm": null,
     "libvirt/destroy_vm": null
   },
-  "parameter_specs": {
-    "libvirt/import_ova": {
-      "ova": {"kind": "file", "required": true, "cardinality": "one"},
-      "name": {"kind": "text", "required": true, "cardinality": "one"},
-      "max_vcpus": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1, "maximum": 32},
-      "max_memory_mib": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 128, "maximum": 65536}
-    },
-    "libvirt/boot_capture": {
-      "name": {"kind": "text", "required": true, "cardinality": "one"},
-      "boot_capture": {"kind": "boolean", "required": true, "cardinality": "one"},
-      "boot_option": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1, "maximum": 256},
-      "time_to_capture_ms": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 0, "maximum": 150000},
-      "detection_timeout_ms": {"kind": "integer", "required": false, "cardinality": "one", "minimum": 1, "maximum": 150000},
-      "capture_interval_ms": {"kind": "integer", "required": false, "cardinality": "one", "minimum": 100, "maximum": 2000},
-      "diagnostic_frame_count": {"kind": "integer", "required": false, "cardinality": "one", "minimum": 0, "maximum": 16}
-    },
-    "libvirt/destroy_vm": {
-      "name": {"kind": "text", "required": true, "cardinality": "one"}
-    }
-  },
-  "planner_platforms": ["kvm-debian"],
-  "planner_capabilities": {
-    "libvirt/boot_capture": "module.native-args-context/v2"
-  },
-  "planner_outputs": {
-    "libvirt/import_ova": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
-    "libvirt/boot_capture": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
-    "libvirt/destroy_vm": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"}
-  },
-  "output_specs": {
-    "libvirt/boot_capture": [
-      {"role": "capture_diagnostics", "path": "capture-diagnostics.json", "required": true, "max_bytes": 1048576},
-      {"role": "menu", "path": "menu.png", "required": false, "max_bytes": 8388608},
-      {"role": "selected_highlight", "path": "selected-highlight.png", "required": false, "max_bytes": 8388608},
-      {"role": "post_selection", "path": "post-selection.png", "required": false, "max_bytes": 8388608},
-      {"role": "last_frame", "path": "last-frame.png", "required": false, "max_bytes": 8388608},
-      {"role": "diagnostic_frame_01", "path": "diagnostic-frame-01.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_02", "path": "diagnostic-frame-02.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_03", "path": "diagnostic-frame-03.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_04", "path": "diagnostic-frame-04.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_05", "path": "diagnostic-frame-05.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_06", "path": "diagnostic-frame-06.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_07", "path": "diagnostic-frame-07.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_08", "path": "diagnostic-frame-08.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_09", "path": "diagnostic-frame-09.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_10", "path": "diagnostic-frame-10.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_11", "path": "diagnostic-frame-11.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_12", "path": "diagnostic-frame-12.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_13", "path": "diagnostic-frame-13.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_14", "path": "diagnostic-frame-14.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_15", "path": "diagnostic-frame-15.jpg", "required": false, "max_bytes": 524288},
-      {"role": "diagnostic_frame_16", "path": "diagnostic-frame-16.jpg", "required": false, "max_bytes": 524288}
-    ]
-  }
+  "standalone": true
 }

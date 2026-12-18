@@ -22,8 +22,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use thot_core::native_test::{ModuleError, Observation, TestRequest};
-use thot_test_sdk::{TestContext, parameters, serve};
+use thot_core::native_test::{ModuleError, Observation, OutputSpec, TestRequest};
+use thot_test_sdk::{TestContext, parameters, serve, standalone};
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -226,7 +226,11 @@ fn seed_uefi_variables(
 /// # Parameters
 /// This method uses the current instance as its receiver, or accepts no explicit parameters.
 fn main() -> ExitCode {
-    serve(run)
+    if std::env::args_os().nth(1).is_some() {
+        run_cli()
+    } else {
+        serve(run)
+    }
 }
 /// Run for Thot native test module behavior.
 ///
@@ -237,6 +241,17 @@ fn run(
     req: &TestRequest,
     ctx: &mut TestContext<'_>,
 ) -> std::result::Result<Observation, ModuleError> {
+    let mut progress = |stage: &str| {
+        ctx.progress(stage)
+            .map_err(|error| Failure::Platform(error.to_string()))
+    };
+    run_with_progress(req, &mut progress)
+}
+
+fn run_with_progress(
+    req: &TestRequest,
+    progress: &mut impl FnMut(&str) -> Result<()>,
+) -> std::result::Result<Observation, ModuleError> {
     if req.operation == "libvirt/import_ova" && !req.parameters.contains_key("ova") {
         return Ok(Observation {
             exit_code: 2,
@@ -245,11 +260,13 @@ fn run(
         });
     }
     if req.operation == "libvirt/boot_capture" {
-        return boot::run(parameters(req)?, req, ctx);
+        return boot::run(parameters(req)?, req, progress);
     }
     let result = match req.operation.as_str() {
-        "libvirt/import_ova" => import(parameters(req)?, &req.operation, ctx),
-        "libvirt/destroy_vm" => lifecycle(parameters(req)?, &req.operation),
+        "libvirt/import_ova" => import(parameters(req)?, &req.operation, progress),
+        "libvirt/start_vm" | "libvirt/stop_vm" | "libvirt/destroy_vm" => {
+            lifecycle(parameters(req)?, &req.operation)
+        }
         _ => {
             return Err(ModuleError::InvalidRequest {
                 message: "unsupported libvirt operation".into(),
@@ -269,6 +286,184 @@ fn run(
         }),
         Err(Failure::Platform(message)) => Err(ModuleError::Infrastructure { message }),
     }
+}
+
+fn run_cli() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let Some(operation) = args.next() else {
+        standalone::diagnostic("invalid_invocation", "missing operation ID");
+        return standalone::invalid_invocation();
+    };
+    let allowed: &[&str] = match operation.as_str() {
+        "libvirt/import_ova" => &["ova", "name", "max_vcpus", "max_memory_mib"],
+        "libvirt/boot_capture" => &[
+            "name",
+            "boot_capture",
+            "boot_option",
+            "time_to_capture_ms",
+            "detection_timeout_ms",
+            "capture_interval_ms",
+            "diagnostic_frame_count",
+        ],
+        "libvirt/start_vm" | "libvirt/stop_vm" | "libvirt/destroy_vm" => &["name"],
+        _ => {
+            standalone::diagnostic(
+                "invalid_invocation",
+                format!("unsupported operation {operation:?}"),
+            );
+            return standalone::invalid_invocation();
+        }
+    };
+    let argv = args.collect::<Vec<_>>();
+    let mut named_args = Vec::new();
+    let mut output_dir = None;
+    let mut index = 0;
+    while index < argv.len() {
+        let option = &argv[index];
+        let Some(value) = argv.get(index + 1) else {
+            standalone::diagnostic("invalid_invocation", format!("{option} requires a value"));
+            return standalone::invalid_invocation();
+        };
+        if option == "--output_dir" {
+            if operation != "libvirt/boot_capture" || output_dir.replace(value.clone()).is_some() {
+                standalone::diagnostic(
+                    "invalid_invocation",
+                    "output_dir is reserved for boot_capture and may occur once",
+                );
+                return standalone::invalid_invocation();
+            }
+        } else {
+            named_args.extend([option.clone(), value.clone()]);
+        }
+        index += 2;
+    }
+    let raw = match standalone::named(&named_args, allowed) {
+        Ok(raw) => raw,
+        Err(message) => {
+            standalone::diagnostic("invalid_invocation", message);
+            return standalone::invalid_invocation();
+        }
+    };
+    if raw.values().any(|values| values.len() != 1) {
+        standalone::diagnostic(
+            "invalid_invocation",
+            "each parameter accepts exactly one value",
+        );
+        return standalone::invalid_invocation();
+    }
+    if operation == "libvirt/boot_capture" && output_dir.is_none() {
+        standalone::diagnostic("invalid_invocation", "boot_capture requires --output_dir");
+        return standalone::invalid_invocation();
+    }
+    let integer_parameters: &[&str] = match operation.as_str() {
+        "libvirt/import_ova" => &["max_vcpus", "max_memory_mib"],
+        "libvirt/boot_capture" => &[
+            "boot_option",
+            "time_to_capture_ms",
+            "detection_timeout_ms",
+            "capture_interval_ms",
+            "diagnostic_frame_count",
+        ],
+        _ => &[],
+    };
+    let bool_parameters: &[&str] = if operation == "libvirt/boot_capture" {
+        &["boot_capture"]
+    } else {
+        &[]
+    };
+    let mut parameters = serde_json::Map::new();
+    for (name, values) in raw {
+        let value = values.into_iter().next().expect("cardinality checked");
+        let decoded = if integer_parameters.contains(&name.as_str()) {
+            match value.parse::<u64>() {
+                Ok(number) => json!(number),
+                Err(_) => {
+                    standalone::diagnostic(
+                        "invalid_invocation",
+                        format!("{name} must be an unsigned integer"),
+                    );
+                    return standalone::invalid_invocation();
+                }
+            }
+        } else if bool_parameters.contains(&name.as_str()) {
+            match value.as_str() {
+                "true" => json!(true),
+                "false" => json!(false),
+                _ => {
+                    standalone::diagnostic(
+                        "invalid_invocation",
+                        format!("{name} must be true or false"),
+                    );
+                    return standalone::invalid_invocation();
+                }
+            }
+        } else {
+            json!(value)
+        };
+        parameters.insert(name, decoded);
+    }
+    let output_specs = if operation == "libvirt/boot_capture" {
+        match boot_output_specs() {
+            Ok(specs) => specs,
+            Err(message) => {
+                standalone::diagnostic("measurement_failed", message);
+                return ExitCode::from(5);
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let request = TestRequest {
+        capture: None,
+        schema_version: 2,
+        key: thot_core::native_test::AttemptKey {
+            run_id: "standalone".into(),
+            unit_id: "standalone".into(),
+            platform_id: "kvm-debian".into(),
+            test_id: "standalone".into(),
+            repetition: 1,
+            attempt: 1,
+        },
+        operation,
+        parameters,
+        prior_results: Vec::new(),
+        output_dir,
+        output_specs,
+    };
+    let mut progress = |stage: &str| {
+        standalone::progress(stage);
+        Ok(())
+    };
+    match run_with_progress(&request, &mut progress) {
+        Ok(observation) => {
+            print!("{}", observation.stdout);
+            if !observation.stdout.ends_with('\n') && !observation.stdout.is_empty() {
+                println!();
+            }
+            eprint!("{}", observation.stderr);
+            if !observation.stderr.ends_with('\n') && !observation.stderr.is_empty() {
+                eprintln!();
+            }
+            ExitCode::from(u8::try_from(observation.exit_code).unwrap_or(1))
+        }
+        Err(ModuleError::InvalidRequest { message }) => {
+            standalone::diagnostic("invalid_invocation", message);
+            standalone::invalid_invocation()
+        }
+        Err(ModuleError::Infrastructure { message }) => {
+            standalone::diagnostic("measurement_failed", message);
+            ExitCode::from(5)
+        }
+    }
+}
+
+fn boot_output_specs() -> std::result::Result<Vec<OutputSpec>, String> {
+    let contracts: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packaging/native-tests/contracts/standalone-v1.json"
+    ))
+    .map_err(|error| error.to_string())?;
+    serde_json::from_value(contracts["libvirt/boot_capture"]["output_specs"].clone())
+        .map_err(|error| error.to_string())
 }
 /// Directory for Thot native test module behavior.
 ///
@@ -333,7 +528,11 @@ fn quote(value: &str) -> String {
 /// - `params`: VM name and resource caps from the validated module request.
 /// - `operation`: registered operation identifier used in the observation.
 /// - `ctx`: authenticated guest task context used for progress reporting.
-fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<Value> {
+fn import(
+    params: Import,
+    operation: &str,
+    progress: &mut impl FnMut(&str) -> Result<()>,
+) -> Result<Value> {
     let ova = params
         .ova
         .as_ref()
@@ -343,7 +542,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     {
         return Err(invalid("invalid CPU or memory cap"));
     }
-    ctx.progress("extract-and-verify")?;
+    progress("extract-and-verify")?;
     let extracted = open_ova(ova, &ova::scratch_parent()).map_err(|error| match error {
         Failure::Invalid(message) => invalid(format!("open assigned OVA: {message}")),
         Failure::Platform(message) => Failure::Platform(format!("open assigned OVA: {message}")),
@@ -363,7 +562,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     save(&root, &owner)?;
     let ovf = &extracted.descriptor;
     require_space(&root, extracted.disks.iter().map(|d| d.virtual_bytes).sum())?;
-    ctx.progress("convert")?;
+    progress("convert")?;
     let mut disk_observations = Vec::new();
     let mut remaining_source_uses = source_disk_uses(&extracted.disks);
     for (index, disk) in extracted.disks.iter().enumerate() {
@@ -433,7 +632,7 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
     );
     let xml_path = root.join("domain.xml");
     fs::write(&xml_path, xml)?;
-    ctx.progress("define")?;
+    progress("define")?;
     owner.uuid = Some(
         fs::read_to_string("/proc/sys/kernel/random/uuid")?
             .trim()
@@ -466,6 +665,67 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
             "resource_limits":{"max_vcpus":params.max_vcpus,"max_memory_mib":params.max_memory_mib}}}),
     )
 }
+
+fn vm_is_off(state: &str) -> bool {
+    matches!(state.trim(), "shut off" | "shutoff" | "crashed")
+}
+
+fn verify_owned_uuid(expected: &str, observed: &str) -> Result<()> {
+    if expected != observed.trim() {
+        return Err(invalid(
+            "libvirt domain UUID does not match ownership manifest",
+        ));
+    }
+    Ok(())
+}
+
+fn start_transition(
+    uuid: &str,
+    command: &mut impl FnMut(&[&str], u32) -> Result<String>,
+) -> Result<&'static str> {
+    let current = command(&["domstate", uuid], 30)?;
+    if current.trim() == "running" {
+        return Ok("already_running");
+    }
+    command(&["start", uuid], 120)?;
+    let observed = command(&["domstate", uuid], 30)?;
+    if observed.trim() != "running" {
+        return Err(invalid(format!(
+            "VM start did not reach running state: {}",
+            observed.trim()
+        )));
+    }
+    Ok("started")
+}
+
+fn stop_transition(
+    uuid: &str,
+    command: &mut impl FnMut(&[&str], u32) -> Result<String>,
+    timeout: Duration,
+    poll_interval: Duration,
+) -> Result<&'static str> {
+    if vm_is_off(&command(&["domstate", uuid], 30)?) {
+        return Ok("already_off");
+    }
+    command(&["shutdown", "--mode", "acpi", uuid], 30)?;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if vm_is_off(&command(&["domstate", uuid], 30)?) {
+            return Ok("acpi");
+        }
+        thread::sleep(poll_interval);
+    }
+    let final_state = command(&["domstate", uuid], 30)?;
+    if vm_is_off(&final_state) {
+        return Ok("acpi");
+    }
+    command(&["destroy", uuid], 30)?;
+    if !vm_is_off(&command(&["domstate", uuid], 30)?) {
+        return Err(invalid("VM remains active after stop"));
+    }
+    Ok("forced_destroy")
+}
+
 /// Lifecycle for Thot native test module behavior.
 ///
 /// # Parameters
@@ -474,44 +734,23 @@ fn import(params: Import, operation: &str, ctx: &mut TestContext<'_>) -> Result<
 fn lifecycle(params: Vm, action: &str) -> Result<Value> {
     let (dir, owner, uuid, xml) = load_owned_vm(&params.name)?;
     let doc = roxmltree::Document::parse(&xml).map_err(|e| invalid(e.to_string()))?;
-    let state = || virsh(&["domstate", &uuid], 30).map(|s| s.trim().to_owned());
-    let off = |s: &str| matches!(s, "shut off" | "shutoff" | "crashed");
     let summary = match action {
         "libvirt/start_vm" => {
-            let already_running = state()? == "running";
-            if !already_running {
-                virsh(&["start", &uuid], 120)?;
-            }
-            let observed = state()?;
-            if observed != "running" {
-                return Err(invalid(format!(
-                    "VM start did not reach running state: {observed}"
-                )));
-            }
-            json!({"status":observed,"start_method":if already_running {"already_running"} else {"started"},"acceleration":"kvm"})
+            let method = start_transition(&uuid, &mut virsh)?;
+            json!({"status":"running","start_method":method,"acceleration":"kvm"})
         }
         "libvirt/stop_vm" => {
-            let mut method = "already_off";
-            if !off(&state()?) {
-                virsh(&["shutdown", "--mode", "acpi", &uuid], 30)?;
-                let deadline = Instant::now() + Duration::from_secs(45);
-                while Instant::now() < deadline && !off(&state()?) {
-                    thread::sleep(Duration::from_secs(1));
-                }
-                method = "acpi";
-                if !off(&state()?) {
-                    virsh(&["destroy", &uuid], 30)?;
-                    method = "forced_destroy";
-                }
-                if !off(&state()?) {
-                    return Err(invalid("VM remains active after stop"));
-                }
-            }
+            let method = stop_transition(
+                &uuid,
+                &mut virsh,
+                Duration::from_secs(45),
+                Duration::from_secs(1),
+            )?;
             json!({"status":"stopped","shutdown_method":method})
         }
         "libvirt/destroy_vm" => {
             boot::reap_attempts(&dir)?;
-            if !off(&state()?) {
+            if !vm_is_off(&virsh(&["domstate", &uuid], 30)?) {
                 virsh(&["destroy", &uuid], 30)?;
             }
             if owner.efi {
@@ -561,11 +800,7 @@ fn load_owned_vm(name: &str) -> Result<(PathBuf, Ownership, String, String)> {
         .ok_or_else(|| invalid("VM import did not produce an identity"))?
         .to_owned();
     let found = virsh(&["domuuid", &owner.domain], 30)?;
-    if found.trim() != uuid {
-        return Err(invalid(
-            "libvirt domain UUID does not match ownership manifest",
-        ));
-    }
+    verify_owned_uuid(&uuid, &found)?;
     let xml = virsh(&["dumpxml", &uuid], 30)?;
     let doc = roxmltree::Document::parse(&xml).map_err(|e| invalid(e.to_string()))?;
     let actual = doc
@@ -612,6 +847,125 @@ fn load_owned_vm(name: &str) -> Result<(PathBuf, Ownership, String, String)> {
 #[cfg(test)]
 mod firmware_tests {
     use super::*;
+
+    #[test]
+    fn boot_capture_contract_declares_all_bounded_diagnostic_frames() {
+        let specs = boot_output_specs().unwrap();
+        let frames = specs
+            .iter()
+            .filter(|spec| spec.role.starts_with("diagnostic_frame_"))
+            .collect::<Vec<_>>();
+        assert_eq!(frames.len(), 56);
+        assert_eq!(frames.last().unwrap().path, "diagnostic-frame-56.jpg");
+        assert!(
+            frames
+                .iter()
+                .all(|spec| spec.max_bytes == 512 * 1024 && !spec.required)
+        );
+    }
+
+    #[test]
+    fn ownership_requires_the_manifest_uuid() {
+        assert!(verify_owned_uuid("uuid-a", "uuid-a\n").is_ok());
+        assert!(verify_owned_uuid("uuid-a", "uuid-b").is_err());
+    }
+
+    #[test]
+    fn start_transition_is_idempotent_and_checks_the_final_state() {
+        let mut state = "shut off";
+        let mut calls = Vec::new();
+        let mut command = |args: &[&str], _timeout| {
+            calls.push(args[0].to_owned());
+            match args[0] {
+                "domstate" => Ok(state.to_owned()),
+                "start" => {
+                    state = "running";
+                    Ok(String::new())
+                }
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(
+            start_transition("owned-uuid", &mut command).unwrap(),
+            "started"
+        );
+        assert_eq!(
+            start_transition("owned-uuid", &mut command).unwrap(),
+            "already_running"
+        );
+        assert_eq!(calls, ["domstate", "start", "domstate", "domstate"]);
+    }
+
+    #[test]
+    fn start_transition_rejects_a_failed_state_change() {
+        let mut command = |args: &[&str], _timeout| match args[0] {
+            "domstate" => Ok("shut off".to_owned()),
+            "start" => Ok(String::new()),
+            _ => unreachable!(),
+        };
+        assert!(start_transition("owned-uuid", &mut command).is_err());
+    }
+
+    #[test]
+    fn stop_transition_handles_graceful_force_and_already_off_states() {
+        let mut graceful_state = "running";
+        let mut graceful = |args: &[&str], _timeout| match args[0] {
+            "domstate" => Ok(graceful_state.to_owned()),
+            "shutdown" => {
+                graceful_state = "shut off";
+                Ok(String::new())
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            stop_transition("owned-uuid", &mut graceful, Duration::ZERO, Duration::ZERO).unwrap(),
+            "acpi"
+        );
+
+        let mut forced_state = "running";
+        let mut forced_calls = Vec::new();
+        let mut forced = |args: &[&str], _timeout| {
+            forced_calls.push(args[0].to_owned());
+            match args[0] {
+                "domstate" => Ok(forced_state.to_owned()),
+                "shutdown" => Ok(String::new()),
+                "destroy" => {
+                    forced_state = "shut off";
+                    Ok(String::new())
+                }
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(
+            stop_transition("owned-uuid", &mut forced, Duration::ZERO, Duration::ZERO).unwrap(),
+            "forced_destroy"
+        );
+        assert_eq!(
+            forced_calls,
+            ["domstate", "shutdown", "domstate", "destroy", "domstate"]
+        );
+
+        let mut off = |args: &[&str], _timeout| {
+            assert_eq!(args[0], "domstate");
+            Ok("crashed".to_owned())
+        };
+        assert_eq!(
+            stop_transition("owned-uuid", &mut off, Duration::ZERO, Duration::ZERO).unwrap(),
+            "already_off"
+        );
+    }
+
+    #[test]
+    fn stop_transition_fails_when_force_destroy_does_not_stop_the_vm() {
+        let mut command = |args: &[&str], _timeout| match args[0] {
+            "domstate" => Ok("running".to_owned()),
+            "shutdown" | "destroy" => Ok(String::new()),
+            _ => unreachable!(),
+        };
+        assert!(
+            stop_transition("owned-uuid", &mut command, Duration::ZERO, Duration::ZERO).is_err()
+        );
+    }
 
     /// Treat a read-only virtiofs mount's EROFS/EBUSY unlink result as expected.
     ///
