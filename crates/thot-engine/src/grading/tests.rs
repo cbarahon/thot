@@ -96,6 +96,83 @@ fn review_check_remains_pending_until_an_explicit_review_record_exists() {
     );
 }
 
+/// Verify formula marks can score numeric values read from test JSON observations.
+#[test]
+fn formula_mark_calculates_relative_error_from_test_json() {
+    let run = std::env::temp_dir().join(format!("thot-formula-{}", uuid::Uuid::new_v4()));
+    let stdout_path = run.join("student-1/disk/attempt-1/stdout");
+    std::fs::create_dir_all(stdout_path.parent().unwrap()).unwrap();
+    let stdout = br#"{"disk":{"bytes":110}}"#;
+    std::fs::write(&stdout_path, stdout).unwrap();
+    let stream = Stream {
+        path: "student-1/disk/attempt-1/stdout".into(),
+        bytes: 22,
+        truncated: false,
+        sha256: format!("{:x}", sha2::Sha256::digest(stdout)),
+    };
+    let attempt = Attempt {
+        number: 1,
+        prerequisites: vec![],
+        started_at: Utc::now(),
+        finished_at: Utc::now(),
+        outcome: "completed".into(),
+        exit_code: Some(0),
+        stdout: stream,
+        stderr: Stream {
+            path: "student-1/disk/attempt-1/stderr".into(),
+            bytes: 0,
+            truncated: false,
+            sha256: "unused-in-test".into(),
+        },
+        artifacts: vec![],
+        evaluation: serde_yaml::Value::Null,
+    };
+    let student = Expedient {
+        nodes: BTreeMap::new(),
+        schema_version: "thot.expedient/v1".into(),
+        student_id: "student-1".into(),
+        name: "Student 1".into(),
+        email: None,
+        assignment: serde_yaml::Value::Null,
+        availability: BTreeMap::new(),
+        tests: BTreeMap::from([("disk".into(), vec![attempt])]),
+        evaluation: serde_yaml::Value::Null,
+    };
+    let rule = Mark {
+        name: None,
+        description: None,
+        tests: vec!["disk".into()],
+        calculation: "formula".into(),
+        values: BTreeMap::from([
+            (
+                "actual".into(),
+                crate::planning::evaluation::MarkValue {
+                    test: Some("disk".into()),
+                    jsonpath: Some("$.disk.bytes".into()),
+                    literal: None,
+                },
+            ),
+            (
+                "required".into(),
+                crate::planning::evaluation::MarkValue {
+                    test: None,
+                    jsonpath: None,
+                    literal: Some(100.0),
+                },
+            ),
+        ]),
+        formula: Some("max(0, 1 - abs(actual - required) / required)".into()),
+    };
+
+    let result = formula_mark(&run, &student, &rule);
+
+    assert_eq!(result.state, State::Resolved);
+    assert_eq!(result.value, Some(0.9));
+    assert_eq!(result.scale, Some(1.0));
+    assert_eq!(result.evidence[0].test, "disk");
+    std::fs::remove_dir_all(run).unwrap();
+}
+
 /// Create a running durable writer for the standard grading fixture.
 ///
 /// # Parameters

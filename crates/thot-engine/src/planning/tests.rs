@@ -420,26 +420,32 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     );
 }
 
-/// Verify marks compile into the frozen plan and can feed rubric criteria.
+/// Verify formula marks bind numeric test JSON fields and compile their formula configuration.
 #[test]
-fn simple_mark_rules_compile_for_rubric_inputs() {
+fn formula_mark_rules_compile_from_test_observations() {
     let fixture = Fixture::new();
     let path = fixture.root.join("definition/assessment.yaml");
     let mut definition: serde_yaml::Value =
         serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
-    definition["marks"] =
-        serde_yaml::from_str("correct: {inputs: [normal-exit], calculation: avg}").unwrap();
-    definition["rubrics"]["correctness"]["criteria"][0]["input"] = "correct".into();
+    definition["marks"]["disk-size"] = serde_yaml::from_str(
+        "tests: [divide]\ncalculation: formula\nvalues:\n  actual: {test: divide, jsonpath: '$.disk.bytes'}\n  required: 100\nformula: 'max(0, 1 - abs(actual - required) / required)'",
+    ).unwrap();
+    definition["rubrics"]["correctness"]["scale"] = 12.into();
+    definition["rubrics"]["correctness"]["criteria"]
+        .as_sequence_mut()
+        .unwrap()
+        .push(serde_yaml::from_str("{input: disk-size}").unwrap());
     fs::write(&path, serde_yaml::to_string(&definition).unwrap()).unwrap();
+
     let plan = fixture.compile().unwrap();
     let frozen = serde_json::to_value(plan).unwrap();
     assert_eq!(
-        frozen["plan"]["evaluation"]["marks"]["correct"]["inputs"][0],
-        "normal-exit"
+        frozen["plan"]["evaluation"]["marks"]["disk-size"]["tests"][0],
+        "divide"
     );
     assert_eq!(
-        frozen["plan"]["evaluation"]["rubrics"]["correctness"]["criteria"][0]["input"],
-        "correct"
+        frozen["plan"]["evaluation"]["marks"]["disk-size"]["calculation"],
+        "formula"
     );
 }
 

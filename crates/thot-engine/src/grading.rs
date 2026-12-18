@@ -2,7 +2,7 @@
 //! Author: Carlos; created 2026-12-13; last edited 2026-12-15.
 
 use crate::{
-    planning::evaluation::{Check, Evaluation, Predicate},
+    planning::evaluation::{Check, Evaluation, Mark, Predicate},
     sandbox_repository::on_demand::{self as repository, Attempt, Expedient, Stream},
 };
 use chrono::{DateTime, Utc};
@@ -224,55 +224,7 @@ fn evaluate(
     let mut rubrics = BTreeMap::new();
     let mut marks = BTreeMap::new();
     for (id, rule) in &rules.marks {
-        let inputs = rule
-            .inputs
-            .iter()
-            .map(|input| {
-                checks
-                    .get(input)
-                    .or_else(|| marks.get(input))
-                    .ok_or_else(|| format!("unknown mark input {input}"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut result = combine(&inputs);
-        if result.state == State::Resolved {
-            let mut values = inputs
-                .iter()
-                .map(|input| input.value.unwrap())
-                .collect::<Vec<_>>();
-            let value = match rule.calculation.as_str() {
-                "avg" => crate::rubrics::calculate(
-                    &values,
-                    "weighted_avg",
-                    Some(&vec![1.0; values.len()]),
-                ),
-                "weighted_avg" => {
-                    crate::rubrics::calculate(&values, "weighted_avg", Some(&rule.weights))
-                }
-                "min" => Ok(values.iter().copied().fold(f64::INFINITY, f64::min)),
-                "max" => Ok(values.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
-                "median" => {
-                    values.sort_by(f64::total_cmp);
-                    let middle = values.len() / 2;
-                    Ok(if values.len() % 2 == 0 {
-                        (values[middle - 1] + values[middle]) / 2.0
-                    } else {
-                        values[middle]
-                    })
-                }
-                _ => Err("unsupported frozen mark calculation".into()),
-            };
-            numeric(&mut result, value);
-            if result
-                .value
-                .is_some_and(|value| !(0.0..=1.0).contains(&value))
-            {
-                result.state = State::Pending;
-                result.value = None;
-                result.reasons.push("mark result is outside 0..=1".into());
-            }
-        }
-        result.scale = Some(1.0);
+        let result = formula_mark(run, student, rule);
         marks.insert(id.clone(), result);
     }
     for (id, rule) in &rules.rubrics {
@@ -298,18 +250,20 @@ fn evaluate(
             .collect::<Result<Vec<_>>>()?;
         let mut result = combine(&inputs);
         if result.state == State::Resolved {
-            let weighted = inputs
-                .iter()
-                .zip(&rule.criteria)
-                .map(|(r, c)| r.value.unwrap() * c.weight)
-                .collect::<Vec<_>>();
-            if rule.calculation != "weighted_sum" {
-                return Err("unsupported frozen rubric calculation".into());
-            }
-            numeric(
-                &mut result,
-                crate::rubrics::calculate(&weighted, "sum", None),
-            );
+            let values = inputs.iter().map(|r| r.value.unwrap()).collect::<Vec<_>>();
+            let weights = rule.criteria.iter().map(|c| c.weight).collect::<Vec<_>>();
+            let value = match rule.calculation.as_str() {
+                "weighted_sum" => values
+                    .iter()
+                    .zip(&weights)
+                    .map(|(value, weight)| value * weight)
+                    .sum(),
+                "weighted_avg" => {
+                    crate::rubrics::calculate(&values, "weighted_avg", Some(&weights))? * rule.scale
+                }
+                _ => return Err("unsupported frozen rubric calculation".into()),
+            };
+            numeric(&mut result, Ok(value));
         }
         result.scale = Some(rule.scale);
         rubrics.insert(id.clone(), result);
@@ -381,6 +335,77 @@ fn evaluate(
         rubrics,
         grades,
     })
+}
+
+/// Evaluate one formula mark from numeric constants and numeric fields in test JSON stdout.
+fn formula_mark(run: &Path, student: &Expedient, rule: &Mark) -> ValueResult {
+    let mut values = BTreeMap::new();
+    let mut evidence = Vec::new();
+    for (name, binding) in &rule.values {
+        let value = if let Some(literal) = binding.literal {
+            Ok(literal)
+        } else {
+            let test = binding.test.as_deref().unwrap_or_default();
+            match latest(student, test) {
+                None => Err(format!("{test}: committed observation missing")),
+                Some(attempt) if attempt.outcome != "completed" => {
+                    Err(format!("{test}: test outcome was {}", attempt.outcome))
+                }
+                Some(attempt) if attempt.stdout.truncated => {
+                    Err(format!("{test}: stdout truncated"))
+                }
+                Some(attempt) => match repository::read_stream(run, &attempt.stdout) {
+                    Err(error) => Err(format!("{test}: stdout evidence: {error}")),
+                    Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                        Err(error) => Err(format!("{test}: stdout is not valid JSON: {error}")),
+                        Ok(document) => numeric_json_path(
+                            &document,
+                            binding.jsonpath.as_deref().unwrap_or_default(),
+                        )
+                        .ok_or_else(|| format!("{test}: JSONPath did not select a number"))
+                        .inspect(|_| {
+                            evidence.push(reference(test, attempt, Some(attempt.stdout.clone())))
+                        }),
+                    },
+                },
+            }
+        };
+        match value {
+            Ok(value) if value.is_finite() => {
+                values.insert(name.clone(), value);
+            }
+            Ok(_) => {
+                return ValueResult::unresolved(
+                    State::Pending,
+                    format!("{name}: value is not finite"),
+                );
+            }
+            Err(reason) => return ValueResult::unresolved(State::Pending, reason),
+        }
+    }
+    let mut result = match rule.formula.as_deref() {
+        Some(formula) => match crate::formula::evaluate(formula, &values) {
+            Ok(value) if (0.0..=1.0).contains(&value) => ValueResult::resolved(value),
+            Ok(_) => ValueResult::unresolved(State::Pending, "mark result is outside 0..=1"),
+            Err(error) => ValueResult::unresolved(State::Pending, error),
+        },
+        None => ValueResult::unresolved(State::Pending, "formula is missing"),
+    };
+    result.scale = Some(1.0);
+    result.evidence = evidence;
+    result
+}
+
+/// Select a finite numeric value from an object using a restricted `$.field.path` JSONPath.
+fn numeric_json_path(document: &Value, path: &str) -> Option<f64> {
+    let mut value = document;
+    for field in path.strip_prefix("$.")?.split('.') {
+        if field.is_empty() || field.contains(['[', ']']) {
+            return None;
+        }
+        value = value.get(field)?;
+    }
+    value.as_f64().filter(|number| number.is_finite())
 }
 fn numeric(result: &mut ValueResult, value: Result<f64>) {
     match value {

@@ -63,9 +63,9 @@ The result describes the evaluated value and its state, reasons, and evidence. F
 
 #### `evaluation.marks`
 
-A list of configured marks, in authoring order. A mark calculates a numeric score from test observations by applying a formula to relevant quantities. Its value is between `0` and `1`: `1` represents the desired result, and the score decreases as the observed result moves farther from it. For example, a formula can reduce the score as a disk's real size diverges from its required size, or reduce it as the delay between the required and actual submission dates grows. The mark definition identifies the test inputs and calculation to use; there is no general default operation implied here.
+A list of configured marks, in authoring order. A mark calculates a numeric score from test observations by applying a formula to relevant quantities. Its value is between `0` and `1`: `1` represents the desired result, and the score decreases as the observed result moves farther from it. For example, a formula can reduce the score as a disk's real size diverges from its required size, or reduce it as the delay between the required and actual submission dates grows. The mark definition identifies the test inputs and calculation.
 
-Each mark record contains its `id`, optional `name` and `description`, the configured `operation`, the resulting value, and `tests` associated with its inputs. A missing result is represented as null.
+Each mark record contains its `id`, optional `name` and `description`, the configured `operation`, the resulting value, and `tests` associated with its inputs. Formula marks read finite numbers from test JSON output using configured JSONPath bindings or numeric constants. Their formula uses arithmetic, parentheses, and the `abs`, `min`, and `max` functions. A missing or invalid observation, invalid arithmetic, or a score outside `0` to `1` leaves the result unresolved. A missing result is represented as null.
 
 #### `evaluation.rubrics`
 

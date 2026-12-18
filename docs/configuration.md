@@ -526,14 +526,14 @@ Evaluation reads persisted observations. Use unique IDs across checks, marks, ru
 | `checks.<id>.parameters` | O `{}` | Operation-specific map below. Required children depend on operation |
 | `checks.<id>.decode` | O `none` | `none` or `stdout`. JSONPath checks require `stdout` and parse the test's complete stdout as JSON |
 | `checks.<id>.match` | O `all` | `all`, `any`, `one`, `none` or `majority` across selected tests. Strict majority exceeds half |
-| `marks.<id>.inputs` | R | Nonempty unique list of check or other mark IDs |
-| `marks.<id>.calculation` | O `avg` | `avg`, `weighted_avg`, `min`, `max`, `median`, `formula` or a registered mark calculation |
-| `marks.<id>.weights` | C weighted average only | One finite positive number per input in order |
-| `marks.<id>.formula` | C formula only | Arithmetic expression over declared inputs using `value(id)`, decimal constants, parentheses and `+ - * /`. No evaluation of executable code |
+| `marks.<id>.tests` | R | Unique test IDs whose observations provide numeric values |
+| `marks.<id>.calculation` | O `formula` | Only `formula` is supported for marks |
+| `marks.<id>.values` | R | Map formula variable names to a numeric literal or `{test: TEST_ID, jsonpath: $.field.path}` selecting a finite number from that test's JSON stdout |
+| `marks.<id>.formula` | R | Safe arithmetic expression over declared variable names. Supports decimal constants, parentheses, `+ - * /`, unary signs, `abs(x)`, `min(x, y, ...)`, and `max(x, y, ...)`; executable code is never evaluated |
 | `applicable_if` | O always | On any evaluation item, ID of a prerequisite check. False excludes this item, pending propagates |
 | `round_digits` | O no rounding | On marks, rubrics and grades, 0–10 decimal places, ties to even after calculation |
 
-**Current implementation limit.** The on-demand evaluator supports `avg`, `weighted_avg`, `min`, `max`, and `median` marks over checks or previously declared marks. Mark values must resolve to `0..=1`; weights are required only for `weighted_avg`. Formula marks, `applicable_if`, and `round_digits` are specified for later work and are rejected during planning today.
+Marks use test observations directly. For example, `values: {actual: {test: disk-probe, jsonpath: $.disk.bytes}, required: 100}` can be paired with `formula: max(0, 1 - abs(actual - required) / required)` to score relative size error. All mark values must resolve to `0..=1`; unresolved tests, invalid JSON, missing numeric paths, and invalid arithmetic yield pending results. `applicable_if` and `round_digits` are specified for later work and are rejected during planning today.
 
 | Check operation | Complete built-in parameter contract |
 | --- | --- |

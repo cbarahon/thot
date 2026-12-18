@@ -303,16 +303,18 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
         tests.push(Value::Mapping(record));
     }
     root.insert(Value::from("tests"), Value::Sequence(tests));
+    let mut evaluation = Mapping::new();
     for (section, operation) in [
         ("checks", "exit_code"),
-        ("marks", "mark"),
+        ("marks", ""),
         ("rubrics", "weighted_sum"),
         ("grades", "weighted_avg"),
     ] {
         let value =
             evaluation_section_summary(section, operation, &definition, &student.evaluation);
-        root.insert(Value::from(section), value);
+        evaluation.insert(Value::from(section), value);
     }
+    root.insert(Value::from("evaluation"), Value::Mapping(evaluation));
     Ok(Value::Mapping(root))
 }
 
@@ -395,6 +397,21 @@ fn evaluation_section_summary(
                         .filter_map(Value::as_str)
                         .map(Value::from),
                 ),
+                "marks" => {
+                    tests.extend(
+                        rule["tests"]
+                            .as_sequence()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(Value::from),
+                    );
+                    for (_, binding) in rule["values"].as_mapping().into_iter().flatten() {
+                        if let Some(test) = binding["test"].as_str() {
+                            tests.push(Value::from(test));
+                        }
+                    }
+                }
                 "rubrics" => {
                     for criterion in rule["criteria"].as_sequence().into_iter().flatten() {
                         if let Some(check) = criterion["input"].as_str() {
@@ -2336,21 +2353,18 @@ mod tests {
             .keys()
             .filter_map(serde_yaml::Value::as_str)
             .collect::<Vec<_>>();
-        assert_eq!(
-            keys,
-            [
-                "student",
-                "deliveries",
-                "tests",
-                "checks",
-                "marks",
-                "rubrics",
-                "grades"
-            ]
-        );
+        assert_eq!(keys, ["student", "deliveries", "tests", "evaluation"]);
         assert!(summary.get("nodes").is_none());
         assert!(summary.get("availability").is_none());
-        assert!(summary.get("evaluation").is_none());
+        assert_eq!(
+            summary["evaluation"]
+                .as_mapping()
+                .unwrap()
+                .keys()
+                .filter_map(serde_yaml::Value::as_str)
+                .collect::<Vec<_>>(),
+            ["checks", "marks", "rubrics", "grades"]
+        );
         assert_eq!(summary["tests"][0]["id"], "divide");
         assert_eq!(
             summary["tests"][0]

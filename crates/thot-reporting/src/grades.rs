@@ -628,7 +628,7 @@ fn render_student_report(
 fn render_student_calculation_guide(pdf: &mut PdfDocument, report: &Value) {
     pdf.section_break();
     pdf.heading("How final marks are calculated");
-    pdf.text("Tests provide evidence. Checks turn test results into pass/fail marks. Rubrics calculate marks from checks, then evaluation items combine rubric marks into the final grades.");
+    pdf.text("Tests provide evidence for checks and numeric marks. Rubrics combine checks and marks, then grades combine rubric scores.");
 
     let plan = &report["grading_plan"];
     let tests = array(&plan["tests"]);
@@ -1126,7 +1126,7 @@ fn render_professor_report(pdf: &mut PdfDocument, reports: &[Value], project: &s
 /// Append calculation guides and class summaries for `reports` to `pdf`.
 fn render_professor_calculation_guide(pdf: &mut PdfDocument, reports: &[Value]) {
     pdf.heading("How final marks are calculated");
-    pdf.text("Tests produce evidence for checks. Check outcomes are combined into rubric marks; evaluation items combine rubric marks into final grades. These tables show the configured inputs, calculations, and weights.");
+    pdf.text("Tests produce evidence for checks and numeric marks. Rubrics combine checks and marks; grades combine rubric scores. These tables show the configured inputs, calculations, and weights.");
     let empty = Value::Null;
     let plan = reports
         .iter()
@@ -1349,12 +1349,20 @@ fn render_mark_formulas(pdf: &mut PdfDocument, plan: &Value) {
         .map(|mark| {
             vec![
                 name_description(&string(&mark["name"]), &mark["description"]),
-                calculation_formula(
-                    &string(&mark["calculation"]),
-                    &string_array(&mark["inputs"]),
-                    &numeric_array(&mark["weights"]),
-                    None,
-                ),
+                if mark["formula"].as_str().is_some() {
+                    format!(
+                        "{}; tests: {}",
+                        string(&mark["formula"]),
+                        string_array(&mark["tests"]).join(", ")
+                    )
+                } else {
+                    calculation_formula(
+                        &string(&mark["calculation"]),
+                        &string_array(&mark["inputs"]),
+                        &numeric_array(&mark["weights"]),
+                        None,
+                    )
+                },
             ]
         })
         .collect::<Vec<_>>();

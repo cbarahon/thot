@@ -128,8 +128,9 @@ impl Run {
                     "name": id,
                     "description": rule_label(&self.assessment["marks"][&id], &id),
                     "calculation": rule["calculation"],
-                    "inputs": rule["inputs"],
-                    "weights": rule["weights"],
+                    "tests": rule["tests"],
+                    "values": rule["values"],
+                    "formula": rule["formula"],
                 })
             })
             .collect::<Vec<_>>();

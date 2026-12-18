@@ -19,16 +19,30 @@ pub(crate) struct Evaluation {
     pub(crate) grades: BTreeMap<String, Grade>,
 }
 
-/// A normalized mark calculated from resolved checks or earlier marks.
+/// A normalized formula mark calculated from test observations.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Mark {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
-    pub(crate) inputs: Vec<String>,
+    pub(crate) tests: Vec<String>,
     pub(crate) calculation: String,
-    pub(crate) weights: Vec<f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) values: BTreeMap<String, MarkValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) formula: Option<String>,
+}
+
+/// A scalar used by a formula mark, read from test JSON or supplied literally.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct MarkValue {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) test: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) jsonpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) literal: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -259,61 +273,116 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         keys(
             value,
             &path,
-            &["name", "description", "inputs", "calculation", "weights"],
+            &[
+                "name",
+                "description",
+                "tests",
+                "values",
+                "calculation",
+                "formula",
+            ],
         )?;
         reject_extras(value, &path)?;
-        let inputs = references(
+        let test_ids = references(
             value,
-            "inputs",
+            "tests",
             &path,
-            |id| checks.contains_key(id) || marks.contains_key(id),
+            |id| nodes.iter().any(|node| node.id == id),
             false,
         )?;
         let calculation = value
             .get("calculation")
             .map(|v| string(v, &format!("{path}.calculation")))
             .transpose()?
-            .unwrap_or("avg");
-        if !matches!(
-            calculation,
-            "avg" | "weighted_avg" | "min" | "max" | "median"
-        ) {
+            .unwrap_or("formula");
+        if calculation != "formula" {
             return Err(format!(
-                "{path}.calculation: unsupported mark calculation {calculation:?}"
+                "{path}.calculation: marks currently support only formula"
             ));
         }
-        let weights = if calculation == "weighted_avg" {
-            let values = list(
-                value
-                    .get("weights")
-                    .ok_or_else(|| format!("{path}.weights: required for weighted_avg"))?,
-                &format!("{path}.weights"),
-            )?;
-            let weights = values
+        let formula = string(&value["formula"], &format!("{path}.formula"))?.to_owned();
+        let mut bindings = BTreeMap::new();
+        if let Some(raw_values) = value.get("values") {
+            for (key, raw_binding) in map(raw_values, &format!("{path}.values"))? {
+                let key = string(key, &format!("{path}.values key"))?.to_owned();
+                let field = format!("{path}.values.{key}");
+                if key.is_empty()
+                    || !key.as_bytes()[0].is_ascii_alphabetic() && !key.starts_with('_')
+                    || !key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                {
+                    return Err(format!("{field}: formula variable must be an identifier"));
+                }
+                let binding = if raw_binding.is_mapping() {
+                    keys(raw_binding, &field, &["test", "jsonpath"])?;
+                    reject_extras(raw_binding, &field)?;
+                    let test = id(&raw_binding["test"], &format!("{field}.test"))?.to_owned();
+                    if !test_ids.contains(&test) {
+                        return Err(format!("{field}.test: test must be listed in {path}.tests"));
+                    }
+                    let jsonpath =
+                        string(&raw_binding["jsonpath"], &format!("{field}.jsonpath"))?.to_owned();
+                    if !jsonpath.strip_prefix("$.").is_some_and(|path| {
+                        path.split('.').all(|part| {
+                            !part.is_empty()
+                                && part
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                        })
+                    }) {
+                        return Err(format!(
+                            "{field}.jsonpath: expected a simple path such as $.field.value"
+                        ));
+                    }
+                    MarkValue {
+                        test: Some(test),
+                        jsonpath: Some(jsonpath),
+                        literal: None,
+                    }
+                } else {
+                    let literal = raw_binding
+                        .as_f64()
+                        .filter(|number| number.is_finite())
+                        .ok_or_else(|| {
+                            format!("{field}: expected a finite number or test JSONPath binding")
+                        })?;
+                    MarkValue {
+                        test: None,
+                        jsonpath: None,
+                        literal: Some(literal),
+                    }
+                };
+                if bindings.insert(key.clone(), binding).is_some() {
+                    return Err(format!("{path}.values: duplicate variable {key:?}"));
+                }
+            }
+        }
+        let bound_tests = bindings
+            .values()
+            .filter_map(|binding| binding.test.as_deref())
+            .collect::<BTreeSet<_>>();
+        if test_ids.is_empty()
+            || formula.trim().is_empty()
+            || bindings.is_empty()
+            || bound_tests.is_empty()
+            || test_ids
                 .iter()
-                .enumerate()
-                .map(|(index, weight)| {
-                    positive(Some(weight), 1.0, &format!("{path}.weights[{index}]"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            if weights.len() != inputs.len() {
-                return Err(format!("{path}.weights: expected one weight per input"));
-            }
-            weights
-        } else {
-            if value.get("weights").is_some() {
-                return Err(format!("{path}.weights: only valid with weighted_avg"));
-            }
-            vec![]
-        };
+                .any(|test| !bound_tests.contains(test.as_str()))
+        {
+            return Err(format!(
+                "{path}: formula marks require tests, values, and a formula"
+            ));
+        }
         marks.insert(
             name,
             Mark {
                 name: optional_text(value, "name", &path)?,
                 description: optional_text(value, "description", &path)?,
-                inputs,
+                tests: test_ids,
                 calculation: calculation.into(),
-                weights,
+                values: bindings,
+                formula: Some(formula),
             },
         );
     }
@@ -333,9 +402,10 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             ],
         )?;
         reject_extras(value, &path)?;
-        if value["calculation"].as_str() != Some("weighted_sum") {
+        let calculation = value["calculation"].as_str().unwrap_or("weighted_avg");
+        if !matches!(calculation, "weighted_avg" | "weighted_sum") {
             return Err(format!(
-                "{path}.calculation: only weighted_sum is supported for rubrics"
+                "{path}.calculation: expected weighted_avg or weighted_sum for rubrics"
             ));
         }
         let scale = positive(value.get("scale"), 10.0, &format!("{path}.scale"))?;
@@ -356,7 +426,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             }
             let weight = positive(criterion.get("weight"), 1.0, &format!("{field}.weight"))?;
             total += weight;
-            if total > scale {
+            if calculation == "weighted_sum" && total > scale {
                 return Err(format!(
                     "{field}.weight: maximum rubric points exceed its scale {scale}"
                 ));
@@ -374,7 +444,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             Rubric {
                 name: optional_text(value, "name", &path)?,
                 description: optional_text(value, "description", &path)?,
-                calculation: "weighted_sum".into(),
+                calculation: calculation.into(),
                 scale,
                 criteria,
             },
