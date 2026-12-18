@@ -1,6 +1,6 @@
 # On-demand architecture migration tracker
 
-[Case 1 · Bash division](#case-1-bash-division) · [Case 2 · OVA screening on KVM Debian](#case-2-ova-screening-on-kvm-debian)
+[Case 1 · Bash division](#case-1-bash-division) · [Case 2 · OVA screening on KVM Debian](#case-2-ova-screening-on-kvm-debian) · [Case 3 · Complete test migration](003-complete-tests-migration.md)
 
 ## Case 1 Bash division
 
