@@ -14,7 +14,8 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`libvirt/boot_capture`](tests/libvirt-boot_capture.md) | Debian | Cold-boot a disposable copy and record menu and screen evidence |
 | [`libvirt/destroy_vm`](tests/libvirt-destroy_vm.md) | Debian | Remove an imported VM and its owned files |
 | [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
-| [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Module only | Inventory a standalone disk and estimate usage |
+| [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Debian | Inventory a standalone disk and estimate usage |
+| [`libguestfs/linux_tinycore_info`](tests/libguestfs-linux_tinycore_info.md) | Debian | Identify Tiny Core from its bounded base initramfs |
 | [`test/output_fixture`](tests/test-output_fixture.md) | Both | Generate deterministic bytes for artifact qualification |
 | [`stats/regex_extract`](tests/data-operations.md#statsregex_extract) | Both | Summarize values captured from selected committed results |
 | [`stats/yaml_extract`](tests/data-operations.md#statsyaml_extract) | Both | Summarize scalar values selected from JSON or YAML results |
@@ -36,7 +37,7 @@ The [package declarations](../../packaging/native-tests/) and [engine workflow c
 
 ### Standalone CLI contract
 
-The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Bash, the output fixture and project executables use standalone dispatch. Legacy Bash plans and the existing disk and VM modules use the SDK interface with `name=JSON` arguments, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
+The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Bash, disk inspection, the output fixture and project executables use standalone dispatch. The disk executable retains its SDK request path when launched without an operation selector for older callers. VM lifecycle modules still use the SDK interface with `name=JSON` arguments, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
 
 Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, SDK request, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
 

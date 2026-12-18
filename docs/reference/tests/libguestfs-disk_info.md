@@ -2,7 +2,7 @@
 
 [Tests reference and shared settings](../tests-reference.md) · [Implementation](../../../apps/thot-test-modules/src/disk.rs)
 
-Native module only (`thot-test-disk`). No packaged provider exposes this operation. The example shows request parameters.
+Native Debian KVM operation (`thot-test-disk`). Supply a staged standalone disk image. The example shows request parameters.
 
 ```yaml
 disk_path: /work/system.qcow2
@@ -16,7 +16,7 @@ disk_name: system.qcow2
 | `disk_path` | Required absolute path under `/work` or `/run/thot/inputs`. Must be a regular file, not a symlink, and resolve within the same root. |
 | `disk_name` | Optional single filename equal to the last component of the path, including case and extension. |
 
-Format is chosen by case-insensitive extension. Use `.vdi`, `.vmdk`, `.qcow2` or `.vhdx` for their corresponding formats, `.vhd` for QEMU `vpc`, and `.img` or `.raw` for raw data. No explicit format, VM name, OVA, partition selector or write mode is accepted.
+Format is chosen by case-insensitive extension. Use `.vdi`, `.vmdk`, `.qcow2` or `.vhdx` for their corresponding formats, `.vhd` for QEMU `vpc`, and `.img` or `.raw` for raw data. This operation accepts only a standalone disk path and optional matching basename. It does not boot or modify the image.
 
 ## Execution and result
 

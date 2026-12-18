@@ -6,6 +6,8 @@ mod inventory;
 #[path = "disk/ova.rs"]
 mod ova;
 mod ovf_units;
+#[path = "disk/tinycore.rs"]
+mod tinycore;
 mod vmdk;
 #[path = "disk/windows.rs"]
 mod windows;
@@ -21,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
-use thot_test_sdk::{TestContext, parameters, serve};
+use thot_test_sdk::{TestContext, parameters, serve, standalone};
 
 const FORMATS: &[(&str, &str)] = &[
     ("vdi", "vdi"),
@@ -45,7 +47,11 @@ struct DiskParameters {
 /// # Parameters
 /// This method uses the current instance as its receiver, or accepts no explicit parameters.
 fn main() -> std::process::ExitCode {
-    serve(run)
+    if std::env::args_os().nth(1).is_some() {
+        run_cli()
+    } else {
+        serve(run)
+    }
 }
 /// Run for Thot native test module behavior.
 ///
@@ -53,6 +59,10 @@ fn main() -> std::process::ExitCode {
 /// - `request`: Value consumed by this function.
 /// - `_`: Value consumed by this function.
 fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, ModuleError> {
+    run_operation(request)
+}
+
+fn run_operation(request: &TestRequest) -> Result<Observation, ModuleError> {
     let operation = &request.operation;
     if operation == "ova/inspect_disks" {
         return inventory::inspect_ova(request);
@@ -72,9 +82,110 @@ fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, Module
     };
     match operation.as_str() {
         "libguestfs/disk_info" => disk_info(&disk, objects),
+        "libguestfs/linux_tinycore_info" => tinycore::inspect(&disk, &objects),
         _ => Err(ModuleError::InvalidRequest {
             message: format!("unsupported disk operation {operation:?}"),
         }),
+    }
+}
+
+fn run_cli() -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    let mut args = std::env::args().skip(1);
+    let Some(operation) = args.next() else {
+        standalone::diagnostic("invalid_invocation", "missing operation ID");
+        return standalone::invalid_invocation();
+    };
+    let allowed: &[&str] = match operation.as_str() {
+        "ova/inspect_disks" => &["ova", "imported_vm"],
+        "libguestfs/disk_info" | "libguestfs/linux_tinycore_info" => &["disk_path", "disk_name"],
+        "libguestfs/linux_rootfs_info" | "libguestfs/windows_system_info" => &[
+            "disk_path",
+            "disk_name",
+            "ova",
+            "imported_vm",
+            "disk_id",
+            "partition_number",
+        ],
+        _ => {
+            standalone::diagnostic(
+                "invalid_invocation",
+                format!("unsupported operation {operation:?}"),
+            );
+            return standalone::invalid_invocation();
+        }
+    };
+    let raw = match standalone::named(&args.collect::<Vec<_>>(), allowed) {
+        Ok(raw) => raw,
+        Err(message) => {
+            standalone::diagnostic("invalid_invocation", message);
+            return standalone::invalid_invocation();
+        }
+    };
+    if raw.values().any(|values| values.len() != 1) {
+        standalone::diagnostic(
+            "invalid_invocation",
+            "each parameter accepts exactly one value",
+        );
+        return standalone::invalid_invocation();
+    }
+    let mut parameters = Map::new();
+    for (name, values) in raw {
+        let value = values.into_iter().next().expect("cardinality checked");
+        let value = if name == "partition_number" {
+            match value.parse::<u32>() {
+                Ok(number) => json!(number),
+                Err(_) => {
+                    standalone::diagnostic(
+                        "invalid_invocation",
+                        "partition_number must be a positive integer",
+                    );
+                    return standalone::invalid_invocation();
+                }
+            }
+        } else {
+            json!(value)
+        };
+        parameters.insert(name, value);
+    }
+    let request = TestRequest {
+        capture: None,
+        schema_version: 1,
+        key: thot_core::native_test::AttemptKey {
+            run_id: "standalone".into(),
+            unit_id: "standalone".into(),
+            platform_id: "kvm-debian".into(),
+            test_id: "standalone".into(),
+            repetition: 1,
+            attempt: 1,
+        },
+        operation,
+        parameters,
+        prior_results: Vec::new(),
+        output_dir: None,
+        output_specs: Vec::new(),
+    };
+    match run_operation(&request) {
+        Ok(observation) => {
+            print!("{}", observation.stdout);
+            if !observation.stdout.ends_with('\n') && !observation.stdout.is_empty() {
+                println!();
+            }
+            eprint!("{}", observation.stderr);
+            if !observation.stderr.ends_with('\n') && !observation.stderr.is_empty() {
+                eprintln!();
+            }
+            ExitCode::from(u8::try_from(observation.exit_code).unwrap_or(1))
+        }
+        Err(ModuleError::InvalidRequest { message }) => {
+            standalone::diagnostic("invalid_invocation", message);
+            standalone::invalid_invocation()
+        }
+        Err(ModuleError::Infrastructure { message }) => {
+            standalone::diagnostic("measurement_failed", message);
+            ExitCode::from(5)
+        }
     }
 }
 /// Require inspection tools for Thot native test module behavior.
@@ -119,6 +230,7 @@ fn required_inspection_tools(operation: &str, ova_input: bool) -> Vec<&'static s
     let mut required = match operation {
         "ova/inspect_disks" => vec!["virt-filesystems", "virt-inspector", "guestfish"],
         "libguestfs/disk_info" => vec!["virt-filesystems"],
+        "libguestfs/linux_tinycore_info" => vec!["virt-filesystems", "virt-ls", "guestfish"],
         "libguestfs/linux_rootfs_info" => vec!["virt-filesystems", "virt-inspector"],
         "libguestfs/windows_system_info" => vec!["guestfish"],
         _ => Vec::new(),

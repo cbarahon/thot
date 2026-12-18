@@ -19,7 +19,8 @@ struct OvaParameters {
 /// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(super) fn inspect_ova(request: &TestRequest) -> Result<Observation, ModuleError> {
     let params: OvaParameters = parameters(request)?;
-    super::require_inspection_tools("ova/inspect_disks", true)?;
+    let uses_ova = validate_source(&params)?;
+    super::require_inspection_tools("ova/inspect_disks", uses_ova)?;
     if let Some(name) = params.imported_vm {
         let (paths, ids) = imported_disks(&name)?;
         let disks = paths
@@ -83,6 +84,14 @@ pub(super) fn inspect_ova(request: &TestRequest) -> Result<Observation, ModuleEr
         "extraction_and_validation_ms": extraction_ms,
         "inspection_ms": started.elapsed().as_millis(),
     })))
+}
+
+fn validate_source(params: &OvaParameters) -> Result<bool, ModuleError> {
+    match (params.ova.is_some(), params.imported_vm.is_some()) {
+        (true, false) => Ok(true),
+        (false, true) => Ok(false),
+        _ => invalid("supply exactly one of ova or imported_vm"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -455,6 +464,32 @@ fn parse_roots(xml: &[u8]) -> Result<Vec<Value>, ModuleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ova_inventory_requires_exactly_one_source() {
+        let ova = OvaParameters {
+            ova: Some("fixture.ova".into()),
+            imported_vm: None,
+        };
+        assert!(validate_source(&ova).unwrap());
+        let imported = OvaParameters {
+            ova: None,
+            imported_vm: Some("lab".into()),
+        };
+        assert!(!validate_source(&imported).unwrap());
+        let both = OvaParameters {
+            ova: Some("fixture.ova".into()),
+            imported_vm: Some("lab".into()),
+        };
+        assert!(validate_source(&both).is_err());
+        assert!(
+            validate_source(&OvaParameters {
+                ova: None,
+                imported_vm: None
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     /// Keeps partition and filesystem identity separate for Thot native test module behavior.
