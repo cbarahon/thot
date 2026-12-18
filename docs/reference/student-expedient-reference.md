@@ -6,6 +6,8 @@ The summary gives the instructor the information needed to review an assessment:
 
 ## YAML summary
 
+The [approved exit-code contract](tests-reference.md#exit-codes) distinguishes test process failures from the observed status of a submitted program. For future infrastructure warnings, retain the original status and diagnostics and review external code collisions. This distinction adds no fields to existing saved expedients.
+
 The summary structure has these top-level sections in this order:
 
 1. `student`

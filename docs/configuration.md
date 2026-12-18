@@ -448,6 +448,7 @@ An absent assignment can represent a missing submission. An unknown source or re
 | `deliveries.<id>.kind` | R | `file` or `directory`, verified during acquisition |
 | `deliveries.<id>.required` | O true | Boolean. A missing required input invokes the relevant grade policy. Optional absence skips consumers and makes their criteria inapplicable |
 | `extern.<id>.path` | R | Project-relative executable under `definition/extern/`, run inside the sandbox using the Thot test CLI contract |
+| `extern.<id>.flags` | O `[]` | Supported short switches, each a distinct single ASCII letter. The invocation chooses a subset. |
 | `extern.<id>.sha256` | O computed digest | Expected executable SHA-256. Freeze and verify before dispatch |
 | `extern.<id>.parameters`, `extern.<id>.outputs` | O each `{}` | Maps from parameter or output ID to its specification |
 | `parameters.<id>.kind` | R in external specification | `any`, `text`, `url`, `account`, `query`, `integer`, `boolean`, `file` or `directory` |
@@ -465,6 +466,10 @@ Professors supply interpreters and dependencies through preparation and ensure e
 
 ### Ordered workflow and test settings
 
+**Approved target, pending implementation.** The current planner rejects `flags` and `extern/<id>`. Under the [standalone CLI](reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments), declare allowed switches in the installed operation or `extern.<id>.flags`. Select them only on the node. Pass resolved parameters as `--parameter_name value`, repeating the pair for lists. Preserve underscores. Flags precede parameters. Reserve `output_dir` for agent-managed artifacts. No execution context is supplied on stdin.
+
+For example, given an executable declaring `h`, `c` and an integer `min_lines`, the node fragment `{flags: [h, c], parameters: {min_lines: 2}}` yields `-h -c --min_lines 2`. See the [exit-code contract](reference/tests-reference.md#exit-codes) before configuring checks on process results.
+
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
 | `platforms[].id` | R | Unique platform ID |
@@ -474,6 +479,7 @@ Professors supply interpreters and dependencies through preparation and ensure e
 | `tests[].id` | R | Unique test ID across the entire assessment, used by prerequisites and checks |
 | `tests[].test` | R | Installed operation ID, lifecycle operation below or `extern/<id>` |
 | `tests[].parameters` | O `{}` | Map of declared parameter names to bindings. Supply every required parameter |
+| `tests[].flags` | O `[]` | Executable tests only. Ordered list of distinct declared ASCII letters, case-sensitive. `[h, c]` emits `-h -c`. No dashes, bundles or attached values. |
 | `tests[].requires` | O `[]` | List of prerequisites, all must hold |
 | `tests[].filter_jsonpath`, `tests[].filter_grep` | O each absent | Structured extraction then text filtering. Each accepts one expression, an ordered list or a label-to-expression map |
 | `timeout_seconds` | O 60 | Duration per attempt, including acquisition or transfer when used |
@@ -537,7 +543,7 @@ Marks use test observations directly. For example, `values: {actual: {test: disk
 
 | Check operation | Complete built-in parameter contract |
 | --- | --- |
-| `exit_code` | Optional integer `equals`, default 0, range 0–255. Compare with recorded exit status |
+| `exit_code` | Optional integer `equals`, default 0, range 0–255. Compare with the observed exit status, preserving submitted child statuses. Infrastructure failures leave dependent results pending |
 | `regex` | Required string `pattern`, compiled regex. Optional `field` defaults to `stdout`, also accepts `stderr`. Pass on a match |
 | `jsonpath` | Required string `predicate`, supported JSONPath filter against complete JSON stdout. Pass when at least one array row matches. Filters support `&&`, scalar `==`/`!=`, and numeric `>`, `>=`, `<`, `<=`; for example `$.partitions[?(@.size_bytes >= 104857600 && @.size_bytes <= 524288000)]` |
 | `review` | Optional label `prompt`, default check ID. Await a durable instructor verdict; use `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]` after the run becomes terminal |

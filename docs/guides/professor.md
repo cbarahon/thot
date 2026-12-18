@@ -1,5 +1,7 @@
 # Professor guide
 
+See the [tests reference](../reference/tests-reference.md) for current operation support. Under the [approved infrastructure codes](../reference/tests-reference.md#reserved-infrastructure-codes), a probable infrastructure warning calls for reviewing stderr and the guest environment before grading. An external program may use a different convention. The new warnings and short flags are pending implementation.
+
 > **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
 
 ## Install

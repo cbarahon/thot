@@ -1,5 +1,11 @@
 # Developing native test modules
 
+For new standalone tests follow the [approved CLI](../reference/tests-reference.md#standalone-cli-contract), [Rust guide](../reference/tests/develop-rust.md) or [external guide](../reference/tests/develop-extern.md). Declare short switches, accept `--parameter_name value` pairs, capture observations through standard streams and follow the [exit-code table](../reference/tests-reference.md#exit-codes). The SDK is optional under that contract.
+
+## Existing SDK interface
+
+The instructions below describe the current release while standalone dispatch is pending.
+
 A native test module is a Linux x86-64 executable invoked by the Alpine agent.
 Its operation receives a typed request and returns an observation or a module
 error. The release pins each module executable by SHA-256 and declares its
@@ -9,8 +15,7 @@ operations, parameters, capabilities and optional output files in a catalogue.
 
 1. Add an executable under `apps/thot-test-modules/src` and declare its `[[bin]]`
    in that crate's `Cargo.toml`. Use `thot_test_sdk::serve` and a handler taking
-   `&TestRequest` and `&mut TestContext`; `output_fixture.rs` is a compact
-   example. Match `request.operation`, validate parameters, and return an
+   `&TestRequest` and `&mut TestContext`; see the [disk dispatcher](../../apps/thot-test-modules/src/disk.rs). Match `request.operation`, validate parameters, and return an
    `Observation` with exit code, stdout and stderr. Return `ModuleError` for
    invalid requests or infrastructure errors. Progress events can be emitted
    through the context.

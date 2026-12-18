@@ -30,6 +30,8 @@ cargo build --release --target x86_64-unknown-linux-musl -p thot-test-modules
 
 ### 1.2. Developing Native Test Modules
 
+The [standalone CLI decision](decisions/0016-standalone-test-cli.md) defines the next interface for internal and external executables. Use the [test developer guides](reference/tests-reference.md#develop-a-test) for registration, parameter encoding, short switches and infrastructure diagnostics. The instructions below describe the earlier SDK protocol.
+
 Native test modules are static Linux x86-64 executables invoked inside the disposable guest by `thot-alpine-agent`.
 
 1. **Implement the handler** in `apps/thot-test-modules/src/` and register a `[[bin]]` in `apps/thot-test-modules/Cargo.toml`. Use `thot_test_sdk::serve` with a handler taking `&TestRequest` and `&mut TestContext` (see `output_fixture.rs` for a compact example; ABI contracts live in `crates/thot-core/src/native_test.rs` and `crates/thot-test-sdk/src/lib.rs`).
@@ -220,6 +222,8 @@ Each authoring test defines `id`, `test` (native operation or `extern/<path>`), 
 ## 4. Packaged Native Test and Assessment Reference
 
 ### 4.1. Native Test Catalogue
+
+For current on-demand operation availability and approved CLI changes, use the [tests reference](reference/tests-reference.md). The historical catalog below includes operations outside the current package.
 
 Parameters marked **Req** must be supplied or resolved. File limits are in bytes. Preparation must install required guest packages (`libvirt`, `qemu`, `libguestfs-tools`, `guestfs-tools`, `nmap`, `tesseract-ocr`, etc.).
 

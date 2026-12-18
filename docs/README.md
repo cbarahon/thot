@@ -14,6 +14,8 @@ Thot is a modular, project-centred automated assessment system migrating toward 
 
 ## Core Architecture & Reference Documentation
 
+- [Tests reference](reference/tests-reference.md) covers available tests and the approved standalone CLI, flag syntax and exit codes. See [ADR 0016](decisions/0016-standalone-test-cli.md) for migration.
+
 - [Configuration architecture and YAML reference](configuration.md) covers the proposed on-demand files, precedence, professor workflow and field contracts.
 
 - [Requirements](requirements.md): functional requirements, quality requirements (on-demand execution, userspace isolation, failure separation, run-context interpretation), constraints, and qualification status.

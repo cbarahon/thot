@@ -57,6 +57,8 @@ that follow `thot report`.
 
 ## Build and validate
 
+See the [tests reference](docs/reference/tests-reference.md) for packaged operations, developer guides and the approved standalone CLI contract. The new interface is pending implementation.
+
 Use a current stable Rust toolchain:
 
 ```sh

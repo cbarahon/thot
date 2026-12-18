@@ -1,5 +1,7 @@
 # Creating a project
 
+The [approved assessment syntax](../configuration.md#ordered-workflow-and-test-settings) adds node-level `flags: [h, c]` for declared switches and maps each resolved parameter to `--parameter_name value`. The installed planner still rejects `flags` and project-defined `extern/<id>`. Use the [tests reference](../reference/tests-reference.md) to check provider compatibility.
+
 > **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
 
 The target project is a self-contained directory with reusable assessment definition, group instances, read-only original deliveries, and immutable run history. This page documents the concrete `thot.dev/v4` sandbox project format used by the example; it is an implementation-oriented guide, not the canonical target layout. Keep credentials outside project files.

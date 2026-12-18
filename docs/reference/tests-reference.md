@@ -1,0 +1,161 @@
+# Thot tests reference
+
+Tests collect evidence for a student. Checks interpret that evidence, so a successful probe can report an absent operating system and a nonzero script exit can be the expected answer. Use the operation name in `test` and choose a unique node `id` for each invocation.
+
+| Operation | Provider | Purpose and principal result |
+| --- | --- | --- |
+| [`delivery/acquire`](tests/delivery-acquire.md) | Both | Resolve an assignment and record availability |
+| [`delivery/transfer`](tests/delivery-transfer.md) | Both | Verify and copy the acquired file into the guest |
+| [`bash/run`](tests/bash-run.md) | Alpine | Run a script with positional arguments and capture both streams |
+| [`libvirt/import_ova`](tests/libvirt-import_ova.md) | Debian | Convert an appliance into an owned, powered-off VM |
+| [`ova/inspect_disks`](tests/ova-inspect_disks.md) | Debian | Enumerate disks, partitions and possible OS roots |
+| [`libguestfs/linux_rootfs_info`](tests/libguestfs-linux_rootfs_info.md) | Debian | Identify a Linux root and read release and mount information |
+| [`libguestfs/windows_system_info`](tests/libguestfs-windows_system_info.md) | Debian | Identify Windows installations and read offline version data |
+| [`libvirt/boot_capture`](tests/libvirt-boot_capture.md) | Debian | Cold-boot a disposable copy and record menu and screen evidence |
+| [`libvirt/destroy_vm`](tests/libvirt-destroy_vm.md) | Debian | Remove an imported VM and its owned files |
+| [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
+| [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Module only | Inventory a standalone disk and estimate usage |
+| [`extern/<id>`](tests/extern.md) | Approved design | Run a project-supplied executable. Neither current provider accepts this workflow declaration. |
+
+The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. The libvirt dispatcher exposes no independent start or stop operation.
+
+## Global guidelines for tests
+
+### Standalone CLI contract
+
+**Approved for implementation.** This section defines the new test interface. The operation pages describe the current binaries. The current planner rejects `flags` and project-defined `extern/<id>` operations. Current native binaries still use `name=JSON`, context on stdin and SDK events on stdout. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for migration and compatibility.
+
+Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, SDK request, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
+
+Rust is preferred for internal tests. The SDK is optional. Its role under this contract is to simplify CLI parsing, diagnostics, exit codes and artifact handling. Any language can implement the same interface directly.
+
+### From assessment YAML to command-line arguments
+
+This example uses an illustrative project executable registered as `extern/summary` at `definition/extern/summary`. Its short switches select headers (`h`) and counts (`c`). The preceding `copy` node transfers the `answer` delivery.
+
+```yaml
+- id: count-lines
+  test: extern/summary
+  requires: [copy]
+  flags: [h, c]
+  parameters:
+    input: {delivery: answer}
+    min_lines: 2
+    label: ["Part A", "-draft"]
+    strict: false
+  timeout_seconds: 15
+```
+
+With the illustrative guest path below, the equivalent shell command is
+
+```sh
+./summary -h -c --input '/work/answer file' --label 'Part A' --label '-draft' --min_lines 2 --strict false
+```
+
+The agent passes an argument vector directly. Shell quotes above show argument boundaries. No shell expansion, word splitting, interpolation or globbing occurs.
+
+1. Resolve the executable from the installed catalog or project declaration. A binary serving multiple operations receives the operation ID as its first positional argument, e.g. `thot-test-disk libguestfs/linux_rootfs_info --disk_id disk1 --imported_vm lab --partition_number 2`. A dedicated executable receives no implicit operation or node ID.
+2. Emit optional node-level `flags` first in list order. Each item must be a distinct, case-sensitive, single ASCII letter declared by the operation. `[h, c]` produces two tokens `-h -c`. Omission or `[]` emits none. Reject `-h`, `hc`, duplicates, undeclared switches and non-string values at validation. Flags take no values. Their meanings are local to the executable. Do not assign `-h` to help if the operation already uses it.
+3. Validate `parameters` against the operation schema. Resolve defaults, staged file or directory paths and `from_result` values before launch. Emit each name in ascending ASCII order as **`--parameter_name value`**, preserving underscores. The option and its value are two separate arguments. The parser must consume the next argument as data even if empty or beginning with `-`. Reject NUL, missing values and unknown options. Node settings such as `requires`, `flags` and `timeout_seconds` are never emitted as named parameters.
+4. Send strings and paths verbatim, integers in decimal and booleans as `true` or `false`. A Boolean parameter always takes a value. Repeat the option for each list element in order. An empty list emits nothing, so the parser must treat absence as empty for list inputs without defaults. Apply defaults only during binding. For a declared structured value use one compact JSON argument. Keep large payloads in files and secrets out of process arguments.
+5. For operations declaring artifacts, the agent appends `--output_dir PATH` pointing to a fresh writable directory. Reserve `output_dir` for this purpose. Outside Thot the caller supplies the path. Write only declared relative files there. The agent enforces limits, validates paths and types, computes digests and creates the manifest.
+
+### Streams and execution ownership
+
+The engine retains run, student, platform, test, repetition and attempt identities. The agent supervises deadlines, child processes, stream capture and resource limits. **Stdin receives EOF by default** and is reserved for future explicit input data. No SDK context, prompts or hidden control messages are required. Optional progress goes to a separate agent-provided file descriptor when available. Execution must succeed without that channel.
+
+Thot captures the process exit status, stdout and stderr separately, including truncation information. Keep the original bytes. Tests that execute submitted programs must distinguish the child's outcome from the test executable's own status. For example, a successful Bash runner can observe a child exit of 99 or 101. Preserve that value as the child observation for checks and retain the runner status separately. Never classify student-controlled exit codes as infrastructure reports.
+
+### Output and diagnostics
+
+Whenever practical, use **one UTF-8 YAML document per nonempty observation stream**. This is a recommendation. Existing tests also return JSON, plain text or raw bytes. Preserve raw output when its exact contents are the subject of the test. Keep ordinary results on stdout and actionable diagnostics on stderr. Leave stderr empty when there is nothing to report.
+
+For example, a probe that completed its search and found no matching files could return exit code 0 with this stdout.
+
+```yaml
+schema_version: 1
+status: complete
+matching_files: 0
+```
+
+A check can then decide whether zero matches is acceptable. For a recoverable limitation, use a stable diagnostic identifier and a human-readable explanation on stderr, for example `{code: metadata_unavailable, message: "File timestamps could not be read"}`. Document missing fields and partial results. Check stream truncation before parsing a document.
+
+### Exit codes
+
+**Mandatory for internal tests and recommended for external tests.** These codes describe the test process. A successful measurement returns 0 even when it discovers an unexpected result. Checks decide academic correctness. For example, a format validator that can establish that a document is malformed returns 0 with that finding. A probe that needs to parse the document and cannot proceed returns 4.
+
+| Exit | Meaning |
+| ---: | --- |
+| 0 | Measurement completed and produced an observation |
+| 1 | General measurement failure with no more specific code |
+| 2 | Invalid invocation, missing required argument or invalid parameter value |
+| 3 | Supplied input cannot be read |
+| 4 | Unsupported or malformed input prevents measurement |
+| 5 | Required dependency unavailable, cause unspecified |
+| 6 | Test's own measurement deadline expired |
+| 7 | Unexpected internal test error |
+| 8 | Insufficient permissions, cause unspecified |
+| 9 | Insufficient resources, cause unspecified |
+| 10 | Output generation failed |
+
+### Reserved infrastructure codes
+
+Reserve **101–119** for infrastructure. Use a specific code below when a known environment problem prevents the measurement. Keep the general codes above for failures without that diagnosis. For example, use 5 for an unresolved dependency failure and 101 when a required guest executable is missing. A network probe that successfully observes an unreachable target reports the finding with 0. Use 102 if a missing network prevents a different measurement.
+
+| Exit | Probable infrastructure problem | Suggested first check |
+| ---: | --- | --- |
+| 101 | Missing required executable, interpreter or library | Guest preparation packages and search path |
+| 102 | Network unavailable or no route | Network policy, interface and routing |
+| 103 | DNS resolution failed | Guest resolver and configured hostname |
+| 104 | Required service unavailable | Service status and endpoint |
+| 105 | Authentication or authorization failed | Credential validity and service access |
+| 106 | Sandbox permission or isolation restriction | Guest identity, groups and mount permissions |
+| 107 | Storage exhausted or quota exceeded | Free blocks, inodes and output quota |
+| 108 | Memory or process capacity exhausted | Guest sizing and process limits |
+| 109 | Required virtualization or hardware feature unavailable | KVM access and nested virtualization |
+| 110 | Incompatible runtime, tool version or platform | Installed versions and architecture |
+| 111 | Verified input missing or corrupted during staging | Transfer logs, size and digest |
+| 112 | Infrastructure I/O failure | Filesystem, device and share health |
+| 113 | Required infrastructure operation timed out | Service health and operation deadline |
+| 114 | Required artifact storage unavailable | Attempt output mount and writability |
+| 115–119 | Reserved for future assignments | Leave unused |
+
+Internal tests must use assigned codes only. Other values, including 11–100 and 120–255, have no Thot test meaning. Preserve raw statuses from external programs. Do not infer infrastructure failure merely because a value is above 100. Record signal termination, launch failures and supervisor timeouts separately, without inventing a process exit code.
+
+For a reserved diagnostic, show the instructor **probable infrastructure error**, the original exit code, its meaning, the affected test and attempt, and available stderr. Keep dependent grades pending for internal infrastructure failures. External programs may assign different meanings. Flag a matching external status for review, preserve its evidence and avoid automatic penalties, retries or definitive classification based solely on that number. Confirmed agent failures take precedence. Apply the configured retry policy only to failures independently classified as retryable.
+
+### Reliability and repeatability
+
+- Treat submitted files as read-only. Write temporary data in an attempt-specific location and publish only declared artifacts.
+- Make reruns safe after interruption. Avoid relying on prior working-directory contents, interactive input, host paths or undeclared tools.
+- Bound execution time, memory, output and child processes. Report incomplete measurements explicitly and keep credentials and unnecessary personal data out of evidence.
+- Document units, field types, status values, dependencies and platform requirements. Test expected and unexpected findings separately from malformed requests and infrastructure failures.
+
+## Develop a test
+
+- [Internal Rust modules](tests/develop-rust.md) covers the SDK, a complete handler, catalog registration, packaging and end-to-end verification.
+- [External programs in any language](tests/develop-extern.md) covers a standalone program, a guest adapter and the proposed project integration. See the [external test reference](tests/extern.md) for configuration and current limitations.
+
+## Build a workflow
+
+Place the YAML list items from these pages under `platforms[].tests` in `definition/assessment.yaml` (`thot.assessment/v1`). Declare file IDs in `deliveries` and assign sources in the instance. Use the full examples for platform setup and checks.
+
+- [Bash division](../../examples/bash-hello-world/definition/assessment.yaml) acquires and transfers one file, then calls it repeatedly with different arguments.
+- [OVA screening](../../examples/ova-screening-kvm-debian/definition/assessment.yaml) shares the acquired input read-only, imports it once, inventories it, probes selected partitions, captures boot attempts, destroys the import and releases staging. Enable sharing on the host for this configuration. Size guest storage separately from the delivery limit.
+
+## Shared node settings
+
+Supply `id`, `test` and a `parameters` map. The approved [CLI contract](#from-assessment-yaml-to-command-line-arguments) also defines optional `flags` for executable tests. Unknown parameters fail planning. Optional `name` and `description` describe the node. In `requires`, list distinct earlier test IDs on the same platform or availability gates such as `{delivery: ova}`. A result source must also appear as a required test. Optional `filter_grep` takes a Rust regex and `filter_jsonpath` must begin with `$.`. Keep the original streams for diagnosis.
+
+Override these integers directly on the node or set inherited values under `test` at platform level. Values below are [built-in fallbacks](../../crates/thot-core/src/on_demand/settings.rs) before profile and project overrides. All ranges are inclusive.
+
+| Setting | Fallback | Range and meaning |
+| --- | ---: | --- |
+| `timeout_seconds` | 60 | 1–86,400 seconds per attempt, also bounded by remaining student time |
+| `retries` | 0 | 0–10 additional attempts for retryable failures |
+| `stdout_bytes` | 16,384 | 1–67,108,864 bytes of standard output |
+| `stderr_bytes` | 16,384 | 1–67,108,864 bytes of standard error |
+
+Text literals accept strings, booleans and finite numbers converted to text, up to 65,536 UTF-8 bytes each with no NUL. Quote numbers to preserve leading zeroes. Wrap text starting with `$.student` in `{literal: ...}` to pass it literally. Use actual integers and booleans for typed parameters.
+
+Native results include `exit_code`, `stdout` and `stderr`. Check timeout and truncation flags before parsing. Increase stream limits for large inventories. Invalid requests and infrastructure failures can prevent an observation entirely. See the [student expedient reference](student-expedient-reference.md) for persisted evidence. Run `thot validate` before dispatch and `thot report test_stats` after execution.
