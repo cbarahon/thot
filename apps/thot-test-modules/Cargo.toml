@@ -16,6 +16,7 @@ path="src/libvirt.rs"
 [dependencies]
 thot-core={path="../../crates/thot-core"}
 thot-test-sdk={path="../../crates/thot-test-sdk"}
+thot-test-logic={path="../../crates/thot-test-logic"}
 serde_json.workspace=true
 serde.workspace=true
 serde_yaml.workspace=true
@@ -31,3 +32,7 @@ image={version="0.25",default-features=false,features=["jpeg","png"]}
 [[bin]]
 name = "thot-test-output-fixture"
 path = "src/output_fixture.rs"
+
+[[bin]]
+name = "thot-test-stats"
+path = "src/stats.rs"

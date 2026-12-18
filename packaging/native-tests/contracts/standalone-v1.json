@@ -90,6 +90,11 @@
         "cardinality": "many",
         "kind": "text",
         "required": true
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": false
       }
     },
     "providers": [
@@ -122,6 +127,11 @@
       "value": {
         "default": 0,
         "kind": "any",
+        "required": false
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
         "required": false
       }
     },
@@ -1135,6 +1145,11 @@
         "cardinality": "many",
         "kind": "text",
         "required": true
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": false
       }
     },
     "providers": [
@@ -1166,6 +1181,11 @@
         "cardinality": "many",
         "kind": "text",
         "required": true
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": false
       }
     },
     "providers": [

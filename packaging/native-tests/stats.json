@@ -1,0 +1,13 @@
+{
+  "module_id": "thot-test-stats",
+  "package": "thot-test-stats",
+  "capabilities": [],
+  "operations": {
+    "stats/regex_extract": null,
+    "stats/yaml_extract": null,
+    "aggr/select": null,
+    "aggr/join": null,
+    "import/csv": null
+  },
+  "standalone": true
+}

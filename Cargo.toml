@@ -6,6 +6,7 @@ members = [
   "crates/thot-engine", "crates/thot-delivery", "apps/thot-cli",
   "apps/thot-alpine-agent", "apps/thot-test-modules",
   "crates/thot-reporting",
+  "crates/thot-test-logic",
 ]
 exclude = ["retired"]
 
@@ -26,4 +27,5 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde_yaml = "0.9"
 sha2 = "0.10"
 regex = "1"
+serde_json_path = "0.7"
 uuid = { version = "1", features = ["v4", "serde"] }

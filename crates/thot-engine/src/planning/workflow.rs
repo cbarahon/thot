@@ -107,7 +107,7 @@ pub(super) fn compile(
     .into_iter()
     .chain(test_fields)
     .collect();
-    let mut ids = BTreeSet::new();
+    let mut ids = BTreeSet::<&str>::new();
     let mut acquired = BTreeSet::new();
     let mut released = BTreeSet::new();
     let mut transfers = BTreeMap::new();
@@ -177,6 +177,15 @@ pub(super) fn compile(
                 );
             }
         }
+        let uses_committed_results = matches!(
+            name,
+            "stats/regex_extract" | "stats/yaml_extract" | "aggr/select" | "aggr/join"
+        );
+        if uses_committed_results && parameters.contains_key("results_file") {
+            return Err(format!(
+                "{params_path}.results_file: this engine-generated input cannot be assigned by the assessment"
+            ));
+        }
         let mut tested = BTreeSet::new();
         let mut available = BTreeSet::new();
         let mut requires = Vec::new();
@@ -223,8 +232,53 @@ pub(super) fn compile(
                 ));
             }
         }
+        if uses_committed_results {
+            let Binding::Text(selectors) = parameters
+                .get("tests")
+                .ok_or("data operation selectors missing")?
+            else {
+                return Err(format!("{params_path}.tests: expected repeated test IDs"));
+            };
+            let mut distinct = BTreeSet::new();
+            if selectors.is_empty()
+                || selectors.iter().any(|selector| {
+                    selector.is_empty() || selector.contains(',') || !distinct.insert(selector)
+                })
+            {
+                return Err(format!(
+                    "{params_path}.tests: selectors must be distinct, nonempty IDs supplied as repeated values"
+                ));
+            }
+            for selector in selectors {
+                let matched = ids
+                    .iter()
+                    .filter(|candidate| {
+                        *candidate == selector
+                            || candidate
+                                .strip_prefix(selector)
+                                .and_then(|tail| tail.strip_prefix('_'))
+                                .is_some_and(|digits| {
+                                    digits.len() >= 2
+                                        && digits.bytes().all(|byte| byte.is_ascii_digit())
+                                })
+                    })
+                    .collect::<Vec<_>>();
+                if matched.is_empty() || matched.iter().any(|source| !tested.contains(*source)) {
+                    return Err(format!(
+                        "{params_path}.tests: selector {selector:?} must identify earlier required same-platform tests"
+                    ));
+                }
+            }
+        }
         if super::disk_identity_operation(name) {
             validate_result_pairs(&parameters, &params_path)?;
+        }
+        if name == "import/csv"
+            && parameters.contains_key("external_id") == parameters.contains_key("delivery_name")
+        {
+            return Err(format!(
+                "{params_path}: import/csv requires exactly one of external_id or delivery_name"
+            ));
         }
         if let Some(interface) = contract.interface {
             for binding in parameters.values() {

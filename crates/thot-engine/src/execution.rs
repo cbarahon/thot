@@ -184,8 +184,21 @@ pub fn execute(
                         || serde_json::json!({"available":true,"attempt":receipt.attempt}),
                     );
                 }
-                let blocked_reason = recovery_blocked
-                    .or_else(|| prerequisite_failure(prerequisites, &results, &available));
+                let blocked_reason = recovery_blocked.or_else(|| {
+                    if matches!(
+                        operation,
+                        "stats/regex_extract" | "stats/yaml_extract" | "aggr/select" | "aggr/join"
+                    ) {
+                        prerequisite_failure_for_results(
+                            prerequisites,
+                            &results,
+                            &available,
+                            &prior_observations,
+                        )
+                    } else {
+                        prerequisite_failure(prerequisites, &results, &available)
+                    }
+                });
                 let blocked = blocked_reason.is_some();
                 let retries = node["settings"]["retries"]
                     .as_u64()
@@ -704,7 +717,7 @@ pub fn execute(
                                     let offered = offered_modules
                                         .get(test)
                                         .ok_or("native operation was not frozen in module offer")?;
-                                    let parameters = native_parameters(
+                                    let mut parameters = native_parameters(
                                         native_bindings
                                             .as_ref()
                                             .ok_or("native parameter bindings missing")?,
@@ -726,6 +739,39 @@ pub fn execute(
                                                     .ok_or("delivery file limit missing")?,
                                         },
                                     )?;
+                                    if matches!(
+                                        operation,
+                                        "stats/regex_extract"
+                                            | "stats/yaml_extract"
+                                            | "aggr/select"
+                                            | "aggr/join"
+                                    ) {
+                                        let fixture = selected_results_fixture(
+                                            source,
+                                            node,
+                                            test,
+                                            &parameters,
+                                            &prior_observations,
+                                        )?;
+                                        let fixture_path = format!(
+                                            "/work/.thot/results/{}-{}.json",
+                                            crate::sandbox_repository::on_demand::encode_id(test),
+                                            attempt
+                                        );
+                                        let digest = format!("{:x}", Sha256::digest(&fixture));
+                                        thot_core::sandbox_transfer::stage_stream(
+                                            session.channel(),
+                                            fixture.as_slice(),
+                                            &fixture_path,
+                                            fixture.len() as u64,
+                                            &digest,
+                                            deadline,
+                                        )?;
+                                        parameters.insert(
+                                            "results_file".into(),
+                                            Value::String(fixture_path),
+                                        );
+                                    }
                                     let stdout_limit = node["settings"]["stdout_bytes"]
                                         .as_u64()
                                         .ok_or("stdout limit missing")?
@@ -1014,9 +1060,12 @@ pub fn execute(
                             )
                     };
                     let output_record = serde_json::json!({
+                        "test_id": test,
+                        "status": outcome,
                         "outcome": outcome,
                         "exit_code": observation.exit_code,
                         "stdout": std::str::from_utf8(&observation.stdout).ok(),
+                        "stderr": std::str::from_utf8(&observation.stderr).ok(),
                         "stdout_truncated": observation.stdout_truncated,
                         "stderr_truncated": observation.stderr_truncated
                     });
@@ -1639,15 +1688,105 @@ fn committed_observations(
         observations.insert(
             test.clone(),
             serde_json::json!({
+                "test_id": test,
+                "status": attempt.outcome,
                 "outcome": attempt.outcome,
                 "exit_code": attempt.exit_code,
                 "stdout": String::from_utf8(stdout).ok(),
+                "stderr": String::from_utf8(read_verified_stream(run, &attempt.stderr)?).ok(),
                 "stdout_truncated": attempt.stdout.truncated,
                 "stderr_truncated": attempt.stderr.truncated
             }),
         );
     }
     Ok(observations)
+}
+
+const MAX_RESULTS_FIXTURE_BYTES: usize = 16 * 1024 * 1024;
+
+fn selected_results_fixture(
+    plan: &Value,
+    node: &Value,
+    current_test: &str,
+    parameters: &serde_json::Map<String, Value>,
+    committed: &BTreeMap<String, Value>,
+) -> Result<Vec<u8>> {
+    let selectors = parameters
+        .get("tests")
+        .and_then(Value::as_array)
+        .ok_or("data operation requires repeated --tests selectors")?;
+    if selectors.is_empty()
+        || selectors
+            .iter()
+            .any(|value| value.as_str().is_none_or(str::is_empty))
+    {
+        return Err("data operation requires nonempty test selectors".into());
+    }
+    let nodes = plan["nodes"]
+        .as_array()
+        .ok_or("frozen plan nodes missing")?;
+    let current_index = nodes
+        .iter()
+        .position(|candidate| candidate["id"] == current_test)
+        .ok_or("current data operation is not in the frozen plan")?;
+    let required = node["requires"]
+        .as_array()
+        .ok_or("data operation requirements missing")?;
+    let mut rows = Vec::new();
+    for (index, source) in nodes.iter().enumerate() {
+        if index >= current_index {
+            break;
+        }
+        let Some(test_id) = source["id"].as_str() else {
+            continue;
+        };
+        let selected = selectors.iter().filter_map(Value::as_str).any(|selector| {
+            test_id == selector
+                || test_id
+                    .strip_prefix(selector)
+                    .and_then(|tail| tail.strip_prefix('_'))
+                    .is_some_and(|digits| {
+                        digits.len() >= 2 && digits.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+        });
+        if !selected {
+            continue;
+        }
+        if !required.iter().any(|value| {
+            value.as_str() == Some(test_id)
+                || value.get("test").and_then(Value::as_str) == Some(test_id)
+        }) {
+            return Err(format!(
+                "selected source {test_id} must be a declared predecessor"
+            ));
+        }
+        let result = committed
+            .get(test_id)
+            .ok_or_else(|| format!("selected source {test_id} has no committed observation"))?;
+        rows.push(result.clone());
+    }
+    for selector in selectors.iter().filter_map(Value::as_str) {
+        if !rows.iter().any(|row| {
+            let id = row["test_id"].as_str().unwrap_or_default();
+            id == selector
+                || id
+                    .strip_prefix(selector)
+                    .and_then(|tail| tail.strip_prefix('_'))
+                    .is_some_and(|digits| {
+                        digits.len() >= 2 && digits.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+        }) {
+            return Err(format!(
+                "selected source {selector} is missing, future, or uncommitted"
+            ));
+        }
+    }
+    let bytes = serde_json::to_vec(&serde_json::json!({"schema_version":1,"observations":rows}))
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_RESULTS_FIXTURE_BYTES {
+        return Err("selected results exceed the 16 MiB fixture limit".into());
+    }
+    Ok(bytes)
 }
 
 /// Verify that a rebuilt nested VM preserves the committed OVA and disk identities.
@@ -2431,6 +2570,29 @@ fn prerequisite_failure(
         }
     })
 }
+
+fn prerequisite_failure_for_results(
+    prerequisites: &[Value],
+    results: &BTreeMap<String, bool>,
+    available: &BTreeMap<String, Value>,
+    observations: &BTreeMap<String, Value>,
+) -> Option<String> {
+    prerequisites.iter().find_map(|requirement| {
+        if let Some(test) = requirement["test"].as_str() {
+            let completed_observation = observations
+                .get(test)
+                .is_some_and(|value| value["status"] == "completed");
+            (!(completed_observation || results.get(test).copied().unwrap_or(false)))
+                .then(|| format!("required test {test} has no completed observation"))
+        } else {
+            let delivery = requirement["delivery"].as_str().unwrap_or("unknown");
+            (!available
+                .get(delivery)
+                .is_some_and(|value| value["available"] == true))
+            .then(|| format!("required delivery {delivery} is unavailable"))
+        }
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2474,6 +2636,38 @@ mod tests {
                 &[serde_json::json!({"test":"acquire-script"})],
                 &BTreeMap::new(),
                 &available
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn data_operations_accept_completed_nonzero_sources_but_not_runner_failures() {
+        let prerequisites = [serde_json::json!({"test":"source"})];
+        let results = BTreeMap::from([("source".into(), false)]);
+        let observations = BTreeMap::from([(
+            "source".into(),
+            serde_json::json!({"status":"completed","exit_code":101}),
+        )]);
+        assert_eq!(
+            prerequisite_failure_for_results(
+                &prerequisites,
+                &results,
+                &BTreeMap::new(),
+                &observations
+            ),
+            None
+        );
+        let observations = BTreeMap::from([(
+            "source".into(),
+            serde_json::json!({"status":"platform_error","exit_code":101}),
+        )]);
+        assert!(
+            prerequisite_failure_for_results(
+                &prerequisites,
+                &results,
+                &BTreeMap::new(),
+                &observations
             )
             .is_some()
         );
@@ -2599,4 +2793,77 @@ fn collection_deadline(execution_deadline: Instant) -> Instant {
 fn output_collection_deadline(execution_deadline: Instant) -> Instant {
     // The catalog caps one attempt's declared transfer at 64 MiB.
     execution_deadline + Duration::from_secs(120)
+}
+
+#[cfg(test)]
+mod selected_results_tests {
+    use super::*;
+
+    #[test]
+    fn selected_fixture_is_ordered_limited_and_versioned() {
+        let plan = serde_json::json!({"nodes":[{"id":"first"},{"id":"other"},{"id":"second"},{"id":"aggregate"}]});
+        let node =
+            serde_json::json!({"id":"aggregate","requires":[{"test":"second"},{"test":"first"}]});
+        let parameters = serde_json::json!({"tests":["second","first"]});
+        let committed = BTreeMap::from([
+            (
+                "first".into(),
+                serde_json::json!({"test_id":"first","status":"completed","exit_code":101,"stdout":"observed","stderr":"","stdout_truncated":false,"stderr_truncated":false}),
+            ),
+            (
+                "other".into(),
+                serde_json::json!({"test_id":"other","status":"completed","exit_code":0,"stdout":"unrelated","stderr":"","stdout_truncated":false,"stderr_truncated":false}),
+            ),
+            (
+                "second".into(),
+                serde_json::json!({"test_id":"second","status":"completed","exit_code":0,"stdout":"later","stderr":"","stdout_truncated":false,"stderr_truncated":false}),
+            ),
+        ]);
+        let result = selected_results_fixture(
+            &plan,
+            &node,
+            "aggregate",
+            parameters.as_object().unwrap(),
+            &committed,
+        )
+        .unwrap();
+        let fixture: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!(fixture["schema_version"], 1);
+        assert_eq!(fixture["observations"][0]["test_id"], "first");
+        assert_eq!(fixture["observations"][0]["exit_code"], 101);
+        assert_eq!(fixture["observations"][1]["test_id"], "second");
+        assert_eq!(fixture["observations"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn selected_fixture_rejects_missing_future_and_unrequired_sources() {
+        let plan = serde_json::json!({"nodes":[{"id":"first"},{"id":"aggregate"},{"id":"future"}]});
+        let parameters = serde_json::json!({"tests":["future"]});
+        let node = serde_json::json!({"id":"aggregate","requires":[{"test":"future"}]});
+        assert!(
+            selected_results_fixture(
+                &plan,
+                &node,
+                "aggregate",
+                parameters.as_object().unwrap(),
+                &BTreeMap::new()
+            )
+            .unwrap_err()
+            .contains("missing, future, or uncommitted")
+        );
+        let parameters = serde_json::json!({"tests":["first"]});
+        let node = serde_json::json!({"id":"aggregate","requires":[]});
+        let committed = BTreeMap::from([("first".into(), serde_json::json!({"test_id":"first"}))]);
+        assert!(
+            selected_results_fixture(
+                &plan,
+                &node,
+                "aggregate",
+                parameters.as_object().unwrap(),
+                &committed
+            )
+            .unwrap_err()
+            .contains("declared predecessor")
+        );
+    }
 }

@@ -16,6 +16,11 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
 | [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Module only | Inventory a standalone disk and estimate usage |
 | [`test/output_fixture`](tests/test-output_fixture.md) | Both | Generate deterministic bytes for artifact qualification |
+| [`stats/regex_extract`](tests/data-operations.md#statsregex_extract) | Both | Summarize values captured from selected committed results |
+| [`stats/yaml_extract`](tests/data-operations.md#statsyaml_extract) | Both | Summarize scalar values selected from JSON or YAML results |
+| [`aggr/select`](tests/data-operations.md#aggrselect) | Both | Return one selected earlier observation |
+| [`aggr/join`](tests/data-operations.md#aggrjoin) | Both | Join selected earlier stdout and stderr streams |
+| [`import/csv`](tests/data-operations.md#importcsv) | Both | Import one bounded CSV observation row |
 | [`extern/<id>`](tests/extern.md) | Both | Run a frozen project-supplied executable in the guest |
 
 The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. The libvirt dispatcher exposes no independent start or stop operation.
