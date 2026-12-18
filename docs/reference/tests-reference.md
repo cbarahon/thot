@@ -15,6 +15,10 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`libvirt/start_vm`](tests/libvirt-vm-lifecycle.md#libvirtstart_vm) | Debian | Start an imported, owned VM and verify its running state |
 | [`libvirt/stop_vm`](tests/libvirt-vm-lifecycle.md#libvirtstop_vm) | Debian | Gracefully stop an owned VM with a bounded force fallback |
 | [`libvirt/destroy_vm`](tests/libvirt-destroy_vm.md) | Debian | Remove an imported VM and its owned files |
+| [`VirtualBox/import_ova`](tests/virtualbox-vm-lifecycle.md#virtualboximport_ova) | Unavailable | Contract retained for migration; no provider is shipped |
+| [`VirtualBox/start_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxstart_vm) | Unavailable | Contract retained for migration; no provider is shipped |
+| [`VirtualBox/stop_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxstop_vm) | Unavailable | Contract retained for migration; no provider is shipped |
+| [`VirtualBox/destroy_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxdestroy_vm) | Unavailable | Contract retained for migration; no provider is shipped |
 | [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
 | [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Debian | Inventory a standalone disk and estimate usage |
 | [`libguestfs/linux_tinycore_info`](tests/libguestfs-linux_tinycore_info.md) | Debian | Identify Tiny Core from its bounded base initramfs |
