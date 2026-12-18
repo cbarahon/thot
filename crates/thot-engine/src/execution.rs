@@ -1601,7 +1601,7 @@ pub(crate) fn standalone_arguments(
         || operation["standalone_outputs"]
             .as_object()
             .is_some_and(|outputs| !outputs.is_empty());
-    thot_core::on_demand::standalone::argv(
+    let mut argv = thot_core::on_demand::standalone::argv(
         interface,
         operation["id"]
             .as_str()
@@ -1624,7 +1624,29 @@ pub(crate) fn standalone_arguments(
         } else {
             None
         },
-    )
+    )?;
+    if matches!(
+        operation["id"].as_str(),
+        Some("http/request" | "http/collect")
+    ) && parameters.contains_key("session")
+    {
+        // The guest clone is private to one student and platform. Keep cookie
+        // state in its workspace, outside attempt artifacts, so named sessions
+        // can be shared by later HTTP nodes and disappear with the clone.
+        let insertion = if artifacts {
+            argv.len().saturating_sub(2)
+        } else {
+            argv.len()
+        };
+        argv.splice(
+            insertion..insertion,
+            [
+                "--session_dir".to_owned(),
+                "/work/student/.thot/http-sessions".to_owned(),
+            ],
+        );
+    }
+    Ok(argv)
 }
 
 /// Publish one verified `acquired` file to this guest `session`.
@@ -2596,6 +2618,45 @@ fn prerequisite_failure_for_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_named_sessions_receive_a_private_workspace_path_before_artifact_output() {
+        let operation = serde_json::json!({
+            "id":"http/collect", "interface":"multi_v1", "flags":[],
+            "parameters":{"session":{"kind":"text","cardinality":"one"}},
+            "output_specs":[{"path":"response.body"}], "standalone_outputs":{}
+        });
+        let node = serde_json::json!({"flags":[]});
+        let parameters =
+            serde_json::Map::from_iter([("session".into(), Value::String("shopping".into()))]);
+        let argv = standalone_arguments(
+            &operation,
+            &node,
+            &parameters,
+            Some("/run/thot/outputs/attempts/abc"),
+        )
+        .unwrap();
+        let session = argv
+            .windows(2)
+            .position(|pair| pair == ["--session_dir", "/work/student/.thot/http-sessions"])
+            .unwrap();
+        let output = argv
+            .windows(2)
+            .position(|pair| pair == ["--output_dir", "/run/thot/outputs/attempts/abc"])
+            .unwrap();
+        assert!(session < output);
+
+        let parameters = serde_json::Map::new();
+        let argv = standalone_arguments(
+            &operation,
+            &node,
+            &parameters,
+            Some("/run/thot/outputs/attempts/abc"),
+        )
+        .unwrap();
+        assert!(!argv.iter().any(|arg| arg == "--session_dir"));
+    }
+
     #[test]
     fn nonzero_child_does_not_block_independent_bash_nodes() {
         let results = BTreeMap::from([

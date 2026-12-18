@@ -392,7 +392,7 @@ These are the complete children of `settings.platform` and `platforms[].platform
 | `preparation.scripts[].sha256` | O resolved file digest | Expected SHA-256, reject mismatches. Always record the resolved digest |
 | `preparation.scripts[].timeout_seconds` | O 180 | Duration within the overall preparation deadline |
 | `network.template_install`, `network.preparation` | O each `mirrors` | `mirrors` permits configured provider package mirrors only, `allow` enables sandbox connectivity, `deny` disables it |
-| `network.student_tests` | O `allow` | `allow` or `deny`, includes nested workloads. A deny policy takes precedence over an imported VM request |
+| `network.student_tests` | O `allow` | `allow` or `deny`, includes nested workloads. A deny policy takes precedence over an imported VM request. This setting alone does not attach a guest NIC; a selected network operation and explicit network are also required |
 | `network.mappings` | O `{}` | Map logical OVA network labels to provider-approved sandbox network IDs. Reject unknown destinations |
 | `network.default` | O disconnected | Permitted sandbox network ID for unmapped or unsupported OVA adapters. Record each fallback |
 | `student_timeout_seconds` | O 3600 | Duration per student on this platform, including retries |

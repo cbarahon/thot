@@ -28,6 +28,7 @@ roxmltree="0.21"
 sha1="0.10"
 tempfile="3"
 image={version="0.25",default-features=false,features=["jpeg","png"]}
+reqwest = { workspace = true, features = ["blocking", "cookies"] }
 
 [[bin]]
 name = "thot-test-output-fixture"
@@ -44,3 +45,10 @@ path = "src/network.rs"
 [[bin]]
 name = "thot-test-ssh"
 path = "src/ssh.rs"
+
+[[bin]]
+name = "thot-test-http"
+path = "src/http_bin.rs"
+
+[lib]
+path = "src/lib.rs"

@@ -459,7 +459,7 @@ fn validate_operation_requirements(
     let network_operation = nodes.iter().any(|node| {
         matches!(
             node.operation.as_str(),
-            "network/nmap" | "ssh/get_host_info"
+            "network/nmap" | "ssh/get_host_info" | "http/request" | "http/collect"
         )
     });
     if network_operation
@@ -469,7 +469,7 @@ fn validate_operation_requirements(
                 .is_none_or(|name| name == "disconnected"))
     {
         return Err(format!(
-            "{}: network/nmap and ssh/get_host_info require an explicitly configured isolated network and platform.network.student_tests: allow",
+            "{}: network, SSH and HTTP observations require an explicitly configured approved network and platform.network.student_tests: allow",
             settings.location("platform.network")
         ));
     }
@@ -650,7 +650,9 @@ pub fn configuration_from_value(
                 nodes.iter().any(|node| {
                     matches!(
                         node["operation"].as_str(),
-                        Some("network/nmap" | "ssh/get_host_info")
+                        Some(
+                            "network/nmap" | "ssh/get_host_info" | "http/request" | "http/collect"
+                        )
                     )
                 })
             }) && settings["platform"]["network"]["student_tests"].as_str()

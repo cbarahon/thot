@@ -9,8 +9,8 @@ fail(){ echo "thot installer: $*" >&2; exit 1; }
 if [[ ${1:-} == --uninstall ]]; then
  [[ $# == 1 ]] || fail "usage: $0 --uninstall (project data and caches are preserved)"
  rm -f /usr/local/bin/thot /usr/local/bin/thot-engine /etc/systemd/user/thot-local-agent.service
- for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt thot-test-output-fixture thot-test-stats thot-test-network thot-test-ssh thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json catalogue.json tests.json platforms.json; do rm -f "/usr/local/share/thot/plan-catalog/$item"; done
- for item in catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json; do rm -f "/usr/local/share/thot/native/$item"; done
+ for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt thot-test-output-fixture thot-test-stats thot-test-network thot-test-ssh thot-test-http thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json thot-test-http.json catalogue.json tests.json platforms.json; do rm -f "/usr/local/share/thot/plan-catalog/$item"; done
+ for item in catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json thot-test-http.json; do rm -f "/usr/local/share/thot/native/$item"; done
  rm -f /usr/local/share/thot/native/builtin/debian-libvirt.sh /usr/local/share/thot/builtin/debian-libvirt.sh /etc/thot/platforms/debian-libvirt.yaml
  echo "Removed on-demand binaries and user unit. Project files, settings and caches were preserved."
  exit 0
@@ -49,7 +49,7 @@ root=Path(sys.argv[1]);asset=sys.argv[2]
 checks=[line.split() for line in (root/'SHA256SUMS').read_text().splitlines()]
 checks=[p[0] for p in checks if len(p)==2 and p[1]==asset]
 if len(checks)!=1 or digest_file(root/asset)!=checks[0]:raise SystemExit('archive checksum mismatch')
-expected={'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-bash.json','thot-test-disk.json','thot-test-libvirt.json','thot-test-output-fixture.json','thot-test-stats.json','thot-test-network','thot-test-ssh','thot-test-network.json','thot-test-ssh.json','catalogue.json','tests.json','platforms.json','defaults.yaml','alpine.yaml','debian-libvirt.yaml','debian-libvirt.sh','thot-local-agent.service','VERSION'}
+expected={'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-bash.json','thot-test-disk.json','thot-test-libvirt.json','thot-test-output-fixture.json','thot-test-stats.json','thot-test-network','thot-test-ssh','thot-test-http','thot-test-network.json','thot-test-ssh.json','thot-test-http.json','catalogue.json','tests.json','platforms.json','defaults.yaml','alpine.yaml','debian-libvirt.yaml','debian-libvirt.sh','thot-local-agent.service','VERSION'}
 with tarfile.open(root/asset) as archive:
  members=archive.getmembers()
  if len(members)!=len(expected) or {m.name for m in members}!=expected or any(not m.isfile() or m.size>256*1024*1024 for m in members):raise SystemExit('unexpected, duplicate or unsafe release member')
@@ -57,7 +57,7 @@ with tarfile.open(root/asset) as archive:
   path=root/m.name
   with archive.extractfile(m) as source,path.open('wb') as output:
    while chunk:=source.read(1024*1024):output.write(chunk)
-  path.chmod(0o755 if m.name in {'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-network','thot-test-ssh'} else 0o644)
+  path.chmod(0o755 if m.name in {'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-network','thot-test-ssh','thot-test-http'} else 0o644)
 version=(root/'VERSION').read_text().strip()
 if not re.fullmatch(r'v\d+\.\d+\.\d+',version):raise SystemExit('invalid release version')
 for file in ['tests.json','platforms.json']:
@@ -65,13 +65,13 @@ for file in ['tests.json','platforms.json']:
  if value.get('schema_version')!=1:raise SystemExit('unsupported catalog')
  entries=value['entries']
  if len({e['id'] for e in entries})!=len(entries):raise SystemExit('duplicate catalog identity')
- if {e['id'] for e in entries}!=({'kvm-alpine','kvm-debian'} if file=='platforms.json' else {'delivery/acquire','delivery/transfer','delivery/release','bash/run','libvirt/import_ova','libvirt/boot_capture','libvirt/destroy_vm','ova/inspect_disks','libguestfs/linux_rootfs_info','libguestfs/windows_system_info','test/output_fixture','stats/regex_extract','stats/yaml_extract','aggr/select','aggr/join','import/csv','network/nmap','ssh/get_host_info'}):raise SystemExit('unexpected catalog contracts')
+ if {e['id'] for e in entries}!=({'kvm-alpine','kvm-debian'} if file=='platforms.json' else {'delivery/acquire','delivery/transfer','delivery/release','bash/run','libvirt/import_ova','libvirt/boot_capture','libvirt/destroy_vm','ova/inspect_disks','libguestfs/linux_rootfs_info','libguestfs/windows_system_info','test/output_fixture','stats/regex_extract','stats/yaml_extract','aggr/select','aggr/join','import/csv','network/nmap','ssh/get_host_info','http/request','http/collect'}):raise SystemExit('unexpected catalog contracts')
  for e in entries:
   identities=[e[key] for key in ['binary','provider','agent','engine'] if key in e]
   identities.extend(impl['binary'] for impl in e.get('implementations',{}).values())
   for spec in identities:
-   if spec['package'] not in {'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-network','thot-test-ssh'} or spec['build']!=version[1:] or digest_file(root/spec['package'])!=spec['sha256']:raise SystemExit('catalog binary identity mismatch')
-for name in ['thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-network','thot-test-ssh']:
+   if spec['package'] not in {'thot','thot-engine','thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-network','thot-test-ssh','thot-test-http'} or spec['build']!=version[1:] or digest_file(root/spec['package'])!=spec['sha256']:raise SystemExit('catalog binary identity mismatch')
+for name in ['thot-alpine-agent','thot-debian-agent','thot-test-bash','thot-test-disk','thot-test-libvirt','thot-test-output-fixture','thot-test-stats','thot-test-network','thot-test-ssh','thot-test-http']:
  data=(root/name).read_bytes()
  if data[:7]!=b'\x7fELF\x02\x01\x01' or struct.unpack_from('<H',data,18)[0]!=62:raise SystemExit('invalid native ELF target')
  offset=struct.unpack_from('<Q',data,32)[0];size,count=struct.unpack_from('<HH',data,54)
@@ -86,9 +86,9 @@ for binary in thot thot-engine; do
  install -m755 "$stage_dir/$binary" "/usr/local/bin/$binary.new"
  mv -f "/usr/local/bin/$binary.new" "/usr/local/bin/$binary"
 done
-for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt thot-test-output-fixture thot-test-stats thot-test-network thot-test-ssh; do install -m755 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
-for item in tests.json platforms.json catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
-for item in catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/native/$item"; done
+for item in thot thot-engine thot-alpine-agent thot-debian-agent thot-test-bash thot-test-disk thot-test-libvirt thot-test-output-fixture thot-test-stats thot-test-network thot-test-ssh thot-test-http; do install -m755 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
+for item in tests.json platforms.json catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json thot-test-http.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/plan-catalog/$item"; done
+for item in catalogue.json thot-test-bash.json thot-test-disk.json thot-test-libvirt.json thot-test-output-fixture.json thot-test-stats.json thot-test-network.json thot-test-ssh.json thot-test-http.json; do install -m644 "$stage_dir/$item" "/usr/local/share/thot/native/$item"; done
 install -m644 "$stage_dir/thot-local-agent.service" /etc/systemd/user/thot-local-agent.service
 install -m644 "$stage_dir/defaults.yaml" /etc/thot/defaults.yaml
 install -m644 "$stage_dir/alpine.yaml" /etc/thot/platforms/alpine.yaml

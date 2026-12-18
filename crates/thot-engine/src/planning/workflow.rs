@@ -914,6 +914,16 @@ mod result_binding_tests {
             .unwrap_err()
             .contains("student_tests: allow")
         );
+        let http = requirement_node("http/request");
+        assert!(
+            super::super::validate_operation_requirements(
+                std::slice::from_ref(&http),
+                &profile,
+                &settings
+            )
+            .unwrap_err()
+            .contains("student_tests: allow")
+        );
 
         let (profile, settings) = requirement_documents("allow", "", false);
         assert!(

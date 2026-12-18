@@ -1203,6 +1203,7 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         "module.linux-x86_64-elf",
         "module.standalone-cli",
         "network.tcp-connect",
+        "network.http-request",
         "module.posix-shell",
         "task.progress",
         "files.stage",
