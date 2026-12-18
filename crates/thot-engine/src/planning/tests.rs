@@ -779,7 +779,15 @@ fn external_reference_compiles_and_encodes_the_documented_arguments() {
     let fixture = Fixture::new();
     let executable = fixture.root.join("definition/extern/summary");
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+    let host_marker = fixture.root.join("must-not-run-during-validation");
+    fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf executed > '{}'\nexit 0\n",
+            host_marker.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
 
     let assessment = fixture.root.join("definition/assessment.yaml");
@@ -804,11 +812,17 @@ extern:
       label: {kind: text, cardinality: many}
       min_lines: {kind: integer, minimum: 0}
       strict: {kind: boolean}
+    outputs:
+      report: {path: report.txt, required: true}
 checks:
 "#,
     );
     fs::write(&assessment, &source).unwrap();
     let compiled = fixture.compile().unwrap();
+    assert!(
+        !host_marker.exists(),
+        "validation executed a project payload on the host"
+    );
     let frozen = serde_json::to_value(&compiled).unwrap();
     let plan = &frozen["plan"];
     let node = plan["nodes"].as_array().unwrap().last().unwrap();
@@ -826,7 +840,7 @@ checks:
         operation,
         node,
         parameters.as_object().unwrap(),
-        None,
+        Some("/run/thot/outputs/attempts/run-student-01-count-lines-1"),
     )
     .unwrap();
     assert_eq!(
@@ -843,7 +857,9 @@ checks:
             "--min_lines",
             "2",
             "--strict",
-            "false"
+            "false",
+            "--output_dir",
+            "/run/thot/outputs/attempts/run-student-01-count-lines-1"
         ]
     );
     let digest = crate::recovery::execution_digest(&frozen).unwrap();

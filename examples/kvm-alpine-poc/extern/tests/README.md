@@ -1,6 +1,19 @@
 # Instructor test assets
 
-The project configuration expresses the two checks inline so the platform agent can execute them without a host-side shell wrapper. The first invokes bash syntax validation. Only a syntactically valid script is invoked with 17 and 25; expected stdout is exactly 42 followed by a newline, and exit code must be zero.
+The v1 standalone workflow is in [`definition/assessment.yaml`](../../definition/assessment.yaml). It declares the syntax and sum executables under `extern.<id>`, binds the transferred student script as `--script PATH`, and puts the expected output comparison in the assessment check. The three scripts below are retained as source fixtures for the earlier POC and use the same named CLI.
+
+The `extern/modules/sum-check/manifest.json` file belongs to the retired POC module loader. The v1 planner does not trust or consume that manifest. Its executable identity comes from the assessment declaration and frozen SHA-256.
+
+Run the standalone checks from this directory after staging a synthetic student script:
+
+```sh
+../../definition/extern/check-syntax.sh --script "$PWD/student-sum.sh"
+../../definition/extern/check-sum.sh --script "$PWD/student-sum.sh"
+```
+
+The first command reports syntax only. The second preserves the submitted script's output and status; the assessment's `sum-is-42` check compares stdout to the expected result.
+
+The legacy `configuration.thot.yaml` below belongs to the retired POC runner and does not use this v1 standalone workflow. The table records the original synthetic assessment outcomes. Use `definition/assessment.yaml` for the current interface and command line.
 
 | Student | Syntax | Execution | Expected assessment |
 |---|---|---|---|
