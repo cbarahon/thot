@@ -957,7 +957,7 @@ mod result_binding_tests {
                 &settings
             )
             .unwrap_err()
-            .contains("student_tests: allow")
+            .contains("requires networking")
         );
         let rest = requirement_node("rest/request");
         assert!(
@@ -967,7 +967,7 @@ mod result_binding_tests {
                 &settings
             )
             .unwrap_err()
-            .contains("student_tests: allow")
+            .contains("requires networking")
         );
         let http = requirement_node("http/request");
         assert!(
@@ -977,7 +977,7 @@ mod result_binding_tests {
                 &settings
             )
             .unwrap_err()
-            .contains("student_tests: allow")
+            .contains("requires networking")
         );
 
         let (profile, settings) = requirement_documents("allow", "", false);
@@ -1005,7 +1005,44 @@ mod result_binding_tests {
 
         let (profile, settings) = requirement_documents("allow", "nmap", true);
         assert!(
-            super::super::validate_operation_requirements(&[nmap], &profile, &settings).is_ok()
+            super::super::validate_operation_requirements(
+                std::slice::from_ref(&nmap),
+                &profile,
+                &settings
+            )
+            .is_ok()
+        );
+
+        let http = requirement_node("http/request");
+        let (profile, mut settings) = requirement_documents("internet", "", false);
+        settings.value["platform"]["network"]["default"] = Value::String("disconnected".into());
+        assert!(
+            super::super::validate_operation_requirements(
+                std::slice::from_ref(&http),
+                &profile,
+                &settings
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            super::super::resolve_guest_network(std::slice::from_ref(&http), &settings).unwrap(),
+            thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
+        );
+        let bash = requirement_node("bash/run");
+        assert_eq!(
+            super::super::resolve_guest_network(std::slice::from_ref(&bash), &settings).unwrap(),
+            thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
+        );
+        assert!(
+            super::super::resolve_guest_network(std::slice::from_ref(&nmap), &settings)
+                .unwrap_err()
+                .contains("isolated lab")
+        );
+        settings.value["platform"]["network"]["default"] = Value::String("lab".into());
+        assert!(
+            super::super::resolve_guest_network(std::slice::from_ref(&http), &settings)
+                .unwrap_err()
+                .contains("cannot be combined")
         );
     }
 

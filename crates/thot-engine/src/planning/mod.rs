@@ -22,7 +22,7 @@ use thot_core::{
     sandbox_contracts::planning::{InstallationCatalog, Operation, Platform, RiskCondition},
     sandbox_contracts::{
         ProviderKind,
-        provider::{FrozenPreparationScript, ProviderSettings},
+        provider::{FrozenPreparationScript, GuestNetwork, ProviderSettings},
     },
 };
 
@@ -88,6 +88,7 @@ struct Plan {
     profile_id: String,
     profile: Value,
     settings: Value,
+    guest_network: GuestNetwork,
     platform: Platform,
     operations: BTreeMap<String, Operation>,
     preparation_scripts: Vec<FrozenPreparationScript>,
@@ -189,6 +190,7 @@ fn compile_resolved(
         provider_id,
     )?;
     validate_operation_requirements(&nodes, &source.profile, &source.settings)?;
+    let guest_network = resolve_guest_network(&nodes, &source.settings)?;
     let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
     validate_effective(&source.settings, &source.profile)?;
     let preparation_scripts = resolve_scripts(&source.root, native_directory, &source.settings)?;
@@ -255,6 +257,7 @@ fn compile_resolved(
         profile_id: source.profile_id,
         profile: source.profile.value,
         settings: source.settings.value,
+        guest_network,
         platform: platform.clone(),
         operations,
         preparation_scripts,
@@ -451,34 +454,87 @@ pub(crate) fn disk_identity_operation(operation: &str) -> bool {
     )
 }
 
+fn is_network_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        "network/nmap"
+            | "ssh/get_host_info"
+            | "http/request"
+            | "http/collect"
+            | "rest/request"
+            | "rest/collect"
+            | "rest/request_from_result"
+    )
+}
+
+fn resolve_guest_network(nodes: &[Node], settings: &Document) -> Result<GuestNetwork> {
+    let policy = settings.value["platform"]["network"]["student_tests"]
+        .as_str()
+        .unwrap_or("deny");
+    let has_network_operation = nodes
+        .iter()
+        .any(|node| is_network_operation(&node.operation));
+    let default = settings.value["platform"]["network"]["default"].as_str();
+    match policy {
+        "deny" if has_network_operation => Err(format!(
+            "{}: this workflow requires networking; set student_tests to internet or allow with a named isolated network",
+            settings.location("platform.network.student_tests")
+        )),
+        "deny" => Ok(GuestNetwork::Disabled),
+        "internet" => {
+            if has_network_operation
+                && nodes.iter().any(|node| {
+                    matches!(
+                        node.operation.as_str(),
+                        "network/nmap" | "ssh/get_host_info"
+                    )
+                })
+            {
+                return Err(format!(
+                    "{}: network/nmap and ssh/get_host_info require an isolated lab and cannot use student_tests: internet",
+                    settings.location("platform.network.student_tests")
+                ));
+            }
+            if default.is_some_and(|name| name != "disconnected") {
+                return Err(format!(
+                    "{}: student_tests: internet cannot be combined with a named platform.network.default; set it to disconnected",
+                    settings.location("platform.network.default")
+                ));
+            }
+            if !settings.value["host"]["allow_internet"]
+                .as_bool()
+                .unwrap_or(true)
+            {
+                return Err(format!(
+                    "{}: Internet access is disabled by host policy",
+                    settings.location("host.allow_internet")
+                ));
+            }
+            Ok(GuestNetwork::UserNat)
+        }
+        "allow" if has_network_operation => match default {
+            Some(name) if name != "disconnected" => {
+                Ok(GuestNetwork::Isolated { name: name.into() })
+            }
+            _ => Err(format!(
+                "{}: network operations require an approved named network or student_tests: internet",
+                settings.location("platform.network")
+            )),
+        },
+        "allow" => Ok(GuestNetwork::Disabled),
+        _ => Err(format!(
+            "{}: unsupported student network policy",
+            settings.location("platform.network.student_tests")
+        )),
+    }
+}
+
 fn validate_operation_requirements(
     nodes: &[Node],
     profile: &Document,
     settings: &Document,
 ) -> Result<()> {
-    let network_operation = nodes.iter().any(|node| {
-        matches!(
-            node.operation.as_str(),
-            "network/nmap"
-                | "ssh/get_host_info"
-                | "http/request"
-                | "http/collect"
-                | "rest/request"
-                | "rest/collect"
-                | "rest/request_from_result"
-        )
-    });
-    if network_operation
-        && (settings.value["platform"]["network"]["student_tests"].as_str() != Some("allow")
-            || settings.value["platform"]["network"]["default"]
-                .as_str()
-                .is_none_or(|name| name == "disconnected"))
-    {
-        return Err(format!(
-            "{}: network, SSH and HTTP observations require an explicitly configured approved network and platform.network.student_tests: allow",
-            settings.location("platform.network")
-        ));
-    }
+    let _ = resolve_guest_network(nodes, settings)?;
     if nodes
         .iter()
         .any(|node| node.operation == "ssh/get_host_info")
@@ -566,6 +622,77 @@ pub fn configuration_from_value(
     require_dispatchable_interfaces(plan)?;
     let profile = &plan["profile"];
     let settings = &plan["settings"];
+    let guest_network = if !plan["guest_network"].is_null() {
+        serde_json::from_value::<GuestNetwork>(plan["guest_network"].clone())
+            .map_err(|_| "frozen guest network mode is invalid")?
+    } else {
+        // Historical plans predate the frozen field. Reconstruct only their legacy
+        // disconnected or named isolated behavior from the frozen settings.
+        if settings["platform"]["network"]["student_tests"].as_str() == Some("internet") {
+            return Err(
+                "historical plan has an Internet request but no frozen guest network mode".into(),
+            );
+        }
+        let legacy_network_operation = plan["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["operation"].as_str().is_some_and(is_network_operation))
+        });
+        if settings["platform"]["network"]["student_tests"].as_str() == Some("allow")
+            && legacy_network_operation
+        {
+            let name = settings["platform"]["network"]["default"]
+                .as_str()
+                .filter(|name| *name != "disconnected")
+                .ok_or("historical network workflow has no configured isolated network")?;
+            GuestNetwork::Isolated { name: name.into() }
+        } else {
+            GuestNetwork::Disabled
+        }
+    };
+    if !plan["guest_network"].is_null() {
+        let nodes = plan["nodes"]
+            .as_array()
+            .ok_or("frozen workflow nodes are invalid")?;
+        let effective = settings["platform"]["network"]["student_tests"]
+            .as_str()
+            .unwrap_or("deny");
+        match (&guest_network, effective) {
+            (GuestNetwork::UserNat, "internet") => {
+                if settings["platform"]["network"]["default"]
+                    .as_str()
+                    .is_some_and(|name| name != "disconnected")
+                    || settings["host"]["allow_internet"] == false
+                    || nodes.iter().any(|node| {
+                        matches!(
+                            node["operation"].as_str(),
+                            Some("network/nmap" | "ssh/get_host_info")
+                        )
+                    })
+                {
+                    return Err(
+                        "frozen Internet network mode conflicts with settings or workflow".into(),
+                    );
+                }
+            }
+            (GuestNetwork::Isolated { name }, "allow") => {
+                if settings["platform"]["network"]["default"].as_str() != Some(name)
+                    || !nodes
+                        .iter()
+                        .any(|node| node["operation"].as_str().is_some_and(is_network_operation))
+                {
+                    return Err(
+                        "frozen isolated network mode conflicts with settings or workflow".into(),
+                    );
+                }
+            }
+            (GuestNetwork::Disabled, "deny" | "allow")
+                if !nodes
+                    .iter()
+                    .any(|node| node["operation"].as_str().is_some_and(is_network_operation)) => {}
+            _ => return Err("frozen guest network mode conflicts with settings".into()),
+        }
+    }
     let image = &profile["image"];
     let resources = &settings["platform"]["resources"];
     let mut packages: Vec<String> = profile
@@ -631,33 +758,7 @@ pub fn configuration_from_value(
             guest_boot_timeout_seconds: settings["runtime"]["guest_boot_timeout_seconds"]
                 .as_u64()
                 .unwrap() as u32,
-            guest_network: if plan["nodes"].as_array().is_some_and(|nodes| {
-                nodes.iter().any(|node| {
-                    matches!(
-                        node["operation"].as_str(),
-                        Some(
-                            "network/nmap"
-                                | "ssh/get_host_info"
-                                | "http/request"
-                                | "http/collect"
-                                | "rest/request"
-                                | "rest/collect"
-                                | "rest/request_from_result"
-                        )
-                    )
-                })
-            }) && settings["platform"]["network"]["student_tests"].as_str()
-                == Some("allow")
-            {
-                thot_core::sandbox_contracts::provider::GuestNetwork::Isolated {
-                    name: settings["platform"]["network"]["default"]
-                        .as_str()
-                        .unwrap_or("disconnected")
-                        .into(),
-                }
-            } else {
-                thot_core::sandbox_contracts::provider::GuestNetwork::Disabled
-            },
+            guest_network,
             firmware: profile["firmware"].as_str().unwrap_or("bios").into(),
             input_mode: settings["platform"]["input_mode"]
                 .as_str()

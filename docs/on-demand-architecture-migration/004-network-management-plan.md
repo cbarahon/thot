@@ -1,6 +1,6 @@
 # Case 4 — Internet access for disposable KVM guests
 
-**Status** — Proposal approved. Steps 1 and 2 are implemented and have focused local test coverage. Steps 3–7 and host qualification remain pending. The professor will run complete assessment projects separately.
+**Status** — Proposal approved. Steps 1–3 are implemented and have focused local test coverage. Steps 4–7 and host qualification remain pending. The professor will run complete assessment projects separately.
 
 ## Outcome and boundaries
 
@@ -66,6 +66,8 @@ Each step includes its basic acceptance tests. Keep intermediate changes buildab
 4. For historical plans without the field, verify the original digest first and reconstruct only legacy disabled or isolated behaviour from frozen inputs. Reject a missing mode with an Internet request, an unknown mode or inconsistent data. Never rewrite historical snapshots. Check that offline reevaluation of unchanged older assessments still works when new defaults or fields would otherwise change comparison.
 
 **Basic tests** in `crates/thot-engine/src/planning/tests.rs` and `planning/workflow.rs` should exercise every table row, both providers, each HTTP/REST operation, Bash-only and external-only nodes, mixed lab/Internet requirements and inherited conflicts. Assert the frozen mode, provider configuration and changed execution digest. Add a historical comparison fixture in `crates/thot-engine/src/grading/tests.rs`. No test in this step should start QEMU.
+
+**Implementation record.** Step 3 now resolves one `GuestNetwork` from the effective policy and workflow, stores it in the serialized execution plan, and builds provider configuration from that frozen value. HTTP and REST operations may use Internet mode without a lab. Nmap and SSH remain restricted to named isolated labs. Internet conflicts with named lab defaults, host vetoes and unsupported operation combinations are rejected during planning. Plans without the new field retain their legacy disabled or isolated behavior, while a legacy Internet request is rejected. Planner tests cover policy denial, Internet on HTTP and Bash workflows, and Internet conflicts. Focused planner tests and `cargo check --workspace --all-targets` passed. Full historical digest comparison and live provider checks remain pending.
 
 ### 4. Authorize Internet access before allocation
 
