@@ -7,3 +7,4 @@ settings:
   platform:
     resources: {cpus: 1, memory_mib: 512, disk_gib: 8}
     network: {student_tests: allow}
+host: {allow_internet: true}

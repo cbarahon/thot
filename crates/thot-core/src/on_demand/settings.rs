@@ -25,7 +25,7 @@ platform:
   guest_credentials: false
 test: {timeout_seconds: 60, retries: 0, stdout_bytes: 16384, stderr_bytes: 16384}
 supervisor: {authorization_timeout_seconds: 300, restart_attempts: 5}
-host: {providers: [kvm-alpine], max_disk_gib: 128, allow_sharing: false, allow_guest_credentials: false}
+host: {providers: [kvm-alpine], max_disk_gib: 128, allow_sharing: false, allow_guest_credentials: false, allow_internet: true}
 ";
 
 /// Merge reference defaults, installed configuration, user project layers, and platform overrides.
@@ -235,6 +235,7 @@ fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
             "max_disk_gib",
             "allow_sharing",
             "allow_guest_credentials",
+            "allow_internet",
         ],
         "supervisor" => &["authorization_timeout_seconds", "restart_attempts"],
         _ => return leaf(value, path, &doc.location(path), doc),
@@ -269,7 +270,7 @@ fn leaf(value: &Value, path: &str, field: &str, doc: &Document) -> Result<()> {
         "platform.network.template_install" | "platform.network.preparation" => {
             one_of(value, field, &["mirrors", "allow", "deny"])
         }
-        "platform.network.student_tests" => one_of(value, field, &["allow", "deny"]),
+        "platform.network.student_tests" => one_of(value, field, &["allow", "deny", "internet"]),
         "platform.network.default" => validate_id(string(value, field)?, field),
         "platform.network.mappings" => {
             for (logical, destination) in map(value, field)? {
@@ -280,10 +281,12 @@ fn leaf(value: &Value, path: &str, field: &str, doc: &Document) -> Result<()> {
         }
         "platform.preparation.scripts" => validate_scripts(value, field, doc),
         "platform.preparation.packages" => package_list(value, field),
-        "platform.guest_credentials" | "host.allow_guest_credentials" => value
-            .as_bool()
-            .map(|_| ())
-            .ok_or_else(|| format!("{field}: expected a Boolean")),
+        "platform.guest_credentials" | "host.allow_guest_credentials" | "host.allow_internet" => {
+            value
+                .as_bool()
+                .map(|_| ())
+                .ok_or_else(|| format!("{field}: expected a Boolean"))
+        }
         "host.allow_sharing" => value
             .as_bool()
             .map(|_| ())
@@ -501,6 +504,14 @@ pub fn validate_effective(settings: &Document, profile: &Document) -> Result<()>
             settings.location("host.allow_sharing")
         ));
     }
+    if settings.value["platform"]["network"]["student_tests"].as_str() == Some("internet")
+        && settings.value["host"]["allow_internet"].as_bool() != Some(true)
+    {
+        return Err(format!(
+            "{}: Internet access requires host.allow_internet: true",
+            settings.location("host.allow_internet")
+        ));
+    }
     let disk_limit = host["max_disk_gib"].as_u64().unwrap_or(128);
     let requested_disk = resources["disk_gib"]
         .as_u64()
@@ -543,6 +554,82 @@ mod tests {
         let defaults: Value = serde_yaml::from_str(FALLBACKS).unwrap();
         assert_eq!(defaults["platform"]["resources"]["disk_gib"], 8);
         assert_eq!(defaults["delivery"]["max_bytes"], 134217728);
+        assert_eq!(defaults["host"]["allow_internet"], true);
+    }
+
+    #[test]
+    fn internet_policy_is_validated_and_host_veto_is_system_owned() {
+        let profile = profile("kvm-alpine", "Alpine Linux", "bios");
+        let defaults = Document::new(
+            serde_yaml::from_str("settings: {}\n").unwrap(),
+            Path::new("defaults.yaml"),
+        );
+        let system = Document::new(
+            serde_yaml::from_str("host: {providers: [kvm-alpine], allow_internet: false}\n")
+                .unwrap(),
+            Path::new("system.yaml"),
+        );
+        let project = Document::new(
+            serde_yaml::from_str("settings: {platform: {network: {student_tests: internet}}}\nhost: {allow_internet: true}\n").unwrap(),
+            Path::new("project.yaml"),
+        );
+        let assessment = Document::new(
+            serde_yaml::from_str("settings: {platform: {network: {student_tests: deny}}}\n")
+                .unwrap(),
+            Path::new("assessment.yaml"),
+        );
+        let settings = resolve_settings(
+            &defaults,
+            &profile,
+            &[&system, &project, &assessment],
+            &Value::Mapping(serde_yaml::Mapping::new()),
+        )
+        .unwrap();
+        assert_eq!(settings.value["host"]["allow_internet"], false);
+        assert_eq!(
+            settings.value["platform"]["network"]["student_tests"],
+            "deny"
+        );
+        assert!(validate_effective(&settings, &profile).is_ok());
+
+        let requested = Document::new(serde_yaml::from_str("platform: {resources: {cpus: 1, memory_mib: 512, disk_gib: 8}, network: {student_tests: internet}}\nhost: {providers: [kvm-alpine], allow_internet: false}\n").unwrap(), Path::new("system.yaml"));
+        assert!(
+            validate_effective(&requested, &profile)
+                .unwrap_err()
+                .contains("host.allow_internet")
+        );
+
+        for invalid in ["interent", "Internet", "true"] {
+            let value: Value = if invalid == "true" {
+                Value::Bool(true)
+            } else {
+                Value::String(invalid.into())
+            };
+            assert!(
+                leaf(
+                    &value,
+                    "platform.network.student_tests",
+                    "assessment.yaml",
+                    &requested
+                )
+                .is_err()
+            );
+        }
+        let invalid_host = Document::new(
+            serde_yaml::from_str("host: {allow_internet: yes}\n").unwrap(),
+            Path::new("system.yaml"),
+        );
+        assert!(validate(&invalid_host.value["host"], "host", &invalid_host).is_err());
+        let invalid_preparation: Value = serde_yaml::from_str("internet").unwrap();
+        assert!(
+            leaf(
+                &invalid_preparation,
+                "platform.network.preparation",
+                "assessment.yaml",
+                &requested
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -146,6 +146,7 @@ settings:
 schema_version: thot.system/v1
 host:
   providers: [kvm-alpine]
+  allow_internet: true
   max_cpus: 4
   max_memory_mib: 8192
   max_disk_gib: 100
@@ -156,7 +157,7 @@ settings:
 | Section | Properties and purpose |
 | --- | --- |
 | Root | Version, include, host, supervisor and shared settings |
-| Host | Providers, CPU, memory and disk ceilings, sharing and guest token capabilities |
+| Host | Providers, CPU, memory and disk ceilings, sharing, guest token and Internet capabilities |
 | Supervisor | Approval timeout and restart budget |
 
 ### Personal configuration
