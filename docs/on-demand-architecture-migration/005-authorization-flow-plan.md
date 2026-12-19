@@ -1,6 +1,6 @@
 # 005 · Approve or refuse a run in the launching terminal
 
-**Status — proposed implementation.** This document describes future CLI changes. The [operations guide](../development-and-operations.md#run-authorization) distinguishes the installed flow from the proposed one.
+**Status — step 1 implemented; steps 2–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
 
 ## Goal and current behavior
 
@@ -13,6 +13,10 @@ Reuse the authorization command's submission logic in process. Give it the launc
 ## Implementation sequence
 
 ### 1. Share the existing authorization command
+
+**Status — implemented.** The standalone command retains discovery, latest-run selection, active lookup and live status retrieval. Both launch and standalone callers can now validate a `PendingDecision` against the active project/run identity and submit through the same authenticated request builder. Validation requires version 1, awaiting-authorization state, a nonempty digest and a nonempty ordered warning list. The request keeps risk IDs separate from their display text.
+
+**Validation** — `cargo check -p thot-cli` and `cargo fmt --check`.
 
 **Files** — `apps/thot-cli/src/jobs.rs`, new `apps/thot-cli/src/jobs/authorization.rs`. Consult `crates/thot-engine/src/control/{mod,agent,engine}.rs` for the existing contract.
 

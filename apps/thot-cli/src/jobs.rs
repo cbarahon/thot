@@ -2,10 +2,11 @@
 //! Author: Carlos; created 2026-10-22; last edited 2026-12-15.
 use std::{error::Error, fs, path::Path};
 use thot_engine::{
-    control::{self, Active, Authorization, Launch},
+    control::{self, Active, Launch},
     sandbox_repository::on_demand::{self as repository, State},
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+mod authorization;
 /// Compile and report either a selected v1 project plan or its effective YAML.
 ///
 /// # Parameters
@@ -95,19 +96,8 @@ pub fn authorize(approve: bool) -> Result<()> {
     let path = repository::select(&root, None)?;
     let active = active_for(&path)?;
     let status = control::request(&active, "GET", "/v1/status", None)?;
-    let authorization = Authorization {
-        version: 1,
-        run_id: active.run_id.clone(),
-        digest: status.digest.ok_or("plan is not awaiting authorization")?,
-        risks: status.warnings,
-        approve,
-    };
-    control::request(
-        &active,
-        "POST",
-        "/v1/authorization",
-        Some(serde_json::to_value(authorization)?),
-    )?;
+    let decision = authorization::PendingDecision::from_status(&active, &status)?;
+    authorization::submit(&active, &decision, approve)?;
     Ok(())
 }
 /// Print live status when available or the durable terminal status from disk.
