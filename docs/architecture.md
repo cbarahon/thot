@@ -92,7 +92,7 @@ Tests are fact-gatherers, not graders. Thot-owned internal catalogs cover tests,
 
 ## 4. Run workflow
 
-1. The user starts `thot run`; the launcher starts the user-level local agent, waits for engine-start confirmation, then polls engine status. During validation, the engine may request risk authorization; the UI presents the warning and sends the professor's approval before the engine proceeds.
+1. The user starts `thot run`; the launcher starts the user-level local agent, waits for engine-start confirmation, then polls engine status. During validation the engine may request risk authorization. The [planned CLI flow](on-demand-architecture-migration/005-authorization-flow-plan.md) presents all warnings in the launching terminal and submits the professor's decision through the same handler as `thot authorize`. The engine accepts one decision for the frozen run, plan digest and risk list. Only approval permits execution.
 2. The engine validates project configuration, assignments, dependency graph, bindings, evaluation formulas, and host readiness. Remote submissions need not already be downloaded.
 3. The engine creates a run with frozen definition and instance snapshots and records input identities as they become available.
 4. For eligible work, a provider lazily creates/prepares a disposable platform. The agent receives only selected inputs and required test payloads.
@@ -118,8 +118,12 @@ sequenceDiagram
     UI->>E: Poll status
     E-->>UI: Validation status / warning / error
     opt Risk authorization requested
+      UI-->>Professor: Show risks and prompt in launching terminal (planned)
       Professor->>UI: Approve or decline
-      UI->>E: Send per-run authorization
+      UI->>E: Submit decision for run, digest and risks
+      break Refusal or authorization timeout
+        E-->>UI: Cancelled on refusal or failed on timeout
+      end
     end
   end
   E->>P: Prepare eligible platform

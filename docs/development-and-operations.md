@@ -101,9 +101,28 @@ The provider prepares pinned images offline from the Alpine main mirror. Cache a
 
 ### 2.3. Detached Runs and systemd Lingering
 
-The on-demand CLI installs `thot-engine` beside `thot` and uses `/etc/systemd/user/thot-local-agent.service`. Launch with `thot run [PROJECT] [--group ID]`. The launcher waits for engine confirmation and then for running or terminal status. Use `thot status --watch`, `thot cancel [RUN_ID]`, and `thot report [RUN_ID]` to inspect or control the run. For a terminal run, `thot run checks [RUN_ID]` recomputes and updates checks, marks, rubrics, and grades from committed evidence without rerunning tests or creating a run; omit the ID to use the project's selected run. For each frozen instructor-review check, record one immutable decision with `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]`; the evaluation and report are refreshed from committed evidence. A review command must run as the instructor account that should be recorded and can only edit a terminal run. Pending risks are bound to the displayed plan. From the project directory, `thot authorize --approve` approves the current pending digest and risks and `thot authorize --refuse` cancels it.
+The on-demand CLI installs `thot-engine` beside `thot` and uses `/etc/systemd/user/thot-local-agent.service`. Launch with `thot run [PROJECT] [--group ID]`. The launcher waits for engine confirmation and then for running or terminal status. Use `thot status --watch`, `thot cancel [RUN_ID]`, and `thot report [RUN_ID]` to inspect or control the run. For a terminal run, `thot run checks [RUN_ID]` recomputes and updates checks, marks, rubrics, and grades from committed evidence without rerunning tests or creating a run; omit the ID to use the project's selected run. For each frozen instructor-review check, record one immutable decision with `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]`; the evaluation and report are refreshed from committed evidence. A review command must run as the instructor account that should be recorded and can only edit a terminal run.
 
 System and personal YAML set `supervisor.restart_attempts` (0–20, default 5) and `supervisor.authorization_timeout_seconds` (1–86400, default 300). The launcher writes a private user-unit drop-in for that restart budget. The agent preserves an active engine across its own restart using the inherited account lock, process start identity and authenticated status. Durable run state stays under `runs/`; the private recovery pointer stays under `$XDG_STATE_HOME/thot/`, falling back to `~/.local/state/thot/`.
+
+#### Run authorization
+
+**Current releases** print the warnings and wait for a separate decision. From the project directory, run `thot authorize --approve` or `thot authorize --refuse` while the run is pending.
+
+**Planned terminal flow.** Start `thot run` as usual. If the engine requests authorization, the same terminal will show the warnings and ask for one decision covering all of them. For example, an Internet-enabled run will show the following prompt.
+
+```text
+Approval required. Internet access is enabled for student sandboxes. Guest programs may contact external services and services reachable through this workstation. Inbound port forwarding is disabled.
+Approve this run? [y/n]
+```
+
+- Enter `y` or `yes` to approve this run. Thot submits the decision and detaches when execution starts. Use `thot status --watch` to follow progress.
+- Enter `n` or `no` to refuse. The engine cancels the run before assessment starts.
+- Answers are case insensitive. An empty or unrecognized answer repeats the question. The engine's authorization deadline continues while you decide. If it expires, the run fails with `authorization timed out`.
+
+Runs without warnings proceed automatically. With redirected input or no interactive terminal, Thot will print the separate commands above and continue waiting. Piped text cannot grant approval. If another client decides while the prompt is open, the launcher follows the engine's decision without requiring Enter. See the [implementation plan](on-demand-architecture-migration/005-authorization-flow-plan.md).
+
+#### Service lifecycle and recovery
 
 The supervised engine now checks the extracted Alpine provider before dispatch. Step 6 supplies workflow scheduling; accepted plans currently report the pending scheduler as a durable failure. Reconciliation currently closes an engine-lost run only when its ownership manifest has no resources. Resource-bearing recovery remains assigned to step 8.
 
@@ -113,7 +132,7 @@ Systemd lingering is a per-user operating-system setting. When enabled, the user
 
 With lingering enabled, systemd starts the user manager at boot; the enabled Thot unit can then start and reconcile/recover the run. Without lingering, automatic startup after reboot is not guaranteed. The service and agent do not preserve an engine process through reboot: recovery uses persisted run state and repeats an interrupted test from its beginning at a safe boundary. On agent restart, the agent first searches for a live engine and queries its status/project/run identity before deciding whether recovery is needed. The engine is the controller and supervisor for the active assessment. Internal tests must be idempotent; professors are responsible for idempotent external tests.
 
-Run startup is asynchronous: the UI starts the agent, waits for confirmation that the engine started, then polls engine status. During validation, status may request risk authorization; the UI presents the warning and sends approval. The UI waits for `running` or reports a startup/validation error or cancellation. If approval is not received before the configured timeout, the engine records an error and cancels. Once running, the UI may exit and later reattach through the local API.
+During startup the launcher polls engine status and handles [run authorization](#run-authorization). Refusal cancels the run. An expired authorization deadline marks it failed. Once the engine reports `running`, the launcher can exit and the professor can follow progress with `thot status --watch`.
 
 Only one assessment process is supported at a time. If another launch reports an active run, inspect its project/status through the local UI or CLI, cancel it explicitly if needed, or wait for completion before starting another.
 
