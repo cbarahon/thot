@@ -50,11 +50,7 @@ impl SandboxProvider for AlpineProvider {
         if config.firmware != "bios"
             || config.input_mode != "transfer"
             || !config.network_mappings.is_empty()
-            || (config.network_default != "disconnected"
-                && !config
-                    .network_default
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+            || matches!(&config.guest_network, thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
             || !config.preparation_scripts.is_empty()
         {
             return Err("AlpineProvider does not implement the selected firmware, sharing, network mapping, or preparation scripts".into());
@@ -64,8 +60,10 @@ impl SandboxProvider for AlpineProvider {
                 "Alpine requires an ordinary Linux user with KVM and qemu:///session access".into(),
             );
         }
-        if config.student_network {
-            thot_provider_kvm::verify_isolated_network(config, &config.network_default)?;
+        if let thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } =
+            &config.guest_network
+        {
+            thot_provider_kvm::verify_isolated_network(config, name)?;
         }
         for path in ["/dev/kvm", "/dev/vhost-vsock"] {
             OpenOptions::new()

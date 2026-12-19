@@ -30,7 +30,7 @@ pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "disk_gib":config.disk_gib,"packages":config.packages,"agent":config.agent_sha256,
         "provider":config.kind,"provider_settings":config.provider_settings,
         "firmware":config.firmware,"input_mode":config.input_mode,
-        "network_mappings":config.network_mappings,"network_default":config.network_default,
+        "network_mappings":config.network_mappings,"guest_network":config.guest_network,
         "preparation_scripts":config.preparation_scripts.iter().map(|script|(&script.path,&script.sha256,script.timeout_seconds)).collect::<Vec<_>>(),
         "build":config.build,"agent_protocol":thot_core::sandbox_protocol::ALPINE_PROTOCOL_VERSION,
         "native_abi":thot_core::native_test::PROCESS_ABI,"target":thot_core::sandbox_protocol::ALPINE_NATIVE_TARGET,
@@ -434,12 +434,11 @@ mod tests {
             host_timeout_seconds: 30,
             preparation_timeout_seconds: 30,
             guest_boot_timeout_seconds: 30,
-            student_network: false,
+            guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
             firmware: "bios".into(),
             input_mode: "transfer".into(),
             allow_sharing: false,
             network_mappings: Default::default(),
-            network_default: "disconnected".into(),
             preparation_scripts: Vec::new(),
         }
     }

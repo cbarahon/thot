@@ -1,6 +1,6 @@
 # Case 4 — Internet access for disposable KVM guests
 
-**Status** — Proposal approved. Implementation and host qualification are pending. This plan covers focused development tests and small provider smoke tests. The professor will run complete assessment projects separately.
+**Status** — Proposal approved. Steps 1 and 2 are implemented and have focused local test coverage. Steps 3–7 and host qualification remain pending. The professor will run complete assessment projects separately.
 
 ## Outcome and boundaries
 
@@ -55,6 +55,8 @@ Each step includes its basic acceptance tests. Keep intermediate changes buildab
 3. In `crates/thot-provider-alpine/src/cache.rs` and `crates/thot-provider-debian/src/cache.rs`, replace old network inputs with the resolved mode and lab identity in cache fingerprints. Version the Alpine template recipe when changing its cloud-init configuration. Ensure old disabled images cannot be reused for a connected launch. Keep package installation and preparation connectivity independent of the student mode.
 
 **Basic tests** should round-trip all variants, reject malformed variants and invalid lab names, and compare cache keys for offline, Internet and two distinct labs. Repeat identical inputs to check stable reuse. Run `cargo check --workspace --all-targets` to find missed constructors.
+
+**Implementation record.** Step 2 added `GuestNetwork::{Disabled, UserNat, Isolated { name }}` as the serializable provider contract and replaced the former boolean plus separate network-name fields in provider configuration. Planner construction currently preserves the prior behavior by resolving eligible `allow` workflows to `Isolated` and other workflows to `Disabled`; policy resolution for `internet` belongs to step 3. Shared KVM launch now has exhaustive arguments for all three variants, while existing isolated-network verification remains limited to the isolated variant. Both provider cache identities include the resolved network. No build recipe or guest networking behavior was enabled for Internet in this step. Updated provider fixtures and tests cover serialization and cache identity. `cargo check --workspace --all-targets` passed. Live guest qualification remains pending.
 
 ### 3. Resolve the policy during planning and freeze it
 

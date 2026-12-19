@@ -301,12 +301,11 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
         host_timeout_seconds: 10,
         preparation_timeout_seconds: 10,
         guest_boot_timeout_seconds: 10,
-        student_network: false,
+        guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
         firmware: "bios".into(),
         input_mode: "transfer".into(),
         allow_sharing: false,
         network_mappings: BTreeMap::new(),
-        network_default: "disconnected".into(),
         preparation_scripts: Vec::new(),
     };
     let active = Active {

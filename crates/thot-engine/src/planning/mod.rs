@@ -631,7 +631,7 @@ pub fn configuration_from_value(
             guest_boot_timeout_seconds: settings["runtime"]["guest_boot_timeout_seconds"]
                 .as_u64()
                 .unwrap() as u32,
-            student_network: plan["nodes"].as_array().is_some_and(|nodes| {
+            guest_network: if plan["nodes"].as_array().is_some_and(|nodes| {
                 nodes.iter().any(|node| {
                     matches!(
                         node["operation"].as_str(),
@@ -647,7 +647,17 @@ pub fn configuration_from_value(
                     )
                 })
             }) && settings["platform"]["network"]["student_tests"].as_str()
-                == Some("allow"),
+                == Some("allow")
+            {
+                thot_core::sandbox_contracts::provider::GuestNetwork::Isolated {
+                    name: settings["platform"]["network"]["default"]
+                        .as_str()
+                        .unwrap_or("disconnected")
+                        .into(),
+                }
+            } else {
+                thot_core::sandbox_contracts::provider::GuestNetwork::Disabled
+            },
             firmware: profile["firmware"].as_str().unwrap_or("bios").into(),
             input_mode: settings["platform"]["input_mode"]
                 .as_str()
@@ -663,10 +673,6 @@ pub fn configuration_from_value(
                         .collect()
                 })
                 .unwrap_or_default(),
-            network_default: settings["platform"]["network"]["default"]
-                .as_str()
-                .unwrap_or("disconnected")
-                .into(),
             preparation_scripts: serde_json::from_value(plan["preparation_scripts"].clone())
                 .unwrap_or_default(),
         },

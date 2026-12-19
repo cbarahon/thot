@@ -132,12 +132,11 @@ mod tests {
             host_timeout_seconds: 30,
             preparation_timeout_seconds: 30,
             guest_boot_timeout_seconds: 30,
-            student_network: false,
+            guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
             firmware: "bios".into(),
             input_mode: "transfer".into(),
             allow_sharing: false,
             network_mappings: Default::default(),
-            network_default: "disconnected".into(),
             preparation_scripts: vec![],
         }
     }

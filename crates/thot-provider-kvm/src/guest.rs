@@ -460,8 +460,10 @@ pub fn create(
     ownership: &mut dyn Ownership,
 ) -> Result<Box<dyn Guest>, String> {
     config.validate()?;
-    if config.student_network {
-        crate::verify_isolated_network(config, &config.network_default)?;
+    if let thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } =
+        &config.guest_network
+    {
+        crate::verify_isolated_network(config, name)?;
     }
     if !matches!(
         config.kind,
@@ -665,7 +667,10 @@ pub fn create(
             "write_files":files,
             "runcmd":commands
         });
-        if !config.student_network {
+        if matches!(
+            config.guest_network,
+            thot_core::sandbox_contracts::provider::GuestNetwork::Disabled
+        ) {
             user["network"] = serde_json::json!({"config":"disabled"});
         }
         let user_path = directory.join("user-data");
@@ -715,10 +720,14 @@ pub fn create(
         });
         let memory = config.memory_mib.to_string();
         let cpus = config.cpus.to_string();
-        let network_argument = if config.student_network {
-            format!("network={}", config.network_default)
-        } else {
-            "none".to_owned()
+        let network_argument = match &config.guest_network {
+            thot_core::sandbox_contracts::provider::GuestNetwork::Disabled => "none".to_owned(),
+            thot_core::sandbox_contracts::provider::GuestNetwork::UserNat => {
+                "user,model=virtio".to_owned()
+            }
+            thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } => {
+                format!("network={name}")
+            }
         };
         let mut args = vec![
             "--connect",
@@ -1179,12 +1188,11 @@ mod recovery_tests {
             host_timeout_seconds: 1,
             preparation_timeout_seconds: 1,
             guest_boot_timeout_seconds: 1,
-            student_network: false,
+            guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
             firmware: "bios".into(),
             input_mode: "transfer".into(),
             allow_sharing: false,
             network_mappings: Default::default(),
-            network_default: "disconnected".into(),
             preparation_scripts: Vec::new(),
         };
         let mut wrong_provider = resource.clone();

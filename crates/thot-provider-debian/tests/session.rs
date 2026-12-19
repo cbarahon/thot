@@ -109,13 +109,12 @@ fn run_session_qualification() -> Result<(), String> {
         host_timeout_seconds: 300,
         preparation_timeout_seconds: 1800,
         guest_boot_timeout_seconds: 240,
-        student_network: false,
+        guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
         firmware: "bios".into(),
         input_mode: "share".into(),
         allow_sharing: true,
         network_mappings: BTreeMap::new(),
-        network_default: "disconnected".into(),
-        preparation_scripts: vec![
+                preparation_scripts: vec![
             frozen_script("builtin/debian-libvirt.sh", 180, builtin),
             frozen_script("definition/extern/preparation/prepare-disk-inspection.sh", 600, smoke),
         ],

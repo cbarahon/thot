@@ -30,13 +30,46 @@ pub struct ProviderConfiguration {
     pub host_timeout_seconds: u32,
     pub preparation_timeout_seconds: u32,
     pub guest_boot_timeout_seconds: u32,
-    pub student_network: bool,
+    pub guest_network: GuestNetwork,
     pub firmware: String,
     pub input_mode: String,
     pub allow_sharing: bool,
     pub network_mappings: BTreeMap<String, String>,
-    pub network_default: String,
     pub preparation_scripts: Vec<FrozenPreparationScript>,
+}
+
+/// Resolved outer guest network. Internet mode uses a per-QEMU userspace NAT stack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum GuestNetwork {
+    Disabled,
+    UserNat,
+    Isolated { name: String },
+}
+
+#[cfg(test)]
+mod guest_network_tests {
+    use super::GuestNetwork;
+
+    #[test]
+    fn guest_network_has_stable_round_trip_serialization() {
+        for (network, expected) in [
+            (GuestNetwork::Disabled, r#"{"mode":"disabled"}"#),
+            (GuestNetwork::UserNat, r#"{"mode":"user_nat"}"#),
+            (
+                GuestNetwork::Isolated { name: "lab".into() },
+                r#"{"mode":"isolated","name":"lab"}"#,
+            ),
+        ] {
+            let value = serde_json::to_string(&network).unwrap();
+            assert_eq!(value, expected);
+            assert_eq!(
+                serde_json::from_str::<GuestNetwork>(&value).unwrap(),
+                network
+            );
+        }
+        assert!(serde_json::from_str::<GuestNetwork>(r#"{"mode":"unknown"}"#).is_err());
+    }
 }
 
 /// Provider-specific controls kept separate from configuration shared by the engine.

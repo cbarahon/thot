@@ -46,8 +46,7 @@ pub fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "agent": config.agent_sha256,
         "build": config.build,
         "firmware": config.firmware,
-        "student_network": config.student_network,
-        "network_default": config.network_default,
+        "guest_network": config.guest_network,
         "network_mappings": config.network_mappings,
         "input_mode": config.input_mode,
         "allow_sharing": config.allow_sharing,
@@ -468,12 +467,11 @@ mod tests {
             host_timeout_seconds: 300,
             preparation_timeout_seconds: 1800,
             guest_boot_timeout_seconds: 120,
-            student_network: false,
+            guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
             firmware: "bios".into(),
             input_mode: "transfer".into(),
             allow_sharing: false,
             network_mappings: BTreeMap::new(),
-            network_default: "disconnected".into(),
             preparation_scripts: vec![],
         }
     }
@@ -506,16 +504,22 @@ mod tests {
         changed.build.push_str("-next");
         assert_changed("provider build", &changed);
         let mut changed = original.clone();
-        changed.student_network = true;
+        changed.guest_network = GuestNetwork::Isolated { name: "lab".into() };
         assert_changed("student network", &changed);
+        let mut internet = original.clone();
+        internet.guest_network = GuestNetwork::UserNat;
+        assert_changed("Internet network", &internet);
         let mut changed = original.clone();
         changed
             .network_mappings
             .insert("student-tests".into(), "denied".into());
         assert_changed("network mappings", &changed);
         let mut changed = original.clone();
-        changed.network_default.push_str("-changed");
+        changed.guest_network = GuestNetwork::Isolated {
+            name: "lab-changed".into(),
+        };
         assert_changed("network policy", &changed);
+        assert_ne!(key(&changed).unwrap(), key(&internet).unwrap());
         let mut changed = original.clone();
         changed.firmware.push_str("-changed");
         assert_changed("firmware", &changed);
