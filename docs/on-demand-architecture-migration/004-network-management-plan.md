@@ -93,6 +93,8 @@ Each step includes its basic acceptance tests. Keep intermediate changes buildab
 
 **Basic tests** in the shared provider should check exact arguments, mocked backend availability and errors, no named-network lookup for Internet, and retained rejection of inactive or forwarding labs. Inspect generated XML with a fixture. Simulate a failed start and check that cleanup touches only owned resources.
 
+**Implementation record.** Shared KVM preflight now dispatches by `GuestNetwork`: disabled mode needs no network resource, isolated mode retains active-network and no-forwarding validation, and userspace mode verifies QEMU's `user` backend and that `virt-install` is available. Both Alpine and Debian call the shared verifier, and launch argument generation is centralized and tested for all three variants. Workspace check and argument tests pass. Runtime QEMU/libvirt qualification remains pending.
+
 ### 6. Configure DHCP and wait for the guest
 
 1. In `crates/thot-provider-alpine/src/cache.rs`, address the persistent `network: {config: disabled}` written to `90-thot.cfg`. Preserve NoCloud selection. Make the connected template accept network configuration and retain disabled networking for offline guests. Check `crates/thot-provider-debian/src/prepare.rs` for cloud-init cleanup and service ordering. Preserve its bounded startup and offline preparation scripts.

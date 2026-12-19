@@ -60,11 +60,7 @@ impl SandboxProvider for AlpineProvider {
                 "Alpine requires an ordinary Linux user with KVM and qemu:///session access".into(),
             );
         }
-        if let thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } =
-            &config.guest_network
-        {
-            thot_provider_kvm::verify_isolated_network(config, name)?;
-        }
+        thot_provider_kvm::verify_guest_network(config)?;
         for path in ["/dev/kvm", "/dev/vhost-vsock"] {
             OpenOptions::new()
                 .read(true)

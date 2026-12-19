@@ -460,11 +460,7 @@ pub fn create(
     ownership: &mut dyn Ownership,
 ) -> Result<Box<dyn Guest>, String> {
     config.validate()?;
-    if let thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } =
-        &config.guest_network
-    {
-        crate::verify_isolated_network(config, name)?;
-    }
+    crate::verify_guest_network(config)?;
     if !matches!(
         config.kind,
         thot_core::sandbox_contracts::ProviderKind::KvmAlpine
@@ -720,15 +716,7 @@ pub fn create(
         });
         let memory = config.memory_mib.to_string();
         let cpus = config.cpus.to_string();
-        let network_argument = match &config.guest_network {
-            thot_core::sandbox_contracts::provider::GuestNetwork::Disabled => "none".to_owned(),
-            thot_core::sandbox_contracts::provider::GuestNetwork::UserNat => {
-                "user,model=virtio".to_owned()
-            }
-            thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } => {
-                format!("network={name}")
-            }
-        };
+        let network_argument = network_argument(&config.guest_network)?;
         let mut args = vec![
             "--connect",
             "qemu:///session",
@@ -875,6 +863,25 @@ pub fn create(
                 _ => Err(error),
             }
         }
+    }
+}
+
+fn network_argument(
+    network: &thot_core::sandbox_contracts::provider::GuestNetwork,
+) -> Result<String, String> {
+    use thot_core::sandbox_contracts::provider::GuestNetwork;
+    match network {
+        GuestNetwork::Disabled => Ok("none".into()),
+        GuestNetwork::UserNat => Ok("user,model=virtio".into()),
+        GuestNetwork::Isolated { name }
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) =>
+        {
+            Ok(format!("network={name}"))
+        }
+        GuestNetwork::Isolated { .. } => Err("invalid isolated network name".into()),
     }
 }
 
@@ -1094,6 +1101,26 @@ pub fn reconcile(
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn network_arguments_cover_all_guest_modes() {
+        use thot_core::sandbox_contracts::provider::GuestNetwork;
+        assert_eq!(network_argument(&GuestNetwork::Disabled).unwrap(), "none");
+        assert_eq!(
+            network_argument(&GuestNetwork::UserNat).unwrap(),
+            "user,model=virtio"
+        );
+        assert_eq!(
+            network_argument(&GuestNetwork::Isolated { name: "lab".into() }).unwrap(),
+            "network=lab"
+        );
+        assert!(
+            network_argument(&GuestNetwork::Isolated {
+                name: "bad name".into()
+            })
+            .is_err()
+        );
+    }
     struct NoEffects;
     impl Ownership for NoEffects {
         fn commit(&mut self, _: &OwnedResource) -> Result<(), String> {

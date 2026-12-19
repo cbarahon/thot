@@ -80,6 +80,34 @@ pub fn verify_isolated_network(config: &ProviderConfiguration, name: &str) -> Re
     validate_isolated_network_xml(name, &xml)
 }
 
+/// Verify that the requested guest network can be supplied by this unprivileged KVM host.
+pub fn verify_guest_network(config: &ProviderConfiguration) -> Result<(), String> {
+    use thot_core::sandbox_contracts::provider::GuestNetwork;
+    match &config.guest_network {
+        GuestNetwork::Disabled => Ok(()),
+        GuestNetwork::Isolated { name } => verify_isolated_network(config, name),
+        GuestNetwork::UserNat => {
+            let qemu = run(config, "qemu-system-x86_64", &["-netdev", "help"])
+                .map_err(|error| format!("QEMU userspace networking unavailable: {error}"))?;
+            if !qemu.contains("user") {
+                return Err(
+                    "QEMU lacks the user networking backend required for student Internet access"
+                        .into(),
+                );
+            }
+            let version = run(config, "virt-install", &["--version"]).map_err(|error| {
+                format!("virt-install user networking support could not be checked: {error}")
+            })?;
+            if version.trim().is_empty() {
+                return Err(
+                    "virt-install returned no version while checking user networking".into(),
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 fn validate_isolated_network_xml(name: &str, xml: &str) -> Result<(), String> {
     let document = roxmltree::Document::parse(xml).map_err(|_| "invalid libvirt network XML")?;
     if document

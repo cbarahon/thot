@@ -42,11 +42,7 @@ impl SandboxProvider for DebianProvider {
         if !config.network_mappings.is_empty() {
             return Err("Debian provider does not implement network mappings".into());
         }
-        if let thot_core::sandbox_contracts::provider::GuestNetwork::Isolated { name } =
-            &config.guest_network
-        {
-            thot_provider_kvm::verify_isolated_network(config, name)?;
-        }
+        thot_provider_kvm::verify_guest_network(config)?;
         if std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64" {
             return Err("kvm-debian requires an x86-64 Linux host".into());
         }
