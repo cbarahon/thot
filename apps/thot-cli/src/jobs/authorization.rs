@@ -32,14 +32,12 @@ pub(super) fn parse_answer(answer: &str) -> Option<bool> {
     }
 }
 
-/// Present one pending snapshot on stderr and read an explicit answer.
-/// Returns `None` when interactive input is unavailable or reaches EOF.
-pub(super) fn ask<R: BufRead, W: Write>(
+/// Print the pending snapshot and initial question once.
+pub(super) fn begin<W: Write>(
     active: &Active,
     pending: &PendingDecision,
-    input: &mut R,
     output: &mut W,
-) -> io::Result<Option<bool>> {
+) -> io::Result<()> {
     writeln!(
         output,
         "Run {} in {}",
@@ -47,18 +45,50 @@ pub(super) fn ask<R: BufRead, W: Write>(
         active.project.display()
     )?;
     writeln!(output, "{}", format_warnings(&pending.risks))?;
-    loop {
-        write!(output, "Approve this run? [y/n] ")?;
-        output.flush()?;
-        let mut answer = String::new();
-        if input.read_line(&mut answer)? == 0 {
+    prompt(output)
+}
+
+pub(super) fn prompt<W: Write>(output: &mut W) -> io::Result<()> {
+    write!(output, "Approve this run? [y/n] ")?;
+    output.flush()
+}
+
+/// Poll canonical terminal input without blocking the caller's status loop.
+pub(super) fn poll_answer<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+) -> io::Result<Option<Option<bool>>> {
+    use std::os::fd::AsRawFd;
+    let mut descriptor = libc::pollfd {
+        fd: std::io::stdin().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: descriptor points to one initialized pollfd for the duration of poll.
+    let ready = unsafe { libc::poll(&mut descriptor, 1, 0) };
+    if ready < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
             return Ok(None);
         }
-        if let Some(approve) = parse_answer(&answer) {
-            return Ok(Some(approve));
-        }
-        writeln!(output, "Please answer yes or no.")?;
+        return Err(error);
     }
+    if ready == 0 {
+        return Ok(None);
+    }
+    if descriptor.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        return Ok(Some(None));
+    }
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        return Ok(Some(None));
+    }
+    if let Some(answer) = parse_answer(&answer) {
+        return Ok(Some(Some(answer)));
+    }
+    writeln!(output, "Please answer yes or no.")?;
+    prompt(output)?;
+    Ok(None)
 }
 
 pub(super) fn print_fallback<W: Write>(

@@ -13,32 +13,6 @@ use thot_engine::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 mod authorization;
 
-/// Ask in the launching terminal, or provide the standalone command fallback.
-fn ask_authorization(
-    active: &Active,
-    pending: &authorization::PendingDecision,
-) -> Result<Option<bool>> {
-    let stdin = std::io::stdin();
-    let stderr = std::io::stderr();
-    let mut output = stderr.lock();
-    if !stdin.is_terminal() || !stderr.is_terminal() {
-        authorization::print_fallback(&active.project, &mut output)?;
-        return Ok(None);
-    }
-    let mut input = stdin.lock();
-    match authorization::ask(active, pending, &mut input, &mut output) {
-        Ok(Some(answer)) => Ok(Some(answer)),
-        Ok(None) => {
-            authorization::print_fallback(&active.project, &mut output)?;
-            Ok(None)
-        }
-        Err(error) => {
-            writeln!(output, "Could not read authorization answer: {error}")?;
-            authorization::print_fallback(&active.project, &mut output)?;
-            Ok(None)
-        }
-    }
-}
 /// Compile and report either a selected v1 project plan or its effective YAML.
 ///
 /// # Parameters
@@ -216,6 +190,12 @@ pub fn run(args: &[String]) -> Result<()> {
     })?;
     println!("Run {}\n{}", active.run_id, active.run.display());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut prompted = false;
+    let mut fallback_printed = false;
+    let mut submitted = false;
+    let stdin = std::io::stdin();
+    let stderr = std::io::stderr();
+    let interactive = stdin.is_terminal() && stderr.is_terminal();
     loop {
         let persisted = repository::read_status(&active.run)?;
         if persisted.state.terminal() {
@@ -237,25 +217,37 @@ pub fn run(args: &[String]) -> Result<()> {
                 if status.state == State::Running {
                     return Ok(());
                 }
-                if status.state == State::AwaitingAuthorization {
-                    let explanations = status.warnings.iter().map(|risk| match risk.as_str() {
-                        "student-internet" => "Internet access is enabled for student sandboxes. Guest programs may contact external services and services reachable through this workstation. Inbound port forwarding is disabled.".to_owned(),
-                        "student-network" => "Student sandboxes will use the configured isolated network.".to_owned(),
-                        other => other.to_owned(),
-                    }).collect::<Vec<_>>().join("\n");
-                    println!(
-                        "Approval required. {explanations}\nUse thot authorize --approve or --refuse."
-                    );
-                    // Keep the launching client attached until running or terminal.
-                    while !repository::read_status(&active.run)?.state.terminal() {
-                        if let Ok(status) = control::request(&current, "GET", "/v1/status", None)
-                            && status.state == State::Running
-                        {
-                            return Ok(());
+                if status.state == State::AwaitingAuthorization && !submitted {
+                    let pending = authorization::PendingDecision::from_status(&current, &status)?;
+                    if interactive {
+                        if !prompted {
+                            let mut output = stderr.lock();
+                            authorization::begin(&current, &pending, &mut output)?;
+                            prompted = true;
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        let mut input = stdin.lock();
+                        let mut output = stderr.lock();
+                        match authorization::poll_answer(&mut input, &mut output) {
+                            Ok(Some(Some(answer))) => {
+                                authorization::submit(&current, &pending, answer)?;
+                                submitted = true;
+                            }
+                            Ok(Some(None)) => {
+                                authorization::print_fallback(&current.project, &mut output)?;
+                                submitted = true;
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                writeln!(output, "Could not read authorization answer: {error}")?;
+                                authorization::print_fallback(&current.project, &mut output)?;
+                                submitted = true;
+                            }
+                        }
+                    } else if !fallback_printed {
+                        authorization::print_fallback(&current.project, &mut stderr.lock())?;
+                        fallback_printed = true;
+                        submitted = true;
                     }
-                    continue;
                 }
             }
         } else if std::time::Instant::now() >= deadline {

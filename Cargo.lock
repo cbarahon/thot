@@ -1647,6 +1647,7 @@ name = "thot-cli"
 version = "0.2.1"
 dependencies = [
  "chrono",
+ "libc",
  "serde_json",
  "serde_yaml",
  "thot-core",

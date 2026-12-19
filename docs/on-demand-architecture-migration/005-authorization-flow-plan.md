@@ -1,6 +1,6 @@
 # 005 · Approve or refuse a run in the launching terminal
 
-**Status — steps 1–2 implemented; steps 3–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
+**Status — steps 1–3 implemented; steps 4–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
 
 ## Goal and current behavior
 
@@ -42,6 +42,10 @@ Reuse the authorization command's submission logic in process. Give it the launc
 **Check** — cover all accepted spellings, empty input, unrelated text, multiple warnings, EOF and redirected streams. Piping `yes` into the launcher must never submit a decision.
 
 ### 3. Integrate the prompt with launch monitoring
+
+**Status — implemented.** The launcher now uses a single polling loop for durable and live status, preserving the 30-second startup deadline. It prompts once while authorization is pending, polls canonical terminal input without blocking the loop, and keeps monitoring after an answer, EOF, input error, or use of the standalone fallback. Runs without pending risks are unchanged.
+
+**Validation** — `cargo fmt --check` and `cargo check -p thot-cli`.
 
 **Files** — `apps/thot-cli/src/jobs.rs`, `apps/thot-cli/src/jobs/authorization.rs`, `apps/thot-cli/Cargo.toml` and `Cargo.lock` if adding a polling dependency.
 
