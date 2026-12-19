@@ -107,20 +107,9 @@ System and personal YAML set `supervisor.restart_attempts` (0–20, default 5) a
 
 #### Run authorization
 
-**Current releases** print the warnings and wait for a separate decision. From the project directory, run `thot authorize --approve` or `thot authorize --refuse` while the run is pending.
+When a run needs authorization, `thot run` displays the warnings in the launching terminal and asks `Approve this run? [y/n]`. Enter `y` or `yes` to approve the exact run, plan digest and risk set; enter `n` or `no` to refuse and cancel before assessment starts. Answers are case insensitive. Empty or invalid answers repeat the question. The engine's authorization deadline continues while you decide; if it expires, the run fails with `authorization timed out`.
 
-**Planned terminal flow.** Start `thot run` as usual. If the engine requests authorization, the same terminal will show the warnings and ask for one decision covering all of them. For example, an Internet-enabled run will show the following prompt.
-
-```text
-Approval required. Internet access is enabled for student sandboxes. Guest programs may contact external services and services reachable through this workstation. Inbound port forwarding is disabled.
-Approve this run? [y/n]
-```
-
-- Enter `y` or `yes` to approve this run. Thot submits the decision and detaches when execution starts. Use `thot status --watch` to follow progress.
-- Enter `n` or `no` to refuse. The engine cancels the run before assessment starts.
-- Answers are case insensitive. An empty or unrecognized answer repeats the question. The engine's authorization deadline continues while you decide. If it expires, the run fails with `authorization timed out`.
-
-Runs without warnings proceed automatically. With redirected input or no interactive terminal, Thot will print the separate commands above and continue waiting. Piped text cannot grant approval. If another client decides while the prompt is open, the launcher follows the engine's decision without requiring Enter. See the [implementation plan](on-demand-architecture-migration/005-authorization-flow-plan.md).
+Runs without warnings proceed automatically. If stdin or stderr is not a terminal, or input reaches EOF, the launcher prints the project directory and the standalone commands `thot authorize --approve` and `thot authorize --refuse`, then continues monitoring without submitting a decision. Piped text cannot grant approval. If another client decides while the prompt is open, the launcher follows the engine's decision. The launcher returns when the engine starts running or the run ends.
 
 #### Service lifecycle and recovery
 

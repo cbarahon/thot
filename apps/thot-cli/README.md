@@ -4,9 +4,9 @@ Run `thot validate` and `thot run` from a v1 project containing `project.yaml`, 
 
 The run command compiles and freezes the selected group, starts the systemd user agent and one engine, then detaches once running. `thot status --watch` watches progress; `thot cancel` stops work. When an explicit risk is present, authorization applies to the exact run, plan digest and risk set.
 
-**Planned interactive approval.** When a run needs authorization, read the warnings in the terminal where you started `thot run`. At `Approve this run? [y/n]`, type `y` to proceed or `n` to cancel and press Enter. Thot submits the decision for you. You can keep the CLI in the foreground throughout.
+When a run needs authorization, the warnings appear in the terminal where you started `thot run`. At `Approve this run? [y/n]`, type `y` or `yes` to proceed, or `n` or `no` to refuse, then press Enter. Thot submits the decision for that run. The launcher continues monitoring it and returns when execution starts or the run ends.
 
-Current releases print instructions and wait. From the project directory, use `thot authorize --approve` or `thot authorize --refuse` while pending. These commands will remain available for [noninteractive launches](../../docs/development-and-operations.md#run-authorization).
+If stdin or stderr is not a terminal, or input reaches EOF, the launcher prints instructions and continues monitoring without submitting a decision. From the project directory, use `thot authorize --approve` or `thot authorize --refuse` while pending. The engine timeout continues while you decide; see [run authorization](../../docs/development-and-operations.md#run-authorization).
 
 `thot report [RUN_ID]` reads committed evidence directly, including after shutdown or changes to the live definition. `thot cleanup [RUN_ID]` removes verified inactive disposable runtime while preserving historical grades and originals. Inspection never starts the agent or a VM. See [operation and recovery](../../deploy/ON_DEMAND.md).
 

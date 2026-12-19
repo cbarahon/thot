@@ -1,6 +1,6 @@
 # 005 · Approve or refuse a run in the launching terminal
 
-**Status — steps 1–5 implemented; step 6 remains proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
+**Status — implementation complete.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
 
 ## Goal and current behavior
 
@@ -94,6 +94,10 @@ On a configured test host, use a disposable Internet-enabled project and a fresh
 
 ### 6. Publish the implemented behavior
 
+**Status — implemented.** CLI help, the CLI README, operations guide and architecture now describe the foreground question, refusal, timeout, and noninteractive fallback.
+
+**Validation** — `cargo fmt --check` and `cargo check -p thot-cli`. The one-terminal SSH/VirtualBox approval path was not exercised on the supplied host.
+
 **Files** — `apps/thot-cli/src/main.rs`, `apps/thot-cli/README.md`, `docs/development-and-operations.md`, `docs/architecture.md` and this plan.
 
-Update CLI help with the foreground question and separate command fallback. After the checks pass, remove the planned-flow labels, retain the timeout and refusal guidance, and record validation results here. Confirm a professor can complete the approval path in one terminal without suspending the launcher.
+CLI help and user documentation now describe the foreground question and separate-command fallback. Timeout and refusal guidance are retained. Automated checks passed; a professor completing approval over SSH on a configured VM host remains to be confirmed manually.
