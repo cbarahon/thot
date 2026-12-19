@@ -1,6 +1,6 @@
 # Case 4 — Internet access for disposable KVM guests
 
-**Status** — Proposal approved. Steps 1–3 are implemented and have focused local test coverage. Steps 4–7 and host qualification remain pending. The professor will run complete assessment projects separately.
+**Status** — Proposal approved. Steps 1–3 and 5 are implemented with focused local test coverage. Step 7 documentation and examples are updated. Steps 4 and 6 and live host qualification remain pending. The professor will run complete assessment projects separately.
 
 ## Outcome and boundaries
 
@@ -113,6 +113,8 @@ Each step includes its basic acceptance tests. Keep intermediate changes buildab
 - Link the plan and record actual checks in [migration tracking](tracking.md). Keep full-project qualification pending until the professor reports results.
 
 **Basic tests** should parse and compile the example definitions with fixture catalogs, inspect the resolved mode and warnings, and check documentation links. Do not execute example workflows or send requests to student services.
+
+**Implementation record.** Step 7 updates the architecture, requirements, configuration reference, professor guide, on-demand deployment guide, HTTP/REST references, and RoomBook and HandTime assessments. The deployed-service examples now explicitly request `student_tests: internet`. Documentation review found no remaining claim that outer-guest Internet is enabled by default. `git diff --check` passed. Full example compilation and complete project workflows remain pending pending step 3's final fixtures and professor qualification.
 
 ## Verification and handoff
 

@@ -14,8 +14,7 @@ platforms:
       memory_mib: 2048
       disk_gib: 12
     network:
-      student_tests: allow
-      default: isolated-lab
+      student_tests: internet
   student_timeout_seconds: 600
   test:
     timeout_seconds: 10

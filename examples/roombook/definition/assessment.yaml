@@ -4,7 +4,7 @@ platforms:
   - id: roombook
     profile: alpine
     platform:
-      network: {student_tests: allow, default: isolated-lab}
+      network: {student_tests: internet}
     student_timeout_seconds: 600
     test: {timeout_seconds: 20, retries: 0, stdout_bytes: 1048576}
     tests:

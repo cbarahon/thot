@@ -27,6 +27,18 @@ installer prints the version, also stored in `/usr/local/share/thot/VERSION`.
 The installer verifies the release archive checksum. It does not install
 VirtualBox or the KVM host dependencies.
 
+## Guest network access
+
+For an assessment that checks a deployed public service, set the platform policy in `definition/assessment.yaml`:
+
+```yaml
+platform:
+  network:
+    student_tests: internet
+```
+
+This requests outbound networking for the outer KVM guest and requires approval when the run starts. The host can disable this capability with `host.allow_internet: false` in `/etc/thot/system.yaml`. Internet mode may reach private and VPN-accessible destinations through the workstation. Built-in HTTP and REST operations restrict requests to public addresses. Network scanning and SSH observation operations continue to use an explicitly configured isolated lab with `student_tests: allow`.
+
 ## Create a project
 
 Copy the example from the same tag as the installed release:

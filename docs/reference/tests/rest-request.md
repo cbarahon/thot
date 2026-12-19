@@ -1,6 +1,6 @@
 # REST request operations
 
-[`rest/request`](../tests-reference.md#restrequest), [`rest/collect`](../tests-reference.md#restcollect) and [`rest/request_from_result`](../tests-reference.md#restrequest_from_result) are provided by `thot-test-rest` on Alpine and Debian. They require `platform.network.student_tests: allow` and an explicitly configured platform network. The selected origin must pass the shared HTTP host, port, address and DNS-pinning policy. Redirects are returned as responses and are not followed. Each command is standalone and reuses the HTTP transport and named cookie store.
+[`rest/request`](../tests-reference.md#restrequest), [`rest/collect`](../tests-reference.md#restcollect) and [`rest/request_from_result`](../tests-reference.md#restrequest_from_result) are provided by `thot-test-rest` on Alpine and Debian. They require guest networking. Use `platform.network.student_tests: internet` for public deployed services, or `allow` with an explicitly configured isolated network. Internet requests require host permission and per-run approval. The selected origin must pass the shared HTTP host, port, address and DNS-pinning policy. Redirects are returned as responses and are not followed. Each command is standalone and reuses the HTTP transport and named cookie store.
 
 ## Request construction
 

@@ -140,7 +140,7 @@ settings:
 
 ### System configuration
 
-`/etc/thot/system.yaml` describes the host. This example restricts selection to the installed Alpine provider. Host capability declarations require verification during preflight.
+`/etc/thot/system.yaml` describes the host. This example restricts selection to the installed Alpine provider. Host capability declarations require verification during preflight. Set `allow_internet: false` to reject assessments requesting `student_tests: internet`. The default is `true`, but Internet access still requires explicit assessment configuration and run approval.
 
 ```yaml
 schema_version: thot.system/v1
@@ -393,9 +393,9 @@ These are the complete children of `settings.platform` and `platforms[].platform
 | `preparation.scripts[].sha256` | O resolved file digest | Expected SHA-256, reject mismatches. Always record the resolved digest |
 | `preparation.scripts[].timeout_seconds` | O 180 | Duration within the overall preparation deadline |
 | `network.template_install`, `network.preparation` | O each `mirrors` | `mirrors` permits configured provider package mirrors only, `allow` enables sandbox connectivity, `deny` disables it |
-| `network.student_tests` | O `allow` | `allow` or `deny`, includes nested workloads. A deny policy takes precedence over an imported VM request. This setting alone does not attach a guest NIC; a selected network operation and explicit network are also required |
+| `network.student_tests` | O `allow` | `deny` disables guest networking. `allow` attaches an explicitly named isolated network when a network operation requires it. `internet` requests unprivileged userspace networking for the outer KVM guest, including Bash and external tests. Internet requests require `host.allow_internet: true`, reject named network defaults, and require per-run approval |
 | `network.mappings` | O `{}` | Map logical OVA network labels to provider-approved sandbox network IDs. Reject unknown destinations |
-| `network.default` | O disconnected | Permitted sandbox network ID for unmapped or unsupported OVA adapters. Record each fallback |
+| `network.default` | O disconnected | Selects the isolated sandbox network used by `allow` and OVA fallback mappings. `internet` requires this to be absent or `disconnected` |
 | `student_timeout_seconds` | O 3600 | Duration per student on this platform, including retries |
 | `input_mode` | O `transfer` | `transfer` requires a transfer node for each acquired guest input. `share` exposes verified staging read-only, subject to host and provider support |
 | `guest_credentials` | O false | Boolean; requires system host authorization for `ssh/get_host_info` protected key references |
