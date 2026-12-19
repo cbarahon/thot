@@ -1,6 +1,6 @@
 # Student expedient reference
 
-A student expedient is the instructor-facing record for one student in an assessment run. It has a YAML summary file named `<student-id>.yaml` and a companion directory named `<student-id>/` containing detailed evidence. Here, `student-id` means the student's identifier itself; it does not mean an ID prefix followed by the identifier. The filesystem representation may be encoded when needed to make the name safe.
+A student expedient is the instructor-facing record for one student in an assessment run. It has a YAML summary file named `<student-id>.yaml`. Detailed runtime data and evidence live under a companion directory whose name uses the filesystem-safe encoded student ID. Here, `student-id` means the student's identifier itself; it does not mean an ID prefix followed by the identifier. The summary filename is encoded only when needed to make the name safe. Readers also accept existing expedients that used the earlier `id-<encoded-student-id>.yaml` naming format.
 
 The summary gives the instructor the information needed to review an assessment: student details, assigned deliveries, test outcomes, and evaluation results. The companion directory holds supporting evidence. Instructors can usually review the summary alone and consult the evidence when results are unclear or suspicious, or when explaining a grade to a student. Evidence can include captured program output, files produced by tests, screenshots, and other artifacts.
 

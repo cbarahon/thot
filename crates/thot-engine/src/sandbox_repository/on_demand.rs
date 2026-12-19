@@ -1896,8 +1896,20 @@ pub fn expedients(path: &Path) -> Result<Vec<Expedient>> {
         let name = entry.file_name();
         let name = name.to_str().ok_or("non-UTF-8 run filename")?;
         if name != "status.yaml" && name.ends_with(".yaml") && !name.starts_with('.') {
-            let id = decode_id(name.strip_suffix(".yaml").unwrap())?;
-            let record = read_expedient(path, name.strip_suffix(".yaml").unwrap())?;
+            let filename = name.strip_suffix(".yaml").unwrap();
+            let summary: serde_yaml::Value = read_yaml(&entry.path())?;
+            let Some(id) = summary["student"]["student_id"]
+                .as_str()
+                .or(summary["student_id"].as_str())
+            else {
+                continue;
+            };
+            if filename != student_expedient_filename(id) && filename != encode_id(id) {
+                return Err(format!(
+                    "expedient filename does not match student ID in {name}"
+                ));
+            }
+            let record = read_expedient(path, filename)?;
             if record.student_id != id {
                 return Err("expedient identity mismatch".into());
             }
@@ -2210,6 +2222,35 @@ mod tests {
             evaluation_section_summary("marks", "", &definition, &evaluation)[0]["result"]
                 .is_null()
         );
+    }
+
+    #[test]
+    fn expedients_loads_summaries_named_with_plain_student_ids() {
+        let fixture = Fixture::new();
+        let writer = fixture.writer();
+        let student = Expedient {
+            nodes: BTreeMap::new(),
+            schema_version: "thot.expedient/v2".into(),
+            student_id: "s01".into(),
+            name: "Student".into(),
+            email: None,
+            assignment: serde_yaml::Value::Null,
+            availability: BTreeMap::new(),
+            tests: BTreeMap::new(),
+            evaluation: serde_yaml::Value::Null,
+        };
+        writer
+            .yaml(
+                "s01.yaml",
+                &serde_json::json!({"student": {"student_id": "s01"}}),
+            )
+            .unwrap();
+        directory(&writer.path().join("id-s01")).unwrap();
+        writer.yaml("id-s01/runtime.yaml", &student).unwrap();
+
+        let records = expedients(writer.path()).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].student_id, "s01");
     }
 
     /// Confirms summary filters leave the stored raw output independent from its view.
