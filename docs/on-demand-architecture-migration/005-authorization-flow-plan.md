@@ -1,6 +1,6 @@
 # 005 · Approve or refuse a run in the launching terminal
 
-**Status — steps 1–4 implemented; steps 5–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
+**Status — steps 1–5 implemented; step 6 remains proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
 
 ## Goal and current behavior
 
@@ -72,6 +72,10 @@ Reuse the authorization command's submission logic in process. Give it the launc
 **Check** — race an external decision with local input, change the digest while waiting, lose the POST response and delay the transition to running. Verify at most one local POST and no approval transferred to another plan.
 
 ### 5. Add regression coverage and exercise the terminal
+
+**Status — regression coverage implemented.** Authorization unit tests cover accepted and rejected answers, ordered/unknown warning formatting, pending snapshot validation, and prompt/fallback output. The engine's existing authenticated exact-approval test also passes. A live VirtualBox/SSH terminal run was not performed.
+
+**Validation** — `CARGO_BUILD_JOBS=1 cargo test -p thot-cli` (8 unit tests and 1 integration test passed); `CARGO_BUILD_JOBS=1 cargo test -p thot-engine control_authentication_and_exact_pending_approval_are_required` (1 passed); `cargo fmt --check`. Initial parallel test compilation hit a full filesystem; generated Cargo artifacts were cleaned and the serial retry passed.
 
 **Files** — unit tests in `apps/thot-cli/src/jobs/authorization.rs`, launch-loop tests in `apps/thot-cli/src/jobs.rs` or `apps/thot-cli/src/jobs/tests.rs`. Reuse the control tests in `crates/thot-engine/src/control/engine.rs`.
 

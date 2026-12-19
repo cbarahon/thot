@@ -156,3 +156,97 @@ pub(super) fn submit(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use thot_engine::sandbox_repository::on_demand::State;
+
+    fn active() -> Active {
+        Active {
+            version: 1,
+            run: PathBuf::from("/project/runs/run-1"),
+            project: PathBuf::from("/project"),
+            run_id: "run-1".into(),
+            pid: 7,
+            start_identity: "start".into(),
+            boot_id: "boot".into(),
+            endpoint: Some("http://127.0.0.1:1234".into()),
+        }
+    }
+
+    fn status() -> ControlStatus {
+        ControlStatus {
+            version: 1,
+            run_id: "run-1".into(),
+            project: PathBuf::from("/project"),
+            state: State::AwaitingAuthorization,
+            progress: 0,
+            warnings: vec!["student-internet".into(), "unknown-risk".into()],
+            error: None,
+            digest: Some("digest-1".into()),
+        }
+    }
+
+    #[test]
+    fn parses_only_explicit_yes_no_answers() {
+        for answer in ["y", " YES ", "Yes"] {
+            assert_eq!(parse_answer(answer), Some(true));
+        }
+        for answer in ["n", " NO ", "No"] {
+            assert_eq!(parse_answer(answer), Some(false));
+        }
+        for answer in ["", "maybe", "yesterday"] {
+            assert_eq!(parse_answer(answer), None);
+        }
+    }
+
+    #[test]
+    fn formats_warnings_in_order_and_keeps_unknown_ids() {
+        let warnings = format_warnings(&status().warnings);
+        assert!(warnings.starts_with("Internet access is enabled"));
+        assert!(warnings.ends_with("unknown-risk"));
+        assert!(warnings.find("Internet access").unwrap() < warnings.find("unknown-risk").unwrap());
+    }
+
+    #[test]
+    fn requires_exact_pending_identity_digest_and_risks() {
+        let active = active();
+        let pending = PendingDecision::from_status(&active, &status()).unwrap();
+        assert_eq!(pending.run_id, "run-1");
+        assert_eq!(pending.risks, vec!["student-internet", "unknown-risk"]);
+        let mut bad = status();
+        bad.digest = None;
+        assert!(PendingDecision::from_status(&active, &bad).is_err());
+        let mut bad = status();
+        bad.run_id = "other".into();
+        assert!(PendingDecision::from_status(&active, &bad).is_err());
+        let mut bad = status();
+        bad.state = State::Running;
+        assert!(PendingDecision::from_status(&active, &bad).is_err());
+        let mut bad = status();
+        bad.warnings.clear();
+        assert!(PendingDecision::from_status(&active, &bad).is_err());
+    }
+
+    #[test]
+    fn prompt_flushes_and_fallback_names_both_commands() {
+        let mut output = Vec::new();
+        begin(
+            &active(),
+            &PendingDecision::from_status(&active(), &status()).unwrap(),
+            &mut output,
+        )
+        .unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("run-1 in /project"));
+        assert!(text.contains("Approve this run? [y/n] "));
+        let mut fallback = Vec::new();
+        print_fallback(std::path::Path::new("/project"), &mut fallback).unwrap();
+        let text = String::from_utf8(fallback).unwrap();
+        assert!(
+            text.contains("thot authorize --approve") && text.contains("thot authorize --refuse")
+        );
+    }
+}
