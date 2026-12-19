@@ -1,0 +1,7 @@
+schema_version: thot.instance/v1
+group_id: demo
+students:
+  - student_id: synthetic-01
+    name: RoomBook Demo
+    properties:
+      handtime_url: http://192.0.2.42

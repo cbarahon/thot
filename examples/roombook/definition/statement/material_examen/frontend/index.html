@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ca">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoomBook — Reserva de sales</title>
+<link rel="stylesheet" href="styles.css"><script src="config.js"></script><script src="app.js" defer></script>
+</head>
+<body>
+<header><div class="container head"><div><p class="eyebrow">GESTIÓ D'ESPAIS</p><h1>RoomBook</h1></div><b class="mark">RB</b></div></header>
+<main class="container">
+<section class="intro"><div><p class="eyebrow">RESERVES CORPORATIVES</p><h2>Troba l'espai adequat per a la teva reunió.</h2><p>Consulta les sales disponibles i reserva la franja horària que necessitis.</p></div><div class="stat"><strong id="room-count">—</strong><span>sales al catàleg</span></div></section>
+<div id="notice" role="status" aria-live="polite"></div>
+<section class="section"><div class="section-head"><div><p class="eyebrow">ESPAIS</p><h2>Sales de reunions</h2></div><button id="refresh-rooms" class="secondary">Actualitzar</button></div><div id="rooms" class="rooms">Carregant sales...</div></section>
+<section class="layout section">
+<div class="panel"><p class="eyebrow">NOVA RESERVA</p><h2>Reserva una sala</h2>
+<form id="reservation-form">
+<label for="room_id">Sala</label><select id="room_id" required><option value="">Selecciona una sala</option></select>
+<label for="name">Nom i cognoms</label><input id="name" required maxlength="120" placeholder="Persona responsable">
+<label for="email">Correu electrònic</label><input id="email" type="email" required maxlength="180" placeholder="nom@empresa.cat">
+<div class="formrow"><div><label for="date">Data</label><input id="date" type="date" required></div><div><label for="start_time">Hora d'inici</label><input id="start_time" type="time" required></div><div><label for="end_time">Hora de finalització</label><input id="end_time" type="time" required></div></div>
+<button class="primary" type="submit">Confirmar reserva</button></form></div>
+<div class="panel"><div class="section-head"><div><p class="eyebrow">AGENDA</p><h2>Reserves registrades</h2></div><button id="refresh-reservations" class="secondary small">Actualitzar</button></div>
+<div class="filter"><label for="reservation-date">Filtrar per data</label><input id="reservation-date" type="date"></div><div id="reservations">Carregant reserves...</div></div>
+</section>
+<footer><span>RoomBook · Aplicació de demostració</span><span id="api-status">Connectant amb el servei...</span></footer>
+</main></body></html>

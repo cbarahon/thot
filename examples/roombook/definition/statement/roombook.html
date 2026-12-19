@@ -1,0 +1,88 @@
+<h3>1. Context de l'exercici</h3>
+<p>L'empresa <strong>InnovaCorp</strong> està renovant els seus sistemes interns
+  per facilitar la gestió dels espais de treball. Fins ara, les reserves de
+  sales de reunions es gestionaven manualment mitjançant correus electrònics i
+  fulls de càlcul, fet que provocava duplicitats i dificultava la consulta de la
+  disponibilitat dels espais.</p>
+<p>Per solucionar aquest problema, l'equip de desenvolupament de l'empresa ha
+  creat una aplicació anomenada <strong>RoomBook</strong>, que permet consultar
+  les sales disponibles i gestionar-ne les reserves.</p>
+<p>La vostra responsabilitat és la de l'equip d'administració de sistemes
+  encarregat de posar aquesta aplicació en funcionament a la infraestructura del
+  núvol d'InnovaCorp. L'equip de desenvolupament us ha lliurat el codi font i
+  els recursos necessaris, però no ha realitzat el desplegament.</p>
+<p>Haureu de preparar l'entorn, desplegar l'aplicació, configurar-ne els
+  components i comprovar que funciona correctament.</p>
+<h3>2. Funcionament de l'aplicació</h3>
+<p>RoomBook és una aplicació web per gestionar les reserves de les sales de
+  reunions d'InnovaCorp. Els empleats poden accedir-hi des d'un navegador web
+  sense necessitat d'instal·lar cap programa.</p>
+<p>Les funcionalitats principals són les següents:</p>
+<ul>
+  <li><strong>Consultar les sales:</strong> l'aplicació mostra el catàleg de
+    sales disponibles, amb informació sobre el nom, la ubicació, la capacitat i
+    les característiques de cadascuna.</li>
+  <li><strong>Consultar una sala:</strong> es pot recuperar la informació
+    detallada d'una sala concreta.</li>
+  <li><strong>Crear una reserva:</strong> un empleat pot seleccionar una sala,
+    indicar les seves dades de contacte i especificar la data i la franja
+    horària que vol reservar.</li>
+  <li><strong>Consultar les reserves:</strong> es poden visualitzar les reserves
+    registrades i filtrar-les per una data determinada.</li>
+</ul>
+<p>L'aplicació valida les dades introduïdes i comprova que no hi hagi una altra
+  reserva confirmada de la mateixa sala que coincideixi amb la franja horària
+  sol·licitada. Si la sala ja està reservada en aquell interval, l'operació no
+  es permet i s'informa l'usuari.</p>
+<p>Les dades de les sales i de les reserves s'han de conservar de manera
+  persistent. L'aplicació està dividida en una part d'interfície web i una part
+  de serveis que s'encarrega de gestionar les peticions i accedir a les dades.
+</p>
+<h3>3. Recursos lliurats per l'equip de desenvolupament</h3>
+<p>Dins del paquet <a
+    href="https://www.campus.bernatelferrer.cat/draftfile.php/107134/user/draft/988972731/material_examen.zip">material_examen.zip</a> trobareu
+  els recursos següents:</p>
+<ul>
+  <li><strong>Interfície web:</strong> fitxers HTML, CSS i JavaScript que
+    implementen la interfície gràfica de l'aplicació.</li>
+  <li><strong>Codi dels serveis:</strong> una implementació en Python de la
+    lògica de l'aplicació i de les operacions disponibles.</li>
+  <li><strong>Dependències:</strong> un fitxer amb les dependències necessàries
+    per executar el codi dels serveis.</li>
+  <li><strong>Esquema de la base de dades:</strong> un fitxer SQL que defineix
+    les taules necessàries i incorpora dades inicials corresponents a cinc sales
+    de reunions.</li>
+  <li><strong>Contracte de l'API:</strong> documentació de les operacions
+    disponibles, els paràmetres que accepten i les respostes que retornen.</li>
+</ul>
+<p>El paquet també inclou un fitxer de configuració de la interfície on caldrà
+  establir l'adreça del servei amb què es comunicarà l'aplicació (
+  <code>frontend/config.js</code> ).</p>
+<h3>4. Objectiu de l'examen</h3>
+<p>Heu de posar en funcionament RoomBook i deixar-la operativa perquè els
+  empleats d'InnovaCorp puguin utilitzar-la.</p>
+<p>El resultat final ha de permetre:</p>
+<ul>
+  <li>Accedir a la interfície web des d'un navegador.</li>
+  <li>Visualitzar correctament les sales disponibles.</li>
+  <li>Consultar les reserves registrades.</li>
+  <li>Crear una reserva nova.</li>
+  <li>Comprovar que no es permeten reserves incompatibles.</li>
+  <li>Conservar les dades encara que es reiniciïn els components de l'aplicació.
+  </li>
+  <li>Consultar informació de monitoratge i registres que permeti verificar el
+    funcionament de l'aplicació.</li>
+</ul>
+<p>Podeu consultar els fitxers lliurats per l'equip de desenvolupament per
+  entendre el funcionament de l'aplicació i les seves necessitats.</p>
+<h3>5. Lliurament</h3>
+<p>En finalitzar l'examen, haureu de lliurar un document breu que inclogui:</p>
+<ul>
+  <li>L'adreça d'accés al servei.</li>
+  <li>Les dades identificatives dels recursos desplegats.</li>
+</ul>
+<p><strong>Temps disponible: 90 minuts.</strong></p>
+<p>Es valorarà especialment que l'aplicació funcioni correctament, que els
+  diferents components estiguin ben configurats i que es pugui verificar el seu
+  funcionament.</p>
+  
