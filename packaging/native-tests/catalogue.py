@@ -167,12 +167,12 @@ def plan_catalogs(directory, version):
         "kvm-alpine": {
             "agent": binary("thot-alpine-agent"),
             "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "module.native-args-context/v1", "module.native-args-context/v2", "module.standalone-cli/v1", "network.tcp-connect/v1", "network.http-request/v1"],
-            "risks": [{"id": "student-network", "when": "student_network_allowed"}],
+            "risks": [{"id": "student-network", "when": "student_network_allowed"}, {"id": "student-internet", "when": "student_internet_allowed"}],
         },
         "kvm-debian": {
             "agent": binary("thot-debian-agent"),
             "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "virtiofs.input/v1", "module.native-args-context/v1", "module.native-args-context/v2", "module.standalone-cli/v1", "network.tcp-connect/v1", "network.http-request/v1"],
-            "risks": [{"id": "student-network", "when": "student_network_allowed"}],
+            "risks": [{"id": "student-network", "when": "student_network_allowed"}, {"id": "student-internet", "when": "student_internet_allowed"}],
         },
     }
     operations = {}

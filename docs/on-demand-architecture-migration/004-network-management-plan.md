@@ -1,6 +1,6 @@
 # Case 4 — Internet access for disposable KVM guests
 
-**Status** — Proposal approved. Steps 1–3 and 5 are implemented with focused local test coverage. Step 7 documentation and examples are updated. Steps 4 and 6 and live host qualification remain pending. The professor will run complete assessment projects separately.
+**Status** — Proposal approved. Steps 1–5 and 7 are implemented with focused local test coverage. Step 6 and live host qualification remain pending. The professor will run complete assessment projects separately.
 
 ## Outcome and boundaries
 
@@ -76,6 +76,8 @@ Each step includes its basic acceptance tests. Keep intermediate changes buildab
 3. In `crates/thot-engine/src/recovery.rs` and the resume path in `control/engine.rs`, require the verified execution digest and matching approved risks before restoring Internet access. Never upgrade an old approval. Keep cancellation, evidence inspection and owned-resource cleanup available without a new network connection.
 
 **Basic tests** should use a fake provider and the existing control and `crates/thot-engine/src/recovery/tests.rs` fixtures. Check one approval for multiple Internet operations, a Bash-only warning, independent credential risks, refusal and timeout with zero guest allocations, successful resume, and rejected missing or changed approval. Verify the CLI submits the original IDs after rendering the explanation.
+
+**Implementation record.** Step 4 adds the `student-internet` risk condition and includes that risk for every frozen `UserNat` plan, including Bash-only workflows. The CLI explains outbound access and possible private-network reachability. Resume checks the saved approval against the exact frozen risks and digest before provider configuration or guest dispatch. Recovery tests cover Internet-risk mismatch and matching approval. The existing `student-network` risk remains for isolated lab workflows. Review also removed `host.allow_internet` from release defaults because host capabilities are system-owned; the built-in reference fallback and system veto remain. Focused recovery test, workspace check and diff check passed. Run-control timeout/refusal allocation tests remain a qualification item.
 
 ### 5. Implement unprivileged user networking in shared KVM code
 

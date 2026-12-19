@@ -225,6 +225,7 @@ fn compile_resolved(
                 source.settings.value["platform"]["network"]["student_tests"].as_str()
                     == Some("allow")
             }
+            RiskCondition::StudentInternetAllowed => guest_network == GuestNetwork::UserNat,
             RiskCondition::GuestCredentialsAllowed => {
                 source.settings.value["platform"]["guest_credentials"].as_bool() == Some(true)
                     && source.settings.value["host"]["allow_guest_credentials"].as_bool()
@@ -232,7 +233,8 @@ fn compile_resolved(
             }
         })
         .map(|risk| risk.id.clone())
-        .collect();
+        .chain((guest_network == GuestNetwork::UserNat).then(|| "student-internet".to_owned()))
+        .collect::<BTreeSet<_>>();
     let plan = Plan {
         schema_version: "thot.plan/v1",
         snapshots: BTreeMap::from([

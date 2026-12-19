@@ -289,6 +289,11 @@ fn frozen_identity_and_exact_approval_are_required() {
     approval.approve = true;
     fs::write(&path, serde_yaml::to_string(&approval).unwrap()).unwrap();
     approved(writer.path(), &plan).unwrap();
+    plan["plan"]["risks"] = serde_json::json!(["student-internet"]);
+    assert!(approved(writer.path(), &plan).is_err());
+    approval.risks = vec!["student-internet".into()];
+    fs::write(&path, serde_yaml::to_string(&approval).unwrap()).unwrap();
+    approved(writer.path(), &plan).unwrap();
     approval.risks.clear();
     fs::write(&path, serde_yaml::to_string(&approval).unwrap()).unwrap();
     assert!(approved(writer.path(), &plan).is_err());

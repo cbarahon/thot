@@ -216,9 +216,13 @@ pub fn run(args: &[String]) -> Result<()> {
                     return Ok(());
                 }
                 if status.state == State::AwaitingAuthorization {
+                    let explanations = status.warnings.iter().map(|risk| match risk.as_str() {
+                        "student-internet" => "Internet access is enabled for student sandboxes. Guest programs may contact external services and services reachable through this workstation. Inbound port forwarding is disabled.".to_owned(),
+                        "student-network" => "Student sandboxes will use the configured isolated network.".to_owned(),
+                        other => other.to_owned(),
+                    }).collect::<Vec<_>>().join("\n");
                     println!(
-                        "Approval required for {}. Use thot authorize --approve or --refuse.",
-                        status.warnings.join(", ")
+                        "Approval required. {explanations}\nUse thot authorize --approve or --refuse."
                     );
                     // Keep the launching client attached until running or terminal.
                     while !repository::read_status(&active.run)?.state.terminal() {
