@@ -9,7 +9,14 @@ use std::{error::Error, path::Path};
 ///
 /// # Parameters
 /// This entry point reads command-line arguments from the process environment.
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let cwd = Path::new(".");
     match args.as_slice() {
