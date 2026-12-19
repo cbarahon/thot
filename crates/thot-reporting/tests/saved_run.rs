@@ -119,7 +119,7 @@ impl Fixture {
                  "stdout": stdout, "stderr": stderr, "artifacts": [{"role": "log", "source_path": "result.txt", "stream": artifact}]}
             ]}, "evaluation": result,
         });
-        let expedient = run.join("id-s01.yaml");
+        let expedient = run.join(if legacy { "id-s01.yaml" } else { "s01.yaml" });
         if legacy {
             write_yaml(&expedient, &student);
         } else {

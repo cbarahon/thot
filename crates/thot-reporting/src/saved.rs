@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thot_core::run_files::{
-    decode_id, encode_id, evaluation_plan_snapshot, execution_plan_digest, valid_run_id,
+    decode_id, encode_id, evaluation_plan_snapshot, execution_plan_digest,
+    student_expedient_filename, valid_run_id,
 };
 
 use crate::Result;
@@ -192,20 +193,29 @@ impl Run {
         for entry in fs::read_dir(&path)? {
             let entry = entry?;
             let name = entry.file_name();
-            let Some(encoded) = name
+            let Some(filename) = name
                 .to_str()
                 .and_then(|name| name.strip_suffix(".yaml"))
-                .filter(|name| name.starts_with("id-"))
+                .filter(|name| *name != "status")
             else {
                 continue;
             };
-            let runtime = Path::new(encoded).join("runtime.yaml");
+            let summary: Value = yaml(&path, Path::new(&name))?.unwrap_or_default();
+            let student_id = summary["student"]["student_id"]
+                .as_str()
+                .or(summary["student_id"].as_str())
+                .ok_or_else(|| format!("invalid expedient {}", entry.path().display()))?;
+            let encoded = encode_id(student_id);
+            if filename != student_expedient_filename(student_id) && filename != encoded {
+                continue;
+            }
+            let runtime = Path::new(&encoded).join("runtime.yaml");
             let student: Student = match yaml(&path, &runtime)? {
                 Some(student) => student,
-                None => yaml(&path, Path::new(&name))?
-                    .ok_or_else(|| format!("missing expedient {}", entry.path().display()))?,
+                None => serde_json::from_value(summary)
+                    .map_err(|error| format!("{}: {error}", entry.path().display()))?,
             };
-            if decode_id(encoded)? != student.student_id {
+            if decode_id(&encoded)? != student.student_id {
                 return Err(
                     format!("expedient identity mismatch in {}", entry.path().display()).into(),
                 );

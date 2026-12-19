@@ -61,24 +61,24 @@ A list of configured checks, in the order they were authored. Each record contai
 - `id`: the check ID.
 - `name` and `description`: optional labels from the check definition.
 - `operation`: the check operation, defaulting to `exit_code` when not specified.
-- `result`: the student's evaluated check result, or null if no result is recorded.
+- `result`: the numeric check result (`0` or `1`), or null if no numeric result is available.
 - `tests`: the test IDs used as evidence for the check.
 
-The result describes the evaluated value and its state, reasons, and evidence. For example, a check may be resolved, pending instructor review, or unresolved because a required submission is missing.
+The result contains only the numeric value. Evaluation state, reasons, and evidence references are stored in the student's detailed `runtime.yaml` record. A check can have no numeric result while pending instructor review or unresolved because a required submission is missing.
 
 #### `evaluation.marks`
 
 A list of configured marks, in authoring order. A mark calculates a numeric score from test observations by applying a formula to relevant quantities. Its value is between `0` and `1`: `1` represents the desired result, and the score decreases as the observed result moves farther from it. For example, a formula can reduce the score as a disk's real size diverges from its required size, or reduce it as the delay between the required and actual submission dates grows. The mark definition identifies the test inputs and calculation.
 
-Each mark record contains its `id`, optional `name` and `description`, the configured `operation`, the resulting value, and `tests` associated with its inputs. Formula marks read finite numbers from test JSON output using configured JSONPath bindings or numeric constants. Their formula uses arithmetic, parentheses, and the `abs`, `min`, and `max` functions. A missing or invalid observation, invalid arithmetic, or a score outside `0` to `1` leaves the result unresolved. A missing result is represented as null.
+Each mark record contains its `id`, optional `name` and `description`, the configured `operation`, the numeric result, and `tests` associated with its inputs. Formula marks read finite numbers from test JSON output using configured JSONPath bindings or numeric constants. Their formula uses arithmetic, parentheses, and the `abs`, `min`, and `max` functions. A missing or invalid observation, invalid arithmetic, or a score outside `0` to `1` leaves the result unresolved. A missing result is represented as null. State, reasons, and evidence are retained in `runtime.yaml`.
 
 #### `evaluation.rubrics`
 
-A list of configured rubrics, in authoring order. Each record contains the rubric `id`, optional `name` and `description`, its `operation` (default `weighted_avg`), the resulting value, and the deduplicated test IDs underlying its criteria. A missing result is represented as null. Rubrics combine their configured criteria and weights and may report a scale as part of the result.
+A list of configured rubrics, in authoring order. Each record contains the rubric `id`, optional `name` and `description`, its `operation` (default `weighted_avg`), the numeric result, and the deduplicated test IDs underlying its criteria. A missing result is represented as null. Rubrics combine their configured criteria and weights and may produce results on a configured scale. State, reasons, and evidence are retained in `runtime.yaml`.
 
 #### `evaluation.grades`
 
-A list of configured final grades, in authoring order. Each record contains the grade `id`, optional `name` and `description`, its `operation` (default `weighted_avg`), the resulting value, and the deduplicated test IDs underlying its referenced rubrics. A missing result is represented as null. Grades combine rubric results according to configured weights and may report a scale.
+A list of configured final grades, in authoring order. Each record contains the grade `id`, optional `name` and `description`, its `operation` (default `weighted_avg`), the numeric result, and the deduplicated test IDs underlying its referenced rubrics. A missing result is represented as null. Grades combine rubric results according to configured weights and may produce results on a configured scale. State, reasons, and evidence are retained in `runtime.yaml`.
 
 ## Example
 
@@ -108,12 +108,7 @@ evaluation:
     - id: runs
       name: Program runs
       operation: exit_code
-      result:
-        state: resolved
-        value: 1.0
-        scale: null
-        reasons: []
-        evidence: []
+      result: 1.0
       tests: [run_solution]
   marks: []
   rubrics: []

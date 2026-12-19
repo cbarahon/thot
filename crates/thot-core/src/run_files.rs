@@ -154,6 +154,39 @@ pub fn decode_id(encoded: &str) -> Result<String> {
     Ok(id)
 }
 
+/// Return the public student expedient filename component for an ID.
+///
+/// Simple IDs appear unchanged. IDs that cannot safely be used as YAML filenames,
+/// and the run's reserved `status` name, use the canonical encoded representation.
+pub fn student_expedient_filename(id: &str) -> String {
+    if !id.is_empty()
+        && id != "status"
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        id.to_owned()
+    } else {
+        encode_id(id)
+    }
+}
+
+#[cfg(test)]
+mod student_expedient_filename_tests {
+    use super::student_expedient_filename;
+
+    #[test]
+    fn keeps_simple_student_ids_and_encodes_unsafe_or_reserved_names() {
+        assert_eq!(student_expedient_filename("student-42"), "student-42");
+        assert_eq!(student_expedient_filename("id-student-42"), "id-student-42");
+        assert_eq!(student_expedient_filename("status"), "id-status");
+        assert_eq!(
+            student_expedient_filename("../student"),
+            "id-%2E%2E%2Fstudent"
+        );
+    }
+}
+
 /// Check the syntax of a run directory name, including its optional collision suffix.
 ///
 /// `id` is the proposed run identifier.
