@@ -4,11 +4,11 @@
 
 Use either an absolute `url`, or `base_url` and origin-relative `path`. Those forms cannot be mixed. `allowed_hosts` is an exact hostname allowlist; it defaults to the `base_url` hostname only when using that form. Absolute URLs require the explicit allowlist. Wildcards and ports in allowlist entries are rejected. `host_header`, when supplied, must identify an approved host and is used only while the request remains on the original origin. Embedded URL credentials are rejected. Query strings are allowed for requests but removed from reported URLs and redirect evidence.
 
-Optional parameters are `timeout_ms` (1–30,000, default 10,000), `max_body_bytes` (1–1,048,576, default 65,536), `max_redirects` (0–5, default 3), `contains`, `header_contains` (a JSON object mapping response header names to text), and `session`. The request method is GET. A received 404, server error, missing body text or header mismatch is still a completed measurement with process exit 0. Inspect the returned `status`, `contains_match` and `header_matches` fields in assessment checks. Network, DNS and timeout failures use separate infrastructure codes.
+Optional parameters are `timeout_ms` (1–30,000, default 10,000), `max_body_bytes` (1–1,048,576, default 65,536), `max_redirects` (0–5, default 3), `contains`, `header_contains` (a JSON object mapping response header names to text), and `session`. The request method is GET. A received 404, server error, missing body text, header mismatch or request timeout is a completed measurement with process exit 0. On timeout, stdout reports `status: "timeout"`, `timeout: true` and elapsed time so the assessment can treat the configured endpoint as currently unavailable. Network or DNS failures that prevent attempting the endpoint remain infrastructure diagnostics.
 
 ## `http/request`
 
-Returns JSON facts: status, query-free effective URL, elapsed milliseconds, captured body byte count and truncation, optional `contains_match`, per-header match results, safe redirect URLs, and cookie names sent or accepted. Cookie values are never included in the observation. `contains_match` is `null` when the captured preview is truncated before the text could be found, avoiding a false negative.
+Returns JSON facts: status, query-free effective URL, elapsed milliseconds, captured body byte count and truncation, optional `contains_match`, per-header match results, safe redirect URLs, and cookie names sent or accepted. A request timeout returns a completed observation with `status: "timeout"` and no body. Cookie values are never included in the observation. `contains_match` is `null` when the captured preview is truncated before the text could be found, avoiding a false negative.
 
 ## `http/collect`
 

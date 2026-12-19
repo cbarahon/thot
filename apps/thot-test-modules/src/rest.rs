@@ -444,27 +444,33 @@ fn execute<T: HttpTransport>(
         .as_ref()
         .map(|s| s.cookie_names(&url))
         .unwrap_or_default();
-    let mut response = transport
-        .send(HttpRequest {
-            url: url.clone(),
-            addresses,
-            method,
-            headers,
-            body: if body.is_empty() {
-                None
-            } else {
-                Some(std::mem::take(&mut body))
-            },
-            host_header,
-            cookie_header: cookie,
-            timeout: Duration::from_millis(timeout),
-            capture_limit: if op == "rest/request" {
-                preview
-            } else {
-                MAX_ARTIFACT_BYTES
-            },
-        })
-        .map_err(map)?;
+    let mut response = match transport.send(HttpRequest {
+        url: url.clone(),
+        addresses,
+        method,
+        headers,
+        body: if body.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut body))
+        },
+        host_header,
+        cookie_header: cookie,
+        timeout: Duration::from_millis(timeout),
+        capture_limit: if op == "rest/request" {
+            preview
+        } else {
+            MAX_ARTIFACT_BYTES
+        },
+    }) {
+        Ok(response) => response,
+        Err(TransportError::Timeout) => {
+            let elapsed = started.elapsed().as_millis();
+            let observation = json!({"status":"timeout","timeout":true,"effective_url":http::safe_url(&url),"elapsed_ms":elapsed,"body_bytes":0,"body_truncated":false,"json_valid":false,"json":Value::Null,"headers":[],"expected_status_match":Value::Null,"assertions":Value::Null,"cookie_names_sent":sent,"cookie_names_accepted":[]});
+            return Ok((0, format!("{observation}\n"), String::new()));
+        }
+        Err(error) => return Err(map(error)),
+    };
     let accepted = session
         .as_mut()
         .map(|s| s.record(&url, &response.headers))
@@ -851,9 +857,9 @@ mod tests {
     }
 
     #[test]
-    fn rest_transport_timeout_is_distinct_from_an_application_status() {
+    fn rest_endpoint_timeout_is_a_completed_measurement() {
         let mut fixture = Fixture(VecDeque::from([Err(TransportError::Timeout)]), Vec::new());
-        let error = parse_and_run(
+        let result = parse_and_run(
             &args(&[
                 "rest/request",
                 "--base_url",
@@ -863,9 +869,12 @@ mod tests {
             ]),
             &mut fixture,
         )
-        .unwrap_err();
-        assert_eq!(error.0, 113);
-        assert_eq!(error.1, "timeout");
+        .unwrap();
+        assert_eq!(result.0, 0);
+        assert!(result.2.is_empty());
+        let observation: Value = serde_json::from_str(&result.1).unwrap();
+        assert_eq!(observation["status"], "timeout");
+        assert_eq!(observation["timeout"], true);
     }
 
     #[test]

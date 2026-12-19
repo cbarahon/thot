@@ -120,7 +120,7 @@ A check can then decide whether zero matches is acceptable. For a recoverable li
 
 ### Reserved infrastructure codes
 
-Reserve **101–119** for infrastructure. Use a specific code below when a known environment problem prevents the measurement. Keep the general codes above for failures without that diagnosis. For example, use 5 for an unresolved dependency failure and 101 when a required guest executable is missing. A network probe that successfully observes an unreachable target reports the finding with 0. Use 102 if a missing network prevents a different measurement.
+Reserve **101–119** for infrastructure. Use a specific code below when a known environment problem prevents the measurement. Keep the general codes above for failures without that diagnosis. For example, use 5 for an unresolved dependency failure and 101 when a required guest executable is missing. A network probe that successfully observes an unreachable target reports the finding with 0. HTTP and REST endpoint request deadlines are observations with `status: "timeout"` and exit 0. Code 113 remains for infrastructure operations and supervisor deadlines. Use 102 if missing guest networking prevents a different measurement.
 
 | Exit | Probable infrastructure problem | Suggested first check |
 | ---: | --- | --- |
