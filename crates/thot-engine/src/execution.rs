@@ -229,6 +229,7 @@ pub fn execute(
                     )?;
                     let mut observation = Observation {
                         standalone: !source["operations"][operation]["interface"].is_null(),
+                        process_diagnostic: blocked_reason.clone(),
                         ..Observation::default()
                     };
                     let mut outcome = if blocked {

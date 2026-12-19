@@ -39,11 +39,11 @@ A list containing the latest recorded attempt for each test that has an attempt.
 - `name`: the configured display name, when present.
 - `description`: the configured description, when present.
 - `outcome`: execution outcome, such as `completed`, `timed_out`, `cancelled`, or an infrastructure-related outcome.
-- `diagnosis`: explanatory text when execution failed or returned a non-zero exit code; otherwise null.
+- `diagnosis`: explanatory text when execution failed or returned a non-zero exit code; otherwise null. For `blocked`, this identifies the required test or delivery that did not pass or become available.
 - `exit_code`: process exit code, or null when a standalone process did not exit normally.
 - `signal`: terminating signal number when the observed process was killed by a signal.
 - `runner_exit_code` and `runner_signal`: standalone runner termination, when available. Bash checks and the compatibility `exit_code` field use the submitted process status.
-- `diagnosis`: a process, supervisor or infrastructure diagnostic. Captured stderr remains separate.
+- `diagnosis`: a process, supervisor, prerequisite, or infrastructure diagnostic. A blocked test names its unmet prerequisite. Captured stderr remains separate.
 - `stdout`: captured standard output, optionally filtered for display by test configuration.
 - `stderr`: captured standard error.
 - `artifacts`: paths of files produced by the test and retained as evidence.

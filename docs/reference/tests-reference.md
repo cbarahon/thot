@@ -142,6 +142,8 @@ Reserve **101–119** for infrastructure. Use a specific code below when a known
 
 Internal tests must use assigned codes only. Unassigned internal values are contract violations and leave dependent grades pending. Preserve raw statuses from external programs. Do not infer infrastructure failure merely because a value is above 100. Record signal termination, launch failures and supervisor timeouts separately, without inventing a process exit code.
 
+When a workflow test is blocked, its diagnosis names the required earlier test that did not complete successfully or the required delivery that is unavailable. A blocked node was not launched. It is not itself an infrastructure failure.
+
 For a reserved diagnostic, show the instructor **probable infrastructure error**, the original exit code, its meaning, the affected test and attempt, and available stderr. Keep dependent grades pending for internal infrastructure failures. External programs may assign different meanings. Flag a matching external status for review and preserve its evidence. An exit-code check that would fail solely on that number stays pending. Independent stream checks can still resolve. Confirmed agent failures take precedence. Apply the configured retry policy only to failures independently classified as retryable.
 
 ### Reliability and repeatability

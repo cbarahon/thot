@@ -277,10 +277,17 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
             } else if let Some(code) = attempt.exit_code.filter(|code| *code != 0) {
                 Value::from(format!("test exited with code {code}"))
             } else {
-                Value::from(format!(
-                    "infrastructure prevented execution ({})",
-                    attempt.outcome
-                ))
+                Value::from(match attempt.outcome.as_str() {
+                    "blocked" => "a required test did not pass".to_owned(),
+                    "platform_error" | "infrastructure_error" => {
+                        "infrastructure prevented execution".to_owned()
+                    }
+                    "timed_out" => "test timed out".to_owned(),
+                    "cancelled" => "test was cancelled".to_owned(),
+                    "interrupted" => "test was interrupted".to_owned(),
+                    "missing" => "required submission is missing".to_owned(),
+                    outcome => format!("test outcome: {outcome}"),
+                })
             }
         } else {
             Value::Null
