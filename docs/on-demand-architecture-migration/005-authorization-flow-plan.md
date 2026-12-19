@@ -1,6 +1,6 @@
 # 005 · Approve or refuse a run in the launching terminal
 
-**Status — steps 1–3 implemented; steps 4–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
+**Status — steps 1–4 implemented; steps 5–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
 
 ## Goal and current behavior
 
@@ -57,6 +57,10 @@ Reuse the authorization command's submission logic in process. Give it the launc
 **Check** — simulate repeated pending polls followed by running, cancelled or failed without keyboard input. Verify one prompt and prompt termination without Enter.
 
 ### 4. Submit once and reconcile concurrent decisions
+
+**Status — implemented.** Before submission, the launcher refreshes the active run and live status, validates identity, and compares the digest and ordered risks with the displayed snapshot. A changed snapshot is displayed again and requires a fresh answer. A POST is attempted once; after a failed acknowledgement, status is reconciled. If it remains pending or uncertain, the launcher reports the run ID and gives inspection and standalone-command guidance. Acknowledged refusals retain a distinct cancellation diagnostic.
+
+**Validation** — `cargo fmt --check` and `cargo check -p thot-cli`.
 
 **Files** — `apps/thot-cli/src/jobs.rs` and `apps/thot-cli/src/jobs/authorization.rs`. Review the existing one-decision guard in `crates/thot-engine/src/control/engine.rs`.
 

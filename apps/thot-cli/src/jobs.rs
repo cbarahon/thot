@@ -190,9 +190,10 @@ pub fn run(args: &[String]) -> Result<()> {
     })?;
     println!("Run {}\n{}", active.run_id, active.run.display());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut prompted = false;
     let mut fallback_printed = false;
     let mut submitted = false;
+    let mut displayed: Option<authorization::PendingDecision> = None;
+    let mut local_refusal = false;
     let stdin = std::io::stdin();
     let stderr = std::io::stderr();
     let interactive = stdin.is_terminal() && stderr.is_terminal();
@@ -201,6 +202,9 @@ pub fn run(args: &[String]) -> Result<()> {
         if persisted.state.terminal() {
             if persisted.state == State::Completed {
                 return Ok(());
+            }
+            if local_refusal && persisted.state == State::Cancelled {
+                return Err("run cancelled after local authorization refusal".into());
             }
             return Err(persisted
                 .error
@@ -220,17 +224,50 @@ pub fn run(args: &[String]) -> Result<()> {
                 if status.state == State::AwaitingAuthorization && !submitted {
                     let pending = authorization::PendingDecision::from_status(&current, &status)?;
                     if interactive {
-                        if !prompted {
+                        if displayed.as_ref() != Some(&pending) {
                             let mut output = stderr.lock();
                             authorization::begin(&current, &pending, &mut output)?;
-                            prompted = true;
+                            displayed = Some(pending.clone());
                         }
                         let mut input = stdin.lock();
                         let mut output = stderr.lock();
                         match authorization::poll_answer(&mut input, &mut output) {
                             Ok(Some(Some(answer))) => {
-                                authorization::submit(&current, &pending, answer)?;
-                                submitted = true;
+                                let refreshed = active_for(&active.run)?;
+                                if refreshed.run_id != pending.run_id
+                                    || refreshed.project != current.project
+                                {
+                                    return Err(
+                                        "engine identity changed while awaiting authorization"
+                                            .into(),
+                                    );
+                                }
+                                let latest =
+                                    control::request(&refreshed, "GET", "/v1/status", None)?;
+                                if latest.state != State::AwaitingAuthorization {
+                                    submitted = true;
+                                } else {
+                                    let fresh = authorization::PendingDecision::from_status(
+                                        &refreshed, &latest,
+                                    )?;
+                                    if fresh != pending {
+                                        authorization::begin(&refreshed, &fresh, &mut output)?;
+                                        displayed = Some(fresh);
+                                    } else {
+                                        match authorization::submit(&refreshed, &pending, answer) {
+                                            Ok(()) => {
+                                                submitted = true;
+                                                local_refusal = !answer;
+                                            }
+                                            Err(error) => {
+                                                match control::request(&refreshed, "GET", "/v1/status", None) {
+                                                    Ok(latest) if latest.state != State::AwaitingAuthorization => submitted = true,
+                                                    _ => return Err(format!("authorization submission for run {} is uncertain ({error}); inspect the run and use thot authorize --approve or --refuse if it remains pending", pending.run_id).into()),
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             Ok(Some(None)) => {
                                 authorization::print_fallback(&current.project, &mut output)?;
@@ -252,6 +289,9 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         } else if std::time::Instant::now() >= deadline {
             return Err("engine startup confirmation timed out; inspect thot status".into());
+        }
+        if local_refusal && repository::read_status(&active.run)?.state == State::Cancelled {
+            return Err("run cancelled after local authorization refusal".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
