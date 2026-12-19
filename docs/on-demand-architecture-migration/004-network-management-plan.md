@@ -1,6 +1,6 @@
 # Case 4 — Internet access for disposable KVM guests
 
-**Status** — Proposal approved. Steps 1–5 and 7 are implemented with focused local test coverage. Step 6 and live host qualification remain pending. The professor will run complete assessment projects separately.
+**Status** — Steps 1–7 are implemented with focused local checks. Live KVM qualification remains pending because this environment lacks `/dev/kvm` and `/dev/vhost-vsock`. The professor will run complete assessment projects separately.
 
 ## Outcome and boundaries
 
@@ -105,6 +105,8 @@ Each step includes its basic acceptance tests. Keep intermediate changes buildab
 4. Report missing guest network configuration as an infrastructure failure with a bounded diagnostic. Preserve the existing observation and error semantics for the assessed service's DNS, TLS and HTTP results. Retain public-address checks, DNS pinning, redirect rules and port restrictions in `apps/thot-test-modules/src/http.rs`.
 
 **Basic tests** should inspect both seed variants, verify matching NIC identity, exercise delayed DHCP, missing route, missing resolver, timeout and cancellation with fixtures, and ensure offline startup skips Internet readiness. Run existing HTTP/REST transport tests with injected responses. Check that removing an owned seed input cannot delete unrelated files.
+
+**Implementation record.** Step 6 enables cloud-init network discovery in the Alpine baseline while preserving explicit network disablement in offline clones. Internet guests receive a NoCloud v2 DHCP configuration matched to a deterministic MAC also supplied to the virtio user NIC. The authenticated agent handshake reports network readiness after bounded polling for a default route and resolver; the provider rejects Internet guests that are not ready. The handshake protocol version and Alpine preparation cache revision were advanced. Workspace check, provider argument test and sandbox protocol tests passed. Live DHCP/DNS/HTTPS and cancellation qualification could not run because KVM and VSOCK devices and QEMU/libvirt host tools are unavailable here.
 
 ### 7. Align the documentation and examples
 

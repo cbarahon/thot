@@ -2,6 +2,23 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 use std::{env, fs};
 use thot_core::sandbox_protocol::*;
+
+fn guest_network_ready() -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let route = std::process::Command::new("ip")
+            .args(["route", "show", "default"])
+            .output();
+        let resolver = fs::read_to_string("/etc/resolv.conf");
+        if route.is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+            && resolver.is_ok_and(|text| text.lines().any(|line| line.starts_with("nameserver ")))
+        {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    false
+}
 mod capture;
 mod executor;
 mod native_plan;
@@ -65,6 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     secret: String::new(),
                     capabilities: executor::capabilities(),
                     native_target: Some(ALPINE_NATIVE_TARGET.into()),
+                    guest_network_ready: Some(guest_network_ready()),
                 })
             }
             AgentRequest::AcquireDelivery {

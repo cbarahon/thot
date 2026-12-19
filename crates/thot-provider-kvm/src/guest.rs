@@ -671,6 +671,7 @@ pub fn create(
         }
         let user_path = directory.join("user-data");
         let meta_path = directory.join("meta-data");
+        let network_path = directory.join("network-config");
         write(
             &user_path,
             format!(
@@ -689,20 +690,33 @@ pub fn create(
             .to_string()
             .as_bytes(),
         )?;
-        run(
-            config,
-            "cloud-localds",
-            &[
-                text(&guest.resource.seed)?,
-                text(&user_path)?,
-                text(&meta_path)?,
-            ],
-        )?;
+        let mut seed_args = vec![
+            text(&guest.resource.seed)?,
+            text(&user_path)?,
+            text(&meta_path)?,
+        ];
+        if matches!(
+            config.guest_network,
+            thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
+        ) {
+            let mac = format!(
+                "52:54:00:{}:{}:{}",
+                &uuid.replace('-', "")[..2],
+                &uuid.replace('-', "")[2..4],
+                &uuid.replace('-', "")[4..6]
+            );
+            write(&network_path, format!("version: 2\nethernets:\n  thot0:\n    match: {{macaddress: {mac}}}\n    dhcp4: true\n    dhcp6: true\n").as_bytes())?;
+            seed_args.extend(["--network-config", text(&network_path)?]);
+        }
+        run(config, "cloud-localds", &seed_args)?;
         fs::set_permissions(&guest.resource.seed, fs::Permissions::from_mode(0o600))
             .map_err(|error| error.to_string())?;
         fs::remove_file(user_path)
             .and_then(|_| fs::remove_file(meta_path))
             .map_err(|error| error.to_string())?;
+        if network_path.exists() {
+            fs::remove_file(network_path).map_err(|e| e.to_string())?;
+        }
         sync(&directory)?;
         let disk = format!("{},format=qcow2", guest.resource.overlay.display());
         let seed = format!("{},device=cdrom", guest.resource.seed.display());
@@ -716,7 +730,18 @@ pub fn create(
         });
         let memory = config.memory_mib.to_string();
         let cpus = config.cpus.to_string();
-        let network_argument = network_argument(&config.guest_network)?;
+        let network_argument = match &config.guest_network {
+            thot_core::sandbox_contracts::provider::GuestNetwork::UserNat => {
+                let compact = uuid.replace('-', "");
+                format!(
+                    "user,model=virtio,mac=52:54:00:{}:{}:{}",
+                    &compact[..2],
+                    &compact[2..4],
+                    &compact[4..6]
+                )
+            }
+            network => network_argument(network)?,
+        };
         let mut args = vec![
             "--connect",
             "qemu:///session",
@@ -810,6 +835,13 @@ pub fn create(
                         .contains(&ALPINE_PROTOCOL_VERSION)
                     && response.native_target.as_deref() == Some(ALPINE_NATIVE_TARGET) =>
             {
+                if matches!(
+                    config.guest_network,
+                    thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
+                ) && response.guest_network_ready != Some(true)
+                {
+                    return Err("Internet-enabled guest did not obtain DHCP, a default route, and DNS before agent startup".into());
+                }
                 for required in [
                     "observation.raw-files",
                     "delivery.request",
