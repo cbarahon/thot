@@ -12,7 +12,7 @@ Supply either `url`, or `base_url` and an origin-relative `path`. Use `allowed_h
 
 ## Operations
 
-`rest/request` returns status, query-free effective URL, elapsed time, byte count, JSON validity and parsed JSON when valid, selected safe response headers, optional expected-status match, assertion results and cookie names. A malformed body has `json_valid: false`; an HTTP 4xx or 5xx remains an application response with process exit 0. A request timeout also completes with process exit 0 and reports `status: "timeout"`, `timeout: true` and elapsed time, letting the assessment record the endpoint as currently unavailable. Network or DNS failures that prevent attempting the endpoint remain infrastructure diagnostics.
+`rest/request` returns status, query-free effective URL, elapsed time, byte count, JSON validity and parsed JSON when valid, selected safe response headers, optional expected-status match, assertion results and cookie names. A malformed body has `json_valid: false`; an HTTP 4xx or 5xx remains an application response with process exit 0. An endpoint request timeout exits with code 6, which Thot records as `timed_out`. Stdout stays empty. Stderr contains YAML with `status: timeout` and `elapsed_ms`. Network or DNS failures that prevent attempting the endpoint remain infrastructure diagnostics.
 
 `rest/collect` and `rest/request_from_result` also write `response.body` (up to 8 MiB) and `response.json` (up to 1 MiB) in the supplied output directory. The latter contains status, redacted headers, query-free URL, elapsed time and byte count. Stdout has an independent bounded UTF-8 preview with truncation and JSON validity facts. Oversized responses fail before artifact publication.
 

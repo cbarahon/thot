@@ -542,8 +542,11 @@ fn execute<T: HttpTransport>(
             Ok(response) => response,
             Err(TransportError::Timeout) => {
                 let elapsed_ms = started.elapsed().as_millis();
-                let observation = json!({"status":"timeout","timeout":true,"effective_url":safe_url(&current),"elapsed_ms":elapsed_ms,"body_bytes":0,"body_truncated":false,"contains_match":Value::Null,"header_matches":Value::Null,"redirect_chain":redirects,"cookie_names_sent":cookie_names_sent,"cookie_names_accepted":cookie_names_accepted});
-                return Ok((0, format!("{observation}\n"), String::new()));
+                return Ok((
+                    6,
+                    String::new(),
+                    format!("status: timeout\nelapsed_ms: {elapsed_ms}\n"),
+                ));
             }
             Err(error) => return Err(map_transport(error)),
         };
@@ -884,18 +887,18 @@ mod tests {
         assert!(!out.contains("x=1"));
     }
     #[test]
-    fn endpoint_timeout_is_a_completed_measurement_and_preview_is_independently_bounded() {
+    fn endpoint_timeout_uses_test_deadline_exit_code_and_preview_is_bounded() {
         let mut fixture = FixtureTransport {
             responses: VecDeque::from([Err(TransportError::Timeout)]),
             requests: vec![],
         };
         let (code, out, err) =
             run_fixture(options("http/request", "/timeout"), &mut fixture).unwrap();
-        assert_eq!(code, 0);
-        assert!(err.is_empty());
-        let timeout: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(code, 6);
+        assert!(out.is_empty());
+        let timeout: Value = serde_yaml::from_str(&err).unwrap();
         assert_eq!(timeout["status"], "timeout");
-        assert_eq!(timeout["timeout"], true);
+        assert!(timeout["elapsed_ms"].as_u64().is_some());
         let mut fixture = FixtureTransport::new(vec![response(200, b"0123456789", &[])]);
         let (_, out, _) = run_fixture(options("http/request", "/large"), &mut fixture).unwrap();
         let json: Value = serde_json::from_str(&out).unwrap();

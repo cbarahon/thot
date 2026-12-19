@@ -466,8 +466,11 @@ fn execute<T: HttpTransport>(
         Ok(response) => response,
         Err(TransportError::Timeout) => {
             let elapsed = started.elapsed().as_millis();
-            let observation = json!({"status":"timeout","timeout":true,"effective_url":http::safe_url(&url),"elapsed_ms":elapsed,"body_bytes":0,"body_truncated":false,"json_valid":false,"json":Value::Null,"headers":[],"expected_status_match":Value::Null,"assertions":Value::Null,"cookie_names_sent":sent,"cookie_names_accepted":[]});
-            return Ok((0, format!("{observation}\n"), String::new()));
+            return Ok((
+                6,
+                String::new(),
+                format!("status: timeout\nelapsed_ms: {elapsed}\n"),
+            ));
         }
         Err(error) => return Err(map(error)),
     };
@@ -857,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn rest_endpoint_timeout_is_a_completed_measurement() {
+    fn rest_endpoint_timeout_uses_test_deadline_exit_code() {
         let mut fixture = Fixture(VecDeque::from([Err(TransportError::Timeout)]), Vec::new());
         let result = parse_and_run(
             &args(&[
@@ -870,11 +873,11 @@ mod tests {
             &mut fixture,
         )
         .unwrap();
-        assert_eq!(result.0, 0);
-        assert!(result.2.is_empty());
-        let observation: Value = serde_json::from_str(&result.1).unwrap();
+        assert_eq!(result.0, 6);
+        assert!(result.1.is_empty());
+        let observation: Value = serde_yaml::from_str(&result.2).unwrap();
         assert_eq!(observation["status"], "timeout");
-        assert_eq!(observation["timeout"], true);
+        assert!(observation["elapsed_ms"].as_u64().is_some());
     }
 
     #[test]
