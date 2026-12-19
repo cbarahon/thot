@@ -57,11 +57,16 @@ pub fn verify_isolated_network(config: &ProviderConfiguration, name: &str) -> Re
     {
         return Err("student networking requires an explicit isolated libvirt network name".into());
     }
-    let info = run(
-        config,
-        "virsh",
-        &["-c", "qemu:///session", "net-info", name],
-    )?;
+    let info = run(config, "virsh", &["-c", "qemu:///session", "net-info", name])
+        .map_err(|error| {
+            if error.contains("Network not found") || error.contains("no network with matching name") {
+                format!(
+                    "{error}\n\nThot uses libvirt connection qemu:///session. List its networks with `virsh -c qemu:///session net-list --all`. Configure a listed, active isolated network, or create one as described below.\n\nTo select an existing network, edit your project’s definition/assessment.yaml at platforms[].platform.network.default. The current required network name is {name:?}. Change that value to the network name shown by the command. Do not select a network that forwards traffic because Thot permits only isolated networks here.\n\nTo create a suitable isolated network, save this as /tmp/thot-isolated-lab.xml:\n<network>\n  <name>{name}</name>\n  <bridge name='virbr-thot' stp='on' delay='0'/>\n  <ip address='192.168.250.1' netmask='255.255.255.0'>\n    <dhcp><range start='192.168.250.10' end='192.168.250.200'/></dhcp>\n  </ip>\n</network>\nThen run `virsh -c qemu:///session net-define /tmp/thot-isolated-lab.xml`, `virsh -c qemu:///session net-start {name}` and `virsh -c qemu:///session net-autostart {name}`. Ensure this subnet does not overlap another host network."
+                )
+            } else {
+                error
+            }
+        })?;
     if !info.lines().any(|line| line.trim() == "Active: yes") {
         return Err(format!("libvirt network {name:?} is not active"));
     }
