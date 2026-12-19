@@ -10,10 +10,15 @@ Thot populates runs/ and grades/ during execution and reporting.
    share an origin. For a separate API, replace the REST nodes' base_url values
    with the literal API origin and prefix each REST path with any required
    stage, e.g. /prod/rooms. Absolute paths discard base URL paths.
-2. Ensure the Alpine KVM guest has an approved network with access to the
-   target. Adjust isolated-lab in [assessment.yaml](definition/assessment.yaml)
-   to match the host. HTTP and HTTPS probes require public addresses and
-   standard ports. The placeholder cannot be probed.
+2. Set `platform.network.student_tests: internet` in
+   [assessment.yaml](definition/assessment.yaml) for outbound access from the
+   guest. Thot asks for per-run approval, and the system administrator can
+   disable this with `host.allow_internet: false`. Guest programs may reach
+   private and VPN-accessible destinations through the workstation. Built-in
+   HTTP and REST probes restrict targets to public addresses and standard
+   ports. Replace the documentation IP in [instance.yaml](instances/demo/instance.yaml)
+   with the deployed public origin before running. The placeholder cannot be
+   probed.
 3. Use a disposable deployment with the supplied five rooms and no bookings
    on May 20–21, 2030. The suite writes two bookings for room 2 on May 20,
    from 10–11 and 11–12. A failed baseline check does not prevent writes.
