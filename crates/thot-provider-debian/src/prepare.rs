@@ -17,6 +17,7 @@ use thot_core::sandbox_contracts::provider::{
 };
 
 const DIAGNOSTIC_LIMIT: usize = 16 * 1024;
+const FINALIZE_AGENT_COMMAND: &str = "if getent group libvirt-qemu >/dev/null 2>&1; then usermod -aG libvirt-qemu thot-student || exit $?; fi && systemctl enable thot-agent.service && rm -f /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service && cloud-init clean --logs --seed && truncate -s 0 /etc/machine-id && install -d -m 0755 /var/lib/thot && dpkg-query -W -f='${binary:Package}=${Version}\\n' > /var/lib/thot/package-versions.txt";
 
 /// Results and diagnostics captured while preparing the Debian image.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -111,10 +112,7 @@ pub fn build_debian(
             .arg("--install")
             .arg(config.packages.join(","));
     }
-    command.args([
-        "--run-command",
-        "usermod -aG libvirt-qemu thot-student && systemctl enable thot-agent.service && rm -f /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service && cloud-init clean --logs --seed && truncate -s 0 /etc/machine-id && install -d -m 0755 /var/lib/thot && dpkg-query -W -f='${binary:Package}=${Version}\\n' > /var/lib/thot/package-versions.txt",
-    ]);
+    command.args(["--run-command", FINALIZE_AGENT_COMMAND]);
     let setup_result = run_cancellable(
         &mut command,
         deadline,
@@ -390,6 +388,14 @@ fn ensure_running(context: &PreparationContext, deadline: Instant) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_finalization_only_uses_the_optional_libvirt_qemu_group() {
+        assert!(FINALIZE_AGENT_COMMAND.contains(
+            "if getent group libvirt-qemu >/dev/null 2>&1; then usermod -aG libvirt-qemu thot-student"
+        ));
+        assert!(FINALIZE_AGENT_COMMAND.contains("systemctl enable thot-agent.service"));
+    }
 
     /// Ensure noisy subprocesses cannot use unbounded memory for captured diagnostics.
     #[test]

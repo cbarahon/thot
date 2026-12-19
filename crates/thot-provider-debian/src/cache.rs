@@ -18,7 +18,7 @@ use std::{
 use thot_core::sandbox_contracts::provider::*;
 
 /// Cache schema for Debian image customization behavior that changes baseline bytes.
-const BASELINE_BUILDER_REVISION: &str = "debian-baseline-v6";
+const BASELINE_BUILDER_REVISION: &str = "debian-baseline-v7";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {

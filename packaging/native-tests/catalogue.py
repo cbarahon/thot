@@ -9,6 +9,42 @@ import struct
 import json
 from pathlib import Path
 
+UNAVAILABLE_OPERATIONS = {
+    "VirtualBox/import_ova",
+    "VirtualBox/start_vm",
+    "VirtualBox/stop_vm",
+    "VirtualBox/destroy_vm",
+}
+
+
+def verify_inventory():
+    """Fail release generation when operation contracts drift from package specs."""
+    root = Path(__file__).parent
+    registry = json.loads((root / "contracts/standalone-v1.json").read_text())
+    package_specs = [json.loads(path.read_text()) for path in sorted(root.glob("*.json"))]
+    operations = {
+        operation
+        for spec in package_specs
+        for operation in spec["operations"]
+    }
+    missing = operations - registry.keys()
+    if missing:
+        raise ValueError(
+            f"package operations missing standalone contracts: {', '.join(sorted(missing))}"
+        )
+    for spec in package_specs:
+        for operation in spec["operations"]:
+            contract = registry.get(operation)
+            if contract and contract["package"] != spec["package"]:
+                raise ValueError(f"{operation}: package spec differs from standalone contract")
+    omitted = registry.keys() - operations
+    if omitted != UNAVAILABLE_OPERATIONS:
+        raise ValueError(
+            "standalone contract inventory differs from packaged and unavailable operations: "
+            f"unexpected omissions={sorted(omitted - UNAVAILABLE_OPERATIONS)}, "
+            f"stale unavailable IDs={sorted(UNAVAILABLE_OPERATIONS - omitted)}"
+        )
+
 
 def digest_file(path):
     digest = hashlib.sha256()
@@ -19,6 +55,7 @@ def digest_file(path):
 
 
 def specifications():
+    verify_inventory()
     root = Path(__file__).parent
     registry = json.loads((root / "contracts/standalone-v1.json").read_text())
     for spec_path in sorted(root.glob("*.json")):

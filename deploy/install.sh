@@ -65,7 +65,7 @@ for file in ['tests.json','platforms.json']:
  if value.get('schema_version')!=1:raise SystemExit('unsupported catalog')
  entries=value['entries']
  if len({e['id'] for e in entries})!=len(entries):raise SystemExit('duplicate catalog identity')
- if {e['id'] for e in entries}!=({'kvm-alpine','kvm-debian'} if file=='platforms.json' else {'delivery/acquire','delivery/transfer','delivery/release','bash/run','libvirt/import_ova','libvirt/boot_capture','libvirt/destroy_vm','ova/inspect_disks','libguestfs/linux_rootfs_info','libguestfs/windows_system_info','test/output_fixture','stats/regex_extract','stats/yaml_extract','aggr/select','aggr/join','import/csv','network/nmap','ssh/get_host_info','http/request','http/collect','rest/request','rest/collect','rest/request_from_result'}):raise SystemExit('unexpected catalog contracts')
+ if {e['id'] for e in entries}!=({'kvm-alpine','kvm-debian'} if file=='platforms.json' else {'delivery/acquire','delivery/transfer','delivery/release','bash/run','libvirt/import_ova','libvirt/boot_capture','libvirt/start_vm','libvirt/stop_vm','libvirt/destroy_vm','ova/inspect_disks','libguestfs/disk_info','libguestfs/linux_tinycore_info','libguestfs/linux_rootfs_info','libguestfs/windows_system_info','test/output_fixture','stats/regex_extract','stats/yaml_extract','aggr/select','aggr/join','import/csv','network/nmap','ssh/get_host_info','http/request','http/collect','rest/request','rest/collect','rest/request_from_result'}):raise SystemExit('unexpected catalog contracts')
  for e in entries:
   identities=[e[key] for key in ['binary','provider','agent','engine'] if key in e]
   identities.extend(impl['binary'] for impl in e.get('implementations',{}).values())

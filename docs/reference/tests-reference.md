@@ -37,7 +37,7 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`rest/request_from_result`](tests/rest-request.md#restrequest_from_result) | Alpine and Debian, approved network only | Safely use one committed result value in a REST request |
 | [`extern/<id>`](tests/extern.md) | Both | Run a frozen project-supplied executable in the guest |
 
-The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification.
+The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. The standalone registry records 28 test-operation contracts: 24 executable operations ship in the current package set, while the four VirtualBox contracts remain unavailable. The generated release catalog contains those 24 operations and three engine-owned delivery nodes. `extern/<id>` is project-defined and is not a fixed catalog entry. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. See the [legacy migration map](tests/migration-map.md) for old names, argument changes, evidence and example dispositions.
 
 ## Global guidelines for tests
 

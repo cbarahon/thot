@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 const POLICY: &str = include_str!("../../../deploy/native/alpine-kernel-policy.sh");
-const APK_VERSION: &str = "3.0.12-r0";
+const APK_VERSION: &str = "3.0.13-r0";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {

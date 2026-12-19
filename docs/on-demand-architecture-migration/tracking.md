@@ -4,7 +4,7 @@
 
 ## Case 1 Bash division
 
-[Implementation plan](migration-plan.md) • on-demand-arch • baseline 93d620d plus local examples/bash-hello-world • 2026-12-12
+[Implementation plan](../migration-plan.md) • on-demand-arch • baseline 93d620d plus local examples/bash-hello-world • 2026-12-12
 
 The 24 IDs cover the first use case only. Each ID maps to the work and acceptance criteria in the plan. Baseline dates record source inspection. End-to-end runtime qualification passed under X03 for this first use case; see [step 8 evidence](recovery-qualification-evidence.md). A dash means no recorded transition.
 
@@ -90,3 +90,4 @@ The first Bash/Alpine/local-file migration is qualified. `make fmt`, `make lint`
 | 4 · Project-defined external programs | Local planner, agent simulation and fixture checks | See [Sprint 4 external execution evidence](sprint-4-external-evidence.md). Acceptance covers file and local directory inputs, shell/Python/ELF launch, flags and repeated values, declared artifacts, missing interpreters, cancellation cleanup and external status 101. Real guest qualification is scheduled for Sprint 12. |
 | 5 · Statistics, aggregation and CSV | Local unit, engine and standalone executable checks | See [Sprint 5 statistics evidence](sprint-5-statistics-evidence.md). The five operations use committed versioned results files, repeated selectors, staged CSV and source/process status separation. Real guest package qualification is scheduled for Sprint 12. |
 | 11 · VirtualBox lifecycle and VM activity | Local simulated ownership/state checks and synthetic HTTP endpoint | See [Sprint 11 VirtualBox evidence](sprint-11-virtualbox-evidence.md). All four operations remain unavailable pending a qualified isolation boundary; no VirtualBox host was used. |
+| 12 · Distribution, recovery and release | Local release checks and Alpine/Debian KVM smoke workflows | See [Sprint 12 release evidence](sprint-12-release-evidence.md). The 27-entry installed catalog and binary identities verified; full release closure remains open for Debian OVA/disk qualification, VirtualBox isolation and cross-version rollback. |
