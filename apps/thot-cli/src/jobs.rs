@@ -1,12 +1,44 @@
 //! Purpose: Plan, launch, inspect, and supervise v1 on-demand runs from the Thot CLI.
 //! Author: Carlos; created 2026-10-22; last edited 2026-12-15.
-use std::{error::Error, fs, path::Path};
+use std::{
+    error::Error,
+    fs,
+    io::{IsTerminal, Write},
+    path::Path,
+};
 use thot_engine::{
     control::{self, Active, Launch},
     sandbox_repository::on_demand::{self as repository, State},
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 mod authorization;
+
+/// Ask in the launching terminal, or provide the standalone command fallback.
+fn ask_authorization(
+    active: &Active,
+    pending: &authorization::PendingDecision,
+) -> Result<Option<bool>> {
+    let stdin = std::io::stdin();
+    let stderr = std::io::stderr();
+    let mut output = stderr.lock();
+    if !stdin.is_terminal() || !stderr.is_terminal() {
+        authorization::print_fallback(&active.project, &mut output)?;
+        return Ok(None);
+    }
+    let mut input = stdin.lock();
+    match authorization::ask(active, pending, &mut input, &mut output) {
+        Ok(Some(answer)) => Ok(Some(answer)),
+        Ok(None) => {
+            authorization::print_fallback(&active.project, &mut output)?;
+            Ok(None)
+        }
+        Err(error) => {
+            writeln!(output, "Could not read authorization answer: {error}")?;
+            authorization::print_fallback(&active.project, &mut output)?;
+            Ok(None)
+        }
+    }
+}
 /// Compile and report either a selected v1 project plan or its effective YAML.
 ///
 /// # Parameters

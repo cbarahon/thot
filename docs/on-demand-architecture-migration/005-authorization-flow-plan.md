@@ -1,6 +1,6 @@
 # 005 · Approve or refuse a run in the launching terminal
 
-**Status — step 1 implemented; steps 2–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
+**Status — steps 1–2 implemented; steps 3–6 remain proposed.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
 
 ## Goal and current behavior
 
@@ -27,6 +27,10 @@ Reuse the authorization command's submission logic in process. Give it the launc
 **Check** — compare both callers' serialized requests for identical status and answer. Reject missing digests, mismatched identities and nonpending states before sending anything.
 
 ### 2. Present warnings and parse an explicit answer
+
+**Status — implemented.** Authorization warnings now use a reusable ordered formatter, with unknown risk IDs shown as plain text. The interactive helper prints the run and project before the warnings, requires terminal stdin and stderr, flushes each question, accepts only explicit yes/no spellings, and offers the standalone command fallback for redirected input or EOF. Read errors are reported before the same fallback.
+
+**Validation** — `cargo check -p thot-cli` and `cargo fmt --check`.
 
 **Files** — `apps/thot-cli/src/jobs/authorization.rs` and `apps/thot-cli/src/jobs.rs`.
 

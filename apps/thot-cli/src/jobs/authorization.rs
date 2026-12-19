@@ -1,4 +1,5 @@
 //! Shared validation and submission for an authorization decision.
+use std::io::{self, BufRead, Write};
 use thot_engine::control::{self, Active, Authorization, ControlStatus};
 
 /// The exact ordered risk IDs and plan digest shown for one pending run.
@@ -7,6 +8,70 @@ pub(super) struct PendingDecision {
     pub run_id: String,
     pub digest: String,
     pub risks: Vec<String>,
+}
+
+/// Explain risk IDs in their original order, leaving unknown IDs readable as-is.
+pub(super) fn format_warnings(risks: &[String]) -> String {
+    risks
+        .iter()
+        .map(|risk| match risk.as_str() {
+            "student-internet" => "Internet access is enabled for student sandboxes. Guest programs may contact external services and services reachable through this workstation. Inbound port forwarding is disabled.",
+            "student-network" => "Student sandboxes will use the configured isolated network.",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Parse an explicit yes/no answer, ignoring surrounding whitespace and case.
+pub(super) fn parse_answer(answer: &str) -> Option<bool> {
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Present one pending snapshot on stderr and read an explicit answer.
+/// Returns `None` when interactive input is unavailable or reaches EOF.
+pub(super) fn ask<R: BufRead, W: Write>(
+    active: &Active,
+    pending: &PendingDecision,
+    input: &mut R,
+    output: &mut W,
+) -> io::Result<Option<bool>> {
+    writeln!(
+        output,
+        "Run {} in {}",
+        pending.run_id,
+        active.project.display()
+    )?;
+    writeln!(output, "{}", format_warnings(&pending.risks))?;
+    loop {
+        write!(output, "Approve this run? [y/n] ")?;
+        output.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        if let Some(approve) = parse_answer(&answer) {
+            return Ok(Some(approve));
+        }
+        writeln!(output, "Please answer yes or no.")?;
+    }
+}
+
+pub(super) fn print_fallback<W: Write>(
+    project: &std::path::Path,
+    output: &mut W,
+) -> io::Result<()> {
+    writeln!(
+        output,
+        "Authorize this run from another terminal in {}:",
+        project.display()
+    )?;
+    writeln!(output, "  thot authorize --approve")?;
+    writeln!(output, "  thot authorize --refuse")
 }
 
 impl PendingDecision {
