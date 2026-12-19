@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
    let engine=std::env::current_exe()?.parent().ok_or("executable directory missing")?.join("thot-engine");
    thot_engine::control::agent_main(&engine)?;
   },
-  [command,args @ ..] if command=="run"=>jobs::run(args)?,
+  [command,args @ ..] if command=="run"=>jobs::run(args).map_err(|error|std::io::Error::other(error.to_string()))?,
   [command,args @ ..] if command=="validate"=>jobs::validate_project(args,false)?,
   [command,show,effective,args @ ..] if command=="config" && show=="show" && effective=="--effective"=>jobs::validate_project(args,true)?,
   [command,args @ ..] if command=="report"=>thot_reporting::handle(cwd,args)?,
