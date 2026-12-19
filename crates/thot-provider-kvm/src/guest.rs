@@ -792,12 +792,7 @@ pub fn create(
             &["-c", "qemu:///session", "dumpxml", &uuid],
         )?;
         let document = roxmltree::Document::parse(&xml).map_err(|error| error.to_string())?;
-        if document
-            .descendants()
-            .any(|node| node.has_tag_name("interface"))
-        {
-            return Err("student guest unexpectedly has a NIC".into());
-        }
+        validate_guest_network_xml(&config.guest_network, &xml)?;
         let cid = document
             .descendants()
             .find(|node| node.has_tag_name("cid"))
@@ -914,6 +909,54 @@ fn network_argument(
             Ok(format!("network={name}"))
         }
         GuestNetwork::Isolated { .. } => Err("invalid isolated network name".into()),
+    }
+}
+
+fn validate_guest_network_xml(
+    network: &thot_core::sandbox_contracts::provider::GuestNetwork,
+    xml: &str,
+) -> Result<(), String> {
+    use thot_core::sandbox_contracts::provider::GuestNetwork;
+    let document = roxmltree::Document::parse(xml).map_err(|error| error.to_string())?;
+    let interfaces = document
+        .descendants()
+        .filter(|node| node.has_tag_name("interface"))
+        .collect::<Vec<_>>();
+    match network {
+        GuestNetwork::Disabled if interfaces.is_empty() => Ok(()),
+        GuestNetwork::Disabled => Err("offline student guest unexpectedly has a NIC".into()),
+        GuestNetwork::UserNat if interfaces.len() == 1 => {
+            let interface = interfaces[0];
+            if interface.attribute("type") != Some("user")
+                || interface
+                    .descendants()
+                    .any(|node| node.has_tag_name("source"))
+                || interface
+                    .descendants()
+                    .any(|node| node.has_tag_name("port"))
+            {
+                return Err("Internet guest NIC is not an unforwarded userspace interface".into());
+            }
+            Ok(())
+        }
+        GuestNetwork::UserNat => Err("Internet guest must have exactly one userspace NIC".into()),
+        GuestNetwork::Isolated { name } if interfaces.len() == 1 => {
+            let interface = interfaces[0];
+            let source = interface
+                .children()
+                .find(|node| node.has_tag_name("source"));
+            if interface.attribute("type") != Some("network")
+                || source.and_then(|node| node.attribute("network")) != Some(name.as_str())
+            {
+                return Err(
+                    "student guest NIC does not match the selected isolated network".into(),
+                );
+            }
+            Ok(())
+        }
+        GuestNetwork::Isolated { .. } => {
+            Err("isolated student guest must have exactly one NIC".into())
+        }
     }
 }
 
@@ -1150,6 +1193,31 @@ mod recovery_tests {
             network_argument(&GuestNetwork::Isolated {
                 name: "bad name".into()
             })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn domain_network_xml_must_match_requested_guest_mode() {
+        use thot_core::sandbox_contracts::provider::GuestNetwork;
+        let offline = "<domain><devices></devices></domain>";
+        let user = "<domain><devices><interface type='user'><model type='virtio'/></interface></devices></domain>";
+        let isolated = "<domain><devices><interface type='network'><source network='lab'/></interface></devices></domain>";
+        assert!(validate_guest_network_xml(&GuestNetwork::Disabled, offline).is_ok());
+        assert!(validate_guest_network_xml(&GuestNetwork::Disabled, user).is_err());
+        assert!(validate_guest_network_xml(&GuestNetwork::UserNat, user).is_ok());
+        assert!(validate_guest_network_xml(&GuestNetwork::UserNat, isolated).is_err());
+        assert!(
+            validate_guest_network_xml(&GuestNetwork::Isolated { name: "lab".into() }, isolated)
+                .is_ok()
+        );
+        assert!(
+            validate_guest_network_xml(
+                &GuestNetwork::Isolated {
+                    name: "other".into()
+                },
+                isolated
+            )
             .is_err()
         );
     }
