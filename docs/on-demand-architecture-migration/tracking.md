@@ -6,7 +6,7 @@
 
 | Sprint | Scope | Status |
 | --- | --- | --- |
-| 1 | Instance discovery and legacy selection | Implemented locally; focused tests pending |
+| 1 | Instance discovery and legacy selection | Implemented; focused discovery test passed |
 | 2 | CSV import and roster-only preparation | Planned |
 | 3 | Frozen student JSONPath for execution and grading | Planned |
 | 4 | Local, Drive and mixed assignments | Planned |

@@ -27,11 +27,36 @@ pub fn handle(cwd: &Path, args: &[String]) -> Result<()> {
     {
         return grades::handle(cwd, rest);
     }
-    let (report, run_id, format) = tables::parse_args(args)?;
+    let mut filtered = Vec::new();
+    let mut instance = None;
+    let mut args_iter = args.iter();
+    while let Some(arg) = args_iter.next() {
+        if arg == "--instance" {
+            if instance.is_some() {
+                return Err("--instance was repeated".into());
+            }
+            instance = Some(args_iter.next().ok_or("--instance needs an ID")?.as_str());
+        } else {
+            filtered.push(arg.clone());
+        }
+    }
+    let (report, run_id, format) = tables::parse_args(&filtered)?;
     let value = if report == tables::Report::Runs {
-        statistics::runs(saved::paths(cwd)?.into_iter().map(saved::Run::open))?
+        let paths = saved::paths(cwd)?;
+        let runs = paths
+            .into_iter()
+            .map(saved::Run::open)
+            .collect::<Result<Vec<_>>>()?;
+        let runs = runs.into_iter().filter(|run| {
+            instance.is_none_or(|selected| run.status.group.as_deref() == Some(selected))
+        });
+        statistics::runs(runs.map(Ok))?
     } else {
-        match saved::select_optional(cwd, run_id.as_deref())? {
+        match if let Some(instance) = instance {
+            saved::select_instance(cwd, run_id.as_deref(), instance)?
+        } else {
+            saved::select_optional(cwd, run_id.as_deref())?
+        } {
             Some(run) => statistics::build(&run, report),
             None if matches!(
                 report,

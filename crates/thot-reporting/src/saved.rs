@@ -25,6 +25,8 @@ pub(crate) struct Status {
     schema_version: String,
     pub run_id: String,
     project: PathBuf,
+    #[serde(default)]
+    pub group: Option<String>,
     pub state: String,
     pub updated_at: DateTime<Utc>,
 }
@@ -159,6 +161,28 @@ pub(crate) fn select_optional(cwd: &Path, id: Option<&str>) -> Result<Option<Run
         return Ok(Some(Run::open(path)?));
     }
     paths.next().map(Run::open).transpose()
+}
+
+/// Select the newest saved run for one instance, optionally pinned by run ID.
+pub(crate) fn select_instance(cwd: &Path, id: Option<&str>, instance: &str) -> Result<Option<Run>> {
+    let candidates = paths(cwd)?;
+    for path in candidates {
+        let run_id = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if id.is_some_and(|selected| selected != run_id) {
+            continue;
+        }
+        let run = Run::open(path)?;
+        if run.status.group.as_deref() == Some(instance) {
+            return Ok(Some(run));
+        }
+    }
+    if let Some(id) = id {
+        return Err(format!("run {id:?} was not found for instance {instance:?}").into());
+    }
+    Ok(None)
 }
 
 /// Require a saved run selected by `id` from the project containing `cwd`.

@@ -7,7 +7,7 @@ pub fn list(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Err
         return Err("usage: thot instance list [PROJECT]".into());
     }
     let project = args.first().map_or(start, Path::new);
-    let root = discover(project, args.first().is_some())?;
+    let root = discover(project, !args.is_empty())?;
     let directory = root.join("instances");
     let mut found = Vec::new();
     if directory.is_dir() {

@@ -22,7 +22,17 @@ pub fn handle(args: &[String]) -> Result<(), String> {
         [command, project, group, student, delivery, source, locator, name] if command == "import" => {
             import(project, group, student, delivery, source, locator, Some(name))
         }
-        _ => Err("usage: thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]".into()),
+        [command, project_flag, project, instance_flag, instance, student, delivery, source, locator]
+            if command == "import" && project_flag == "--project" && instance_flag == "--instance" =>
+        {
+            import(project, instance, student, delivery, source, locator, None)
+        }
+        [command, project_flag, project, instance_flag, instance, student, delivery, source, locator, name]
+            if command == "import" && project_flag == "--project" && instance_flag == "--instance" =>
+        {
+            import(project, instance, student, delivery, source, locator, Some(name))
+        }
+        _ => Err("usage: thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME] | import --project PATH --instance ID STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]".into()),
     }
 }
 

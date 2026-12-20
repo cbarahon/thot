@@ -61,13 +61,16 @@ fn guess_command(args: &[String]) -> Result<(), String> {
     let mut index = 0;
     while index < args.len() {
         let value = args[index].as_str();
-        if matches!(value, "--project" | "--group" | "--source" | "--student") {
+        if matches!(
+            value,
+            "--project" | "--group" | "--instance" | "--source" | "--student"
+        ) {
             let argument = args
                 .get(index + 1)
                 .ok_or_else(|| format!("{value} requires a value"))?;
             let slot = match value {
                 "--project" => &mut project,
-                "--group" => &mut group,
+                "--group" | "--instance" => &mut group,
                 "--source" => &mut source,
                 _ => &mut student,
             };
@@ -95,7 +98,7 @@ fn guess_command(args: &[String]) -> Result<(), String> {
         [project, group, source, student] => {
             guess_all(Some(project), Some(group), Some(source), Some(student))
         }
-        _ => Err("usage: thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]".into()),
+        _ => Err("usage: thot deliveries guess [--project PATH] [--instance ID] [--group ID] [--source ID] [--student ID]".into()),
     }
 }
 
