@@ -76,9 +76,20 @@ pub fn resolve(
         ));
     }
     let instance = Document::load(&root, &instance_path, "instance", false)?;
-    if instance.value["group_id"].as_str() != Some(&group) {
+    let schema = instance.value["schema_version"].as_str();
+    let stored_id = match schema {
+        Some("thot.instance/v1") => instance.value["group_id"].as_str(),
+        Some("thot.instance/v2") => instance.value["instance_id"].as_str(),
+        _ => {
+            return Err(format!(
+                "{}: unsupported instance schema {schema:?}",
+                instance_path.display()
+            ));
+        }
+    };
+    if stored_id != Some(&group) {
         return Err(format!(
-            "instances/{group}/instance.yaml: group_id must equal {group:?}"
+            "instances/{group}/instance.yaml: instance identifier must equal {group:?}"
         ));
     }
     let assessment = Document::load(
