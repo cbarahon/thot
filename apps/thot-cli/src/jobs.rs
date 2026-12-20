@@ -73,8 +73,8 @@ fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option
             "--project" if project.is_none() => {
                 project = Some(Path::new(args.next().ok_or("--project needs a directory")?));
             }
-            "--group" if group.is_none() => {
-                group = Some(args.next().ok_or("--group needs an ID")?.as_str());
+            "--group" | "--instance" if group.is_none() => {
+                group = Some(args.next().ok_or("--instance needs an ID")?.as_str());
             }
             "--plan" if allow_plan && !plan => plan = true,
             path if !path.starts_with('-') && project.is_none() => project = Some(Path::new(path)),

@@ -2,6 +2,7 @@
 //! Author: Carlos; created 2026-10-22; last edited by Codex on 2026-12-15.
 mod assignments;
 mod deliveries;
+mod instance;
 mod jobs;
 mod review;
 use std::{error::Error, path::Path};
@@ -32,6 +33,7 @@ fn run() -> Result<(), Box<dyn Error>> {
   [command,show,effective,args @ ..] if command=="config" && show=="show" && effective=="--effective"=>jobs::validate_project(args,true)?,
   [command,args @ ..] if command=="report"=>thot_reporting::handle(cwd,args)?,
   [command,args @ ..] if command=="review"=>review::handle(args)?,
+  [command,subcommand,args @ ..] if command=="instance" && subcommand=="list"=>instance::list(cwd,args)?,
   [command,args @ ..] if command=="deliveries"=>deliveries::handle(args).map_err(std::io::Error::other)?,
   [command,args @ ..] if command=="assignments"=>assignments::handle(args).map_err(std::io::Error::other)?,
   [command,args @ ..] if command=="status" || command=="log"=>{
@@ -57,6 +59,6 @@ fn run() -> Result<(), Box<dyn Error>> {
 /// This function does not accept parameters.
 fn help() {
     println!(
-        "Thot on-demand\n\n  thot validate [PROJECT] [--group ID]\n  thot run [PROJECT] [--group ID] [--plan]\n  thot run checks [RUN_ID]\n  thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]\n  thot deliveries list [PROJECT] [GROUP] SOURCE\n  thot deliveries get [PROJECT] [GROUP] SOURCE FILE_ID DESTINATION [NAME]\n  thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [expedients] [RUN_ID] [--csv|--yaml|--json]\n  thot report --help\n  thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--group ID]\n\nWhen `thot run` needs risk authorization, answer `Approve this run? [y/n]` in the launching terminal. Use `y`/`yes` to approve or `n`/`no` to refuse. With redirected input, use `thot authorize --approve|--refuse` from the project directory.\n\n`thot run checks` refreshes an existing terminal run from saved evidence without rerunning tests.\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
+        "Thot on-demand\n\n  thot instance list [PROJECT]\n  thot validate [PROJECT] [--instance ID] [--group ID]\n  thot run [PROJECT] [--instance ID] [--group ID] [--plan]\n  thot run checks [RUN_ID]\n  thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]\n  thot deliveries list [PROJECT] [GROUP] SOURCE\n  thot deliveries get [PROJECT] [GROUP] SOURCE FILE_ID DESTINATION [NAME]\n  thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [expedients] [RUN_ID] [--csv|--yaml|--json]\n  thot report --help\n  thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--instance ID] [--group ID]\n\nWhen `thot run` needs risk authorization, answer `Approve this run? [y/n]` in the launching terminal. Use `y`/`yes` to approve or `n`/`no` to refuse. With redirected input, use `thot authorize --approve|--refuse` from the project directory.\n\n`thot run checks` refreshes an existing terminal run from saved evidence without rerunning tests.\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
     );
 }

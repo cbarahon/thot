@@ -87,6 +87,8 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 1 · Discovery, terminology and backward compatibility
 
+**Implementation status:** candidate discovery now includes CSV-only directories, --instance aliases --group on validation/run, and thot instance list reports prepared and unprepared candidates. Full v1/v2 normalization and saved-run selection remain future work.
+
 - `crates/thot-core/src/on_demand/mod.rs` and `yaml.rs` in that directory — split discovery and selection from document loading. Enumerate prepared and CSV-only candidates under confined paths. Normalize v1 and v2 IDs internally. Reject mismatches, conflicting aliases and unsupported schemas.
 - `apps/thot-cli/src/main.rs`, `jobs.rs`, `deliveries.rs`, `assignments.rs` and **new** `apps/thot-cli/src/instance.rs` — share selection parsing, implement `instance list`, retain positional and `--group` compatibility and explain missing inputs.
 - `crates/thot-reporting/src/lib.rs`, `saved.rs` and `crates/thot-engine/src/control/mod.rs` — propagate selection without reinterpreting historical run IDs or silently switching instances. Keep legacy serialized run fields readable.

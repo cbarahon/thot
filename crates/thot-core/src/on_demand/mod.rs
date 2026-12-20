@@ -60,12 +60,22 @@ pub fn resolve(
     let root = discover(start, explicit)?;
     let project = Document::load(&root, &root.join("project.yaml"), "project", false)?;
     let group = select_group(&root, group)?;
-    let instance = Document::load(
-        &root,
-        &root.join("instances").join(&group).join("instance.yaml"),
-        "instance",
-        false,
-    )?;
+    let instance_path = root.join("instances").join(&group).join("instance.yaml");
+    if !instance_path.is_file() {
+        let roster = root.join("instances").join(&group).join("students.csv");
+        if roster.is_file() {
+            return Err(format!(
+                "{}: instance is not prepared; roster found at {}. Automatic instance preparation is planned but not yet available.",
+                instance_path.display(),
+                roster.display()
+            ));
+        }
+        return Err(format!(
+            "{}: No such file or directory",
+            instance_path.display()
+        ));
+    }
+    let instance = Document::load(&root, &instance_path, "instance", false)?;
     if instance.value["group_id"].as_str() != Some(&group) {
         return Err(format!(
             "instances/{group}/instance.yaml: group_id must equal {group:?}"
@@ -171,7 +181,7 @@ pub fn discover(start: &Path, explicit: bool) -> Result<PathBuf> {
 fn select_group(root: &Path, requested: Option<&str>) -> Result<String> {
     let instances = root.join("instances");
     if let Some(group) = requested {
-        validate_id(group, "--group")?;
+        validate_id(group, "--instance/--group")?;
         confined_directories(root, &instances.join(group))?;
         return Ok(group.to_owned());
     }
@@ -190,6 +200,7 @@ fn select_group(root: &Path, requested: Option<&str>) -> Result<String> {
                 .join("instance.yaml")
                 .symlink_metadata()
                 .is_ok()
+            || entry.path().join("students.csv").is_file()
         {
             let group = entry
                 .file_name()
@@ -201,11 +212,11 @@ fn select_group(root: &Path, requested: Option<&str>) -> Result<String> {
     }
     match groups.as_slice() {
         [one] => Ok(one.clone()),
-        [] => Err("instances: no group with instance.yaml".into()),
+        [] => Err("instances: no prepared instance or students.csv roster found".into()),
         _ => {
             groups.sort();
             Err(format!(
-                "instances: select a group with --group ({})",
+                "instances: select an instance with --instance/--group ({})",
                 groups.join(", ")
             ))
         }
@@ -259,4 +270,55 @@ pub fn validate_local_path(value: &str, path: &str) -> Result<()> {
         return Err(format!("{path}: invalid local relative path {value:?}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod instance_discovery_tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn fixture() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "thot-instance-discovery-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("project.yaml"),
+            "schema_version: thot.project/v1\nproject_id: test\nname: Test\n",
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn selection_includes_csv_only_directories_and_reports_choices() {
+        let root = fixture();
+        let instances = root.join("instances");
+        fs::create_dir_all(instances.join("csv-only")).unwrap();
+        fs::write(
+            instances.join("csv-only/students.csv"),
+            "student_id,name\ns01,Student\n",
+        )
+        .unwrap();
+        assert_eq!(select_group(&root, None).unwrap(), "csv-only");
+        fs::create_dir_all(instances.join("prepared")).unwrap();
+        fs::write(
+            instances.join("prepared/instance.yaml"),
+            "schema_version: thot.instance/v1\n",
+        )
+        .unwrap();
+        let error = select_group(&root, None).unwrap_err();
+        assert!(error.contains("--instance/--group"));
+        assert!(error.contains("csv-only"));
+        assert!(error.contains("prepared"));
+        assert_eq!(select_group(&root, Some("csv-only")).unwrap(), "csv-only");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
