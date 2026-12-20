@@ -64,6 +64,24 @@ Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclo
 | `instances/<id>/overrides.yaml` | Explicit corrections by stable student ID and property or delivery role. Preserve across regeneration |
 | `instances/<id>/instance.yaml` | Validated output with students, properties and any resolved sources and assignments |
 
+Use `thot instance show --instance ID` to inspect the generated YAML and
+`thot instance review --instance ID` to see recorded source totals, unresolved
+rows, and missing roles. Save durable corrections with
+`thot instance set --project PATH --instance ID --student ID --property KEY
+--value VALUE` or `thot instance assign --project PATH --instance ID --student
+ID --delivery ROLE --source SOURCE --locator LOCATOR [--name NAME]`. These
+commands write `overrides.yaml`; preparation reapplies those corrections after
+CSV import and matching. Locators for delivery overrides must still be present
+in the current source inventory.
+
+Preparation writes `.instance-state.yaml` with input and output digests and
+serializes updates under a private instance lock. It creates a timestamped
+backup before refreshing managed output. If the generated YAML was edited
+directly, or a correction refers to a removed student, role, source, or file,
+preparation stops and preserves the previous instance. Use `--dry-run` to
+preview roster additions and removals; preview does not inventory sources or
+write the instance, state, overrides, or lock file.
+
 #### CSV and student JSONPath
 
 Read UTF-8 including a possible initial BOM. Support comma and semicolon separators, CSV quoting, escaped quotes and embedded newlines. Reject malformed records, blank headers, duplicate headers and ambiguous identity mappings with source locations. Ignore entirely blank records. Match English, Spanish and Catalan identity aliases using normalized comparisons only for identity recognition. Prefer a dedicated full name, otherwise combine given name and surname. Use an explicit student ID, then email. Report missing or duplicate effective IDs before writing.

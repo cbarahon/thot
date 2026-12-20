@@ -193,10 +193,10 @@ pub fn reference_matches(reference: &str, file: &IntakeFile) -> bool {
     if reference == file.locator || reference == file.name {
         return true;
     }
-    if let Some(id) = file.locator.strip_prefix("gdrive:") {
-        if reference == id || drive_reference_id(reference).as_deref() == Some(id) {
-            return true;
-        }
+    if let Some(id) = file.locator.strip_prefix("gdrive:")
+        && (reference == id || drive_reference_id(reference).as_deref() == Some(id))
+    {
+        return true;
     }
     if let Some(path) = file.locator.strip_prefix("file:") {
         return reference == path;

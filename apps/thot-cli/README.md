@@ -1,6 +1,6 @@
 # Thot CLI
 
-**Implemented in part.** [Plan 006](../../docs/on-demand-architecture-migration/006-instance-flow-plan.md) adds `thot instance list|prepare` and `--instance ID`. Preparation generates YAML from a CSV, preserving extra columns as properties. For delivery-bearing assessments it inventories configured local/Drive sources and writes inferred assignments. Source precedence is project catalogue, instance catalogue, then inline instance values. Review, overrides, safe refresh and full integration qualification remain planned.
+**Implemented in part.** [Plan 006](../../docs/on-demand-architecture-migration/006-instance-flow-plan.md) adds `thot instance list|prepare|show|review|set|assign` and `--instance ID`. Preparation imports extra CSV columns as properties, inventories local/Drive sources for delivery assessments, applies saved overrides, and safely refreshes managed output after checking its digest. `show` prints the generated YAML; `review` lists assigned and missing roles; `set` and `assign` persist corrections in `overrides.yaml`. Full launch and report qualification remains planned.
 
 Run `thot validate` and `thot run` from a v1 project containing `project.yaml`, `definition/assessment.yaml` and `instances/GROUP/instance.yaml`. Use `--group ID` when there is more than one group. See the [Bash reference project](../../examples/bash-hello-world/README.md) and [configuration reference](../../docs/configuration.md).
 

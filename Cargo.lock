@@ -1650,6 +1650,7 @@ dependencies = [
  "libc",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "thot-core",
  "thot-delivery",
  "thot-engine",

@@ -1,18 +1,19 @@
 # Professor guide
 
-## Preparing a class from CSV (approved; roster-only preparation is implemented and delivery matching is pending)
+## Preparing and reviewing a class from CSV
 
 Place `students.csv` in `instances/<instance-id>/`. Include only information you intend to retain in the project and run history. All columns beyond identity become student properties with their original names. For RoomBook use `web_ip` and `api_ip`. For file assessments add local originals under `deliveries/` or configure a Drive source.
 
 ```sh
 thot instance prepare --instance IABD2026 --dry-run
 thot instance prepare --instance IABD2026
+thot instance show --instance IABD2026
 thot instance review --instance IABD2026
 thot validate --instance IABD2026
 thot run --instance IABD2026
 ```
 
-Review missing values and uncertain assignments. Correct the CSV or save exceptions with `instance set` and `instance assign`. A new run can prepare automatically. Use [plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) for examples. Today the on-demand CLI requires a prepared v1 instance for validation and uses `--group`.
+Review missing values and uncertain assignments. Correct the CSV or save exceptions with `instance set` and `instance assign`; these commands persist corrections in `overrides.yaml`. Preparation previews student changes with `--dry-run`, backs up generated output on refresh, and stops when it detects manual edits or stale corrections. Use [plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) for details. Automatic preparation during validation and launch remains planned.
 
 ## Current workflows
 

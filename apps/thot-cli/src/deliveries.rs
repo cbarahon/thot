@@ -18,7 +18,7 @@ use thot_delivery::matching::{IntakeFile, RosterStudent, assignment_rows, match_
 /// - `args`: arguments following `thot deliveries`.
 pub fn handle(args: &[String]) -> Result<(), String> {
     match args {
-        [command, rest @ ..] if command == "guess" => guess_command(rest),
+        [command, rest @ ..] if command == "guess" => guess_command(rest, true),
         [command, source] if command == "list" => list(None, None, source),
         [command, group, source] if command == "list" => list(None, Some(group), source),
         [command, project, group, source] if command == "list" => {
@@ -50,7 +50,11 @@ pub fn handle(args: &[String]) -> Result<(), String> {
 ///
 /// # Parameters
 /// - `args`: arguments following `thot deliveries guess`.
-fn guess_command(args: &[String]) -> Result<(), String> {
+pub(crate) fn guess_for_prepare(args: &[String]) -> Result<(), String> {
+    guess_command(args, false)
+}
+
+fn guess_command(args: &[String], acquire_lock: bool) -> Result<(), String> {
     let mut project = None;
     let mut group = None;
     let mut source = None;
@@ -84,17 +88,17 @@ fn guess_command(args: &[String]) -> Result<(), String> {
         }
     }
     if positional.is_empty() {
-        return guess_all(project, group, source, student);
+        return guess_all(project, group, source, student, acquire_lock);
     }
     if project.is_some() || group.is_some() || source.is_some() || student.is_some() {
         return Err("use context flags or positional context arguments, not both".into());
     }
     match positional.as_slice() {
-        [project] => guess_all(Some(project), None, None, None),
-        [project, group] => guess_all(Some(project), Some(group), None, None),
-        [project, group, source] => guess_all(Some(project), Some(group), Some(source), None),
+        [project] => guess_all(Some(project), None, None, None, acquire_lock),
+        [project, group] => guess_all(Some(project), Some(group), None, None, acquire_lock),
+        [project, group, source] => guess_all(Some(project), Some(group), Some(source), None, acquire_lock),
         [project, group, source, student] => {
-            guess_all(Some(project), Some(group), Some(source), Some(student))
+            guess_all(Some(project), Some(group), Some(source), Some(student), acquire_lock)
         }
         _ => Err("usage: thot deliveries guess [--project PATH] [--instance ID] [--group ID] [--source ID] [--student ID]".into()),
     }
@@ -112,22 +116,36 @@ fn guess_all(
     group: Option<&str>,
     source_id: Option<&str>,
     student_id: Option<&str>,
+    acquire_lock: bool,
 ) -> Result<(), String> {
-    guess_all_with_installation(
+    guess_all_with_installation_and_lock(
         project,
         group,
         source_id,
         student_id,
         &Installation::installed(),
+        acquire_lock,
     )
 }
 
+#[cfg(test)]
 fn guess_all_with_installation(
     project: Option<&str>,
     group: Option<&str>,
     source_id: Option<&str>,
     student_id: Option<&str>,
     installation: &Installation,
+) -> Result<(), String> {
+    guess_all_with_installation_and_lock(project, group, source_id, student_id, installation, true)
+}
+
+fn guess_all_with_installation_and_lock(
+    project: Option<&str>,
+    group: Option<&str>,
+    source_id: Option<&str>,
+    student_id: Option<&str>,
+    installation: &Installation,
+    acquire_lock: bool,
 ) -> Result<(), String> {
     let resolved = thot_core::on_demand::resolve(
         Path::new(project.unwrap_or(".")),
@@ -136,6 +154,25 @@ fn guess_all_with_installation(
         installation,
     )
     .map_err(|error| error.to_string())?;
+    let instance_directory = resolved.root.join("instances").join(&resolved.group);
+    let _lock = if acquire_lock {
+        Some(
+            crate::instance::InstanceLock::acquire(&instance_directory)
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
+    let instance_path = instance_directory.join("instance.yaml");
+    let current_instance: serde_yaml::Value =
+        serde_yaml::from_slice(&fs::read(&instance_path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    if acquire_lock && current_instance != resolved.instance.value {
+        return Err(
+            "instance changed while delivery inventory waited for its lock; retry the command"
+                .into(),
+        );
+    }
     let configured = effective_sources(&resolved)?;
     let sources = configured.as_mapping().ok_or_else(|| {
         "no delivery sources found; configure sources in sources.yaml or the group instance"
@@ -350,6 +387,16 @@ fn guess_all_with_installation(
         yaml.as_bytes(),
         metadata.permissions().mode() & 0o777,
     )?;
+    let instance_directory = path.parent().ok_or("instance path has no parent")?;
+    if acquire_lock && instance_directory.join(".instance-state.yaml").is_file() {
+        crate::instance::update_state(
+            instance_directory,
+            yaml.as_bytes(),
+            &crate::instance::preparation_input_digest(&resolved.root, &resolved.group)
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+    }
     println!(
         "Matched {matched_files} of {} files to {} students. Wrote {} (backup: {}).",
         files.len(),
@@ -601,7 +648,20 @@ fn effective_sources(resolved: &ResolvedProject) -> Result<serde_yaml::Value, St
         sources.extend(entries.clone());
     }
     if let Some(inline) = resolved.instance.value["sources"].as_mapping() {
-        sources.extend(inline.clone());
+        for (id, value) in inline {
+            let mut effective = value.as_mapping().cloned().unwrap_or_default();
+            if let Some(base) = sources.get(id).and_then(serde_yaml::Value::as_mapping) {
+                for metadata in ["reference_column", "delivery", "extensions"] {
+                    let key = serde_yaml::Value::from(metadata);
+                    if !effective.contains_key(&key)
+                        && let Some(inherited) = base.get(&key)
+                    {
+                        effective.insert(key, inherited.clone());
+                    }
+                }
+            }
+            sources.insert(id.clone(), serde_yaml::Value::Mapping(effective));
+        }
     }
     Ok(serde_yaml::Value::Mapping(sources))
 }
@@ -861,6 +921,28 @@ mod tests {
             "file:nested/s01.sh"
         );
         assert_eq!(prepared["assignments"][1]["student_id"], "");
+        fs::write(
+            instance_dir.join("deliveries/nested/missing.sh"),
+            "#!/bin/sh\n",
+        )
+        .unwrap();
+        guess_all_with_installation(
+            Some(root.to_str().unwrap()),
+            Some("IABD2026"),
+            None,
+            None,
+            &installation,
+        )
+        .unwrap();
+        let refreshed: serde_yaml::Value =
+            serde_yaml::from_slice(&fs::read(instance_dir.join("instance.yaml")).unwrap()).unwrap();
+        assert!(
+            refreshed["assignments"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|row| row["student_id"] == "s02")
+        );
         let _ = fs::remove_dir_all(root);
     }
 

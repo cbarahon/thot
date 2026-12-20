@@ -1,11 +1,10 @@
 //! Purpose: Review and atomically import file assignments into a v1 instance document.
 //! Author: Carlos; created 2026-12-13; last edited by Codex on 2026-12-15.
 
-use serde_yaml::{Mapping, Value};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 use thot_core::on_demand::Installation;
@@ -125,9 +124,8 @@ fn import(
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("instance document must be a regular file".into());
     }
-    let mut document = resolved.instance.value;
-    let assignments = document["assignments"]
-        .as_sequence_mut()
+    let assignments = resolved.instance.value["assignments"]
+        .as_sequence()
         .ok_or("instance assignments must be a sequence")?;
     if assignments.iter().any(|assignment| {
         assignment["student_id"].as_str() == Some(student_id)
@@ -137,30 +135,6 @@ fn import(
             "student {student_id:?} already has {delivery_id:?}; edit the instance explicitly to replace it"
         ));
     }
-    let index = assignments
-        .iter()
-        .position(|assignment| assignment["student_id"].as_str() == Some(student_id));
-    if index.is_none() {
-        assignments.push(
-            serde_yaml::from_value(
-                serde_yaml::to_value(serde_json::json!({"student_id":student_id,"resources":{}}))
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?,
-        );
-    }
-    let index = index.unwrap_or(assignments.len() - 1);
-    let assignment = &mut assignments[index];
-    if !assignment["resources"].is_mapping() {
-        assignment["resources"] = Value::Mapping(Mapping::new());
-    }
-    let mut binding = Mapping::new();
-    binding.insert(Value::from("source"), Value::from(source_id));
-    binding.insert(Value::from("locator"), Value::from(locator));
-    if let Some(name) = name {
-        binding.insert(Value::from("name"), Value::from(name));
-    }
-    assignment["resources"][delivery_id] = Value::Mapping(binding);
     println!(
         "Proposed assignment for {student_id} / {delivery_id}: source={source_id} locator={locator} name={}",
         name.unwrap_or("(provider name)")
@@ -174,12 +148,24 @@ fn import(
     if !answer.trim().eq_ignore_ascii_case("y") {
         return Err("assignment import declined".into());
     }
-    let bytes = serde_yaml::to_string(&document).map_err(|error| error.to_string())?;
-    atomic_replace(
-        &path,
-        bytes.as_bytes(),
-        metadata.permissions().mode() & 0o777,
-    )
+    let mut args = vec![
+        "--project".to_owned(),
+        project.to_owned(),
+        "--instance".to_owned(),
+        group.to_owned(),
+        "--student".to_owned(),
+        student_id.to_owned(),
+        "--delivery".to_owned(),
+        delivery_id.to_owned(),
+        "--source".to_owned(),
+        source_id.to_owned(),
+        "--locator".to_owned(),
+        locator.to_owned(),
+    ];
+    if let Some(name) = name {
+        args.extend(["--name".to_owned(), name.to_owned()]);
+    }
+    crate::instance::assign(Path::new(project), &args).map_err(|error| error.to_string())
 }
 
 /// Replace one instance file atomically while preserving its prior permission bits.
