@@ -5,17 +5,56 @@ use std::{collections::BTreeMap, path::Path};
 
 use serde_yaml::{Mapping, Value};
 
-use super::{RosterStudent, extension_allowed, normalize};
+/// Identity fields used by filename matching. Extra roster properties are intentionally ignored.
+#[derive(Debug, Clone)]
+pub struct RosterStudent {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+}
+
+fn normalize(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|ch| match ch {
+            'à' | 'á' | 'â' | 'ä' | 'ã' => 'a',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ò' | 'ó' | 'ô' | 'ö' | 'õ' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .filter(|ch| ch.is_alphanumeric())
+        .collect()
+}
+
+pub fn extension_allowed(filename: &str, source: &Value) -> bool {
+    let Some(extensions) = source["extensions"].as_sequence() else {
+        return true;
+    };
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    extensions.iter().filter_map(Value::as_str).any(|expected| {
+        expected
+            .trim_start_matches('.')
+            .eq_ignore_ascii_case(extension)
+    })
+}
 
 /// One file discovered by a local or Drive inventory.
-pub(super) struct IntakeFile {
+pub struct IntakeFile {
     pub source: String,
     pub locator: String,
     pub name: String,
 }
 
 /// One file's inferred role and either the matched student or a review diagnostic.
-pub(super) struct Match<'a> {
+pub struct Match<'a> {
     pub file: &'a IntakeFile,
     pub role: Option<&'a str>,
     pub student: Result<&'a str, String>,
@@ -26,7 +65,7 @@ pub(super) struct Match<'a> {
 /// Match against the entire `roster` to detect ambiguity even when `student_filter`
 /// limits which students receive assignments. Competing files for one student and
 /// role all require review.
-pub(super) fn match_files<'a>(
+pub fn match_files<'a>(
     files: &'a [IntakeFile],
     sources: &'a Value,
     deliveries: &'a Mapping,
@@ -147,7 +186,7 @@ fn delivery_role<'a>(
 ///
 /// Unresolved files get individual rows with a blank student ID. An empty
 /// resource key indicates that the professor must also choose the delivery role.
-pub(super) fn assignment_rows(matches: &[Match<'_>]) -> Value {
+pub fn assignment_rows(matches: &[Match<'_>]) -> Value {
     let mut matched = BTreeMap::<&str, Mapping>::new();
     let mut pending = Vec::new();
     for item in matches {
@@ -185,12 +224,27 @@ fn assignment(student: &str, resources: Mapping) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deliveries::parse_roster_csv;
 
     /// Preserve filtered, duplicate, and unclassified files while assigning both roles.
     #[test]
     fn keeps_every_file_and_groups_distinct_roles_per_student() {
-        let roster = parse_roster_csv("student_id,name,email\ns01,Alex Test,alex@example.test\ns02,Sam Other,\ns03,Absent Student,").unwrap();
+        let roster = vec![
+            RosterStudent {
+                id: "s01".into(),
+                name: "Alex Test".into(),
+                email: Some("alex@example.test".into()),
+            },
+            RosterStudent {
+                id: "s02".into(),
+                name: "Sam Other".into(),
+                email: None,
+            },
+            RosterStudent {
+                id: "s03".into(),
+                name: "Absent Student".into(),
+                email: None,
+            },
+        ];
         let sources = serde_yaml::from_str("inbox: {extensions: [.ova, .pdf]}\nother: {}").unwrap();
         let deliveries = serde_yaml::from_str("ova: {kind: file}\npdf: {kind: file}").unwrap();
         let files = [

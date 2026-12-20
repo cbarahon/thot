@@ -1,6 +1,6 @@
 # 006 · Prepare assessment instances from rosters and submissions
 
-**Approved for implementation · 2026-12-20 · All sprints planned.** [ADR 0017](../decisions/0017-automated-instance-preparation.md) records the decision. The [configuration reference](../configuration.md#automated-instance-preparation) specifies the proposed YAML and JSONPath forms. The commands below describe the target CLI.
+**Approved for implementation · 2026-12-20.** [ADR 0017](../decisions/0017-automated-instance-preparation.md) records the decision. The [configuration reference](../configuration.md#automated-instance-preparation) specifies the proposed YAML and JSONPath forms.
 
 ## Goal and baseline
 
@@ -96,7 +96,7 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 2 · CSV import and preparation without files
 
-**Implementation status:** core CSV import and roster-only prepare with dry-run are implemented. They preserve additional headers as string properties, reject duplicate identities and malformed row widths, and refuse to overwrite an existing instance. Delivery-bearing assessments remain explicitly deferred to Sprint 4.
+**Implementation status:** core CSV import and roster-only prepare with dry-run are implemented. They preserve additional headers as string properties, reject duplicate identities and malformed row widths, and refuse to overwrite an existing instance. Delivery-bearing assessments invoke delivery inventory and matching after roster generation.
 
 - `crates/thot-core/Cargo.toml`, `Cargo.lock`, **new** `crates/thot-core/src/on_demand/roster.rs` and its module export — use a CSV reader supporting BOM, delimiters, quoting and multiline fields. Separate normalized identity matching from exact property keys. Preserve strings, empty cells and all extra columns. Reject structural errors before publishing.
 - `apps/thot-cli/src/deliveries.rs` — replace its private roster parser and identity-only serializer with the shared importer. Preserve existing identity aliases, email fallback and legacy project roster handling.
@@ -114,6 +114,8 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 - **Exit** — in `crates/thot-engine/src/planning/tests.rs` and grading tests, prove two students with identical observations and different expected values can score differently. Cover quoted keys, unknown headers, absent cells, type errors, literal escaping, unsafe origins, stage paths, legacy Handtime and regrading after roster edits. No CSV data becomes executable syntax.
 
 ### Sprint 4 · Local, Drive and mixed delivery matching
+
+**Implementation status:** delivery matching is now a reusable `thot-delivery::matching` module. Preparation invokes `deliveries guess` for assessments with delivery roles; source resolution merges project `sources.yaml`, instance `sources.yaml`, and inline instance overrides in that order. Local inventory is recursive and rejects symlinks. Drive matching inventories provider metadata through the paginated read-only listing path and leaves downloads to acquisition. Role inference, extension filters, same-name ambiguity, competing candidates, multiple roles, blank review rows and provider errors are covered by library/CLI tests. Explicit CSV `reference_column` resolution and a complete preparation-to-report integration fixture remain open and are not claimed by this sprint.
 
 - `apps/thot-cli/src/deliveries.rs`, `deliveries/matching.rs`, `crates/thot-delivery/src/{lib,confined,drive}.rs` and **new** `crates/thot-delivery/src/matching.rs` — extract reusable inventory and matching from the CLI. Keep provider-specific listing separate from deterministic candidate ranking. Retain list/get and compatibility behavior for `deliveries guess`.
 - `crates/thot-engine/src/instance.rs`, `planning/inputs.rs` and `crates/thot-core/src/on_demand/mod.rs` — resolve per-instance source settings, default local roots, role filters and explicit CSV references. Emit source identities, assignments and review reasons. Preserve acquisition boundaries.

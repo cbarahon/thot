@@ -51,7 +51,7 @@ Use UTF-8 YAML 1.2, one mapping per file. Reject custom tags, merge keys, aliase
 
 ### Automated instance preparation
 
-**Approved target under [ADR 0017](decisions/0017-automated-instance-preparation.md), pending implementation.** This section takes precedence over the v1 examples below for generated instances. See [plan 006](on-demand-architecture-migration/006-instance-flow-plan.md) for command behavior and migration.
+**Approved and partially implemented under [ADR 0017](decisions/0017-automated-instance-preparation.md).** This section takes precedence over the v1 examples below for generated instances. See [plan 006](on-demand-architecture-migration/006-instance-flow-plan.md) for implemented behavior and remaining work.
 
 Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclosing instance directory, then by a unique candidate. Include directories containing only `students.csv`. Report ambiguity with the available IDs. Accept `--group` as a migration alias and reject conflicting selections. Read v1 `group_id` and require the effective ID to match the directory. Write `schema_version: thot.instance/v2` and `instance_id` for newly generated documents. Keep existing hand-authored v1 projects usable without a CSV.
 
@@ -123,9 +123,9 @@ A malformed selector or unknown header across the roster is an authoring diagnos
 
 ### Delivery source catalogue and roster
 
-**Current v1 intake.** The CLI imports identity fields. Extra CSV columns and general student selectors are pending.
+**Current v1 intake.** Instance preparation imports identity fields and preserves every extra CSV column as a student property. General student selectors are implemented for test and evaluation parameters; see [CSV and student JSONPath](#csv-and-student-jsonpath).
 
-Delivery intake inputs are kept separate from the generated group instance. `sources.yaml` defines reusable delivery sources; `students.csv` is the professor-provided roster. The CLI infers the project from the current directory and the group only when there is one group. When either inference is ambiguous, pass `--project PATH` or `--group ID`; when no unique source can be inferred, select one with `--source ID`.
+Delivery intake inputs are kept separate from the generated instance. Project `sources.yaml` defines reusable sources, `instances/<id>/sources.yaml` overrides them, and inline `sources` in `instance.yaml` has highest precedence. `students.csv` is the professor-provided roster. The CLI infers the project from the current directory and the instance only when there is one candidate. When inference is ambiguous, pass `--project PATH` or `--instance ID`; `--group` remains an alias. Select one source with `--source ID` when needed.
 
 ```yaml
 schema_version: thot.sources/v1
@@ -136,9 +136,9 @@ sources:
     extensions: [.ova]
 ```
 
-`thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]`
-inventories the configured sources and writes `instances/<group>/instance.yaml`.
-Local sources default to the group's `deliveries/` directory and inventory it
+`thot deliveries guess [--project PATH] [--instance ID] [--source ID] [--student ID]`
+inventories the configured sources and writes `instances/<id>/instance.yaml`.
+Local sources default to the instance's `deliveries/` directory and inventory it
 recursively without following symlinks. Drive inventory covers ordinary files
 directly in the configured folder. Use `--source` to inventory just one source.
 An existing instance is backed up as `instance.bak_<date>_<time>` before replacement.
@@ -582,7 +582,7 @@ The four timeout, retry and stream-limit properties are legal in `settings.test`
 
 ### Parameter bindings
 
-[Student selectors](#csv-and-student-jsonpath) apply to test and evaluation operands in the approved flow. The current on-demand planner accepts only `$.student.handtime_url` on `base_url`.
+[Student selectors](#csv-and-student-jsonpath) apply to test and evaluation operands. They resolve against the frozen student record for the current run.
 
 A supplied scalar is literal except a whole string beginning with `$.student`, which selects from the student record, including `properties` and assigned `resources`. Queries stay literal. A list is legal for a many-valued input. A mapping must match exactly one form below.
 

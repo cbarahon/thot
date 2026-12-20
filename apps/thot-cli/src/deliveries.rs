@@ -1,9 +1,6 @@
 //! Purpose: Discover, inspect, retrieve, and match v1 project delivery sources from the Thot CLI.
 //! Author: Carlos; created 2026-12-13; last edited by Codex on 2026-12-15.
 
-mod matching;
-
-use matching::{IntakeFile, assignment_rows, match_files};
 use std::{
     collections::BTreeSet,
     fs,
@@ -13,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use thot_core::on_demand::{Installation, ResolvedProject};
+use thot_delivery::matching::{IntakeFile, RosterStudent, assignment_rows, match_files};
 
 /// Dispatch independent delivery inspection and retrieval commands.
 ///
@@ -122,17 +120,7 @@ fn guess_all(
         &Installation::installed(),
     )
     .map_err(|error| error.to_string())?;
-    let source_path = resolved.root.join("sources.yaml");
-    let configured = if source_path.is_file() {
-        let value: serde_yaml::Value = serde_yaml::from_slice(
-            &fs::read(&source_path)
-                .map_err(|error| format!("{}: {error}", source_path.display()))?,
-        )
-        .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        value["sources"].clone()
-    } else {
-        resolved.instance.value["sources"].clone()
-    };
+    let configured = effective_sources(&resolved)?;
     let sources = configured.as_mapping().ok_or_else(|| {
         "no delivery sources found; configure sources in sources.yaml or the group instance"
             .to_owned()
@@ -250,7 +238,7 @@ fn guess_all(
         .join(&resolved.group)
         .join("instance.yaml");
     let mut instance = resolved.instance.value;
-    instance["students"] = roster_value(&selected_roster)?;
+    // Keep imported CSV properties intact. Assignment rows are updated independently.
     let mut instance_sources = configured.clone();
     if let Some(mapping) = instance_sources.as_mapping_mut() {
         for (_, configured_source) in mapping {
@@ -323,29 +311,6 @@ fn guess_all(
         );
     }
     Ok(())
-}
-
-/// Determine whether a listed delivery filename matches the source's optional extension filter.
-///
-/// # Parameters
-/// - `filename`: basename supplied by the source inventory.
-/// - `source`: source mapping containing an optional `extensions` sequence.
-fn extension_allowed(filename: &str, source: &serde_yaml::Value) -> bool {
-    let Some(extensions) = source["extensions"].as_sequence() else {
-        return true;
-    };
-    let extension = Path::new(filename)
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    extensions
-        .iter()
-        .filter_map(serde_yaml::Value::as_str)
-        .any(|expected| {
-            expected
-                .trim_start_matches('.')
-                .eq_ignore_ascii_case(extension)
-        })
 }
 
 /// Recursively inventory regular files beneath a local delivery source without following symlinks.
@@ -533,41 +498,6 @@ fn normalize(value: &str) -> String {
 }
 
 /// Student identity fields used by the delivery matching heuristic.
-struct RosterStudent {
-    id: String,
-    name: String,
-    email: Option<String>,
-}
-
-/// Convert selected roster identities into the standard compact instance roster representation.
-///
-/// # Parameters
-/// - `roster`: roster identities selected for this group instance.
-fn roster_value(roster: &[&RosterStudent]) -> Result<serde_yaml::Value, String> {
-    let rows = roster
-        .iter()
-        .map(|student| {
-            let mut row = serde_yaml::Mapping::new();
-            row.insert(
-                serde_yaml::Value::from("student_id"),
-                serde_yaml::Value::from(student.id.as_str()),
-            );
-            row.insert(
-                serde_yaml::Value::from("name"),
-                serde_yaml::Value::from(student.name.as_str()),
-            );
-            if let Some(email) = &student.email {
-                row.insert(
-                    serde_yaml::Value::from("email"),
-                    serde_yaml::Value::from(email.as_str()),
-                );
-            }
-            serde_yaml::Value::Mapping(row)
-        })
-        .collect::<Vec<_>>();
-    serde_yaml::to_value(rows).map_err(|error| error.to_string())
-}
-
 /// Resolve the selected v1 group and its source declaration.
 ///
 /// # Parameters
@@ -586,20 +516,38 @@ fn source(
         &Installation::installed(),
     )
     .map_err(|error| error.to_string())?;
-    let catalogue = resolved.root.join("sources.yaml");
-    let sources = if catalogue.is_file() {
-        let document: serde_yaml::Value =
-            serde_yaml::from_slice(&fs::read(&catalogue).map_err(|error| error.to_string())?)
-                .map_err(|error| format!("{}: {error}", catalogue.display()))?;
-        document["sources"].clone()
-    } else {
-        resolved.instance.value["sources"].clone()
-    };
+    let sources = effective_sources(&resolved)?;
     let value = sources[source_id].clone();
     if value.is_null() {
         return Err(format!("unknown source {source_id:?}"));
     }
     Ok((resolved, value))
+}
+
+/// Merge project, instance-local and inline source settings in increasing precedence.
+fn effective_sources(resolved: &ResolvedProject) -> Result<serde_yaml::Value, String> {
+    let mut sources = serde_yaml::Mapping::new();
+    let instance_dir = resolved.root.join("instances").join(&resolved.group);
+    for path in [
+        resolved.root.join("sources.yaml"),
+        instance_dir.join("sources.yaml"),
+    ] {
+        if !path.is_file() {
+            continue;
+        }
+        let document: serde_yaml::Value = serde_yaml::from_slice(
+            &fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+        )
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+        let entries = document["sources"]
+            .as_mapping()
+            .ok_or_else(|| format!("{} must contain a sources mapping", path.display()))?;
+        sources.extend(entries.clone());
+    }
+    if let Some(inline) = resolved.instance.value["sources"].as_mapping() {
+        sources.extend(inline.clone());
+    }
+    Ok(serde_yaml::Value::Mapping(sources))
 }
 
 /// Print one-level local or paginated Drive source inventory.
@@ -723,10 +671,9 @@ fn delivery_limits(project: &ResolvedProject) -> thot_core::DeliveryLimits {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        extension_allowed, local_delivery_files, normalize, parse_csv_row, parse_roster_csv,
-    };
+    use super::{local_delivery_files, normalize, parse_csv_row, parse_roster_csv};
     use std::fs;
+    use thot_delivery::matching::extension_allowed;
 
     /// Parses the test roster with localized headers and uses the student ID as identity.
     #[test]

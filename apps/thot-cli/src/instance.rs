@@ -109,12 +109,9 @@ pub fn prepare(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::
     let students = thot_core::on_demand::roster::parse_roster_csv(&csv)?;
     let assessment_path = root.join("definition/assessment.yaml");
     let assessment: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&assessment_path)?)?;
-    if assessment["deliveries"]
+    let needs_deliveries = assessment["deliveries"]
         .as_mapping()
-        .is_some_and(|m| !m.is_empty())
-    {
-        return Err("this sprint supports roster-only assessments; delivery matching is planned for Sprint 4".into());
-    }
+        .is_some_and(|m| !m.is_empty());
     let mut instance_doc = serde_yaml::Mapping::new();
     instance_doc.insert("schema_version".into(), "thot.instance/v2".into());
     instance_doc.insert("instance_id".into(), id.as_str().into());
@@ -155,5 +152,14 @@ pub fn prepare(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::
         students.len(),
         target.display()
     );
+    if needs_deliveries {
+        crate::deliveries::handle(&[
+            "guess".into(),
+            "--project".into(),
+            root.to_string_lossy().into_owned(),
+            "--instance".into(),
+            id,
+        ])?;
+    }
     Ok(())
 }
