@@ -1,6 +1,6 @@
 # Professor guide
 
-## Preparing a class from CSV (approved, pending implementation)
+## Preparing a class from CSV (approved; roster-only preparation is implemented and delivery matching is pending)
 
 Place `students.csv` in `instances/<instance-id>/`. Include only information you intend to retain in the project and run history. All columns beyond identity become student properties with their original names. For RoomBook use `web_ip` and `api_ip`. For file assessments add local originals under `deliveries/` or configure a Drive source.
 

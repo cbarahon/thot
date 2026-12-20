@@ -96,6 +96,8 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 2 · CSV import and preparation without files
 
+**Implementation status:** core CSV import and roster-only prepare with dry-run are implemented. They preserve additional headers as string properties, reject duplicate identities and malformed row widths, and refuse to overwrite an existing instance. Delivery-bearing assessments remain explicitly deferred to Sprint 4.
+
 - `crates/thot-core/Cargo.toml`, `Cargo.lock`, **new** `crates/thot-core/src/on_demand/roster.rs` and its module export — use a CSV reader supporting BOM, delimiters, quoting and multiline fields. Separate normalized identity matching from exact property keys. Preserve strings, empty cells and all extra columns. Reject structural errors before publishing.
 - `apps/thot-cli/src/deliveries.rs` — replace its private roster parser and identity-only serializer with the shared importer. Preserve existing identity aliases, email fallback and legacy project roster handling.
 - **New** `crates/thot-engine/src/instance.rs`, `crates/thot-engine/src/lib.rs`, `planning/inputs.rs` and the CLI instance module — build a candidate in memory, retain arbitrary properties, implement prepare, dry-run and show. Write a new validated v2 file atomically. Defer replacement of existing files until sprint 5. Skip inventory entirely for assessments without delivery roles.

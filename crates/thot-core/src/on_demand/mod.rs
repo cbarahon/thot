@@ -1,6 +1,7 @@
 //! Project discovery, composition and layer resolution for on-demand assessments.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
+pub mod roster;
 mod settings;
 pub mod standalone;
 mod yaml;
