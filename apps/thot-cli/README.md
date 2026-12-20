@@ -2,7 +2,7 @@
 
 Run `thot validate` and `thot run` from a v1 project containing `project.yaml`, `definition/assessment.yaml` and `instances/GROUP/instance.yaml`. Use `--group ID` when there is more than one group. See the [Bash reference project](../../examples/bash-hello-world/README.md) and [configuration reference](../../docs/configuration.md).
 
-The run command compiles and freezes the selected group, starts the systemd user agent and one engine, then detaches once running. `thot status --watch` watches progress; `thot cancel` stops work. When an explicit risk is present, authorization applies to the exact run, plan digest and risk set.
+The run command welcomes you, reports that it is planning the assessment, and repeats a short progress update every eight seconds if planning takes longer. It then reports launch checks and engine startup before detaching once running. `thot status --watch` watches progress; `thot cancel` stops work. When an explicit risk is present, authorization applies to the exact run, plan digest and risk set.
 
 When a run needs authorization, the warnings appear in the terminal where you started `thot run`. At `Approve this run? [y/n]`, type `y` or `yes` to proceed, or `n` or `no` to refuse, then press Enter. Thot submits the decision for that run. The launcher continues monitoring it and returns when execution starts or the run ends.
 

@@ -13,6 +13,28 @@ use thot_engine::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 mod authorization;
 
+/// Keep the terminal informed while a synchronous preparation step is running.
+fn with_progress<T>(message: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    use std::sync::mpsc;
+    eprintln!("Thot: {message}");
+    let (stop, stopped) = mpsc::channel();
+    let label = message.to_owned();
+    let reporter = std::thread::spawn(move || {
+        loop {
+            match stopped.recv_timeout(std::time::Duration::from_secs(8)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    eprintln!("Thot: still working — {label}");
+                }
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+    let result = operation();
+    let _ = stop.send(());
+    let _ = reporter.join();
+    result
+}
+
 /// Compile and report either a selected v1 project plan or its effective YAML.
 ///
 /// # Parameters
@@ -169,21 +191,39 @@ pub fn run(args: &[String]) -> Result<()> {
     let install = thot_core::on_demand::Installation::installed();
     let start = project.unwrap_or(Path::new("."));
     if show_plan {
-        let plan = thot_engine::planning::prepare_run(start, project.is_some(), group, &install)?;
+        let plan = with_progress("planning the assessment", || {
+            Ok(thot_engine::planning::prepare_run(
+                start,
+                project.is_some(),
+                group,
+                &install,
+            )?)
+        })?;
         print!("{}", serde_yaml::to_string(&plan)?);
         return Ok(());
     }
-    let plan = thot_engine::planning::prepare_run(start, project.is_some(), group, &install)?;
+    eprintln!("Welcome to Thot.");
+    let plan = with_progress("planning the assessment", || {
+        Ok(thot_engine::planning::prepare_run(
+            start,
+            project.is_some(),
+            group,
+            &install,
+        )?)
+    })?;
+    eprintln!("Thot: plan ready; checking launch requirements.");
     let frozen: serde_json::Value = serde_json::to_value(plan)?;
     let needs_drive = frozen["plan"]["sources"]
         .as_object()
         .is_some_and(|sources| sources.values().any(|source| source["kind"] == "drive"));
     if needs_drive {
+        eprintln!("Thot: checking Google Drive authorization.");
         thot_delivery::drive::HostAuth::load(true)
             .and_then(|mut auth| auth.ensure_authorized())
             .map_err(|error| error.reason)?;
     }
     let root = thot_core::on_demand::discover(start, project.is_some())?;
+    eprintln!("Thot: starting the run engine.");
     let active = control::launch(Launch {
         project: root,
         group: group.map(str::to_owned),
