@@ -200,11 +200,12 @@ pub fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     eprintln!("Welcome to Thot.");
+    let group = prepare_csv_instance(start, project.is_some(), group)?;
     let plan = with_progress("planning the assessment", || {
         Ok(thot_engine::planning::prepare_run(
             start,
             project.is_some(),
-            group,
+            group.as_deref(),
             &install,
         )?)
     })?;
@@ -223,7 +224,7 @@ pub fn run(args: &[String]) -> Result<()> {
     eprintln!("Thot: starting the run engine.");
     let active = control::launch(Launch {
         project: root,
-        group: group.map(str::to_owned),
+        group,
     })?;
     println!("Run {}\n{}", active.run_id, active.run.display());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -357,6 +358,58 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// Prepare the selected CSV-backed instance before compiling a new run.
+///
+/// Prepared legacy instances without a roster continue through the existing path.
+/// Ambiguous CSV-only projects stop before any run is frozen or launched.
+fn prepare_csv_instance(
+    start: &Path,
+    explicit: bool,
+    selected: Option<&str>,
+) -> Result<Option<String>> {
+    let root = thot_core::on_demand::discover(start, explicit)?;
+    let instances = root.join("instances");
+    let mut candidates = if instances.is_dir() {
+        fs::read_dir(&instances)?
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| {
+                entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && entry.path().join("students.csv").is_file()
+            })
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    candidates.sort();
+    let id = match selected {
+        Some(id) if candidates.iter().any(|candidate| candidate == id) => id.to_owned(),
+        Some(id) => return Ok(Some(id.to_owned())),
+        None => match candidates.as_slice() {
+            [] => return Ok(None),
+            [id] => id.clone(),
+            _ => {
+                return Err(format!(
+                    "select an instance with --instance ({})",
+                    candidates.join(", ")
+                )
+                .into());
+            }
+        },
+    };
+    eprintln!("Thot: preparing roster for instance {id}.");
+    crate::instance::prepare(
+        start,
+        &[
+            "--project".into(),
+            root.display().to_string(),
+            "--instance".into(),
+            id.clone(),
+        ],
+    )?;
+    Ok(Some(id))
+}
+
 /// Recompute checks, rubrics, and grades for a terminal run from committed test evidence.
 ///
 /// # Parameters
@@ -390,4 +443,64 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
         writer.status().run_id
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod instance_preparation_tests {
+    use super::prepare_csv_instance;
+    use std::{fs, path::PathBuf, time::SystemTime};
+
+    fn project() -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "thot-run-preparation-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("instances/cohort")).expect("create instance");
+        fs::create_dir_all(root.join("definition")).expect("create definition");
+        fs::write(
+            root.join("project.yaml"),
+            "schema_version: thot.project/v1\nproject_id: fixture\n",
+        )
+        .expect("write project");
+        fs::write(
+            root.join("definition/assessment.yaml"),
+            "schema_version: thot.assessment/v1\nname: Fixture\nplatforms: []\n",
+        )
+        .expect("write assessment");
+        fs::write(
+            root.join("instances/cohort/students.csv"),
+            "student_id,site\nstudent-01,https://example.invalid\n",
+        )
+        .expect("write roster");
+        root
+    }
+
+    #[test]
+    fn auto_prepares_the_only_csv_instance_before_new_run_planning() {
+        let root = project();
+        let selected = prepare_csv_instance(&root, true, None).expect("prepare instance");
+        assert_eq!(selected.as_deref(), Some("cohort"));
+        assert!(root.join("instances/cohort/instance.yaml").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ambiguous_csv_instances_stop_before_preparing_either() {
+        let root = project();
+        fs::create_dir_all(root.join("instances/other")).expect("create second instance");
+        fs::write(
+            root.join("instances/other/students.csv"),
+            "student_id\nstudent-02\n",
+        )
+        .expect("write second roster");
+        let error = prepare_csv_instance(&root, true, None).expect_err("ambiguity must stop");
+        assert!(error.to_string().contains("cohort, other"));
+        assert!(!root.join("instances/cohort/instance.yaml").exists());
+        assert!(!root.join("instances/other/instance.yaml").exists());
+        let _ = fs::remove_dir_all(root);
+    }
 }

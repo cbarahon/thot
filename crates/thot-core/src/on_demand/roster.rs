@@ -88,15 +88,8 @@ pub fn parse_roster_csv(input: &str) -> Result<Vec<Value>, String> {
         }
         let mut properties = Mapping::new();
         for (index, key) in header.iter().enumerate() {
-            if !identity.contains(&index) {
-                properties.insert(
-                    Value::from(key.as_str()),
-                    if row[index].trim().is_empty() {
-                        Value::Null
-                    } else {
-                        Value::from(row[index].as_str())
-                    },
-                );
+            if !identity.contains(&index) && !row[index].trim().is_empty() {
+                properties.insert(Value::from(key.as_str()), Value::from(row[index].as_str()));
             }
         }
         if !properties.is_empty() {
@@ -174,13 +167,13 @@ fn parse_records(input: &str) -> Result<Vec<Vec<String>>, String> {
 mod tests {
     use super::*;
     #[test]
-    fn imports_extra_headers_verbatim_as_strings_and_nulls() {
+    fn imports_nonempty_extra_headers_verbatim_and_omits_blank_properties() {
         let rows = parse_roster_csv("\u{feff}Nom,Cognoms,Adreça electrònica,API.URL,Code\nAlex,Example,alex@example.org,https://api.example/prod,0012\nMaria,Example,maria@example.org,,").unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["student_id"], "alex@example.org");
         assert_eq!(rows[0]["properties"]["API.URL"], "https://api.example/prod");
         assert_eq!(rows[0]["properties"]["Code"], "0012");
-        assert!(rows[1]["properties"]["API.URL"].is_null());
+        assert!(rows[1].get("properties").is_none());
     }
     #[test]
     fn rejects_duplicate_ids_headers_and_row_width() {

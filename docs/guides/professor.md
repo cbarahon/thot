@@ -13,7 +13,7 @@ thot validate --instance IABD2026
 thot run --instance IABD2026
 ```
 
-Review missing values and uncertain assignments. Correct the CSV or save exceptions with `instance set` and `instance assign`; these commands persist corrections in `overrides.yaml`. Preparation previews student changes with `--dry-run`, backs up generated output on refresh, and stops when it detects manual edits or stale corrections. Use [plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) for details. Automatic preparation during validation and launch remains planned.
+Review missing values and uncertain assignments. Correct the CSV or save exceptions with `instance set` and `instance assign`; these commands persist corrections in `overrides.yaml`. Preparation previews student changes with `--dry-run`, backs up generated output on refresh, and stops when it detects manual edits or stale corrections. A normal new `thot run` automatically prepares a selected or unique CSV-backed instance before freezing its plan. `thot validate` and `thot run --plan` are read-only. Use [plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) for details and current qualification limits.
 
 ## Current workflows
 

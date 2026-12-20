@@ -11,37 +11,37 @@ platforms:
       - id: home
         test: http/collect
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.web_ip
           path: /
           max_body_bytes: 131072
       - id: index
         test: http/collect
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.web_ip
           path: /index.html
           max_body_bytes: 131072
       - id: styles
         test: http/collect
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.web_ip
           path: /styles.css
           max_body_bytes: 131072
       - id: client
         test: http/collect
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.web_ip
           path: /app.js
           max_body_bytes: 131072
       - id: configuration
         test: http/collect
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.web_ip
           path: /config.js
           max_body_bytes: 131072
       - id: rooms
         test: rest/collect
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /rooms
           max_body_bytes: 131072
           method: GET
@@ -49,14 +49,14 @@ platforms:
         test: rest/collect
         requires: [rooms]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /rooms/2
           max_body_bytes: 131072
           method: GET
       - id: missing-room
         test: rest/collect
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /rooms/999999
           max_body_bytes: 131072
           method: GET
@@ -64,7 +64,7 @@ platforms:
         test: rest/collect
         requires: [rooms]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: GET
@@ -73,7 +73,7 @@ platforms:
         test: rest/collect
         requires: [before]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: POST
@@ -90,7 +90,7 @@ platforms:
         test: rest/collect
         requires: [create]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: GET
@@ -98,7 +98,7 @@ platforms:
         test: rest/collect
         requires: [list-bookings]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: GET
@@ -107,7 +107,7 @@ platforms:
         test: rest/collect
         requires: [create]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: GET
@@ -116,7 +116,7 @@ platforms:
         test: rest/collect
         requires: [on-date]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: POST
@@ -133,7 +133,7 @@ platforms:
         test: rest/collect
         requires: [on-date]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: POST
@@ -150,7 +150,7 @@ platforms:
         test: rest/collect
         requires: [overlap, invalid-interval]
         parameters:
-          base_url: $.student.handtime_url
+          base_url: $.student.properties.api_ip
           path: /reservations
           max_body_bytes: 131072
           method: POST
