@@ -68,7 +68,14 @@ fn review_check_remains_pending_until_an_explicit_review_record_exists() {
         },
     };
 
-    let result = check(Path::new("/unused"), &Value::Null, &student, &rule, None);
+    let result = check(
+        Path::new("/unused"),
+        &Value::Null,
+        &student,
+        &Value::Null,
+        &rule,
+        None,
+    );
 
     assert_eq!(result.state, State::Pending);
     assert!(result.reasons[0].contains("Check the PDF privately"));
@@ -83,6 +90,7 @@ fn review_check_remains_pending_until_an_explicit_review_record_exists() {
         Path::new("/unused"),
         &Value::Null,
         &student,
+        &Value::Null,
         &rule,
         Some(&recorded),
     );
@@ -155,6 +163,7 @@ fn formula_mark_calculates_relative_error_from_test_json() {
                     test: Some("disk".into()),
                     jsonpath: Some("$.disk.bytes".into()),
                     literal: None,
+                    student_property: None,
                 },
             ),
             (
@@ -163,13 +172,14 @@ fn formula_mark_calculates_relative_error_from_test_json() {
                     test: None,
                     jsonpath: None,
                     literal: Some(100.0),
+                    student_property: None,
                 },
             ),
         ]),
         formula: Some("max(0, 1 - abs(actual - required) / required)".into()),
     };
 
-    let result = formula_mark(&run, &student, &rule);
+    let result = formula_mark(&run, &student, &serde_json::Value::Null, &rule);
 
     assert_eq!(result.state, State::Resolved);
     assert_eq!(result.value, Some(0.9));
@@ -956,6 +966,7 @@ fn advisory_external_status_requires_review_only_when_it_would_fail_a_status_che
                 writer.path(),
                 &plan,
                 &student,
+                &Value::Null,
                 &rule(Predicate::ExitCode { equals }),
                 None
             )
@@ -967,6 +978,7 @@ fn advisory_external_status_requires_review_only_when_it_would_fail_a_status_che
         writer.path(),
         &plan,
         &student,
+        &Value::Null,
         &rule(Predicate::Regex {
             field: "stdout".into(),
             pattern: regex::Regex::new("^4").unwrap(),

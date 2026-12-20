@@ -163,29 +163,30 @@ pub(super) fn students(
         if let Some(raw) = record.get("properties") {
             for (key, value) in map(raw, &format!("{field}.properties"))? {
                 let key = string(key, &format!("{field}.properties key"))?;
-                if key != "handtime_url" {
-                    return Err(format!(
-                        "{field}.properties.{key}: unsupported student property"
-                    ));
-                }
                 let value = string(value, &format!("{field}.properties.{key}"))?;
-                let url = url::Url::parse(value).map_err(|_| {
-                    format!("{field}.properties.handtime_url: expected an HTTP(S) URL")
-                })?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || url.host_str().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                {
-                    return Err(format!(
-                        "{field}.properties.handtime_url: expected an HTTP(S) URL without credentials, query, or fragment"
-                    ));
+                if key == "handtime_url" || key.ends_with("_url") || key == "url" {
+                    let url = url::Url::parse(value).map_err(|_| {
+                        format!("{field}.properties.{key}: expected an HTTP(S) URL")
+                    })?;
+                    if !matches!(url.scheme(), "http" | "https")
+                        || url.host_str().is_none()
+                        || !url.username().is_empty()
+                        || url.password().is_some()
+                        || url.query().is_some()
+                        || url.fragment().is_some()
+                    {
+                        return Err(format!(
+                            "{field}.properties.{key}: expected an HTTP(S) URL without credentials, query, or fragment"
+                        ));
+                    }
                 }
                 properties.insert(
                     key.to_owned(),
-                    url.to_string().trim_end_matches('/').to_owned(),
+                    if key == "handtime_url" {
+                        value.trim_end_matches('/').to_owned()
+                    } else {
+                        value.to_owned()
+                    },
                 );
             }
         }

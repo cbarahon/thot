@@ -185,11 +185,19 @@ fn evaluate_run_mode(run: &Path, reuse_results: bool) -> Result<Vec<StudentEvalu
                 evaluation_digest,
                 &rules,
                 student,
+                frozen["plan"]["students"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row["student_id"] == student.student_id)
+                    .map(|row| &row["properties"])
+                    .unwrap_or(&Value::Null),
                 reuse_results,
             )
         })
         .collect()
 }
+#[allow(clippy::too_many_arguments)]
 fn evaluate(
     run: &Path,
     plan: &Value,
@@ -197,6 +205,7 @@ fn evaluate(
     evaluation_digest: &str,
     rules: &Evaluation,
     student: &Expedient,
+    student_properties: &Value,
     reuse_results: bool,
 ) -> Result<StudentEvaluation> {
     let previous = if student.evaluation.is_null() {
@@ -222,13 +231,22 @@ fn evaluate(
             .and_then(|evaluation| evaluation.checks.get(id))
             .filter(|result| result.state == State::Resolved)
             .cloned()
-            .unwrap_or_else(|| check(run, plan, student, rule, reviews.get(id)));
+            .unwrap_or_else(|| {
+                check(
+                    run,
+                    plan,
+                    student,
+                    student_properties,
+                    rule,
+                    reviews.get(id),
+                )
+            });
         checks.insert(id.clone(), result);
     }
     let mut rubrics = BTreeMap::new();
     let mut marks = BTreeMap::new();
     for (id, rule) in &rules.marks {
-        let result = formula_mark(run, student, rule);
+        let result = formula_mark(run, student, student_properties, rule);
         marks.insert(id.clone(), result);
     }
     for (id, rule) in &rules.rubrics {
@@ -342,12 +360,19 @@ fn evaluate(
 }
 
 /// Evaluate one formula mark from numeric constants and numeric fields in test JSON stdout.
-fn formula_mark(run: &Path, student: &Expedient, rule: &Mark) -> ValueResult {
+fn formula_mark(run: &Path, student: &Expedient, properties: &Value, rule: &Mark) -> ValueResult {
     let mut values = BTreeMap::new();
     let mut evidence = Vec::new();
     for (name, binding) in &rule.values {
         let value = if let Some(literal) = binding.literal {
             Ok(literal)
+        } else if let Some(key) = &binding.student_property {
+            properties
+                .get(key)
+                .and_then(|value| value.as_str())
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| format!("student property {key:?} is missing or not numeric"))
         } else {
             let test = binding.test.as_deref().unwrap_or_default();
             match latest(student, test) {
@@ -398,6 +423,28 @@ fn formula_mark(run: &Path, student: &Expedient, rule: &Mark) -> ValueResult {
     result.scale = Some(1.0);
     result.evidence = evidence;
     result
+}
+
+fn student_scalar_matches(actual: &Value, expected: &Value) -> bool {
+    let Some(text) = expected.as_str() else {
+        return actual == expected;
+    };
+    match actual {
+        Value::String(value) => value == text,
+        Value::Number(value) => text
+            .parse::<f64>()
+            .ok()
+            .is_some_and(|number| value.as_f64() == Some(number)),
+        Value::Bool(value) => text.parse::<bool>().ok() == Some(*value),
+        Value::Null => text.trim().is_empty(),
+        _ => false,
+    }
+}
+
+fn simple_json_value<'a>(document: &'a Value, path: &str) -> Option<&'a Value> {
+    path.strip_prefix("$.")?
+        .split('.')
+        .try_fold(document, |value, key| value.get(key))
 }
 
 /// Select a finite numeric value from an object using a restricted `$.field.path` JSONPath.
@@ -470,6 +517,7 @@ fn check(
     run: &Path,
     plan: &Value,
     student: &Expedient,
+    properties: &Value,
     rule: &Check,
     review: Option<&ReviewRecord>,
 ) -> ValueResult {
@@ -564,7 +612,7 @@ fn check(
                             }
                         }
                     }
-                    Predicate::JsonPath { field, path } => {
+                    Predicate::JsonPath { field, path, .. } => {
                         let stream = if field == "stdout" {
                             &attempt.stdout
                         } else {
@@ -586,13 +634,41 @@ fn check(
                                         State::Pending,
                                         format!("{test}: {field} is not valid JSON"),
                                     ),
-                                    Ok(document) => match jsonpath_matches(&document, path) {
-                                        Ok(matched) => ValueResult::resolved(f64::from(matched)),
-                                        Err(error) => ValueResult::unresolved(
-                                            State::Pending,
-                                            format!("{test}: {field} JSONPath: {error}"),
-                                        ),
-                                    },
+                                    Ok(document) => {
+                                        if let Predicate::JsonPath {
+                                            student_property: Some(key),
+                                            ..
+                                        } = &rule.predicate
+                                        {
+                                            let observed = simple_json_value(&document, path);
+                                            let expected = properties.get(key);
+                                            match (observed, expected) {
+                                                (Some(actual), Some(expected)) => {
+                                                    ValueResult::resolved(f64::from(
+                                                        student_scalar_matches(actual, expected),
+                                                    ))
+                                                }
+                                                (_, None) => ValueResult::unresolved(
+                                                    State::Pending,
+                                                    format!("student property {key:?} is missing"),
+                                                ),
+                                                (None, _) => ValueResult::unresolved(
+                                                    State::Pending,
+                                                    format!("{test}: JSONPath selected no value"),
+                                                ),
+                                            }
+                                        } else {
+                                            match jsonpath_matches(&document, path) {
+                                                Ok(matched) => {
+                                                    ValueResult::resolved(f64::from(matched))
+                                                }
+                                                Err(error) => ValueResult::unresolved(
+                                                    State::Pending,
+                                                    format!("{test}: {field} JSONPath: {error}"),
+                                                ),
+                                            }
+                                        }
+                                    }
                                 },
                             }
                         }
@@ -765,3 +841,20 @@ fn causes(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod student_property_evaluation_tests {
+    use super::*;
+    #[test]
+    fn student_check_operand_compares_scalar_types_and_missing_is_pending() {
+        let doc = serde_json::json!({"status": 200, "nested": {"name": "ok"}});
+        assert_eq!(
+            simple_json_value(&doc, "$.nested.name"),
+            Some(&Value::String("ok".into()))
+        );
+        assert_eq!(simple_json_value(&doc, "$.absent"), None);
+        let expected = serde_json::json!(200);
+        let observed = simple_json_value(&doc, "$.status").unwrap();
+        assert_eq!(observed, &expected);
+    }
+}

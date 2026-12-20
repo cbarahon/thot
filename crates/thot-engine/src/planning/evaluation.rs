@@ -46,6 +46,8 @@ pub(crate) struct MarkValue {
     pub(crate) jsonpath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) literal: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) student_property: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -75,6 +77,8 @@ pub(crate) enum Predicate {
     JsonPath {
         field: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        student_property: Option<String>,
     },
     Review {
         prompt: String,
@@ -142,6 +146,21 @@ fn optional_text(value: &Value, key: &str, path: &str) -> Result<Option<String>>
 /// # Parameters
 /// - `assessment`: resolved assessment YAML mapping.
 /// - `nodes`: workflow nodes available as check evidence.
+fn student_property_key(selector: &str) -> Option<String> {
+    let path = selector.strip_prefix("$.student.")?;
+    let key = path
+        .strip_prefix("properties.")
+        .or_else(|| {
+            path.strip_prefix("properties['")
+                .and_then(|s| s.strip_suffix("']"))
+        })
+        .or_else(|| {
+            path.strip_prefix("properties[\"")
+                .and_then(|s| s.strip_suffix("\"]"))
+        })?;
+    (!key.is_empty()).then(|| key.to_owned())
+}
+
 pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> {
     if let Some(reports) = assessment.get("reports") {
         keys(reports, "reports", &["formats", "view"])?;
@@ -234,12 +253,30 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
                 if decode != "stdout" {
                     return Err(format!("{path}.decode: jsonpath checks require stdout"));
                 }
-                keys(&parameters, &field, &["predicate"])?;
-                let path = string(&parameters["predicate"], &format!("{field}.predicate"))?;
-                validate_jsonpath(path, &format!("{field}.predicate"))?;
-                Predicate::JsonPath {
-                    field: "stdout".into(),
-                    path: path.into(),
+                if parameters.get("predicate").is_some() {
+                    keys(&parameters, &field, &["predicate"])?;
+                    let path = string(&parameters["predicate"], &format!("{field}.predicate"))?;
+                    validate_jsonpath(path, &format!("{field}.predicate"))?;
+                    Predicate::JsonPath {
+                        field: "stdout".into(),
+                        path: path.into(),
+                        student_property: None,
+                    }
+                } else {
+                    keys(&parameters, &field, &["path", "equals"])?;
+                    let path = string(&parameters["path"], &format!("{field}.path"))?;
+                    if !path.starts_with("$.") || path.contains('[') {
+                        return Err(format!("{field}.path: expected a simple $.field.path"));
+                    }
+                    let selector = string(&parameters["equals"], &format!("{field}.equals"))?;
+                    let key = student_property_key(selector).ok_or_else(|| {
+                        format!("{field}.equals: expected a student property selector")
+                    })?;
+                    Predicate::JsonPath {
+                        field: "stdout".into(),
+                        path: path.into(),
+                        student_property: Some(key),
+                    }
                 }
             }
             "review" => {
@@ -316,7 +353,16 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
                 {
                     return Err(format!("{field}: formula variable must be an identifier"));
                 }
-                let binding = if raw_binding.is_mapping() {
+                let binding = if let Some(selector) =
+                    raw_binding.as_str().and_then(student_property_key)
+                {
+                    MarkValue {
+                        test: None,
+                        jsonpath: None,
+                        literal: None,
+                        student_property: Some(selector),
+                    }
+                } else if raw_binding.is_mapping() {
                     keys(raw_binding, &field, &["test", "jsonpath"])?;
                     reject_extras(raw_binding, &field)?;
                     let test = id(&raw_binding["test"], &format!("{field}.test"))?.to_owned();
@@ -341,6 +387,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
                         test: Some(test),
                         jsonpath: Some(jsonpath),
                         literal: None,
+                        student_property: None,
                     }
                 } else {
                     let literal = raw_binding
@@ -353,6 +400,7 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
                         test: None,
                         jsonpath: None,
                         literal: Some(literal),
+                        student_property: None,
                     }
                 };
                 if bindings.insert(key.clone(), binding).is_some() {

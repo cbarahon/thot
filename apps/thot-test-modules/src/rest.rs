@@ -86,9 +86,9 @@ fn parse_and_run<T: HttpTransport>(
         {
             let base =
                 Url::parse(b).map_err(|_| (2, "invalid_invocation", "invalid base_url".into()))?;
-            let joined = base
-                .join(p)
-                .map_err(|_| (2, "invalid_invocation", "invalid path".into()))?;
+            let mut joined = base.clone();
+            let prefix = base.path().trim_end_matches('/');
+            joined.set_path(&format!("{prefix}/{}", p.trim_start_matches('/')));
             if joined.origin() != base.origin() {
                 return Err((
                     2,

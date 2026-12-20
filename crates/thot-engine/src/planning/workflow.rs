@@ -554,6 +554,37 @@ fn validate_standalone_bindings(
     Ok(())
 }
 
+fn student_property_selector(selector: &str) -> Option<String> {
+    let path = selector.strip_prefix("$.student.")?;
+    if let Some(key) = path.strip_prefix("properties.") {
+        return (!key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
+        .then(|| key.to_owned());
+    }
+    if let Some(key) = path
+        .strip_prefix("properties['")
+        .and_then(|s| s.strip_suffix("']"))
+        .or_else(|| {
+            path.strip_prefix("properties[\"")
+                .and_then(|s| s.strip_suffix("\"]"))
+        })
+    {
+        return (!key.is_empty()).then(|| key.to_owned());
+    }
+    if path == "handtime_url" {
+        return Some(path.to_owned());
+    }
+    (!matches!(
+        path,
+        "student_id" | "id" | "name" | "email" | "properties" | "resources"
+    ) && path
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
+    .then(|| path.to_owned())
+}
+
 /// Convert an authored parameter value into its typed frozen binding.
 ///
 /// # Parameters
@@ -567,19 +598,13 @@ fn bind(
     field: &str,
     deliveries: &BTreeMap<String, Delivery>,
 ) -> Result<Binding> {
-    if let Some(property) = value
-        .as_str()
-        .and_then(|value| value.strip_prefix("$.student."))
-    {
-        if property != "handtime_url"
-            || !field.ends_with(".base_url")
-            || spec.kind != ParameterKind::Text
-        {
+    if let Some(selector) = value.as_str().and_then(student_property_selector) {
+        if spec.kind != ParameterKind::Text || spec.cardinality != Cardinality::One {
             return Err(format!(
-                "{field}: only $.student.handtime_url is supported for base_url"
+                "{field}: student properties currently bind scalar text parameters"
             ));
         }
-        return Ok(Binding::StudentProperty(property.to_owned()));
+        return Ok(Binding::StudentProperty(selector));
     }
     if let Some(selector) = value.get("from_result") {
         keys(value, field, &["from_result"])?;
@@ -1127,5 +1152,31 @@ mod result_binding_tests {
             selector("partition_number", "arch", "error"),
         );
         assert!(validate_result_pairs(&mixed_policy, "parameters").is_err());
+    }
+}
+
+#[cfg(test)]
+mod student_selector_tests {
+    use super::student_property_selector;
+
+    #[test]
+    fn resolves_simple_and_bracketed_student_property_selectors() {
+        assert_eq!(
+            student_property_selector("$.student.properties.web_ip").as_deref(),
+            Some("web_ip")
+        );
+        assert_eq!(
+            student_property_selector("$.student.web_ip").as_deref(),
+            Some("web_ip")
+        );
+        assert_eq!(
+            student_property_selector("$.student.properties['API.URL']").as_deref(),
+            Some("API.URL")
+        );
+        assert_eq!(
+            student_property_selector("$.student.properties['Expected status']").as_deref(),
+            Some("Expected status")
+        );
+        assert_eq!(student_property_selector("$.student.name"), None);
     }
 }

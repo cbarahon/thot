@@ -105,6 +105,8 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 3 · Shared JSONPath for execution and evaluation
 
+**Implementation status:** simple and bracketed student properties bind scalar text test parameters. Numeric formula marks and JSONPath scalar comparisons resolve properties from each student's frozen run plan. Missing evaluation properties remain pending. URL properties are checked during planning, and HTTP/REST origin-relative paths preserve an API stage prefix. Legacy Handtime binding remains supported.
+
 - **New** `crates/thot-core/src/on_demand/student.rs` and its sibling `mod.rs` — define the exact-key student context, parsed selectors, alias precedence, literal escape, cardinality and conversion diagnostics. Validate header availability across the roster separately from per-row availability.
 - `crates/thot-engine/src/planning/{inputs,workflow,mod}.rs`, `execution.rs` and `execution/scheduler_tests.rs` — remove the application-specific allowlist, compile typed student bindings, freeze values and resolve only the current student's inputs. Validate final operation arguments. Propagate unavailability only to dependent work. Keep delivery and prior-result bindings separate.
 - `crates/thot-engine/src/planning/evaluation.rs`, `grading.rs`, `grading/tests.rs`, `sandbox_repository/on_demand.rs` and `crates/thot-core/src/run_files.rs` — compile student operands for checks and formula marks. Implement scalar observation comparisons. Include inputs in execution identity and rules in evaluation identity. Read frozen values for grading and reject incompatible reevaluation. Keep legacy snapshots readable.

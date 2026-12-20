@@ -330,7 +330,9 @@ fn parse_url(url: Option<&str>, base: Option<&str>, path: Option<&str>) -> Resul
             if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') =>
         {
             let base = Url::parse(base).map_err(|_| bad())?;
-            let target = base.join(path).map_err(|_| bad())?;
+            let mut target = base.clone();
+            let prefix = base.path().trim_end_matches('/');
+            target.set_path(&format!("{prefix}/{}", path.trim_start_matches('/')));
             if target.origin() != base.origin() {
                 return Err(bad());
             }
@@ -793,6 +795,12 @@ pub fn is_non_public(ip: &IpAddr) -> bool {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn base_url_stage_is_preserved_when_path_starts_at_origin_root() {
+        let target = parse_url(None, Some("https://example.test/prod"), Some("/rooms")).unwrap();
+        assert_eq!(target.as_str(), "https://example.test/prod/rooms");
+    }
 
     struct FixtureTransport {
         responses: VecDeque<Result<HttpResponse, TransportError>>,

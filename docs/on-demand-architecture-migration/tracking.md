@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 1 | Instance discovery and legacy selection | Implemented; focused discovery test passed |
 | 2 | CSV import and roster-only preparation | Implemented locally; focused core tests passed |
-| 3 | Frozen student JSONPath for execution and grading | Planned |
+| 3 | Frozen student JSONPath for execution and grading | Implemented locally; focused selector and grading checks passed |
 | 4 | Local, Drive and mixed assignments | Planned |
 | 5 | Review, overrides and safe refresh | Planned |
 | 6 | Automatic launch preparation and end-to-end qualification | Planned |
