@@ -224,6 +224,8 @@ impl Run {
             students.push(student);
         }
         students.sort_by(|a, b| a.student_id.cmp(&b.student_id));
+        // A legacy summary and its replacement can share a runtime record.
+        students.dedup_by(|a, b| a.student_id == b.student_id);
         Ok(Self {
             path,
             status,
@@ -248,6 +250,13 @@ impl Run {
             return array(&self.plan["nodes"])
                 .iter()
                 .filter_map(|node| node["id"].as_str().map(str::to_owned))
+                .collect();
+        }
+        if let Some(ids) = self.rules["display_order"][section].as_array() {
+            return ids
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
                 .collect();
         }
         self.assessment[section]

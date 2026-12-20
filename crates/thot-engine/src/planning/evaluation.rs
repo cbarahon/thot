@@ -12,6 +12,9 @@ use super::{id, workflow::Node};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Evaluation {
+    // JSON object keys are sorted during snapshot serialization.
+    #[serde(default)]
+    pub(crate) display_order: BTreeMap<String, Vec<String>>,
     pub(crate) checks: BTreeMap<String, Check>,
     #[serde(default)]
     pub(crate) marks: BTreeMap<String, Mark>,
@@ -510,7 +513,20 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             },
         );
     }
+    let display_order = ["checks", "marks", "rubrics", "grades"]
+        .into_iter()
+        .filter_map(|section| {
+            let rules = assessment[section].as_mapping()?;
+            let ids = rules
+                .keys()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            Some((section.to_owned(), ids))
+        })
+        .collect();
     Ok(Evaluation {
+        display_order,
         checks,
         marks,
         rubrics,

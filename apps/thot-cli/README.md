@@ -1,5 +1,7 @@
 # Thot CLI
 
+**Approved CLI changes, pending implementation.** [Plan 006](../../docs/on-demand-architecture-migration/006-instance-flow-plan.md) adds `thot instance list|prepare|show|review|assign|set` and `--instance ID`. Preparation generates YAML from a CSV even without deliveries. It preserves all extra columns as student properties. The commands below document current v1 behavior.
+
 Run `thot validate` and `thot run` from a v1 project containing `project.yaml`, `definition/assessment.yaml` and `instances/GROUP/instance.yaml`. Use `--group ID` when there is more than one group. See the [Bash reference project](../../examples/bash-hello-world/README.md) and [configuration reference](../../docs/configuration.md).
 
 The run command welcomes you, reports that it is planning the assessment, and repeats a short progress update every eight seconds if planning takes longer. It then reports launch checks and engine startup before detaching once running. `thot status --watch` watches progress; `thot cancel` stops work. When an explicit risk is present, authorization applies to the exact run, plan digest and risk set.

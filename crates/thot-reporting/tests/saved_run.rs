@@ -273,6 +273,13 @@ fn reads_legacy_records_and_reports_the_replaced_evaluation() {
         legacy.json(&["expedients", "--json"]),
         current.json(&["expedients", "--json"])
     );
+    let expected = current.json(&["expedients", "--json"]);
+    fs::copy(
+        current.run().join("s01.yaml"),
+        current.run().join("id-s01.yaml"),
+    )
+    .unwrap();
+    assert_eq!(current.json(&["expedients", "--json"]), expected);
     let runtime = current.run().join("id-s01/runtime.yaml");
     let mut record: Value = serde_yaml::from_slice(&fs::read(&runtime).unwrap()).unwrap();
     record["evaluation"]["evaluation_plan_digest"] = json!("stale");

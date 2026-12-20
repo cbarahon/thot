@@ -234,7 +234,7 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
     use serde_yaml::{Mapping, Value};
     let plan: Value = read_yaml(&run.join("snapshots/effective-plan.yaml"))?;
     let evaluation_plan = crate::grading::evaluation_plan(run)?;
-    let definition =
+    let mut definition =
         serde_yaml::to_value(&evaluation_plan["definition"]).map_err(|error| error.to_string())?;
     let mut root = Mapping::new();
     let mut identity = Mapping::new();
@@ -358,6 +358,18 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
         ("rubrics", "weighted_sum"),
         ("grades", "weighted_avg"),
     ] {
+        if let Some(order) = evaluation_plan["rules"]["display_order"][section].as_array()
+            && let Some(rules) = definition[section].as_mapping_mut()
+        {
+            let mut ordered = Mapping::new();
+            for id in order.iter().filter_map(serde_json::Value::as_str) {
+                if let Some(rule) = rules.shift_remove(id) {
+                    ordered.insert(Value::from(id), rule);
+                }
+            }
+            ordered.extend(std::mem::take(rules));
+            *rules = ordered;
+        }
         let value =
             evaluation_section_summary(section, operation, &definition, &student.evaluation);
         evaluation.insert(Value::from(section), value);
@@ -1605,7 +1617,7 @@ impl RunWriter {
         let student = encode_id(&commit.student);
         let test = encode_id(&commit.test);
         let relative = format!("{student}/{test}/attempt-{}", commit.number);
-        let file = format!("{student}.yaml");
+        let file = format!("{}.yaml", student_expedient_filename(&commit.student));
         let mut expedient = self.read_expedient(&file)?;
         if expedient.student_id != commit.student {
             return Err("student identity mismatch".into());
@@ -1917,6 +1929,8 @@ pub fn expedients(path: &Path) -> Result<Vec<Expedient>> {
         }
     }
     records.sort_by(|a, b| a.student_id.cmp(&b.student_id));
+    // Older runs can have two summaries pointing to the same runtime record.
+    records.dedup_by(|a, b| a.student_id == b.student_id);
     Ok(records)
 }
 /// Verify the exact bytes used for evaluation, without following evidence symlinks.
@@ -2375,6 +2389,25 @@ mod tests {
             .unwrap();
         writer.transition(State::Running, None).unwrap();
     }
+    #[test]
+    fn attempts_update_the_plain_summary_and_count_each_student_once() {
+        let fixture = Fixture::new();
+        let mut writer = fixture.writer();
+        running(&mut writer);
+        let mut attempt = commit();
+        attempt.student = "s01".into();
+        let mut record = read_expedient(writer.path(), &encode_id(&commit().student)).unwrap();
+        record.student_id = attempt.student.clone();
+        writer.save_expedient("s01.yaml", &record).unwrap();
+        writer.commit_attempt(attempt).unwrap();
+        let summary: serde_yaml::Value = read_yaml(&writer.path().join("s01.yaml")).unwrap();
+        assert_eq!(summary["tests"][0]["id"], "divide");
+        assert!(!writer.path().join("id-s01.yaml").exists());
+        writer.yaml("id-s01.yaml", &summary).unwrap();
+        writer.reconcile_progress().unwrap();
+        assert_eq!(writer.status.committed_attempts, 1);
+    }
+
     /// Verify that a lost release acknowledgment is replayed without touching the original.
     #[test]
     fn acquisition_matches_active_frozen_identity_and_replays_retained_bytes() {

@@ -20,3 +20,4 @@ This directory contains Architecture Decision Records (ADRs). Some describe futu
 | [0014](0014-detached-run-supervision-and-recovery.md) | Detached run supervision and recovery | Target Architecture |
 | [0015](0015-instance-deliveries.md) | Instance-owned local deliveries | Target Architecture |
 | [0016](0016-standalone-test-cli.md) | Standalone test executables and infrastructure exit codes | Accepted for implementation |
+| [0017](0017-automated-instance-preparation.md) | Automated instance preparation and student JSONPath bindings | Accepted for implementation |

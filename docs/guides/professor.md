@@ -1,5 +1,21 @@
 # Professor guide
 
+## Preparing a class from CSV (approved, pending implementation)
+
+Place `students.csv` in `instances/<instance-id>/`. Include only information you intend to retain in the project and run history. All columns beyond identity become student properties with their original names. For RoomBook use `web_ip` and `api_ip`. For file assessments add local originals under `deliveries/` or configure a Drive source.
+
+```sh
+thot instance prepare --instance IABD2026 --dry-run
+thot instance prepare --instance IABD2026
+thot instance review --instance IABD2026
+thot validate --instance IABD2026
+thot run --instance IABD2026
+```
+
+Review missing values and uncertain assignments. Correct the CSV or save exceptions with `instance set` and `instance assign`. A new run can prepare automatically. Use [plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) for examples. Today the on-demand CLI requires a prepared v1 instance for validation and uses `--group`.
+
+## Current workflows
+
 See the [tests reference](../reference/tests-reference.md) for current operation support. Under the [approved infrastructure codes](../reference/tests-reference.md#reserved-infrastructure-codes), a probable infrastructure warning calls for reviewing stderr and the guest environment before grading. An external program may use a different convention. The new warnings and short flags are pending implementation.
 
 > **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.

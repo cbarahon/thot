@@ -1,5 +1,18 @@
 # On-demand architecture migration tracker
 
+## Instance preparation
+
+[Plan 006](006-instance-flow-plan.md) · [ADR 0017](../decisions/0017-automated-instance-preparation.md) · Approved for implementation. Record code and qualification evidence per sprint.
+
+| Sprint | Scope | Status |
+| --- | --- | --- |
+| 1 | Instance discovery and legacy selection | Planned |
+| 2 | CSV import and roster-only preparation | Planned |
+| 3 | Frozen student JSONPath for execution and grading | Planned |
+| 4 | Local, Drive and mixed assignments | Planned |
+| 5 | Review, overrides and safe refresh | Planned |
+| 6 | Automatic launch preparation and end-to-end qualification | Planned |
+
 [Case 1 · Bash division](#case-1-bash-division) · [Case 2 · OVA screening on KVM Debian](#case-2-ova-screening-on-kvm-debian) · [Case 3 · Complete test migration](003-complete-tests-migration.md)
 
 ## Case 1 Bash division

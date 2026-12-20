@@ -519,6 +519,11 @@ fn five_reference_rows_grade_10_9_5_8_0_and_commit_once() {
         );
     }
     writer.transition(RunState::Completed, None).unwrap();
+    let summary: serde_yaml::Value =
+        serde_yaml::from_slice(&fs::read(writer.path().join("student-01.yaml")).unwrap()).unwrap();
+    assert_eq!(summary["evaluation"]["checks"][0]["id"], "normal-exit");
+    assert_eq!(summary["evaluation"]["grades"][0]["result"], 10.0);
+    assert!(!writer.path().join("id-student-01.yaml").exists());
     assert!(
         repository::expedients(writer.path())
             .unwrap()

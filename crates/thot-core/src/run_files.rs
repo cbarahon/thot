@@ -171,22 +171,6 @@ pub fn student_expedient_filename(id: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod student_expedient_filename_tests {
-    use super::student_expedient_filename;
-
-    #[test]
-    fn keeps_simple_student_ids_and_encodes_unsafe_or_reserved_names() {
-        assert_eq!(student_expedient_filename("student-42"), "student-42");
-        assert_eq!(student_expedient_filename("id-student-42"), "id-student-42");
-        assert_eq!(student_expedient_filename("status"), "id-status");
-        assert_eq!(
-            student_expedient_filename("../student"),
-            "id-%2E%2E%2Fstudent"
-        );
-    }
-}
-
 /// Check the syntax of a run directory name, including its optional collision suffix.
 ///
 /// `id` is the proposed run identifier.
@@ -203,4 +187,20 @@ pub fn valid_run_id(id: &str) -> bool {
             && id[24..]
                 .parse::<u64>()
                 .is_ok_and(|suffix| suffix.to_string() == id[24..])
+}
+
+#[cfg(test)]
+mod student_expedient_filename_tests {
+    use super::student_expedient_filename;
+
+    #[test]
+    fn keeps_simple_student_ids_and_encodes_unsafe_or_reserved_names() {
+        assert_eq!(student_expedient_filename("student-42"), "student-42");
+        assert_eq!(student_expedient_filename("id-student-42"), "id-student-42");
+        assert_eq!(student_expedient_filename("status"), "id-status");
+        assert_eq!(
+            student_expedient_filename("../student"),
+            "id-%2E%2E%2Fstudent"
+        );
+    }
 }

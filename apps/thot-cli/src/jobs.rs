@@ -17,16 +17,13 @@ mod authorization;
 fn with_progress<T>(message: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     use std::sync::mpsc;
     eprintln!("Thot: {message}");
-    let (stop, stopped) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel::<()>();
     let label = message.to_owned();
     let reporter = std::thread::spawn(move || {
-        loop {
-            match stopped.recv_timeout(std::time::Duration::from_secs(8)) {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    eprintln!("Thot: still working — {label}");
-                }
-                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            }
+        while let Err(mpsc::RecvTimeoutError::Timeout) =
+            stopped.recv_timeout(std::time::Duration::from_secs(8))
+        {
+            eprintln!("Thot: still working — {label}");
         }
     });
     let result = operation();

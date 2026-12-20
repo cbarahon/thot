@@ -4,6 +4,8 @@ A student expedient is the instructor-facing record for one student in an assess
 
 The summary gives the instructor the information needed to review an assessment: student details, assigned deliveries, test outcomes, and evaluation results. The companion directory holds supporting evidence. Instructors can usually review the summary alone and consult the evidence when results are unclear or suspicious, or when explaining a grade to a student. Evidence can include captured program output, files produced by tests, screenshots, and other artifacts.
 
+Under [ADR 0017](../decisions/0017-automated-instance-preparation.md), evaluation can select a property from the frozen student record. The summary retains the existing identity fields. Keep unused CSV columns out of the summary and reports. When a required value is unavailable, inspect the dependent item's reason in `runtime.yaml`. A blank cell alone cannot establish non-submission.
+
 ## YAML summary
 
 The [approved exit-code contract](tests-reference.md#exit-codes) distinguishes test process failures from the observed status of a submitted program. For future infrastructure warnings, retain the original status and diagnostics and review external code collisions. This distinction adds no fields to existing saved expedients.

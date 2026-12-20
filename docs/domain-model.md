@@ -4,7 +4,7 @@ This document defines the target concepts Thot works with and their relationship
 
 ## 1. Project Data Model
 
-Thot is **project-centred and file-based**. A **Project** is a self-contained directory containing the complete specification, group instances, active deliveries, and historical runs. The data model separates four elements so assessments can be reused across cohorts and years while Thot treats completed run records as historical records. The professor owns these files and can edit them manually; edits during execution are unsupported and may produce unpredictable results.
+Thot is **project-centred and file-based**. A **Project** is a self-contained directory containing the complete specification, assessment instances, active deliveries, and historical runs. The data model separates four elements so assessments can be reused across cohorts and years while Thot treats completed run records as historical records. The professor owns these files and can edit them manually; edits during execution are unsupported and may produce unpredictable results.
 
 ```mermaid
 erDiagram
@@ -37,8 +37,8 @@ User-authored configuration is YAML. A configuration may use an `include` proper
 | --- | --- | --- |
 | **Project** | Project metadata plus `definition/`, `instances/`, and `runs/` | Authoritative source of truth and primary boundary for backup, portability, and cleanup. |
 | **Assessment Definition** | `definition/` | Reusable specification of what is assessed and how, independent of specific students. It contains `assessment.yaml` and any included configuration or external test programs. |
-| **Assessment Instance** | `instances/<group>/` | Group-specific roster, assignments, and logical delivery references; multiple instances can reuse one definition. |
-| **Deliveries** | `instances/<group-id>/deliveries/` | Professor-provided originals are read-only. Acquired copies are staged under run-scoped transient storage or in the sandbox; cleanup never removes originals. |
+| **Assessment Instance** | `instances/<instance-id>/` | One use of a definition with a roster, student properties, optional sources and assignments. A cohort may have several instances |
+| **Deliveries** | `instances/<instance-id>/deliveries/` | Professor-provided originals are read-only. Acquired copies are staged under run-scoped transient storage or in the sandbox; cleanup never removes originals. |
 | **Assessment Run** | `runs/<run-id>/` | Historical record with a frozen execution plan and independently replaceable evaluation plan, each with its own SHA-256 digest, plus definition/instance snapshots, input identities, expedients, observations, reports, and runtime manifests. `thot run checks` may replace evaluation rules in a terminal run only when the execution digest remains identical; it reuses saved observations and evidence. |
 | **Student Expedient** | `runs/<run-id>/<safe-student-id>.yaml` plus `<safe-student-id>/<safe-test-id>/` evidence directories | Ordered professor-facing summary of student information, deliveries, latest test observations, checks, marks, rubrics, and grades. It excludes scheduler/runtime state, prerequisites, availability, per-test evaluation, and detailed attempt history. Raw streams and engine runtime state remain in separate files. |
 
@@ -54,7 +54,7 @@ The domain model explicitly distinguishes **project-specific runtime artifacts**
 
 - **Student**: Identified by a stable `student_id`, with name, email, and optional properties. External roster identifiers may be retained as source metadata. If an identifier is used in a filename, it must be encoded safely and reversibly; raw identifiers must not permit path traversal or invalid filenames.
 - **Assignment** maps a student or shared group to resources keyed by logical delivery ID. Only the instance binds each ID to a source and locator. Local paths may have arbitrary depth under that source. See [ADR 0015](decisions/0015-instance-deliveries.md).
-- **Delivery Identity & Provenance**: Records group ID, student/assignment ID, logical delivery ID, source and source locator (`file:<relative-path>`, `gdrive:<id>`), filename, byte size, timestamps, and SHA-256 content digest. The professor remains responsible for preserving original source submissions if future re-execution is required. Run context supports explaining/comparing outcomes, not guaranteeing reproducibility.
+- **Delivery Identity & Provenance**: Records instance ID, student/assignment ID, logical delivery ID, source and source locator (`file:<relative-path>`, `gdrive:<id>`), filename, byte size, timestamps, and SHA-256 content digest. The professor remains responsible for preserving original source submissions if future re-execution is required. Run context supports explaining/comparing outcomes, not guaranteeing reproducibility.
 - **Platform Disk Capacity**: The selected platform's writable disk is an infrastructure resource configured independently from delivery size. Generic defaults cover provider requirements only; project authors explicitly budget extra workspace for workflows that import or transform large student files.
 
 ## 2. Execution and Sandbox Concepts
@@ -80,6 +80,8 @@ The domain model explicitly distinguishes **project-specific runtime artifacts**
 ### 2.3. Requirements, Filters, and Parameter Bindings
 
 - **Test Requirements (`requires`)**: Prerequisites referencing earlier test IDs, `{test: ID, JSONPath: expr}` predicates, or verified availability of a logical delivery for this run and student. Execution requirements determine *whether a test can run*; assessment checks determine *whether a criterion passed*—they must not be conflated.
+
+- **On-demand student context** ([ADR 0017](decisions/0017-automated-instance-preparation.md)). A student has identity fields, an open property map and separate delivery assignments. Every additional roster column contributes its exact header as a key. Tests and evaluation select values from the same frozen record with [student JSONPath](configuration.md#csv-and-student-jsonpath). A missing property is distinct from a missing file.
 
 - **Parameter Specification & Binding (`thot.dev/v4`)**:
   - `ParameterSpec`: `kind` (`any`, `text`, `url`, `account`, `file`, `directory`, `query`, `integer`, `boolean`), `cardinality` (`one`/`many`), `required`, `default`, `max_bytes`.
@@ -155,4 +157,4 @@ Checks, marks, rubrics, and grades are serialized in project-definition order. E
 
 # Delivery intake and assignment inference
 
-`sources.yaml` is the project catalogue of delivery origins, such as a Google Drive folder or local directory. Its optional `extensions` filter controls automatic matching. `thot deliveries guess` matches inventoried filenames to the roster in `students.csv` and resolves their logical delivery roles. The generated group instance retains every inventoried file, including filtered, unclassified, ambiguous, and competing files. An empty `student_id` marks a file for review and produces no student assignment in the execution plan. The command lists those files with reasons and identifies students without any assignment. It backs up the old instance before replacement.
+`sources.yaml` is the project catalogue of delivery origins, such as a Google Drive folder or local directory. Its optional `extensions` filter controls automatic matching. Under [automated preparation](configuration.md#automated-instance-preparation), `thot instance prepare` imports the roster independently of file submission. When deliveries are expected, it reuses `thot deliveries guess` logic and matches inventoried filenames to the roster in `students.csv` and resolves their logical delivery roles. The generated instance retains every inventoried file, including filtered, unclassified, ambiguous, and competing files. An empty `student_id` marks a file for review and produces no student assignment in the execution plan. The command lists those files with reasons and identifies students without any assignment. It backs up the old instance before replacement.

@@ -1,5 +1,7 @@
 # Creating a project
 
+**Approved on-demand instance flow, pending implementation.** Keep one reusable assessment for all instances. Reference CSV extras directly in test and evaluation data parameters, e.g. `base_url: $.student.properties.web_ip`. Preserve the header exactly. Use bracket notation for punctuation and spaces. No property declarations are required. See the [complete CSV, test and check example](../configuration.md#csv-and-student-jsonpath). Only declare deliveries when the assessment needs files.
+
 The [approved assessment syntax](../configuration.md#ordered-workflow-and-test-settings) adds node-level `flags: [h, c]` for declared switches and maps each resolved parameter to `--parameter_name value`. The installed planner still rejects `flags` and project-defined `extern/<id>`. Use the [tests reference](../reference/tests-reference.md) to check provider compatibility.
 
 > **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.

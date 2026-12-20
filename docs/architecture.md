@@ -6,7 +6,7 @@ This document describes Thot's target on-demand architecture. Migration is in pr
 
 - **Project files are authoritative.** A project is portable and inspectable with ordinary tools. Indexes and caches may accelerate work but never become the source of truth.
 - **Run only when requested.** CLI and GUI launch a short-lived engine for orchestration. Independent project operations read or update project files without starting an engine.
-- **Separate durable data from runtime.** Reusable assessment definitions, group instances, deliveries, run records, and disposable runtime artifacts have distinct locations and lifecycles. Project definitions can be edited between runs. Run snapshots explain the configuration and context that produced results and support comparison while instructors refine assessments; they do not promise reproducibility.
+- **Separate durable data from runtime.** Reusable assessment definitions, assessment instances, deliveries, run records, and disposable runtime artifacts have distinct locations and lifecycles. Project definitions can be edited between runs. Run snapshots explain the configuration and context that produced results and support comparison while instructors refine assessments; they do not promise reproducibility.
 - **Keep the host usable.** Provision environments only for eligible tests, bound resource use conservatively, and clean up promptly. Project-specific runtime state belongs under the run; immutable reusable assets may live in `~/.cache/thot/`.
 - **Prefer unprivileged operation.** The frontend, launcher, engine, and providers run as the professor or inside sandboxes. Privileged escalation is outside the initial target; a future need requires a separate decision.
 - **Separate facts from judgments.** Tests gather observations. Checks and marks evaluate observations; rubrics and grades aggregate evaluation results.
@@ -16,17 +16,19 @@ This document describes Thot's target on-demand architecture. Migration is in pr
 
 See the [proposed configuration architecture](configuration.md) for YAML file ownership, resolution order and the worked assessment.
 
-The project shares `definition/` across groups and stores history in `runs/<run-id>/`. Each group owns its roster and assignments in `instances/<group-id>/instance.yaml` and its read-only originals in `instances/<group-id>/deliveries/`. Local assignments map logical delivery IDs to source-relative paths of arbitrary depth. Assessments use only the IDs. See [ADR 0015](decisions/0015-instance-deliveries.md).
+The project shares `definition/` across groups and stores history in `runs/<run-id>/`. Each instance stores its resolved roster and assignments in `instances/<instance-id>/instance.yaml` and its read-only originals in `instances/<instance-id>/deliveries/`. Local assignments map logical delivery IDs to source-relative paths of arbitrary depth. Assessments use only the IDs. See [ADR 0015](decisions/0015-instance-deliveries.md).
 
 Run files are read-only to ordinary consumers during assessment; the local agent temporarily opens its own files for updates and restores read-only access. Manual edits during execution are unsupported and can cause unpredictable results; Thot cannot prevent the owner from editing them. Run resources/manifests live under `runs/<run-id>/runtime/`; shared immutable assets use `~/.cache/thot/` with explicit cleanup and active-run protection. User-authored YAML may compose files with a top-level `include:` list of `{path: ...}` entries. Paths resolve relative to the including file, remain inside the project, and reject cycles; includes merge in listed depth-first order, then the including file, with recursive map merge and whole-value list/scalar replacement.
 
-Acquisition, validation, and release are workflow tests. By default, an acquisition test in a sandbox delegates credentialed downloading to the host-side Thot local agent through the engine; credentials remain on the host. A platform with folder sharing exposes the acquired file in per-student staging through a read-only share. Otherwise, a transfer test stages it in the sandbox. A platform may explicitly enable credential transfer for specific guest-side acquisition tests, subject to preflight risk authorization. Originals in `instances/<group-id>/deliveries/` are never altered. Run records distinguish expected, available, missing, failed acquisition, invalid, and released submissions. Release may remove staged copies after dependents finish.
+Acquisition, validation, and release are workflow tests. By default, an acquisition test in a sandbox delegates credentialed downloading to the host-side Thot local agent through the engine; credentials remain on the host. A platform with folder sharing exposes the acquired file in per-student staging through a read-only share. Otherwise, a transfer test stages it in the sandbox. A platform may explicitly enable credential transfer for specific guest-side acquisition tests, subject to preflight risk authorization. Originals in `instances/<instance-id>/deliveries/` are never altered. Run records distinguish expected, available, missing, failed acquisition, invalid, and released submissions. Release may remove staged copies after dependents finish.
 
 ```mermaid
 flowchart LR
   DEF["definition/\nReusable tests and evaluation"] --> SNAP["Run snapshot"]
-  INST["instances/<group-id>/\nRoster and assignments"] --> SNAP
-  INST --> DEL["instances/<group-id>/deliveries/\nRead-only originals"] --> ACQ["Acquisition test"]
+  CSV["students.csv + overrides"] --> PREP["Prepare instance"]
+  PREP --> INST["instances/<instance-id>/instance.yaml"] --> SNAP
+  SNAP --> EVAL
+  INST --> DEL["instances/<instance-id>/deliveries/\nRead-only originals"] --> ACQ["Acquisition test"]
   SNAP --> RUN["runs/<run-id>/\nEvidence and results"]
   ACQ --> STAGE["Sandbox or transient staging"]
   STAGE --> TEST["Tests gather observations"]
@@ -36,7 +38,7 @@ flowchart LR
   RELEASE --> STAGE
 ```
 
-Project discovery starts at the nearest `project.yaml` unless a path is supplied. The standard definition is `definition/assessment.yaml` and group instances use `instances/<group-id>/instance.yaml`. See the [schema and discovery contract](architecture-questions.md#closed-implementation-policies).
+Project discovery starts at the nearest `project.yaml` unless a path is supplied. The standard definition is `definition/assessment.yaml` and assessment instances use `instances/<instance-id>/instance.yaml`. See the [schema and discovery contract](architecture-questions.md#closed-implementation-policies).
 
 The prepared template in guest credential mode contains the raw token. Every student clone inherits it and the private template remains cached across runs until explicit cleanup. Each run must authorize creation or reuse. Ordinary provider assets stay in the shared cache. Host acquisition stage files belong to a run and student and remain until a configured release test or explicit run cleanup removes them.
 
@@ -91,6 +93,10 @@ Current code includes `thot-cli`, `thot-engine`, `thot-delivery`, KVM platform c
 Tests are fact-gatherers, not graders. Thot-owned internal catalogs cover tests, checks, marks, rubrics, and grading operations. Test entries record compatible platforms, platform-specific binaries/builds, and risk-relevant operations by platform/configuration; developers update the catalogs when adding internal tests. The planner catalog keeps one operation contract with implementation maps keyed by provider ID, then freezes the selected implementation. Native modules use typed contracts and SHA-256 verification; external `extern/*` programs follow the test CLI contract. Execution captures raw stdout and stderr separately, plus exit status and generated artifacts, in run evidence. Raw streams are not validated or transformed by default; configurable per-stream byte limits truncate oversized capture and record that truncation. Student expedient YAML has no file size cap. Optional configured filters/checks may parse or derive views from captured streams, while the originals remain separate. Infrastructure errors, test errors, and timeouts remain distinct.
 
 ## 4. Run workflow
+
+**Approved preparation step.** Under [ADR 0017](decisions/0017-automated-instance-preparation.md), discover CSV-only instances before requiring generated YAML. The CLI and engine share one candidate builder. Validation previews it without writing. Explicit preparation or a fresh launch may publish it atomically after checking for conflicting edits. Inventory is conditional on declared deliveries. Acquisition remains a workflow operation. Preparation neither contacts student endpoints nor grants run approval.
+
+Freeze every imported property with the selected student in the execution snapshot. Compile [student selectors](configuration.md#csv-and-student-jsonpath) for both test and evaluation data parameters. Dispatch only resolved arguments. Regrading reads the run's student context and committed observations after compatibility checks. Recovery and reporting never refresh the instance.
 
 1. The user starts `thot run`; the launcher starts the user-level local agent, waits for engine-start confirmation, then polls engine status. During validation the engine may request risk authorization. The CLI presents all warnings in the launching terminal and submits the professor's explicit yes/no decision through the same handler as `thot authorize`; redirected input prints the standalone command fallback. The engine accepts one decision for the frozen run, plan digest and risk list. Only approval permits execution.
 2. The engine validates project configuration, assignments, dependency graph, bindings, evaluation formulas, and host readiness. Remote submissions need not already be downloaded.
