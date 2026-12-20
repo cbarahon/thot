@@ -168,7 +168,14 @@ fn load(
             "system" => &["host", "supervisor", "settings"],
             "user" => &["supervisor", "settings"],
             "project" => &["project_id", "name", "settings"],
-            "instance" => &["group_id", "students", "settings", "sources", "assignments"],
+            "instance" => &[
+                "group_id",
+                "instance_id",
+                "students",
+                "settings",
+                "sources",
+                "assignments",
+            ],
             "assessment" => &[
                 "platforms",
                 "name",
@@ -190,8 +197,16 @@ fn load(
             .chain(primary.then_some("schema_version"))
             .collect();
         keys(&value, "", &allowed)?;
-        if primary && value["schema_version"].as_str() != Some(&format!("thot.{schema}/v1")) {
-            return Err(format!("schema_version: expected thot.{schema}/v1"));
+        if primary {
+            let version = value["schema_version"].as_str();
+            let valid = if schema == "instance" {
+                matches!(version, Some("thot.instance/v1" | "thot.instance/v2"))
+            } else {
+                version == Some(&format!("thot.{schema}/v1"))
+            };
+            if !valid {
+                return Err(format!("schema_version: unsupported version for {schema}"));
+            }
         }
         reject_unsupported_yaml_values(&value, "")?;
         let mut output = Document::default();

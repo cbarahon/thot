@@ -113,11 +113,27 @@ fn guess_all(
     source_id: Option<&str>,
     student_id: Option<&str>,
 ) -> Result<(), String> {
+    guess_all_with_installation(
+        project,
+        group,
+        source_id,
+        student_id,
+        &Installation::installed(),
+    )
+}
+
+fn guess_all_with_installation(
+    project: Option<&str>,
+    group: Option<&str>,
+    source_id: Option<&str>,
+    student_id: Option<&str>,
+    installation: &Installation,
+) -> Result<(), String> {
     let resolved = thot_core::on_demand::resolve(
         Path::new(project.unwrap_or(".")),
         project.is_some(),
         group,
-        &Installation::installed(),
+        installation,
     )
     .map_err(|error| error.to_string())?;
     let configured = effective_sources(&resolved)?;
@@ -177,6 +193,7 @@ fn guess_all(
                     source: selected.clone(),
                     locator: format!("gdrive:{}", file.provider_id),
                     name: file.name,
+                    reference_error: None,
                 }));
             }
             Some("local") => {
@@ -193,11 +210,12 @@ fn guess_all(
                     .join("instances")
                     .join(&resolved.group)
                     .join(relative);
-                let local_files = local_delivery_files(&root)?;
+                let local_files = thot_delivery::inventory::local_files(&root)?;
                 files.extend(local_files.into_iter().map(|(locator, name)| IntakeFile {
                     source: selected.clone(),
                     locator: format!("file:{locator}"),
                     name,
+                    reference_error: None,
                 }));
             }
             _ => return Err(format!("unsupported delivery source kind for {selected:?}")),
@@ -214,6 +232,53 @@ fn guess_all(
         resolved.root.join("students.csv")
     };
     let roster = roster(&roster_path, &resolved.instance.value["students"])?;
+    let mut invalid_references = Vec::new();
+    for selected in &selected_sources {
+        let Some(column) = configured[selected]["reference_column"].as_str() else {
+            if !configured[selected]["reference_column"].is_null() {
+                return Err(format!(
+                    "source {selected:?}.reference_column must be a CSV header string"
+                ));
+            }
+            continue;
+        };
+        if !roster
+            .first()
+            .is_some_and(|student| student.properties.contains_key(column))
+        {
+            return Err(format!(
+                "source {selected:?}.reference_column {column:?} is not an extra students.csv column"
+            ));
+        }
+        for student in &roster {
+            let Some(reference) = student.properties.get(column).map(|value| value.trim()) else {
+                continue;
+            };
+            if reference.is_empty() {
+                continue;
+            }
+            let count = files
+                .iter()
+                .filter(|file| {
+                    file.source == *selected
+                        && thot_delivery::matching::reference_matches(reference, file)
+                })
+                .count();
+            if count != 1 {
+                invalid_references.push(IntakeFile {
+                    source: selected.clone(),
+                    locator: reference.to_owned(),
+                    name: format!("explicit-reference-{}.txt", student.id),
+                    reference_error: Some(if count == 0 {
+                        format!("explicit CSV reference in {column:?} was not found in source {selected:?}")
+                    } else {
+                        format!("explicit CSV reference in {column:?} matches {count} files in source {selected:?}")
+                    }),
+                });
+            }
+        }
+    }
+    files.extend(invalid_references);
     let selected_roster: Vec<_> = roster
         .iter()
         .filter(|student| student_id.is_none_or(|id| student.id == id))
@@ -232,6 +297,14 @@ fn guess_all(
         .filter_map(|row| row.student.as_ref().ok().copied())
         .collect();
     let matched_files = matches.iter().filter(|row| row.student.is_ok()).count();
+    let delivery_roles = deliveries
+        .keys()
+        .filter_map(serde_yaml::Value::as_str)
+        .collect::<BTreeSet<_>>();
+    let matched_roles = matches
+        .iter()
+        .filter_map(|row| Some((*row.student.as_ref().ok()?, row.role?)))
+        .collect::<BTreeSet<_>>();
     let path = resolved
         .root
         .join("instances")
@@ -245,6 +318,7 @@ fn guess_all(
             if let Some(configured_source) = configured_source.as_mapping_mut() {
                 configured_source.remove(serde_yaml::Value::from("extensions"));
                 configured_source.remove(serde_yaml::Value::from("delivery"));
+                configured_source.remove(serde_yaml::Value::from("reference_column"));
                 if configured_source
                     .get("kind")
                     .and_then(serde_yaml::Value::as_str)
@@ -299,9 +373,20 @@ fn guess_all(
         "Students without any assignment ({})",
         selected_roster.len() - matched_students.len()
     );
-    for student in selected_roster {
+    for student in &selected_roster {
         if !matched_students.contains(student.id.as_str()) {
             println!("  {:?} — {:?}", student.id, student.name);
+        }
+    }
+    println!("Missing delivery roles");
+    for student in &selected_roster {
+        let missing = delivery_roles
+            .iter()
+            .filter(|role| !matched_roles.contains(&(student.id.as_str(), **role)))
+            .copied()
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            println!("  {:?}: {}", student.id, missing.join(", "));
         }
     }
     if matched_files != files.len() {
@@ -311,57 +396,6 @@ fn guess_all(
         );
     }
     Ok(())
-}
-
-/// Recursively inventory regular files beneath a local delivery source without following symlinks.
-///
-/// # Parameters
-/// - `root`: configured source directory whose relative paths become `file:` locators.
-fn local_delivery_files(root: &Path) -> Result<Vec<(String, String)>, String> {
-    let metadata =
-        fs::symlink_metadata(root).map_err(|error| format!("{}: {error}", root.display()))?;
-    if !metadata.file_type().is_dir() {
-        return Err(format!(
-            "local delivery source {} is not a directory",
-            root.display()
-        ));
-    }
-    let mut pending = vec![root.to_path_buf()];
-    let mut files = Vec::new();
-    while let Some(directory) = pending.pop() {
-        let mut entries = fs::read_dir(&directory)
-            .map_err(|error| format!("{}: {error}", directory.display()))?
-            .map(|entry| entry.map_err(|error| error.to_string()))
-            .collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries.into_iter().rev() {
-            let file_type = entry.file_type().map_err(|error| error.to_string())?;
-            if file_type.is_symlink() {
-                return Err(format!(
-                    "local delivery source contains a symlink: {}",
-                    entry.path().display()
-                ));
-            }
-            if file_type.is_dir() {
-                pending.push(entry.path());
-            } else if file_type.is_file() {
-                let path = entry.path();
-                let locator = path
-                    .strip_prefix(root)
-                    .map_err(|error| error.to_string())?
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                let name = path
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .ok_or("local delivery filename is not valid UTF-8")?
-                    .to_owned();
-                files.push((locator, name));
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
 }
 
 /// Load roster identities from CSV when supplied, otherwise use the instance roster.
@@ -381,6 +415,14 @@ fn roster(path: &Path, fallback: &serde_yaml::Value) -> Result<Vec<RosterStudent
             id: row["student_id"].as_str().unwrap_or_default().to_owned(),
             name: row["name"].as_str().unwrap_or_default().to_owned(),
             email: row["email"].as_str().map(str::to_owned),
+            properties: row["properties"]
+                .as_mapping()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, value)| {
+                    Some((key.as_str()?.to_owned(), value.as_str()?.to_owned()))
+                })
+                .collect(),
         })
         .filter(|row| !row.id.is_empty())
         .collect())
@@ -411,6 +453,10 @@ fn parse_roster_csv(csv: &str) -> Result<Vec<RosterStudent>, String> {
     let given_col = find(&["givenname", "firstname", "nom", "nombre"]);
     let surname_col = find(&["surname", "lastname", "cognoms", "apellidos"]);
     let email_col = find(&["email", "emailaddress", "adrecaelectronica", "correu"]);
+    let identity_cols = [id_col, name_col, given_col, surname_col, email_col]
+        .into_iter()
+        .flatten()
+        .collect::<BTreeSet<_>>();
     rows.iter()
         .skip(1)
         .filter(|row| !row.iter().all(|cell| cell.trim().is_empty()))
@@ -437,10 +483,20 @@ fn parse_roster_csv(csv: &str) -> Result<Vec<RosterStudent>, String> {
                 .filter(|id| !id.is_empty())
                 .or_else(|| (!email.is_empty()).then(|| email.to_owned()))
                 .ok_or("students.csv needs student_id or email column")?;
+            let properties = row
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !identity_cols.contains(index))
+                .filter_map(|(index, value)| {
+                    let header = rows[0].get(index)?.clone();
+                    Some((header, value.trim().to_owned()))
+                })
+                .collect();
             Ok(RosterStudent {
                 id,
                 name,
                 email: (!email.is_empty()).then(|| email.to_owned()),
+                properties,
             })
         })
         .collect()
@@ -671,8 +727,9 @@ fn delivery_limits(project: &ResolvedProject) -> thot_core::DeliveryLimits {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_delivery_files, normalize, parse_csv_row, parse_roster_csv};
+    use super::{guess_all_with_installation, normalize, parse_csv_row, parse_roster_csv};
     use std::fs;
+    use thot_core::on_demand::Installation;
     use thot_delivery::matching::extension_allowed;
 
     /// Parses the test roster with localized headers and uses the student ID as identity.
@@ -685,6 +742,126 @@ mod tests {
         assert_eq!(roster[0].name, "Junjie Chen Pan");
         assert_eq!(normalize("Junjie Chen Pan"), "junjiechenpan");
         assert_eq!(normalize("Adreça electrònica"), "adrecaelectronica");
+    }
+
+    /// CSV explicit references override ambiguous names and invalid references stay reviewable.
+    #[test]
+    fn csv_references_resolve_inventory_and_invalid_values_remain_unassigned() {
+        use thot_delivery::matching::{IntakeFile, assignment_rows, match_files};
+
+        let roster = parse_roster_csv(
+            "student_id,name,submission_ref\ns01,Alex,folder/alex.ova\ns02,Alex,folder/missing.ova\n",
+        )
+        .unwrap();
+        let sources: serde_yaml::Value = serde_yaml::from_str(
+            "inbox: {kind: local, delivery: ova, reference_column: submission_ref}",
+        )
+        .unwrap();
+        let deliveries: serde_yaml::Mapping = serde_yaml::from_str("ova: {kind: file}").unwrap();
+        let mut files = vec![IntakeFile {
+            source: "inbox".into(),
+            locator: "file:folder/alex.ova".into(),
+            name: "Alex.ova".into(),
+            reference_error: None,
+        }];
+        let unresolved = IntakeFile {
+            source: "inbox".into(),
+            locator: "folder/missing.ova".into(),
+            name: "explicit-reference-s02.txt".into(),
+            reference_error: Some("explicit CSV reference was not found in inventory".into()),
+        };
+        files.push(unresolved);
+        let matches = match_files(&files, &sources, &deliveries, &roster, None);
+        assert_eq!(*matches[0].student.as_ref().unwrap(), "s01");
+        assert_eq!(
+            matches[1].student.as_ref().unwrap_err(),
+            "explicit CSV reference was not found in inventory"
+        );
+        let rows = assignment_rows(&matches);
+        assert_eq!(rows[0]["student_id"], "s01");
+        assert_eq!(rows[1]["student_id"], "");
+    }
+
+    /// Preparation inventory preserves CSV properties, resolves nested local references and writes review rows.
+    #[test]
+    fn prepared_instance_keeps_properties_and_reports_missing_explicit_local_reference() {
+        let root =
+            std::env::temp_dir().join(format!("thot-instance-flow-{}", uuid::Uuid::new_v4()));
+        let instance_dir = root.join("instances/IABD2026");
+        let system_dir = root.join("test-system");
+        fs::create_dir_all(instance_dir.join("deliveries/nested")).unwrap();
+        fs::create_dir_all(root.join("definition")).unwrap();
+        fs::create_dir_all(system_dir.join("platforms")).unwrap();
+        fs::write(
+            root.join("project.yaml"),
+            "schema_version: thot.project/v1\nproject_id: fixture\nname: Fixture\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("sources.yaml"),
+            "schema_version: thot.sources/v1\nsources:\n  local: {kind: local, path: deliveries/ignored}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("definition/assessment.yaml"),
+            include_str!("../../../examples/bash-hello-world/definition/assessment.yaml"),
+        )
+        .unwrap();
+        fs::write(
+            system_dir.join("defaults.yaml"),
+            "schema_version: thot.defaults/v1\nsettings: {default_profile: alpine}\n",
+        )
+        .unwrap();
+        fs::write(
+            system_dir.join("platforms/alpine.yaml"),
+            include_str!("../../../deploy/platforms/alpine.yaml"),
+        )
+        .unwrap();
+        fs::write(instance_dir.join("students.csv"), "student_id,name,submission_path,api_ip\ns01,Alex,nested/s01.sh,https://api.example.test\ns02,Sam,nested/missing.sh,https://api2.example.test\n").unwrap();
+        fs::write(instance_dir.join("deliveries/nested/s01.sh"), "#!/bin/sh\n").unwrap();
+        fs::write(instance_dir.join("sources.yaml"), "schema_version: thot.sources/v1\nsources:\n  local: {kind: local, delivery: script, reference_column: submission_path}\n").unwrap();
+        let students = thot_core::on_demand::roster::parse_roster_csv(
+            &fs::read_to_string(instance_dir.join("students.csv")).unwrap(),
+        )
+        .unwrap();
+        let mut instance = serde_yaml::Mapping::new();
+        instance.insert("schema_version".into(), "thot.instance/v2".into());
+        instance.insert("instance_id".into(), "IABD2026".into());
+        instance.insert("students".into(), serde_yaml::Value::Sequence(students));
+        fs::write(
+            instance_dir.join("instance.yaml"),
+            serde_yaml::to_string(&instance).unwrap(),
+        )
+        .unwrap();
+
+        let installation = Installation {
+            system: system_dir,
+            user: None,
+            catalog: root.join("catalog"),
+            native: root.join("native"),
+        };
+        guess_all_with_installation(
+            Some(root.to_str().unwrap()),
+            Some("IABD2026"),
+            None,
+            None,
+            &installation,
+        )
+        .unwrap();
+        let prepared: serde_yaml::Value =
+            serde_yaml::from_slice(&fs::read(instance_dir.join("instance.yaml")).unwrap()).unwrap();
+        assert_eq!(
+            prepared["students"][0]["properties"]["api_ip"],
+            "https://api.example.test"
+        );
+        assert!(prepared["sources"]["local"]["reference_column"].is_null());
+        assert_eq!(prepared["assignments"][0]["student_id"], "s01");
+        assert_eq!(
+            prepared["assignments"][0]["resources"]["script"]["locator"],
+            "file:nested/s01.sh"
+        );
+        assert_eq!(prepared["assignments"][1]["student_id"], "");
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Parses standard CSV quoting, including commas and escaped quotation marks.
@@ -705,7 +882,7 @@ mod tests {
         fs::write(root.join("nested/junjie.ova"), b"ova").unwrap();
         fs::write(root.join("report.pdf"), b"report").unwrap();
         let source: serde_yaml::Value = serde_yaml::from_str("extensions: [.ova]").unwrap();
-        let files = local_delivery_files(&root).unwrap();
+        let files = thot_delivery::inventory::local_files(&root).unwrap();
         let matching = files
             .into_iter()
             .filter(|(_, name)| extension_allowed(name, &source))

@@ -9,7 +9,7 @@
 | 1 | Instance discovery and legacy selection | Implemented; focused discovery test passed |
 | 2 | CSV import and roster-only preparation | Implemented locally; focused core tests passed |
 | 3 | Frozen student JSONPath for execution and grading | Implemented locally; focused selector and grading checks passed |
-| 4 | Local, Drive and mixed assignments | Partially implemented; deterministic matcher extracted, project/instance source precedence and preparation integration added. Explicit CSV references and end-to-end instance-flow qualification remain open; see plan 006. |
+| 4 | Local, Drive and mixed assignments | Implemented locally; deterministic matching, source precedence, CSV references, v2 instance loading and nested-local preparation integration covered by focused tests. Full preparation-to-report qualification remains in Sprint 6; see plan 006. |
 | 5 | Review, overrides and safe refresh | Planned |
 | 6 | Automatic launch preparation and end-to-end qualification | Planned |
 

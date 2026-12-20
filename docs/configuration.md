@@ -134,6 +134,7 @@ sources:
     kind: gdrive
     folder_url: https://drive.google.com/drive/folders/REPLACE_WITH_FOLDER_ID
     extensions: [.ova]
+    reference_column: submission_link
 ```
 
 `thot deliveries guess [--project PATH] [--instance ID] [--source ID] [--student ID]`
@@ -149,6 +150,14 @@ Use a delivery ID that matches the extension, such as `ova` or `pdf`, or set
 If the assessment declares only one delivery, that role is the default.
 A source's optional `extensions` limits automatic matching. Files outside that
 filter still appear in the instance and the review list.
+
+Optional `reference_column` names an exact extra header in that instance's
+`students.csv`. A nonempty cell is matched against one source inventory item by
+its source locator, provider ID, Drive file URL, or display name. A valid
+reference takes precedence over filename guessing. Missing or multiply matched
+references create unresolved assignment rows with a diagnostic; Thot does not
+guess another file for that student. The column remains in the generated
+student `properties` map.
 
 The command reports unassigned files with reasons and lists students with no
 assignment. Every inventoried file appears once in `assignments`. To review an

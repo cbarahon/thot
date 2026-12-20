@@ -11,6 +11,8 @@ pub struct RosterStudent {
     pub id: String,
     pub name: String,
     pub email: Option<String>,
+    /// CSV columns not consumed as identity fields, keyed by their exact header.
+    pub properties: BTreeMap<String, String>,
 }
 
 fn normalize(value: &str) -> String {
@@ -51,6 +53,8 @@ pub struct IntakeFile {
     pub source: String,
     pub locator: String,
     pub name: String,
+    /// Review diagnostic for a CSV reference that did not resolve uniquely in inventory.
+    pub reference_error: Option<String>,
 }
 
 /// One file's inferred role and either the matched student or a review diagnostic.
@@ -102,7 +106,34 @@ pub fn match_files<'a>(
             .and_then(|stem| stem.to_str())
             .unwrap_or(&file.name);
         let role = delivery_role(&file.name, source, deliveries);
-        let student = if !extension_allowed(&file.name, source) {
+        let explicit = roster
+            .iter()
+            .filter(|student| {
+                source["reference_column"]
+                    .as_str()
+                    .and_then(|column| student.properties.get(column))
+                    .is_some_and(|reference| {
+                        !reference.trim().is_empty() && reference_matches(reference, file)
+                    })
+            })
+            .map(|student| student.id.as_str())
+            .collect::<Vec<_>>();
+        let student = if let Some(reason) = &file.reference_error {
+            Err(reason.clone())
+        } else if explicit.len() > 1 {
+            Err(format!(
+                "explicit reference is shared by students: {}",
+                explicit.join(", ")
+            ))
+        } else if let Some(id) = explicit.first() {
+            if student_filter.is_some_and(|selected| selected != *id) {
+                Err(format!(
+                    "explicit reference matches {id}, outside the selected student scope"
+                ))
+            } else {
+                Ok(*id)
+            }
+        } else if !extension_allowed(&file.name, source) {
             Err("extension is outside this source's automatic matching filter".into())
         } else if role.is_none() {
             Err("no logical delivery matches the filename extension".into())
@@ -154,6 +185,41 @@ pub fn match_files<'a>(
         }
     }
     result
+}
+
+/// Compare an explicit CSV reference with an inventory locator or unique provider ID.
+pub fn reference_matches(reference: &str, file: &IntakeFile) -> bool {
+    let reference = reference.trim();
+    if reference == file.locator || reference == file.name {
+        return true;
+    }
+    if let Some(id) = file.locator.strip_prefix("gdrive:") {
+        if reference == id || drive_reference_id(reference).as_deref() == Some(id) {
+            return true;
+        }
+    }
+    if let Some(path) = file.locator.strip_prefix("file:") {
+        return reference == path;
+    }
+    false
+}
+
+fn drive_reference_id(reference: &str) -> Option<String> {
+    let url = url::Url::parse(reference).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("drive.google.com") {
+        return None;
+    }
+    if let Some(id) = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "id" && !value.is_empty()).then(|| value.into_owned()))
+    {
+        return Some(id);
+    }
+    let segments = url.path_segments()?.collect::<Vec<_>>();
+    let index = segments.iter().position(|segment| *segment == "d")?;
+    (segments.get(index.wrapping_sub(1)) == Some(&"file"))
+        .then(|| segments.get(index + 1).copied().map(str::to_owned))
+        .flatten()
 }
 
 /// Infer a role from a source override, a matching extension, or the sole configured role.
@@ -233,16 +299,19 @@ mod tests {
                 id: "s01".into(),
                 name: "Alex Test".into(),
                 email: Some("alex@example.test".into()),
+                properties: BTreeMap::new(),
             },
             RosterStudent {
                 id: "s02".into(),
                 name: "Sam Other".into(),
                 email: None,
+                properties: BTreeMap::new(),
             },
             RosterStudent {
                 id: "s03".into(),
                 name: "Absent Student".into(),
                 email: None,
+                properties: BTreeMap::new(),
             },
         ];
         let sources = serde_yaml::from_str("inbox: {extensions: [.ova, .pdf]}\nother: {}").unwrap();
@@ -261,6 +330,7 @@ mod tests {
             source: source.into(),
             locator: format!("file:{name}"),
             name: name.into(),
+            reference_error: None,
         })
         .collect::<Vec<_>>();
         let matches = match_files(&files, &sources, &deliveries, &roster, None);
@@ -287,5 +357,62 @@ mod tests {
                 .unwrap_err()
                 .contains("no student")
         );
+    }
+
+    /// Two students with the same normalized name stay ambiguous without an explicit reference.
+    #[test]
+    fn same_name_students_require_review() {
+        let roster = vec![
+            RosterStudent {
+                id: "s01".into(),
+                name: "Alex Example".into(),
+                email: None,
+                properties: BTreeMap::new(),
+            },
+            RosterStudent {
+                id: "s02".into(),
+                name: "Alex Example".into(),
+                email: None,
+                properties: BTreeMap::new(),
+            },
+        ];
+        let sources = serde_yaml::from_str("inbox: {kind: local}").unwrap();
+        let deliveries = serde_yaml::from_str("ova: {kind: file}").unwrap();
+        let files = [IntakeFile {
+            source: "inbox".into(),
+            locator: "file:Alex Example.ova".into(),
+            name: "Alex Example.ova".into(),
+            reference_error: None,
+        }];
+        let matched = match_files(&files, &sources, &deliveries, &roster, None);
+        assert!(
+            matched[0]
+                .student
+                .as_ref()
+                .unwrap_err()
+                .contains("ambiguous student match")
+        );
+    }
+
+    #[test]
+    fn csv_drive_references_resolve_supported_file_urls() {
+        let file = IntakeFile {
+            source: "drive".into(),
+            locator: "gdrive:FILE123".into(),
+            name: "submission.ova".into(),
+            reference_error: None,
+        };
+        assert!(reference_matches(
+            "https://drive.google.com/file/d/FILE123/view?usp=sharing",
+            &file
+        ));
+        assert!(reference_matches(
+            "https://drive.google.com/open?id=FILE123",
+            &file
+        ));
+        assert!(!reference_matches(
+            "https://attacker.example/file/d/FILE123/view",
+            &file
+        ));
     }
 }

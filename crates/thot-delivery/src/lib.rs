@@ -9,6 +9,7 @@ use std::{
 };
 pub mod confined;
 pub mod drive;
+pub mod inventory;
 pub mod matching;
 
 /// Byte-count and digest identity for a published run-scoped staged file.
