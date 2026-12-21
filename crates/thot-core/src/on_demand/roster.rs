@@ -17,15 +17,31 @@ pub fn parse_roster_csv(input: &str) -> Result<Vec<Value>, String> {
         .map(|name| normalize(name))
         .collect::<Vec<_>>();
     let find = |names: &[&str]| {
-        normalized
+        let mut hits = normalized
             .iter()
-            .position(|name| names.contains(&name.as_str()))
+            .enumerate()
+            .filter(|(_, name)| names.contains(&name.as_str()));
+        let first = hits.next().map(|(i, _)| i);
+        if hits.next().is_some() {
+            return Err(format!(
+                "students.csv: ambiguous identity columns for {}",
+                names[0]
+            ));
+        }
+        Ok(first)
     };
-    let id = find(&["studentid", "idstudent", "id", "niu", "username", "usuari"]);
-    let full = find(&["fullname", "nomcomplet", "name", "nombre"]);
-    let given = find(&["givenname", "firstname", "nom"]);
-    let surname = find(&["surname", "lastname", "cognoms", "apellidos"]);
-    let email = find(&["email", "emailaddress", "adrecaelectronica", "correu"]);
+    let id = find(&["studentid", "idstudent", "id", "niu", "username", "usuari"])?;
+    let full = find(&["fullname", "nomcomplet", "name", "nombrecompleto"])?;
+    let given = find(&["givenname", "firstname", "nom", "nombre"])?;
+    let surname = find(&["surname", "lastname", "cognoms", "apellidos"])?;
+    let email = find(&[
+        "email",
+        "emailaddress",
+        "adrecaelectronica",
+        "correu",
+        "correoelectronico",
+        "correuelectronic",
+    ])?;
     let identity = [id, full, given, surname, email]
         .into_iter()
         .flatten()
@@ -78,24 +94,40 @@ pub fn parse_roster_csv(input: &str) -> Result<Vec<Value>, String> {
                 .join(" ")
         };
         let mut student = Mapping::new();
-        student.insert(Value::from("student_id"), Value::from(student_id));
+        student.insert(Value::from("student_id"), Value::from(student_id.as_str()));
         student.insert(
             Value::from("name"),
-            Value::from(if name.is_empty() { email_value } else { &name }),
+            Value::from(if !name.is_empty() {
+                &name
+            } else if email_value.is_empty() {
+                &student_id
+            } else {
+                email_value
+            }),
         );
         if !email_value.is_empty() {
             student.insert(Value::from("email"), Value::from(email_value));
         }
         let mut properties = Mapping::new();
         for (index, key) in header.iter().enumerate() {
-            if !identity.contains(&index) && !row[index].trim().is_empty() {
-                properties.insert(Value::from(key.as_str()), Value::from(row[index].as_str()));
+            if !identity.contains(&index) {
+                properties.insert(
+                    Value::from(key.as_str()),
+                    if row[index].trim().is_empty() {
+                        Value::Null
+                    } else {
+                        Value::from(row[index].as_str())
+                    },
+                );
             }
         }
         if !properties.is_empty() {
             student.insert(Value::from("properties"), Value::Mapping(properties));
         }
         students.push(Value::Mapping(student));
+    }
+    if students.is_empty() {
+        return Err("students.csv has no students".into());
     }
     Ok(students)
 }
@@ -129,13 +161,32 @@ fn parse_records(input: &str) -> Result<Vec<Vec<String>>, String> {
     let mut cell = String::new();
     let mut chars = input.chars().peekable();
     let mut quoted = false;
+    let mut closed = false;
     while let Some(c) = chars.next() {
+        if closed && c != delimiter && !matches!(c, '\n' | '\r') {
+            return Err(format!(
+                "students.csv row {}: unexpected text after quote",
+                rows.len() + 1
+            ));
+        }
+        if c == delimiter || c == '\n' {
+            closed = false
+        }
         match c {
             '"' if quoted && chars.peek() == Some(&'"') => {
                 chars.next();
                 cell.push('"');
             }
-            '"' if cell.is_empty() || quoted => quoted = !quoted,
+            '"' if cell.is_empty() || quoted => {
+                closed = quoted;
+                quoted = !quoted
+            }
+            '"' => {
+                return Err(format!(
+                    "students.csv row {}: unexpected quote",
+                    rows.len() + 1
+                ));
+            }
             _ if c == delimiter && !quoted => {
                 row.push(std::mem::take(&mut cell));
             }
@@ -167,13 +218,13 @@ fn parse_records(input: &str) -> Result<Vec<Vec<String>>, String> {
 mod tests {
     use super::*;
     #[test]
-    fn imports_nonempty_extra_headers_verbatim_and_omits_blank_properties() {
+    fn imports_nonempty_extra_headers_verbatim_and_preserves_blank_keys() {
         let rows = parse_roster_csv("\u{feff}Nom,Cognoms,Adreça electrònica,API.URL,Code\nAlex,Example,alex@example.org,https://api.example/prod,0012\nMaria,Example,maria@example.org,,").unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["student_id"], "alex@example.org");
         assert_eq!(rows[0]["properties"]["API.URL"], "https://api.example/prod");
         assert_eq!(rows[0]["properties"]["Code"], "0012");
-        assert!(rows[1].get("properties").is_none());
+        assert_eq!(rows[1]["properties"].get("Code"), Some(&Value::Null));
     }
     #[test]
     fn rejects_duplicate_ids_headers_and_row_width() {

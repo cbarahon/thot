@@ -5,6 +5,7 @@
 Place `students.csv` in `instances/<instance-id>/`. Include only information you intend to retain in the project and run history. All columns beyond identity become student properties with their original names. For RoomBook use `web_ip` and `api_ip`. For file assessments add local originals under `deliveries/` or configure a Drive source.
 
 ```sh
+thot validate --instance IABD2026
 thot instance prepare --instance IABD2026 --dry-run
 thot instance prepare --instance IABD2026
 thot instance show --instance IABD2026
@@ -14,6 +15,13 @@ thot run --instance IABD2026
 ```
 
 Review missing values and uncertain assignments. Correct the CSV or save exceptions with `instance set` and `instance assign`; these commands persist corrections in `overrides.yaml`. Preparation previews student changes with `--dry-run`, backs up generated output on refresh, and stops when it detects manual edits or stale corrections. A normal new `thot run` automatically prepares a selected or unique CSV-backed instance before freezing its plan. `thot validate` and `thot run --plan` are read-only. Use [plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) for details and current qualification limits.
+
+For RoomBook, review the counts and any repeated write destination before
+launch. A blank API cell leaves the frontend eligible. Missing input reasons
+appear in `thot report --instance IABD2026 --json`. Correct the CSV or save
+a property exception and start a fresh run to collect new evidence. If a
+student disappears from the CSV, automatic launch stops so you can review
+the removal with `--dry-run` and prepare explicitly.
 
 ## Current workflows
 

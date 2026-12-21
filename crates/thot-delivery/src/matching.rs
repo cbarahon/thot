@@ -83,15 +83,6 @@ pub fn match_files<'a>(
             let aliases = [
                 (100, normalize(&student.id)),
                 (90, normalize(email)),
-                (
-                    80,
-                    normalize(
-                        email
-                            .split_once('@')
-                            .map(|(local, _)| local)
-                            .unwrap_or_default(),
-                    ),
-                ),
                 (60, normalize(&student.name)),
             ];
             (student.id.as_str(), aliases)
@@ -120,6 +111,10 @@ pub fn match_files<'a>(
             .collect::<Vec<_>>();
         let student = if let Some(reason) = &file.reference_error {
             Err(reason.clone())
+        } else if !extension_allowed(&file.name, source) {
+            Err("extension is outside this source's automatic matching filter".into())
+        } else if role.is_none() {
+            Err("no logical delivery matches the filename extension".into())
         } else if explicit.len() > 1 {
             Err(format!(
                 "explicit reference is shared by students: {}",
@@ -133,20 +128,46 @@ pub fn match_files<'a>(
             } else {
                 Ok(*id)
             }
-        } else if !extension_allowed(&file.name, source) {
-            Err("extension is outside this source's automatic matching filter".into())
-        } else if role.is_none() {
-            Err("no logical delivery matches the filename extension".into())
         } else if file.name.is_empty() || file.name.len() > 255 || file.name.contains(['/', '\0']) {
             Err("the provider filename cannot be used as an assigned display name".into())
         } else {
             let filename = normalize(stem);
+            let parent = file
+                .locator
+                .strip_prefix("file:")
+                .and_then(|path| Path::new(path).parent())
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .map(normalize);
             let mut winners = Vec::new();
             let mut best = 0;
             for (id, aliases) in &identities {
+                if roster.iter().find(|r| r.id == *id).is_some_and(|r| {
+                    sources
+                        .as_mapping()
+                        .into_iter()
+                        .flatten()
+                        .any(|(_, config)| {
+                            config["reference_column"]
+                                .as_str()
+                                .and_then(|col| r.properties.get(col))
+                                .is_some_and(|v| !v.trim().is_empty())
+                                && delivery_role(&file.name, config, deliveries) == role
+                        })
+                }) {
+                    continue;
+                }
                 let score = aliases
                     .iter()
-                    .filter(|(_, alias)| !alias.is_empty() && filename.contains(alias))
+                    .filter(|(_, alias)| {
+                        !alias.is_empty()
+                            && (filename == *alias
+                                || parent.as_ref() == Some(alias)
+                                || stem
+                                    .strip_prefix(id)
+                                    .is_some_and(|s| s.starts_with(['-', '_', ' ']))
+                                    && *alias == normalize(id))
+                    })
                     .map(|(score, _)| *score)
                     .max()
                     .unwrap_or(0);
@@ -267,7 +288,11 @@ pub fn assignment_rows(matches: &[Match<'_>]) -> Value {
             Ok(id) => {
                 matched.entry(id).or_default().insert(role, binding);
             }
-            Err(_) => pending.push(assignment("", Mapping::from_iter([(role, binding)]))),
+            Err(ref reason) => {
+                let mut row = assignment("", Mapping::from_iter([(role, binding)]));
+                row["reason"] = Value::from(reason.as_str());
+                pending.push(row)
+            }
         }
     }
     Value::Sequence(

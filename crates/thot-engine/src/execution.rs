@@ -164,7 +164,11 @@ pub fn execute(
                             | "timed_out"
                             | "inaccessible"
                             | "invalid_input"
-                    ) {
+                    ) && !prior
+                        .process_diagnostic
+                        .as_deref()
+                        .is_some_and(|s| s.contains("student input"))
+                    {
                         infrastructure.push(format!("{id}/{test}: {}", prior.outcome));
                     }
                     continue;
@@ -184,21 +188,31 @@ pub fn execute(
                         || serde_json::json!({"available":true,"attempt":receipt.attempt}),
                     );
                 }
-                let blocked_reason = recovery_blocked.or_else(|| {
-                    if matches!(
-                        operation,
-                        "stats/regex_extract" | "stats/yaml_extract" | "aggr/select" | "aggr/join"
-                    ) {
-                        prerequisite_failure_for_results(
-                            prerequisites,
-                            &results,
-                            &available,
-                            &prior_observations,
-                        )
-                    } else {
-                        prerequisite_failure(prerequisites, &results, &available)
-                    }
-                });
+                let inputs = student_bindings(
+                    &node["parameters"],
+                    &source["operations"][operation],
+                    student,
+                );
+                let blocked_reason = recovery_blocked
+                    .or_else(|| inputs.as_ref().err().cloned())
+                    .or_else(|| {
+                        if matches!(
+                            operation,
+                            "stats/regex_extract"
+                                | "stats/yaml_extract"
+                                | "aggr/select"
+                                | "aggr/join"
+                        ) {
+                            prerequisite_failure_for_results(
+                                prerequisites,
+                                &results,
+                                &available,
+                                &prior_observations,
+                            )
+                        } else {
+                            prerequisite_failure(prerequisites, &results, &available)
+                        }
+                    });
                 let blocked = blocked_reason.is_some();
                 let retries = node["settings"]["retries"]
                     .as_u64()
@@ -233,7 +247,11 @@ pub fn execute(
                         ..Observation::default()
                     };
                     let mut outcome = if blocked {
-                        "blocked".to_owned()
+                        if inputs.is_err() {
+                            "invalid_input".to_owned()
+                        } else {
+                            "blocked".to_owned()
+                        }
                     } else {
                         let action = (|| -> Result<()> {
                             let native_bindings = if matches!(
@@ -241,7 +259,7 @@ pub fn execute(
                                 Some("native" | "external")
                             ) {
                                 match resolve_result_bindings(
-                                    &node["parameters"],
+                                    inputs.as_ref().expect("eligible inputs"),
                                     &source["operations"][operation],
                                     &prior_observations,
                                 )? {
@@ -740,18 +758,6 @@ pub fn execute(
                                                     .ok_or("delivery file limit missing")?,
                                         },
                                     )?;
-                                    for value in parameters.values_mut() {
-                                        if let Some(property) =
-                                            value.get("student_property").and_then(Value::as_str)
-                                        {
-                                            *value = student["properties"][property]
-                                                .as_str()
-                                                .ok_or_else(|| format!(
-                                                    "student property {property} is missing for {id}"
-                                                ))?
-                                                .into();
-                                        }
-                                    }
                                     if matches!(
                                         operation,
                                         "rest/request"
@@ -1153,7 +1159,8 @@ pub fn execute(
                                 | "inaccessible"
                                 | "invalid_input"
                                 | "timed_out"
-                        ) {
+                        ) && inputs.is_ok()
+                        {
                             infrastructure.push(format!("{id}/{test}: {outcome}"));
                         }
                         break;
@@ -1985,6 +1992,83 @@ fn read_verified_stream(run: &Path, stream: &Stream) -> Result<Vec<u8>> {
         return Err("committed observation stream digest mismatch".into());
     }
     Ok(bytes)
+}
+
+/// Resolve only compiled student bindings before scheduling a guest operation.
+pub fn student_bindings(bindings: &Value, operation: &Value, student: &Value) -> Result<Value> {
+    let mut resolved = bindings.clone();
+    for (name, binding) in bindings.as_object().into_iter().flatten() {
+        let Some(key) = binding["student_property"].as_str() else {
+            continue;
+        };
+        let spec = &operation["parameters"][name];
+        let invalid = || format!("invalid student input {key} for {name}");
+        let Some(raw) = student["properties"][key]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            if !spec["default"].is_null() {
+                let default = &spec["default"];
+                resolved[name] = if spec["kind"] == "text" && !default.is_array() {
+                    serde_json::json!({"text":[default]})
+                } else {
+                    serde_json::json!({"json":default})
+                };
+                continue;
+            }
+            if spec["required"] == false && name != "base_url" {
+                resolved
+                    .as_object_mut()
+                    .expect("parameter mapping")
+                    .remove(name);
+                continue;
+            }
+            return Err(format!("missing student input {key} for {name}"));
+        };
+        if spec["max_bytes"]
+            .as_u64()
+            .is_some_and(|max| raw.len() as u64 > max)
+        {
+            return Err(invalid());
+        }
+        if name == "base_url" && !valid_origin(raw) {
+            return Err(invalid());
+        }
+        let value = match spec["kind"].as_str() {
+            Some("integer") => {
+                let n = raw.parse::<i64>().map_err(|_| invalid())?;
+                if spec["minimum"].as_i64().is_some_and(|min| n < min)
+                    || spec["maximum"].as_i64().is_some_and(|max| n > max)
+                {
+                    return Err(invalid());
+                }
+                Value::from(n)
+            }
+            Some("boolean") => Value::from(raw.parse::<bool>().map_err(|_| invalid())?),
+            Some("text" | "scalar") => Value::from(raw),
+            _ => return Err(invalid()),
+        };
+        resolved[name] = if spec["kind"] == "text" {
+            serde_json::json!({"text":[value]})
+        } else if spec["cardinality"] == "many" {
+            serde_json::json!({"list":[value]})
+        } else {
+            serde_json::json!({"scalar":value})
+        };
+    }
+    Ok(resolved)
+}
+
+pub fn valid_origin(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.port().is_none()
+    })
 }
 
 /// Resolve deferred scalar parameters from successful, committed earlier observations.
@@ -3081,6 +3165,43 @@ mod selected_results_tests {
             )
             .unwrap_err()
             .contains("declared predecessor")
+        );
+    }
+}
+
+#[cfg(test)]
+mod student_input_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn typed_inputs_are_checked_before_dispatch() {
+        let bindings = json!({"base_url":{"student_property":"api"},"limit":{"student_property":"n"},"flag":{"student_property":"b"}});
+        let operation = json!({"parameters":{"base_url":{"kind":"text","required":true},"limit":{"kind":"integer","minimum":1,"maximum":10},"flag":{"kind":"boolean"}}});
+        let mut student =
+            json!({"properties":{"api":"https://demo.example.invalid/prod","n":"007","b":"false"}});
+        let resolved = student_bindings(&bindings, &operation, &student).unwrap();
+        assert_eq!(resolved["limit"]["scalar"], 7);
+        assert_eq!(resolved["flag"]["scalar"], false);
+        assert_eq!(
+            resolved["base_url"]["text"][0],
+            "https://demo.example.invalid/prod"
+        );
+        for (field, value) in [
+            ("api", "ftp://example.invalid"),
+            ("api", "https://user:pass@example.invalid"),
+            ("api", ""),
+            ("n", "11"),
+            ("b", "no"),
+        ] {
+            let mut invalid = student.clone();
+            invalid["properties"][field] = json!(value);
+            assert!(student_bindings(&bindings, &operation, &invalid).is_err());
+        }
+        student["properties"]["api"] = Value::Null;
+        assert!(
+            student_bindings(&bindings, &operation, &student)
+                .unwrap_err()
+                .contains("missing student input api")
         );
     }
 }

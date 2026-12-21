@@ -4,6 +4,7 @@
 pub mod roster;
 mod settings;
 pub mod standalone;
+pub mod student;
 mod yaml;
 
 use std::{
@@ -58,15 +59,25 @@ pub fn resolve(
     group: Option<&str>,
     install: &Installation,
 ) -> Result<ResolvedProject> {
+    resolve_candidate(start, explicit, group, install, None)
+}
+
+pub fn resolve_candidate(
+    start: &Path,
+    explicit: bool,
+    group: Option<&str>,
+    install: &Installation,
+    candidate: Option<Value>,
+) -> Result<ResolvedProject> {
     let root = discover(start, explicit)?;
     let project = Document::load(&root, &root.join("project.yaml"), "project", false)?;
-    let group = select_group(&root, group)?;
+    let group = select_instance(&root, start, group)?;
     let instance_path = root.join("instances").join(&group).join("instance.yaml");
-    if !instance_path.is_file() {
+    if candidate.is_none() && !instance_path.is_file() {
         let roster = root.join("instances").join(&group).join("students.csv");
         if roster.is_file() {
             return Err(format!(
-                "{}: instance is not prepared; roster found at {}. Automatic instance preparation is planned but not yet available.",
+                "{}: instance is not prepared; roster found at {}. Run thot instance prepare --instance {group}.",
                 instance_path.display(),
                 roster.display()
             ));
@@ -76,7 +87,10 @@ pub fn resolve(
             instance_path.display()
         ));
     }
-    let instance = Document::load(&root, &instance_path, "instance", false)?;
+    let instance = match candidate {
+        Some(v) => Document::new(v, &instance_path),
+        None => Document::load(&root, &instance_path, "instance", false)?,
+    };
     let schema = instance.value["schema_version"].as_str();
     let stored_id = match schema {
         Some("thot.instance/v1") => instance.value["group_id"].as_str(),
@@ -190,6 +204,16 @@ pub fn discover(start: &Path, explicit: bool) -> Result<PathBuf> {
     Err(format!("{}: no project.yaml found", root.display()))
 }
 
+pub fn select_instance(root: &Path, start: &Path, requested: Option<&str>) -> Result<String> {
+    let start = start.canonicalize().map_err(|e| e.to_string())?;
+    let nested = start
+        .strip_prefix(root.join("instances"))
+        .ok()
+        .and_then(|p| p.iter().next())
+        .and_then(|s| s.to_str());
+    select_group(root, requested.or(nested))
+}
+
 fn select_group(root: &Path, requested: Option<&str>) -> Result<String> {
     let instances = root.join("instances");
     if let Some(group) = requested {
@@ -207,12 +231,12 @@ fn select_group(root: &Path, requested: Option<&str>) -> Result<String> {
             .file_type()
             .map_err(|error| error.to_string())?
             .is_dir()
-            && entry
+            && (entry
                 .path()
                 .join("instance.yaml")
                 .symlink_metadata()
                 .is_ok()
-            || entry.path().join("students.csv").is_file()
+                || entry.path().join("students.csv").is_file())
         {
             let group = entry
                 .file_name()

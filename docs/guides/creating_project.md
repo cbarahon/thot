@@ -1,6 +1,6 @@
 # Creating a project
 
-**Approved on-demand instance flow, pending implementation.** Keep one reusable assessment for all instances. Reference CSV extras directly in test and evaluation data parameters, e.g. `base_url: $.student.properties.web_ip`. Preserve the header exactly. Use bracket notation for punctuation and spaces. No property declarations are required. See the [complete CSV, test and check example](../configuration.md#csv-and-student-jsonpath). Only declare deliveries when the assessment needs files.
+**On-demand instance flow.** Keep one reusable assessment for all instances. Reference CSV extras directly in test and evaluation data parameters, e.g. `base_url: $.student.properties.web_ip`. Preserve the header exactly. Use bracket notation for punctuation and spaces. No property declarations are required. See the [complete CSV, test and check example](../configuration.md#csv-and-student-jsonpath). Only declare deliveries when the assessment needs files.
 
 The [approved assessment syntax](../configuration.md#ordered-workflow-and-test-settings) adds node-level `flags: [h, c]` for declared switches and maps each resolved parameter to `--parameter_name value`. The installed planner still rejects `flags` and project-defined `extern/<id>`. Use the [tests reference](../reference/tests-reference.md) to check provider compatibility.
 

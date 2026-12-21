@@ -172,6 +172,7 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
     let mut pending = 0;
     let mut running = 0;
     let mut observed_signals = 0;
+    let mut unavailable = 0;
     let mut runner_errors = 0;
     let mut review_hints = 0;
     let mut durations = Vec::new();
@@ -187,6 +188,7 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
         match status {
             "passed" => passed += 1,
             "failed" => failed += 1,
+            "input_unavailable" | "not_delivered" => unavailable += 1,
             "error" | "timed_out" | "cancelled" => errors += 1,
             "skipped" => skipped += 1,
             "running" => running += 1,
@@ -243,6 +245,7 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
         "completed_successfully": passed,
         "failed": failed,
         "errors": errors,
+        "inputs_unavailable": unavailable,
         "runner_errors": runner_errors,
         "observed_signals": observed_signals,
         "review_hints": review_hints,
@@ -407,6 +410,12 @@ fn test_matrix(names: &[String], expedients: &[ExpedientData]) -> Value {
                         .into_iter()
                         .flatten()
                         .find(|row| row["test_id"].as_str() == Some(name));
+                    if let Some(reason) = row
+                        .filter(|r| r["status"] == "input_unavailable")
+                        .and_then(|r| r["process_diagnostic"].as_str())
+                    {
+                        return (name.clone(), json!(reason));
+                    }
                     let value = row
                         .and_then(|row| row["status"].as_str())
                         .map(test_matrix_marker)
@@ -433,7 +442,11 @@ fn check_matrix(names: &[String], expedients: &[ExpedientData]) -> Value {
                 .iter()
                 .map(|name| {
                     let row = find_named_result(&expedient.report["checks"], name);
-                    let value = row.map(check_matrix_marker).unwrap_or_default();
+                    let value = row
+                        .and_then(|r| r["err"].as_str())
+                        .filter(|reason| reason.contains("student input"))
+                        .or_else(|| row.map(check_matrix_marker))
+                        .unwrap_or_default();
                     (name.clone(), json!(value))
                 })
                 .collect::<serde_json::Map<_, _>>();
@@ -507,6 +520,7 @@ fn rubric_results(report: &Value) -> &Value {
 fn test_matrix_marker(status: &str) -> &'static str {
     match status {
         "passed" => "Ok",
+        "not_delivered" => "Missing",
         "failed" | "error" | "timed_out" | "cancelled" => "X",
         "running" => "R",
         _ => "",
@@ -515,7 +529,12 @@ fn test_matrix_marker(status: &str) -> &'static str {
 
 /// Map the check result `row` to its compact matrix marker.
 fn check_matrix_marker(row: &Value) -> &'static str {
-    if !row["err"].is_null() || row["result"].as_i64() == Some(0) {
+    if row["err"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("student input"))
+    {
+        "Input"
+    } else if !row["err"].is_null() || row["result"].as_i64() == Some(0) {
         "X"
     } else if row["result"].as_i64() == Some(1) {
         "Ok"
@@ -669,6 +688,7 @@ struct TestCounts {
 fn test_status_label(status: &str) -> &'static str {
     match status {
         "passed" => "pass",
+        "input_unavailable" | "not_delivered" => "missing",
         "not_run" | "pending" | "queued" => "pending",
         "running" => "running",
         _ => "error",
@@ -713,7 +733,12 @@ pub(crate) fn build(run: &Run, report: Report) -> Value {
     let all = expedients(run);
     let tested: Vec<_> = all
         .iter()
-        .filter(|row| row.report["has_delivery"] == true)
+        .filter(|row| {
+            row.report["has_delivery"] == true
+                || run.plan["deliveries"]
+                    .as_object()
+                    .is_some_and(|roles| roles.is_empty())
+        })
         .cloned()
         .collect();
     let tests = run.columns("tests");

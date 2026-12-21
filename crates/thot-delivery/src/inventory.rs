@@ -6,6 +6,9 @@ use std::path::Path;
 ///
 /// Symlinks and special files are rejected. File contents are never opened or copied.
 pub fn local_files(root: &Path) -> Result<Vec<(String, String)>, String> {
+    local_entries(root, false)
+}
+pub fn local_entries(root: &Path, directories: bool) -> Result<Vec<(String, String)>, String> {
     let metadata =
         std::fs::symlink_metadata(root).map_err(|error| format!("{}: {error}", root.display()))?;
     if !metadata.file_type().is_dir() {
@@ -31,8 +34,15 @@ pub fn local_files(root: &Path) -> Result<Vec<(String, String)>, String> {
                 ));
             }
             if file_type.is_dir() {
+                if directories && directory == root {
+                    let name = entry
+                        .file_name()
+                        .into_string()
+                        .map_err(|_| "invalid directory name")?;
+                    files.push((name.clone(), name));
+                }
                 pending.push(entry.path());
-            } else if file_type.is_file() {
+            } else if !directories && file_type.is_file() {
                 let path = entry.path();
                 let locator = path
                     .strip_prefix(root)

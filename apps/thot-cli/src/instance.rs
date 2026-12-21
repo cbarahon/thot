@@ -2,10 +2,7 @@ use serde_yaml::{Mapping, Value};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
-        io::AsRawFd,
-    },
+    os::unix::{fs::OpenOptionsExt, io::AsRawFd},
     path::{Path, PathBuf},
 };
 use thot_core::on_demand::discover;
@@ -72,6 +69,7 @@ pub fn review(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::E
     let instance: Value = serde_yaml::from_slice(&fs::read(&path)?)?;
     let assessment: Value =
         serde_yaml::from_slice(&fs::read(root.join("definition/assessment.yaml"))?)?;
+    readiness(&assessment, &instance);
     let roles = assessment["deliveries"]
         .as_mapping()
         .into_iter()
@@ -131,7 +129,8 @@ pub fn review(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::E
     for assignment in &assignments {
         if assignment["student_id"].as_str().unwrap_or("").is_empty() {
             println!(
-                "unresolved\t{}",
+                "unresolved\t{}\t{}",
+                assignment["reason"].as_str().unwrap_or("review required"),
                 serde_yaml::to_string(&assignment["resources"])?.trim()
             );
         }
@@ -146,8 +145,14 @@ pub fn set(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Erro
         &options,
         &["project", "instance", "student", "property", "value"],
     )?;
-    let root = thot_core::on_demand::discover(Path::new(required(&options, "project")?), true)?;
-    let id = required(&options, "instance")?;
+    let chosen = options.get("project").map_or(start, Path::new);
+    let root = discover(chosen, options.contains_key("project"))?;
+    let selected = thot_core::on_demand::select_instance(
+        &root,
+        chosen,
+        options.get("instance").map(String::as_str),
+    )?;
+    let id = selected.as_str();
     let student = required(&options, "student")?;
     let property = required(&options, "property")?;
     let value = required(&options, "value")?;
@@ -173,15 +178,20 @@ pub fn assign(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::E
     check_options(
         &options,
         &[
-            "project", "instance", "student", "delivery", "source", "locator", "name",
+            "project", "instance", "student", "delivery", "source", "locator", "name", "file",
         ],
     )?;
-    let root = thot_core::on_demand::discover(Path::new(required(&options, "project")?), true)?;
-    let id = required(&options, "instance")?;
+    let chosen = options.get("project").map_or(start, Path::new);
+    let root = discover(chosen, options.contains_key("project"))?;
+    let selected = thot_core::on_demand::select_instance(
+        &root,
+        chosen,
+        options.get("instance").map(String::as_str),
+    )?;
+    let id = selected.as_str();
     let student = required(&options, "student")?;
     let role = required(&options, "delivery")?;
-    let source = required(&options, "source")?;
-    let locator = required(&options, "locator")?;
+
     let name = options.get("name");
     let directory = root.join("instances").join(id);
     let _lock = InstanceLock::acquire(&directory)?;
@@ -198,6 +208,45 @@ pub fn assign(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::E
     }) {
         return Err(format!("unknown student ID {student:?}").into());
     }
+    let mut selected_file = None;
+    if let Some(file) = options.get("file") {
+        if options.contains_key("locator") {
+            return Err("choose --file or --locator".into());
+        }
+        let mut matches = Vec::new();
+        for (key, settings) in instance["sources"].as_mapping().into_iter().flatten() {
+            let source = key.as_str().ok_or("invalid source")?;
+            if options.get("source").is_some_and(|id| id != source) {
+                continue;
+            }
+            if settings["kind"] == "local" {
+                let path = settings["path"].as_str().unwrap_or("deliveries");
+                thot_core::on_demand::validate_local_path(path, "source.path")?;
+                if path != "deliveries" && !path.starts_with("deliveries/") {
+                    return Err("source must be inside deliveries".into());
+                }
+                for (locator, name) in thot_delivery::inventory::local_entries(
+                    &directory.join(path),
+                    assessment["deliveries"][role]["kind"] == "directory",
+                )? {
+                    if file == &name || file == &locator {
+                        matches.push((source.to_owned(), format!("file:{locator}")))
+                    }
+                }
+            }
+        }
+        if matches.len() != 1 {
+            return Err("file absent or ambiguous; specify --source and --locator".into());
+        }
+        selected_file = matches.pop();
+    }
+    let (source, locator) = match &selected_file {
+        Some((s, l)) => (s.as_str(), l.as_str()),
+        None => (
+            required(&options, "source")?,
+            required(&options, "locator")?,
+        ),
+    };
     if instance["sources"][source].is_null() {
         return Err(format!("unknown source {source:?}").into());
     }
@@ -214,7 +263,10 @@ pub fn assign(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::E
             if source_root != "deliveries" && !source_root.starts_with("deliveries/") {
                 return Err("local source.path must be inside deliveries/".into());
             }
-            let inventory = thot_delivery::inventory::local_files(&directory.join(source_root))?;
+            let inventory = thot_delivery::inventory::local_entries(
+                &directory.join(source_root),
+                assessment["deliveries"][role]["kind"] == "directory",
+            )?;
             if !inventory.iter().any(|(path, _)| path == relative) {
                 return Err(
                     format!("local locator {relative:?} is absent from source {source:?}").into(),
@@ -262,6 +314,7 @@ pub fn assign(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::E
         instance["assignments"] = Value::Sequence(Vec::new());
     }
     let assignments = instance["assignments"].as_sequence_mut().unwrap();
+    move_binding(assignments, student, role, source, locator);
     let mut index = assignments
         .iter()
         .position(|row| row["student_id"].as_str() == Some(student));
@@ -299,18 +352,26 @@ fn context(start: &Path, args: &[String]) -> Result<(PathBuf, String), Box<dyn s
         options.get("project").map_or(start, Path::new),
         options.contains_key("project"),
     )?;
-    let id = required(&options, "instance")?.to_owned();
-    thot_core::on_demand::validate_id(&id, "instance")?;
+    let id = thot_core::on_demand::select_instance(
+        &root,
+        options.get("project").map_or(start, Path::new),
+        options.get("instance").map(String::as_str),
+    )?;
     Ok((root, id))
 }
 
 fn options(args: &[String]) -> Result<BTreeMap<String, String>, String> {
     let mut result = BTreeMap::new();
     let mut index = 0;
+    if let Some(path) = args.first().filter(|v| !v.starts_with('-')) {
+        result.insert("project".to_owned(), path.clone());
+        index = 1;
+    }
     while index < args.len() {
         let key = args[index]
             .strip_prefix("--")
             .ok_or_else(|| format!("expected option, got {:?}", args[index]))?;
+        let key = if key == "group" { "instance" } else { key };
         let value = args
             .get(index + 1)
             .ok_or_else(|| format!("--{key} requires a value"))?;
@@ -423,14 +484,13 @@ fn update_overrides_and_instance(
             "instance.bak_{}",
             chrono::Utc::now().format("%Y%m%d_%H%M%S_%9f")
         ));
-        fs::copy(&instance_path, &backup)?;
-        crate::assignments::atomic_replace(
-            &instance_path,
-            &bytes,
-            metadata.permissions().mode() & 0o777,
-        )?;
-    }
-    if managed {
+        atomic_write(&backup, &current)?;
+        if managed {
+            publish_managed(&directory, &bytes, &preparation_input_digest(root, id)?)?
+        } else {
+            atomic_write(&instance_path, &bytes)?
+        }
+    } else if managed {
         update_state(&directory, &bytes, &preparation_input_digest(root, id)?)?;
     }
     Ok(())
@@ -465,11 +525,14 @@ impl InstanceLock {
             .create(true)
             .truncate(false)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(directory.join(".instance.lock"))?;
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        Ok(Self(file))
+        let lock = Self(file);
+        recover_publication(directory)?;
+        Ok(lock)
     }
 }
 impl Drop for InstanceLock {
@@ -480,8 +543,518 @@ impl Drop for InstanceLock {
     }
 }
 
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// A pending digest is durable before the output changes. A later writer can
+/// finish publication only if the actual bytes agree with that digest.
+fn recover_publication(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let pending = directory.join(".instance-pending.yaml");
+    if !pending.try_exists()? {
+        return Ok(());
+    }
+    if !pending.symlink_metadata()?.is_file() {
+        return Err("invalid instance publication journal".into());
+    }
+    let state: Value = serde_yaml::from_slice(&fs::read(&pending)?)?;
+    let target = directory.join("instance.yaml");
+    if target.symlink_metadata().is_ok_and(|m| m.is_file())
+        && state["output_sha256"].as_str() == Some(&digest(&fs::read(target)?))
+    {
+        fs::rename(pending, directory.join(".instance-state.yaml"))?;
+    } else {
+        fs::remove_file(pending)?;
+    }
+    fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+fn publish_managed(
+    directory: &Path,
+    output: &[u8],
+    inputs: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pending = directory.join(".instance-pending.yaml");
+    atomic_write(&pending, state_bytes(output, inputs)?.as_bytes())?;
+    atomic_write(&directory.join("instance.yaml"), output)?;
+    fs::rename(pending, directory.join(".instance-state.yaml"))?;
+    fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+fn state_bytes(output: &[u8], input_digest: &str) -> Result<String, serde_yaml::Error> {
+    serde_yaml::to_string(
+        &serde_json::json!({"schema_version":"thot.instance-state/v1","input_sha256":input_digest,"output_sha256":digest(output)}),
+    )
+}
+
+pub(crate) fn update_state(
+    directory: &Path,
+    output: &[u8],
+    input_digest: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let state = state_bytes(output, input_digest)?;
+    atomic_write(&directory.join(".instance-state.yaml"), state.as_bytes())
+}
+
+pub(crate) fn preparation_input_digest(
+    root: &Path,
+    id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let directory = root.join("instances").join(id);
+    let paths = [
+        directory.join("students.csv"),
+        root.join("sources.yaml"),
+        directory.join("sources.yaml"),
+        root.join("definition/assessment.yaml"),
+        directory.join("overrides.yaml"),
+    ];
+    let mut hasher = Sha256::new();
+    for path in paths {
+        hasher.update(
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_bytes(),
+        );
+        match fs::read(path) {
+            Ok(bytes) => {
+                hasher.update([1]);
+                hasher.update(bytes);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hasher.update([0]),
+            Err(error) => return Err(error.into()),
+        }
+        hasher.update([0xff]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Prepare a roster-only instance from its CSV.
+pub fn prepare(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut project = None;
+    let mut instance = None;
+    let mut dry_run = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--project" if project.is_none() => {
+                index += 1;
+                project = Some(args.get(index).ok_or("--project needs a path")?.as_str());
+            }
+            "--instance" | "--group" if instance.is_none() => {
+                index += 1;
+                instance = Some(args.get(index).ok_or("--instance needs an ID")?.as_str());
+            }
+            "--dry-run" => dry_run = true,
+            value if !value.starts_with('-') && project.is_none() => project = Some(value),
+            value => return Err(format!("unsupported prepare argument {value:?}").into()),
+        }
+        index += 1;
+    }
+    let root = discover(project.map_or(start, Path::new), project.is_some())?;
+    let id =
+        thot_core::on_demand::select_instance(&root, project.map_or(start, Path::new), instance)?;
+    candidate(
+        &root,
+        &id,
+        if dry_run {
+            Mode::Preview
+        } else {
+            Mode::Prepare
+        },
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Preview,
+    Validate,
+    Prepare,
+    Launch,
+}
+
+pub fn candidate(root: &Path, id: &str, mode: Mode) -> Result<Value, Box<dyn std::error::Error>> {
+    let publish = matches!(mode, Mode::Prepare | Mode::Launch);
+    let directory = root.join("instances").join(id);
+    let _lock = publish
+        .then(|| InstanceLock::acquire(&directory))
+        .transpose()?;
+    let target = directory.join("instance.yaml");
+    let roster = directory.join("students.csv");
+    for path in [
+        &target,
+        &roster,
+        &directory.join("overrides.yaml"),
+        &directory.join(".instance-state.yaml"),
+        &directory.join("sources.yaml"),
+        &root.join("sources.yaml"),
+    ] {
+        if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            return Err(format!("{} must be a regular file", path.display()).into());
+        }
+    }
+    let inputs = preparation_input_digest(root, id)?;
+    let students = thot_core::on_demand::roster::parse_roster_csv(&fs::read_to_string(roster)?)?;
+    let assessment = thot_core::on_demand::Document::load(
+        root,
+        &root.join("definition/assessment.yaml"),
+        "assessment",
+        false,
+    )?
+    .value;
+    let mut candidate = serde_yaml::to_value(
+        serde_json::json!({"schema_version":"thot.instance/v2","instance_id":id,"students":students,"assignments":[]}),
+    )?;
+    let current = target.is_file().then(|| fs::read(&target)).transpose()?;
+    if let Some(bytes) = &current {
+        let state_path = directory.join(".instance-state.yaml");
+        if !state_path.is_file() {
+            return Err(format!(
+                "{} is unmanaged; refusing to overwrite it",
+                target.display()
+            )
+            .into());
+        }
+        let state: Value = serde_yaml::from_slice(&fs::read(state_path)?)?;
+        if state["output_sha256"].as_str() != Some(&digest(bytes)) {
+            return Err(
+                "instance differs from last generated version; refusing to overwrite manual edits"
+                    .into(),
+            );
+        }
+    }
+    if assessment["deliveries"]
+        .as_mapping()
+        .is_some_and(|m| !m.is_empty())
+    {
+        candidate = crate::deliveries::match_candidate(
+            root,
+            id,
+            candidate,
+            &assessment,
+            None,
+            None,
+            !publish,
+        )?;
+    }
+    let overrides = directory.join("overrides.yaml");
+    if overrides.is_file() {
+        apply_overrides(
+            &mut candidate,
+            &serde_yaml::from_slice(&fs::read(overrides)?)?,
+            &assessment,
+            !publish,
+        )?;
+    }
+    thot_engine::planning::validate_candidate(&directory, &candidate, &assessment)?;
+    if mode == Mode::Preview {
+        preview(&target, &students)?;
+    }
+    if matches!(mode, Mode::Preview | Mode::Launch) {
+        readiness(&assessment, &candidate);
+    }
+    if !publish {
+        return Ok(candidate);
+    }
+    let output = serde_yaml::to_string(&candidate)?;
+    if inputs != preparation_input_digest(root, id)?
+        || current != target.is_file().then(|| fs::read(&target)).transpose()?
+    {
+        return Err("instance inputs changed during preparation; retry".into());
+    }
+    if let Some(bytes) = &current {
+        let prior: Value = serde_yaml::from_slice(bytes)?;
+        if mode == Mode::Launch {
+            let ids = students
+                .iter()
+                .map(|student| student["student_id"].as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            if prior["students"]
+                .as_sequence()
+                .into_iter()
+                .flatten()
+                .any(|row| !ids.contains(&row["student_id"].as_str()))
+            {
+                return Err("roster removes students; review with instance prepare --dry-run and prepare explicitly before launch".into());
+            }
+        }
+        if prior == candidate {
+            let state: Value =
+                serde_yaml::from_slice(&fs::read(directory.join(".instance-state.yaml"))?)?;
+            if state["input_sha256"] != inputs.as_str() {
+                update_state(&directory, bytes, &inputs)?;
+            }
+            return Ok(candidate);
+        }
+        let backup = directory.join(format!(
+            "instance.bak_{}",
+            chrono::Utc::now().format("%Y%m%d_%H%M%S_%9f")
+        ));
+        atomic_write(&backup, bytes)?;
+        println!("Previous version saved to {}", backup.display());
+    }
+    publish_managed(&directory, output.as_bytes(), &inputs)?;
+    println!(
+        "Prepared {} students in {}",
+        students.len(),
+        target.display()
+    );
+    Ok(candidate)
+}
+
+fn preview(target: &Path, students: &[Value]) -> Result<(), Box<dyn std::error::Error>> {
+    let candidate_ids = students
+        .iter()
+        .filter_map(|row| row["student_id"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if target.is_file() {
+        let old: Value = serde_yaml::from_slice(&fs::read(target)?)?;
+        let old_ids = old["students"]
+            .as_sequence()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["student_id"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let added = candidate_ids
+            .difference(&old_ids)
+            .copied()
+            .collect::<Vec<_>>();
+        let removed = old_ids
+            .difference(&candidate_ids)
+            .copied()
+            .collect::<Vec<_>>();
+        println!(
+            "Preview {}: {} students; added {:?}; removed {:?}. No files or inventory were changed.",
+            target.display(),
+            candidate_ids.len(),
+            added,
+            removed
+        );
+    } else {
+        println!(
+            "Preview {}: create with {} students. No files or inventory were changed.",
+            target.display(),
+            candidate_ids.len()
+        );
+    }
+
+    Ok(())
+}
+
+/// Remove the selected item from automatic matches and retain displaced files for review.
+fn move_binding(rows: &mut Vec<Value>, student: &str, role: &str, source: &str, locator: &str) {
+    let mut displaced = Vec::new();
+    for row in rows.iter_mut() {
+        let selected = row["student_id"].as_str() == Some(student);
+        if let Some(resources) = row["resources"].as_mapping_mut() {
+            resources.retain(|key,value|{
+if value["source"]==source && value["locator"]==locator{return false}
+if selected && key==role{
+displaced.push(serde_yaml::to_value(serde_json::json!({"student_id":"","reason":"displaced by manual correction","resources":{(role):value}})).expect("serializable resource"));
+return false
+}
+true
+});
+        }
+    }
+    rows.retain(|row| row["resources"].as_mapping().is_some_and(|m| !m.is_empty()));
+    rows.extend(displaced);
+}
+
+fn apply_overrides(
+    instance: &mut Value,
+    overrides: &Value,
+    assessment: &Value,
+    offline: bool,
+) -> Result<(), String> {
+    if overrides["schema_version"].as_str() != Some("thot.instance-overrides/v1") {
+        return Err("overrides.yaml has an unsupported schema_version".into());
+    }
+    let students = overrides["students"]
+        .as_mapping()
+        .ok_or("overrides.yaml students must be a mapping")?;
+    let mut corrected = std::collections::BTreeSet::new();
+    let mut roster = instance["students"]
+        .as_sequence()
+        .cloned()
+        .ok_or("instance students must be a sequence")?;
+    let sources = instance["sources"].clone();
+    let mut assignments = instance["assignments"]
+        .as_sequence()
+        .cloned()
+        .unwrap_or_default();
+    for (student_key, correction) in students {
+        let student_id = student_key
+            .as_str()
+            .ok_or("override student IDs must be strings")?;
+        let row = roster
+            .iter_mut()
+            .find(|row| row["student_id"].as_str() == Some(student_id))
+            .ok_or_else(|| format!("orphaned override for removed student {student_id:?}"))?;
+        if let Some(properties) = correction["properties"].as_mapping() {
+            if !row["properties"].is_mapping() {
+                row["properties"] = Value::Mapping(Mapping::new());
+            }
+            for (key, value) in properties {
+                row["properties"][key.clone()] = value.clone();
+            }
+        }
+        if let Some(deliveries) = correction["deliveries"].as_mapping() {
+            for (role_key, binding) in deliveries {
+                let role = role_key
+                    .as_str()
+                    .ok_or("override delivery IDs must be strings")?;
+                if assessment["deliveries"].get(role).is_none() {
+                    return Err(format!(
+                        "orphaned override for removed delivery role {role:?}"
+                    ));
+                }
+                if sources
+                    .get(binding["source"].as_str().unwrap_or(""))
+                    .is_none()
+                {
+                    return Err(format!(
+                        "override for {student_id:?}/{role:?} uses an unknown source"
+                    ));
+                }
+                let source_id = binding["source"].as_str().unwrap_or("");
+                let locator = binding["locator"].as_str().ok_or_else(|| {
+                    format!("override for {student_id:?}/{role:?} needs a locator")
+                })?;
+                if !corrected.insert((source_id, locator)) {
+                    return Err("multiple overrides select the same delivery".into());
+                }
+                let inventoried = assignments.iter().any(|assignment| {
+                    assignment["resources"]
+                        .as_mapping()
+                        .is_some_and(|resources| {
+                            resources.values().any(|resource| {
+                                resource["source"].as_str() == Some(source_id)
+                                    && resource["locator"].as_str() == Some(locator)
+                            })
+                        })
+                });
+                if !(inventoried || offline && sources[source_id]["kind"] == "gdrive") {
+                    return Err(format!(
+                        "stale delivery override for {student_id:?}/{role:?}: {source_id}:{locator} is not in the current inventory"
+                    ));
+                }
+                move_binding(&mut assignments, student_id, role, source_id, locator);
+                let index = assignments
+                    .iter()
+                    .position(|row| row["student_id"].as_str() == Some(student_id));
+                if index.is_none() {
+                    assignments.push(Value::Mapping(Mapping::from_iter([
+                        (Value::from("student_id"), Value::from(student_id)),
+                        (Value::from("resources"), Value::Mapping(Mapping::new())),
+                    ])));
+                }
+                let index = index.unwrap_or(assignments.len() - 1);
+                assignments[index]["resources"][role] = binding.clone();
+            }
+        }
+    }
+    instance["students"] = Value::Sequence(roster);
+    instance["assignments"] = Value::Sequence(assignments);
+    Ok(())
+}
+
+pub fn readiness(assessment: &Value, instance: &Value) {
+    use thot_core::on_demand::student::student_property_selector;
+    let mut required = BTreeMap::new();
+    let mut destinations = BTreeMap::new();
+    for platform in assessment["platforms"].as_sequence().into_iter().flatten() {
+        for test in platform["tests"].as_sequence().into_iter().flatten() {
+            for (name, value) in test["parameters"].as_mapping().into_iter().flatten() {
+                if let Some(key) = value.as_str().and_then(student_property_selector) {
+                    let url = name == "base_url";
+                    let writes = url
+                        && matches!(
+                            test["parameters"]["method"].as_str(),
+                            Some("POST" | "PATCH" | "PUT" | "DELETE")
+                        );
+                    let entry = required.entry(key).or_insert((false, false));
+                    entry.0 |= url;
+                    entry.1 |= writes;
+                }
+            }
+        }
+    }
+    for check in assessment["checks"]
+        .as_mapping()
+        .into_iter()
+        .flatten()
+        .map(|(_, v)| v)
+    {
+        if let Some(key) = check["parameters"]["equals"]
+            .as_str()
+            .and_then(student_property_selector)
+        {
+            required.entry(key).or_insert((false, false));
+        }
+    }
+    for mark in assessment["marks"]
+        .as_mapping()
+        .into_iter()
+        .flatten()
+        .map(|(_, v)| v)
+    {
+        for value in mark["values"]
+            .as_mapping()
+            .into_iter()
+            .flatten()
+            .map(|(_, v)| v)
+        {
+            if let Some(key) = value.as_str().and_then(student_property_selector) {
+                required.entry(key).or_insert((false, false));
+            }
+        }
+    }
+    if required.is_empty() {
+        return;
+    }
+    let mut counts = BTreeMap::new();
+    for row in instance["students"].as_sequence().into_iter().flatten() {
+        let mut missing = Vec::new();
+        let id = row["student_id"].as_str().unwrap_or_default();
+        for (key, (url, writes)) in &required {
+            match row["properties"][key].as_str() {
+                Some(raw)
+                    if !raw.trim().is_empty()
+                        && (!url || thot_engine::execution::valid_origin(raw)) =>
+                {
+                    if *writes
+                        && let Some(previous) = destinations.insert(raw.trim_end_matches('/'), id)
+                        && previous != id
+                    {
+                        eprintln!(
+                            "Warning: {previous} and {id} share a write destination for {key}"
+                        );
+                    }
+                }
+                Some(_) => missing.push(format!("invalid {key}")),
+                None => missing.push(format!("missing {key}")),
+            }
+        }
+        let status = if missing.is_empty() {
+            "ready".to_owned()
+        } else {
+            missing.join(", ")
+        };
+        println!("{id}\t{status}");
+        *counts.entry(status).or_insert(0) += 1;
+    }
+    for (status, count) in counts {
+        println!("{count} {status}");
+    }
+}
+
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 
@@ -667,405 +1240,20 @@ mod tests {
         worker.join().unwrap();
         let _ = fs::remove_dir_all(root);
     }
-}
-
-fn digest(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-pub(crate) fn update_state(
-    directory: &Path,
-    output: &[u8],
-    input_digest: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let state = serde_yaml::to_string(
-        &serde_json::json!({"schema_version":"thot.instance-state/v1","input_sha256":input_digest,"output_sha256":digest(output)}),
-    )?;
-    atomic_write(&directory.join(".instance-state.yaml"), state.as_bytes())
-}
-
-pub(crate) fn preparation_input_digest(
-    root: &Path,
-    id: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    use sha2::{Digest, Sha256};
-    let directory = root.join("instances").join(id);
-    let paths = [
-        directory.join("students.csv"),
-        root.join("sources.yaml"),
-        directory.join("sources.yaml"),
-        root.join("definition/assessment.yaml"),
-        directory.join("overrides.yaml"),
-    ];
-    let mut hasher = Sha256::new();
-    for path in paths {
-        hasher.update(
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .as_bytes(),
-        );
-        match fs::read(path) {
-            Ok(bytes) => {
-                hasher.update([1]);
-                hasher.update(bytes);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hasher.update([0]),
-            Err(error) => return Err(error.into()),
+    #[test]
+    fn interrupted_publication_only_recovers_matching_bytes() {
+        let root = project();
+        let pending = root.join(".instance-pending.yaml");
+        let target = root.join("instance.yaml");
+        let state = root.join(".instance-state.yaml");
+        for bytes in [b"old", b"new"] {
+            atomic_write(&pending, state_bytes(b"new", "inputs").unwrap().as_bytes()).unwrap();
+            atomic_write(&target, bytes).unwrap();
+            let _guard = InstanceLock::acquire(&root).unwrap();
+            assert_eq!(state.exists(), bytes == b"new");
+            assert!(!pending.exists());
+            assert_eq!(fs::read(&target).unwrap(), bytes);
         }
-        hasher.update([0xff]);
+        fs::remove_dir_all(root).unwrap();
     }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// Prepare a roster-only instance from its CSV.
-pub fn prepare(start: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut project = None;
-    let mut instance = None;
-    let mut dry_run = false;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--project" => {
-                index += 1;
-                project = Some(args.get(index).ok_or("--project needs a path")?.as_str());
-            }
-            "--instance" | "--group" => {
-                index += 1;
-                instance = Some(args.get(index).ok_or("--instance needs an ID")?.as_str());
-            }
-            "--dry-run" => dry_run = true,
-            value if !value.starts_with('-') && project.is_none() => project = Some(value),
-            value => return Err(format!("unsupported prepare argument {value:?}").into()),
-        }
-        index += 1;
-    }
-    let root = discover(project.map_or(start, Path::new), project.is_some())?;
-    let instances = root.join("instances");
-    let id =
-        match instance {
-            Some(id) => id.to_owned(),
-            None => {
-                let candidates = fs::read_dir(&instances)?
-                    .filter_map(Result::ok)
-                    .filter(|entry| {
-                        entry.file_type().is_ok_and(|t| t.is_dir())
-                            && entry.path().join("students.csv").is_file()
-                    })
-                    .collect::<Vec<_>>();
-                match candidates.as_slice() {
-                    [entry] => entry.file_name().to_string_lossy().into_owned(),
-                    [] => return Err(
-                        "no students.csv roster found; specify an instance containing students.csv"
-                            .into(),
-                    ),
-                    _ => {
-                        return Err(format!(
-                            "select an instance with --instance ({})",
-                            candidates
-                                .iter()
-                                .map(|e| e.file_name().to_string_lossy().into_owned())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                        .into());
-                    }
-                }
-            }
-        };
-    thot_core::on_demand::validate_id(&id, "instance")?;
-    let directory = instances.join(&id);
-    fs::create_dir_all(&directory)?;
-    let roster_path = directory.join("students.csv");
-    let csv = fs::read_to_string(&roster_path)?;
-    let students = thot_core::on_demand::roster::parse_roster_csv(&csv)?;
-    let assessment_path = root.join("definition/assessment.yaml");
-    let assessment: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&assessment_path)?)?;
-    let needs_deliveries = assessment["deliveries"]
-        .as_mapping()
-        .is_some_and(|m| !m.is_empty());
-    let mut instance_doc = serde_yaml::Mapping::new();
-    instance_doc.insert("schema_version".into(), "thot.instance/v2".into());
-    instance_doc.insert("instance_id".into(), id.as_str().into());
-    instance_doc.insert(
-        "students".into(),
-        serde_yaml::Value::Sequence(students.clone()),
-    );
-    instance_doc.insert("assignments".into(), Value::Sequence(Vec::new()));
-    let target = directory.join("instance.yaml");
-    if target.is_file() {
-        let current: Value = serde_yaml::from_slice(&fs::read(&target)?)?;
-        if let Some(sources) = current.get("sources") {
-            instance_doc.insert(Value::from("sources"), sources.clone());
-        }
-    }
-    let output = serde_yaml::to_string(&serde_yaml::Value::Mapping(instance_doc))?;
-    if dry_run {
-        preview(&target, &output, &students)?;
-        return Ok(());
-    }
-    let _lock = InstanceLock::acquire(&directory)?;
-    if target.is_file() && !needs_deliveries {
-        let current = fs::read(&target)?;
-        let state_path = directory.join(".instance-state.yaml");
-        if !state_path.is_file() {
-            return Err(format!(
-                "{} is unmanaged; refusing to overwrite it",
-                target.display()
-            )
-            .into());
-        }
-        let state: Value = serde_yaml::from_slice(&fs::read(state_path)?)?;
-        if state["output_sha256"].as_str() != Some(&digest(&current)) {
-            return Err(format!(
-                "{} differs from the last generated version; refusing to overwrite manual edits",
-                target.display()
-            )
-            .into());
-        }
-        let mut candidate: Value = serde_yaml::from_str(&output)?;
-        let override_path = directory.join("overrides.yaml");
-        if override_path.is_file() {
-            let overrides: Value = serde_yaml::from_slice(&fs::read(override_path)?)?;
-            apply_overrides(&mut candidate, &overrides, &assessment)?;
-        }
-        let current_value: Value = serde_yaml::from_slice(&current)?;
-        if candidate == current_value {
-            update_state(&directory, &current, &preparation_input_digest(&root, &id)?)?;
-            println!(
-                "{} already matches current inputs; no instance write needed",
-                target.display()
-            );
-            return Ok(());
-        }
-    }
-    let previous = if target.exists() {
-        let current = fs::read(&target)?;
-        let state_path = directory.join(".instance-state.yaml");
-        if !state_path.is_file() {
-            return Err(format!(
-                "{} is unmanaged; add corrections to overrides.yaml or inspect before refreshing",
-                target.display()
-            )
-            .into());
-        }
-        let state: Value = serde_yaml::from_slice(&fs::read(state_path)?)?;
-        if state["output_sha256"].as_str() != Some(&digest(&current)) {
-            return Err(format!(
-                "{} differs from the last generated version; refusing to overwrite manual edits",
-                target.display()
-            )
-            .into());
-        }
-        let backup = directory.join(format!(
-            "instance.bak_{}",
-            chrono::Utc::now().format("%Y%m%d_%H%M%S_%9f")
-        ));
-        fs::copy(&target, &backup)?;
-        Some(backup)
-    } else {
-        None
-    };
-    if target.exists() {
-        let metadata = fs::symlink_metadata(&target)?;
-        crate::assignments::atomic_replace(
-            &target,
-            output.as_bytes(),
-            metadata.permissions().mode() & 0o777,
-        )?;
-    } else {
-        atomic_write(&target, output.as_bytes())?;
-    }
-    let finalized = (|| -> Result<(), Box<dyn std::error::Error>> {
-        if needs_deliveries {
-            crate::deliveries::guess_for_prepare(&[
-                "--project".into(),
-                root.to_string_lossy().into_owned(),
-                "--instance".into(),
-                id.clone(),
-            ])?;
-        }
-        let mut prepared: Value = serde_yaml::from_slice(&fs::read(&target)?)?;
-        let override_path = directory.join("overrides.yaml");
-        if override_path.is_file() {
-            let overrides: Value = serde_yaml::from_slice(&fs::read(&override_path)?)?;
-            apply_overrides(&mut prepared, &overrides, &assessment)?;
-            let bytes = serde_yaml::to_string(&prepared)?.into_bytes();
-            let metadata = fs::symlink_metadata(&target)?;
-            crate::assignments::atomic_replace(
-                &target,
-                &bytes,
-                metadata.permissions().mode() & 0o777,
-            )?;
-        }
-        update_state(
-            &directory,
-            &fs::read(&target)?,
-            &preparation_input_digest(&root, &id)?,
-        )?;
-        Ok(())
-    })();
-    if let Err(error) = finalized {
-        if let Some(backup) = &previous {
-            let bytes = fs::read(backup)?;
-            let metadata = fs::symlink_metadata(&target)?;
-            crate::assignments::atomic_replace(
-                &target,
-                &bytes,
-                metadata.permissions().mode() & 0o777,
-            )?;
-        } else {
-            let _ = fs::remove_file(&target);
-            let _ = fs::remove_file(directory.join(".instance-state.yaml"));
-        }
-        return Err(error);
-    }
-    println!(
-        "Prepared/refreshed {} students in {}",
-        students.len(),
-        target.display()
-    );
-    if let Some(backup) = previous {
-        println!(
-            "Refreshed instance; previous version saved to {}",
-            backup.display()
-        );
-    }
-    Ok(())
-}
-
-fn preview(
-    target: &Path,
-    candidate: &str,
-    students: &[Value],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let candidate_ids = students
-        .iter()
-        .filter_map(|row| row["student_id"].as_str())
-        .collect::<std::collections::BTreeSet<_>>();
-    if target.is_file() {
-        let old: Value = serde_yaml::from_slice(&fs::read(target)?)?;
-        let old_ids = old["students"]
-            .as_sequence()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row["student_id"].as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        let added = candidate_ids
-            .difference(&old_ids)
-            .copied()
-            .collect::<Vec<_>>();
-        let removed = old_ids
-            .difference(&candidate_ids)
-            .copied()
-            .collect::<Vec<_>>();
-        println!(
-            "Preview {}: {} students; added {:?}; removed {:?}. No files or inventory were changed.",
-            target.display(),
-            candidate_ids.len(),
-            added,
-            removed
-        );
-    } else {
-        println!(
-            "Preview {}: create with {} students. No files or inventory were changed.",
-            target.display(),
-            candidate_ids.len()
-        );
-    }
-    let _ = candidate;
-    Ok(())
-}
-
-fn apply_overrides(
-    instance: &mut Value,
-    overrides: &Value,
-    assessment: &Value,
-) -> Result<(), String> {
-    if overrides["schema_version"].as_str() != Some("thot.instance-overrides/v1") {
-        return Err("overrides.yaml has an unsupported schema_version".into());
-    }
-    let students = overrides["students"]
-        .as_mapping()
-        .ok_or("overrides.yaml students must be a mapping")?;
-    let mut roster = instance["students"]
-        .as_sequence()
-        .cloned()
-        .ok_or("instance students must be a sequence")?;
-    let sources = instance["sources"].clone();
-    let mut assignments = instance["assignments"]
-        .as_sequence()
-        .cloned()
-        .unwrap_or_default();
-    for (student_key, correction) in students {
-        let student_id = student_key
-            .as_str()
-            .ok_or("override student IDs must be strings")?;
-        let row = roster
-            .iter_mut()
-            .find(|row| row["student_id"].as_str() == Some(student_id))
-            .ok_or_else(|| format!("orphaned override for removed student {student_id:?}"))?;
-        if let Some(properties) = correction["properties"].as_mapping() {
-            if !row["properties"].is_mapping() {
-                row["properties"] = Value::Mapping(Mapping::new());
-            }
-            for (key, value) in properties {
-                row["properties"][key.clone()] = value.clone();
-            }
-        }
-        if let Some(deliveries) = correction["deliveries"].as_mapping() {
-            for (role_key, binding) in deliveries {
-                let role = role_key
-                    .as_str()
-                    .ok_or("override delivery IDs must be strings")?;
-                if assessment["deliveries"].get(role).is_none() {
-                    return Err(format!(
-                        "orphaned override for removed delivery role {role:?}"
-                    ));
-                }
-                if sources
-                    .get(binding["source"].as_str().unwrap_or(""))
-                    .is_none()
-                {
-                    return Err(format!(
-                        "override for {student_id:?}/{role:?} uses an unknown source"
-                    ));
-                }
-                let source_id = binding["source"].as_str().unwrap_or("");
-                let locator = binding["locator"].as_str().ok_or_else(|| {
-                    format!("override for {student_id:?}/{role:?} needs a locator")
-                })?;
-                let inventoried = assignments.iter().any(|assignment| {
-                    assignment["resources"]
-                        .as_mapping()
-                        .is_some_and(|resources| {
-                            resources.values().any(|resource| {
-                                resource["source"].as_str() == Some(source_id)
-                                    && resource["locator"].as_str() == Some(locator)
-                            })
-                        })
-                });
-                if !inventoried {
-                    return Err(format!(
-                        "stale delivery override for {student_id:?}/{role:?}: {source_id}:{locator} is not in the current inventory"
-                    ));
-                }
-                let index = assignments
-                    .iter()
-                    .position(|row| row["student_id"].as_str() == Some(student_id));
-                if index.is_none() {
-                    assignments.push(Value::Mapping(Mapping::from_iter([
-                        (Value::from("student_id"), Value::from(student_id)),
-                        (Value::from("resources"), Value::Mapping(Mapping::new())),
-                    ])));
-                }
-                let index = index.unwrap_or(assignments.len() - 1);
-                assignments[index]["resources"][role] = binding.clone();
-            }
-        }
-    }
-    instance["students"] = Value::Sequence(roster);
-    instance["assignments"] = Value::Sequence(assignments);
-    Ok(())
 }

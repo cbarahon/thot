@@ -101,6 +101,13 @@ struct Plan {
     origins: BTreeMap<&'static str, BTreeMap<String, PathBuf>>,
 }
 
+/// Validate generated roster and assignment data without requiring an installed catalog.
+pub fn validate_candidate(directory: &Path, instance: &Value, assessment: &Value) -> Result<()> {
+    let deliveries = inputs::deliveries(assessment)?;
+    inputs::read_students(instance, directory, &deliveries)?;
+    Ok(())
+}
+
 /// Compile the selected project into a provider-qualified immutable plan.
 ///
 /// # Parameters
@@ -114,7 +121,17 @@ pub fn compile(
     group: Option<&str>,
     install: &Installation,
 ) -> Result<CompiledPlan> {
-    let source = on_demand::resolve(path, explicit, group, install)?;
+    compile_candidate(path, explicit, group, install, None)
+}
+
+pub fn compile_candidate(
+    path: &Path,
+    explicit: bool,
+    group: Option<&str>,
+    install: &Installation,
+    candidate: Option<serde_yaml::Value>,
+) -> Result<CompiledPlan> {
+    let source = on_demand::resolve_candidate(path, explicit, group, install, candidate)?;
     let catalog = InstallationCatalog::load(&install.catalog)?;
     compile_resolved(source, &catalog, &install.catalog, &install.native)
 }
@@ -278,6 +295,52 @@ fn compile_resolved(
         ]),
     };
     let canonical = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+    let roster = &canonical["snapshots"]["instance"]["students"];
+    let check_key = |key: &str| -> Result<()> {
+        if !roster
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|student| student["properties"].get(key).is_some())
+        {
+            return Err(format!(
+                "unknown student property {key:?} across the roster"
+            ));
+        }
+        Ok(())
+    };
+    for node in canonical["nodes"].as_array().into_iter().flatten() {
+        for binding in node["parameters"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(_, v)| v)
+        {
+            if let Some(key) = binding["student_property"].as_str() {
+                check_key(key)?;
+            }
+        }
+    }
+    fn check_operands(value: &JsonValue, check: &impl Fn(&str) -> Result<()>) -> Result<()> {
+        match value {
+            JsonValue::Object(map) => {
+                if let Some(key) = value["student_property"].as_str() {
+                    check(key)?
+                }
+                for v in map.values() {
+                    check_operands(v, check)?
+                }
+            }
+            JsonValue::Array(items) => {
+                for v in items {
+                    check_operands(v, check)?
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    check_operands(&canonical["evaluation"], &check_key)?;
     let digest = execution_plan_digest(&canonical)?;
     let evaluation_digest = evaluation_plan_snapshot(&canonical)?.digest;
     Ok(CompiledPlan {

@@ -87,8 +87,18 @@ pub(super) fn students(
     project: &ResolvedProject,
     deliveries: &BTreeMap<String, Delivery>,
 ) -> Result<(Vec<Student>, BTreeMap<String, Source>)> {
-    let instance = &project.instance.value;
-    let instance_root = project.root.join("instances").join(&project.group);
+    read_students(
+        &project.instance.value,
+        &project.root.join("instances").join(&project.group),
+        deliveries,
+    )
+}
+
+pub(super) fn read_students(
+    instance: &Value,
+    instance_root: &Path,
+    deliveries: &BTreeMap<String, Delivery>,
+) -> Result<(Vec<Student>, BTreeMap<String, Source>)> {
     let empty = Mapping::new();
     let mut sources = BTreeMap::new();
     for (key, source) in instance
@@ -114,7 +124,7 @@ pub(super) fn students(
                         "{path_field}: source must be inside this instance's deliveries directory"
                     ));
                 }
-                check_existing(&instance_root, relative, true, &path_field)?;
+                check_existing(instance_root, relative, true, &path_field)?;
                 sources.insert(
                     name.to_owned(),
                     Source::Local {
@@ -163,8 +173,11 @@ pub(super) fn students(
         if let Some(raw) = record.get("properties") {
             for (key, value) in map(raw, &format!("{field}.properties"))? {
                 let key = string(key, &format!("{field}.properties key"))?;
+                if value.is_null() {
+                    continue;
+                }
                 let value = string(value, &format!("{field}.properties.{key}"))?;
-                if key == "handtime_url" || key.ends_with("_url") || key == "url" {
+                if key == "handtime_url" {
                     let url = url::Url::parse(value).map_err(|_| {
                         format!("{field}.properties.{key}: expected an HTTP(S) URL")
                     })?;
@@ -233,7 +246,7 @@ pub(super) fn students(
         keys(
             assignment,
             &field,
-            &["student_id", "student_ids", "resources"],
+            &["student_id", "student_ids", "resources", "reason"],
         )?;
         if assignment.get("student_ids").is_some() {
             return Err(format!(
@@ -258,6 +271,13 @@ pub(super) fn students(
                 ));
             }
         };
+        if student.is_none()
+            && assignment["reason"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("explicit CSV reference"))
+        {
+            continue;
+        }
         let resources = map(&assignment["resources"], &format!("{field}.resources"))?;
         if resources.is_empty() {
             return Err(format!("{field}.resources: expected at least one delivery"));

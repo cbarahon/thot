@@ -1,12 +1,12 @@
 # 006 · Prepare assessment instances from rosters and submissions
 
-**Approved for implementation · 2026-12-20.** [ADR 0017](../decisions/0017-automated-instance-preparation.md) records the decision. The [configuration reference](../configuration.md#automated-instance-preparation) specifies the proposed YAML and JSONPath forms.
+**Approved for implementation · 2026-12-20.** [ADR 0017](../decisions/0017-automated-instance-preparation.md) records the decision. The [configuration reference](../configuration.md#automated-instance-preparation) specifies the YAML and JSONPath forms.
 
 ## Goal and baseline
 
 A professor should be able to supply a CSV, add submissions where needed, and assess a class without writing technical instance YAML. An instance identifies one use of a definition. A class can have separate regular and retake instances.
 
-Today `thot-core` selects a group and loads v1 YAML before preparation. A directory containing only a CSV fails validation. The CLI's `deliveries guess` combines roster parsing, inventory, matching and replacement. It recognizes identity columns but discards the rest. The on-demand planner restricts student bindings to `handtime_url` on `base_url`. Existing observation JSONPath filters and earlier sandbox selectors do not supply a general student context for on-demand execution and grading.
+The previous workflow required an instance document before validation. The current CLI constructs a candidate from CSV for validation and publishes it for preparation and new runs. See the [qualification record](#user-test-qualification) for the evidence and remaining live tests.
 
 ## Professor workflow
 
@@ -57,6 +57,7 @@ Persist corrections in `overrides.yaml` keyed by student ID, then `properties` o
 For example, the commands above could produce the following `overrides.yaml` when the local source is `submissions`.
 
 ```yaml
+schema_version: thot.instance-overrides/v1
 students:
   s03:
     properties:
@@ -87,7 +88,7 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 1 · Discovery, terminology and backward compatibility
 
-**Implementation status:** candidate discovery now includes CSV-only directories, --instance aliases --group on validation/run, and thot instance list reports prepared and unprepared candidates. v1 group_id and v2 instance_id are accepted when matching the selected directory. Intake commands accept --instance with --group compatibility, assignment import accepts the instance in its legacy position, and reports filter saved runs with --instance ID.
+**Implementation status** — The CLI and resolver select explicit, enclosing or unique instances across prepared and CSV-only directories. The report reader filters saved runs independently.
 
 - `crates/thot-core/src/on_demand/mod.rs` and `yaml.rs` in that directory — split discovery and selection from document loading. Enumerate prepared and CSV-only candidates under confined paths. Normalize v1 and v2 IDs internally. Reject mismatches, conflicting aliases and unsupported schemas.
 - `apps/thot-cli/src/main.rs`, `jobs.rs`, `deliveries.rs`, `assignments.rs` and **new** `apps/thot-cli/src/instance.rs` — share selection parsing, implement `instance list`, retain positional and `--group` compatibility and explain missing inputs.
@@ -96,7 +97,7 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 2 · CSV import and preparation without files
 
-**Implementation status:** core CSV import and roster-only prepare with dry-run are implemented. They preserve additional headers as string properties, reject duplicate identities and malformed row widths, and refuse to overwrite an existing instance. Delivery-bearing assessments invoke delivery inventory and matching after roster generation.
+**Implementation status** — Roster import and matching share a CSV parser. Blank extras retain their exact keys with null values. Candidate validation checks identity, role, source and assignment data before writing.
 
 - `crates/thot-core/Cargo.toml`, `Cargo.lock`, **new** `crates/thot-core/src/on_demand/roster.rs` and its module export — use a CSV reader supporting BOM, delimiters, quoting and multiline fields. Separate normalized identity matching from exact property keys. Preserve strings, empty cells and all extra columns. Reject structural errors before publishing.
 - `apps/thot-cli/src/deliveries.rs` — replace its private roster parser and identity-only serializer with the shared importer. Preserve existing identity aliases, email fallback and legacy project roster handling.
@@ -105,7 +106,7 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 3 · Shared JSONPath for execution and evaluation
 
-**Implementation status:** simple and bracketed student properties bind scalar text test parameters. Numeric formula marks and JSONPath scalar comparisons resolve properties from each student's frozen run plan. Missing evaluation properties remain pending. URL properties are checked during planning, and HTTP/REST origin-relative paths preserve an API stage prefix. Legacy Handtime binding remains supported.
+**Implementation status** — Workflow and evaluation use the same property selector parser. The planner checks header existence. Execution resolves typed data from one frozen student before dispatch. Invalid or missing inputs leave affected checks pending. JSON comparisons, exit code expectations and formula marks can reference properties.
 
 - **New** `crates/thot-core/src/on_demand/student.rs` and its sibling `mod.rs` — define the exact-key student context, parsed selectors, alias precedence, literal escape, cardinality and conversion diagnostics. Validate header availability across the roster separately from per-row availability.
 - `crates/thot-engine/src/planning/{inputs,workflow,mod}.rs`, `execution.rs` and `execution/scheduler_tests.rs` — remove the application-specific allowlist, compile typed student bindings, freeze values and resolve only the current student's inputs. Validate final operation arguments. Propagate unavailability only to dependent work. Keep delivery and prior-result bindings separate.
@@ -115,7 +116,7 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 4 · Local, Drive and mixed delivery matching
 
-**Implementation status:** delivery matching is a reusable `thot-delivery::matching` module. Preparation invokes `deliveries guess` for assessments with delivery roles; source resolution merges project `sources.yaml`, instance `sources.yaml`, and inline instance overrides in that order. Local inventory is recursive and rejects symlinks. Drive matching inventories provider metadata through the paginated read-only listing path and leaves downloads to acquisition. Role inference, extension filters, same-name ambiguity, competing candidates, multiple roles, missing roles, blank review rows, explicit CSV references, and provider errors are covered by library/CLI tests. A preparation integration fixture exercises a v2 instance, nested local files, CSV properties, a valid explicit reference and a missing reference. Reporting qualification remains in Sprint 6.
+**Implementation status** — Preparation builds local and Drive matches in memory, retains unresolved reasons and verifies explicit references. Local directory roles select child directories. Offline validation skips Drive inventory and reports the limitation.
 
 - `apps/thot-cli/src/deliveries.rs`, `deliveries/matching.rs`, `crates/thot-delivery/src/{lib,confined,drive}.rs` and **new** `crates/thot-delivery/src/matching.rs` — extract reusable inventory and matching from the CLI. Keep provider-specific listing separate from deterministic candidate ranking. Retain list/get and compatibility behavior for `deliveries guess`.
 - `crates/thot-engine/src/instance.rs`, `planning/inputs.rs` and `crates/thot-core/src/on_demand/mod.rs` — resolve per-instance source settings, default local roots, role filters and explicit CSV references. Emit source identities, assignments and review reasons. Preserve acquisition boundaries.
@@ -123,7 +124,7 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 5 · Review, overrides and safe refresh
 
-**Implementation status:** `instance show`, `review`, `set` and `assign` are available. Property and delivery changes are saved in `overrides.yaml` and applied to the generated instance. Preparation records private input/output digests, serializes preparation and assignment writes with an instance lock, previews roster additions/removals without inventory, backs up managed output before refresh, rejects unmanaged or manually edited output, and stops on removed students, roles, sources or inventoried locators. A stale-override failure restores the prior instance. Focused tests cover refresh, override replay, manual edit refusal, preview side effects, assignment persistence and writer serialization. Drive-source changes, crash injection between the separate override/instance/state publications and backup restoration after process termination still need additional fault qualification.
+**Implementation status** — Preparation checks the managed digest under a writer lock. It applies corrections before publishing, backs up changed YAML and journals the next state for recovery. Automatic launch stops before removing students. Preview reads local inventory without writing or starting OAuth.
 
 - `apps/thot-cli/src/{instance,assignments,deliveries}.rs` — implement review, assign and set. Show readiness, inventory totals, unresolved rows and a change preview. Preserve the existing explicit import path.
 - `crates/thot-engine/src/instance.rs` and **new** `crates/thot-core/src/on_demand/overrides.rs` — validate stable corrections, layer them over imports and matching, and record input and output digests for change detection. Detect manual changes or unmanaged files before overwriting. Offer migration to overrides or stop with a diff.
@@ -132,10 +133,38 @@ Paths are repository-relative. Files marked **new** are proposed. Each sprint in
 
 ### Sprint 6 · Launch integration and qualification
 
-**Implementation status:** normal new runs now detect a selected or unique CSV-backed instance, invoke the existing locked/safe preparation flow before final plan compilation, and pass the resolved instance through launch. Ambiguous rosters stop before preparation. Validation and `run --plan` remain read-only; old runs, resume, reports and saved-evidence grading do not enter this path. CSV imports now omit blank extra properties, so absent endpoints remain absent instead of becoming invalid YAML null values. RoomBook has an 18-row synthetic CSV and generated v2 instance: 14 rows have both endpoints, one has only the frontend, and three have neither. The example uses separate property selectors for its five frontend and eleven REST nodes. Focused CLI tests cover launch preparation and property import. `make fmt`, `make lint` and `make test` passed locally. Full run-through, saved-report qualification, provider/Drive qualification and isolated booking-write qualification remain outstanding; do not treat Sprint 6 as fully qualified until those pass.
+**Implementation status** — Implemented for user testing. Validation and planning compile in-memory candidates. Launch prepares before compilation and preserves authorization. Review summarizes missing inputs. Saved reports show unavailable inputs separately from failed observations. See the evidence below.
 
 - `apps/thot-cli/src/{main,jobs,instance}.rs`, `jobs/authorization.rs`, `crates/thot-engine/src/control/{agent,engine}.rs` and `planning/mod.rs` — use the same compiler for read-only validation and launch. Report unavailable remote checks when inventory cannot be inspected without consent. Auto-prepare missing or safely refreshable generated instances before freezing a new run. Stop on destructive conflicts. Keep authorization bound to the final plan. Resume, reporting and saved-evidence grading must never regenerate inputs.
 - `crates/thot-reporting/src/{projection,tables,saved}.rs` and `tests/saved_run.rs` — expose missing inputs and reasons separately from failed checks without printing unused properties. Preserve one row per student and the existing grade contract.
 - `examples/roombook/definition/assessment.yaml`, **new** `examples/roombook/instances/demo/students.csv`, the demo `instance.yaml` and README — migrate both origins together, using synthetic data. Exercise Bash local deliveries, Handtime compatibility and OVA/Drive fixtures. Use disposable isolated endpoints for booking writes with explicit approval and fresh data.
 - `apps/thot-cli/README.md`, `docs/guides/{professor,creating_project,delivery-agents}.md`, `docs/{configuration,development-and-operations}.md` and `docs/on-demand-architecture-migration/tracking.md` — publish verified commands, upgrade and rollback instructions, evidence and known gaps. Remove pending labels only after qualification.
 - **Exit** — run `make fmt`, `make lint`, `make test` and CLI integration tests from CSV through report in **new** `apps/thot-cli/tests/instance_flow.rs`. Verify the 18-row matrix, unchanged historical grades, no writes during validation, no student requests during preparation and no implicit approval. Record actual provider and Drive qualification separately from mocked tests. Restore backups and exercise a v1 project before release.
+
+## User test qualification
+
+The local workspace passed formatting, Clippy and the workspace suite with
+320 tests passed and five host-dependent tests ignored. The test build used
+`CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 make test`. Fixtures cover
+CSV-only preview, nested selection, manual edit refusal, interrupted publication,
+backup contents, explicit references, frozen input types, Handtime, OVA planning,
+mocked Drive and historical reports.
+
+On `thot-poc-test.lan` the candidate CLI validated the CSV-only RoomBook
+project without creating files in the instance directory. The v1 Bash example
+also validated. The synthetic RoomBook plan has 18 students and 16 nodes.
+The release CLI also validated a private copy of the instructor roster against the updated definition and reproduced the 14/1/3 readiness counts. Validation and dry-run left the instance CSV-only. The binding test resolved 16 nodes for each of 14 students, five for one,
+and zero for three. This measures eligibility before network requests.
+
+An isolated agent and matching engine used the installed guest assets and
+a private catalog for Bash run `run_20261220_215609_832`. All five nested
+files matched. The KVM run completed 25 attempts and the CSV report returned
+10, 9, 5, 8 and 0. The private runtime lacked the user systemd bus at agent
+shutdown. No guest remained active. The release CLI independently read the completed run and reproduced all five grades. The packaged host and static guest binaries passed catalog generation and verification. Both archive and installer checksums passed on the test host. The run exercised direct agent launch.
+Normal systemd startup and shutdown with the new distribution remain a user
+test. Live Drive consent, a full OVA guest and approved RoomBook booking
+writes on fresh disposable endpoints also remain open. No student service
+was contacted for qualification.
+
+See the [professor workflow](../guides/professor.md) and
+[upgrade and rollback instructions](../development-and-operations.md#upgrading-and-rolling-back-generated-instances).

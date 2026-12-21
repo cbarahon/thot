@@ -287,6 +287,7 @@ fn reject_unsupported_yaml_values(value: &Value, path: &str) -> Result<()> {
                         .is_some_and(|index| index.parse::<usize>().is_ok());
                 if value.is_null()
                     && !(blank_student
+                        || (path.starts_with("students[") && path.ends_with("].properties"))
                         || path.starts_with("grades.") && key == "not_delivered_mark")
                 {
                     return Err(format!("{key_path}: null is unsupported"));

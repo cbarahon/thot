@@ -348,7 +348,16 @@ impl Attempt {
                 "review"
             }
             "completed" if self.signal.is_none() && self.exit_code.unwrap_or(0) == 0 => "passed",
-            "completed" | "missing" | "not_delivered" => "failed",
+            "completed" => "failed",
+            "missing" | "not_delivered" => "not_delivered",
+            "invalid_input"
+                if self
+                    .process_diagnostic
+                    .as_deref()
+                    .is_some_and(|v| v.contains("student input")) =>
+            {
+                "input_unavailable"
+            }
             "skipped" => "skipped",
             "timed_out" => "timed_out",
             "cancelled" => "cancelled",

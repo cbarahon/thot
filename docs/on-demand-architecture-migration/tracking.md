@@ -9,9 +9,9 @@
 | 1 | Instance discovery and legacy selection | Implemented; focused discovery test passed |
 | 2 | CSV import and roster-only preparation | Implemented locally; focused core tests passed |
 | 3 | Frozen student JSONPath for execution and grading | Implemented locally; focused selector and grading checks passed |
-| 4 | Local, Drive and mixed assignments | Implemented locally; deterministic matching, source precedence, CSV references, v2 instance loading and nested-local preparation integration covered by focused tests. Full preparation-to-report qualification remains in Sprint 6; see plan 006. |
+| 4 | Local, Drive and mixed assignments | Implemented locally; deterministic matching, source precedence, CSV references, v2 instance loading and nested-local preparation integration covered by focused tests. See plan 006 for KVM and mocked Drive coverage. |
 | 5 | Review, overrides and safe refresh | Implemented locally; commands, persistent corrections, digests, backups, manual-edit refusal, stale-override rollback, preview and lock tests pass. Crash and remote-source fault qualification remain open; see plan 006. |
-| 6 | Automatic launch preparation and end-to-end qualification | Partial; CSV-backed launch preparation and synthetic RoomBook workflow implemented. Full report, runtime, provider/Drive and isolated-write qualification remains open; see plan 006. |
+| 6 | Automatic launch preparation and end-to-end qualification | Ready for user testing. CSV-only RoomBook validation, binding matrix, saved reports and isolated KVM Bash grades verified. See [qualification record](006-instance-flow-plan.md#user-test-qualification) for systemd and live service limits. |
 
 [Case 1 · Bash division](#case-1-bash-division) · [Case 2 · OVA screening on KVM Debian](#case-2-ova-screening-on-kvm-debian) · [Case 3 · Complete test migration](003-complete-tests-migration.md)
 

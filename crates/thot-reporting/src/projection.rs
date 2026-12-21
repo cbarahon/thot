@@ -276,6 +276,13 @@ fn rule_label(rule: &Value, id: &str) -> Option<String> {
 
 /// Return the recorded infrastructure diagnostic for `result`, when available.
 pub(crate) fn infrastructure_error(result: &Value) -> Option<&str> {
+    if let Some(reason) = array(&result["reasons"])
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|s| s.contains("student input"))
+    {
+        return Some(reason);
+    }
     array(&result["evidence"])
         .iter()
         .any(|entry| {

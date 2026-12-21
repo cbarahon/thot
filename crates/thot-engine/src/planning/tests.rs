@@ -1262,4 +1262,38 @@ fn handtime_v1_example_compiles_with_student_url_and_deferred_rest_inputs() {
         plan["plan"]["nodes"][7]["parameters"]["result_value"]["from_result"]["jsonpath"],
         "$.json.items[0].id"
     );
+    for file in [
+        "project.yaml",
+        "definition/assessment.yaml",
+        "instances/demo/instance.yaml",
+    ] {
+        fs::copy(
+            repository.join("examples/roombook").join(file),
+            fixture.root.join(file),
+        )
+        .unwrap();
+    }
+    let frozen = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+    let plan = &frozen["plan"];
+    let counts = plan["students"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|student| {
+            plan["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|node| {
+                    crate::execution::student_bindings(
+                        &node["parameters"],
+                        &plan["operations"][node["operation"].as_str().unwrap()],
+                        student,
+                    )
+                    .is_ok()
+                })
+                .count()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [vec![16; 14], vec![5, 0, 0, 0]].concat());
 }

@@ -39,15 +39,13 @@ fn with_progress<T>(message: &str, operation: impl FnOnce() -> Result<T>) -> Res
 /// - `show_effective`: print the compiled plan when true, otherwise print a summary.
 pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
     let (project, group, _) = selection(args, false)?;
-    let plan = thot_engine::planning::compile(
-        project.unwrap_or(Path::new(".")),
-        project.is_some(),
-        group,
-        &thot_core::on_demand::Installation::installed(),
-    )?;
+    let plan = offline_plan(project, group)?;
     if show_effective {
         print!("{}", serde_yaml::to_string(&plan)?);
     } else {
+        let frozen = serde_yaml::to_value(&plan)?;
+        let snapshots = &frozen["plan"]["snapshots"];
+        crate::instance::readiness(&snapshots["assessment"], &snapshots["instance"]);
         println!(
             "{} / {}: {} students, {} workflow nodes. Plan {}",
             plan.project_name(),
@@ -188,14 +186,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let install = thot_core::on_demand::Installation::installed();
     let start = project.unwrap_or(Path::new("."));
     if show_plan {
-        let plan = with_progress("planning the assessment", || {
-            Ok(thot_engine::planning::prepare_run(
-                start,
-                project.is_some(),
-                group,
-                &install,
-            )?)
-        })?;
+        let plan = offline_plan(project, group)?;
         print!("{}", serde_yaml::to_string(&plan)?);
         return Ok(());
     }
@@ -368,45 +359,15 @@ fn prepare_csv_instance(
     selected: Option<&str>,
 ) -> Result<Option<String>> {
     let root = thot_core::on_demand::discover(start, explicit)?;
-    let instances = root.join("instances");
-    let mut candidates = if instances.is_dir() {
-        fs::read_dir(&instances)?
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| {
-                entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    && entry.path().join("students.csv").is_file()
-            })
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    candidates.sort();
-    let id = match selected {
-        Some(id) if candidates.iter().any(|candidate| candidate == id) => id.to_owned(),
-        Some(id) => return Ok(Some(id.to_owned())),
-        None => match candidates.as_slice() {
-            [] => return Ok(None),
-            [id] => id.clone(),
-            _ => {
-                return Err(format!(
-                    "select an instance with --instance ({})",
-                    candidates.join(", ")
-                )
-                .into());
-            }
-        },
-    };
-    eprintln!("Thot: preparing roster for instance {id}.");
-    crate::instance::prepare(
-        start,
-        &[
-            "--project".into(),
-            root.display().to_string(),
-            "--instance".into(),
-            id.clone(),
-        ],
-    )?;
+    let id = thot_core::on_demand::select_instance(&root, start, selected)?;
+    if root
+        .join("instances")
+        .join(&id)
+        .join("students.csv")
+        .is_file()
+    {
+        crate::instance::candidate(&root, &id, crate::instance::Mode::Launch)?;
+    }
     Ok(Some(id))
 }
 
@@ -445,6 +406,28 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn offline_plan(
+    project: Option<&Path>,
+    group: Option<&str>,
+) -> Result<thot_engine::planning::CompiledPlan> {
+    let start = project.unwrap_or(Path::new("."));
+    let root = thot_core::on_demand::discover(start, project.is_some())?;
+    let id = thot_core::on_demand::select_instance(&root, start, group)?;
+    let candidate = root
+        .join("instances")
+        .join(&id)
+        .join("students.csv")
+        .is_file()
+        .then(|| crate::instance::candidate(&root, &id, crate::instance::Mode::Validate))
+        .transpose()?;
+    Ok(thot_engine::planning::compile_candidate(
+        &root,
+        true,
+        Some(&id),
+        &thot_core::on_demand::Installation::installed(),
+        candidate,
+    )?)
+}
 #[cfg(test)]
 mod instance_preparation_tests {
     use super::prepare_csv_instance;

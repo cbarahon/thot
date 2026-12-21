@@ -512,7 +512,17 @@ fn validate_standalone_bindings(
                 | Binding::DeliveryId(_)
                 | Binding::FromResult(_) => serde_json::Value::Null,
                 Binding::StudentProperty(_) => {
-                    serde_json::json!("https://student-property.invalid")
+                    let spec = &contract.parameters[name];
+                    let sample = match spec.kind {
+                        ParameterKind::Integer => serde_json::json!(spec.minimum.unwrap_or(0)),
+                        ParameterKind::Boolean => serde_json::json!(false),
+                        _ => serde_json::json!("x"),
+                    };
+                    if many {
+                        serde_json::json!([sample])
+                    } else {
+                        sample
+                    }
                 }
             };
             (name.as_str(), (value, many))
@@ -554,36 +564,7 @@ fn validate_standalone_bindings(
     Ok(())
 }
 
-fn student_property_selector(selector: &str) -> Option<String> {
-    let path = selector.strip_prefix("$.student.")?;
-    if let Some(key) = path.strip_prefix("properties.") {
-        return (!key.is_empty()
-            && key
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
-        .then(|| key.to_owned());
-    }
-    if let Some(key) = path
-        .strip_prefix("properties['")
-        .and_then(|s| s.strip_suffix("']"))
-        .or_else(|| {
-            path.strip_prefix("properties[\"")
-                .and_then(|s| s.strip_suffix("\"]"))
-        })
-    {
-        return (!key.is_empty()).then(|| key.to_owned());
-    }
-    if path == "handtime_url" {
-        return Some(path.to_owned());
-    }
-    (!matches!(
-        path,
-        "student_id" | "id" | "name" | "email" | "properties" | "resources"
-    ) && path
-        .chars()
-        .all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
-    .then(|| path.to_owned())
-}
+use thot_core::on_demand::student::student_property_selector;
 
 /// Convert an authored parameter value into its typed frozen binding.
 ///
@@ -598,10 +579,32 @@ fn bind(
     field: &str,
     deliveries: &BTreeMap<String, Delivery>,
 ) -> Result<Binding> {
-    if let Some(selector) = value.as_str().and_then(student_property_selector) {
-        if spec.kind != ParameterKind::Text || spec.cardinality != Cardinality::One {
+    if let Some(raw) = value.as_str().filter(|s| s.starts_with("$.student.")) {
+        let selector = student_property_selector(raw)
+            .ok_or_else(|| format!("{field}: invalid student property selector"))?;
+        let name = field.rsplit('.').next().unwrap_or_default();
+        if !matches!(
+            spec.kind,
+            ParameterKind::Text
+                | ParameterKind::Integer
+                | ParameterKind::Boolean
+                | ParameterKind::Scalar
+        ) || matches!(
+            name,
+            "command"
+                | "script"
+                | "pattern"
+                | "regex"
+                | "formula"
+                | "query"
+                | "jsonpath"
+                | "method"
+                | "path"
+                | "executable"
+                | "args"
+        ) {
             return Err(format!(
-                "{field}: student properties currently bind scalar text parameters"
+                "{field}: student selectors require data parameters"
             ));
         }
         return Ok(Binding::StudentProperty(selector));

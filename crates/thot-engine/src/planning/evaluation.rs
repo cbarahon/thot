@@ -63,6 +63,9 @@ pub(crate) struct Check {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Predicate {
+    StudentExitCode {
+        student_property: String,
+    },
     ExitCode {
         equals: u8,
     },
@@ -146,20 +149,7 @@ fn optional_text(value: &Value, key: &str, path: &str) -> Result<Option<String>>
 /// # Parameters
 /// - `assessment`: resolved assessment YAML mapping.
 /// - `nodes`: workflow nodes available as check evidence.
-fn student_property_key(selector: &str) -> Option<String> {
-    let path = selector.strip_prefix("$.student.")?;
-    let key = path
-        .strip_prefix("properties.")
-        .or_else(|| {
-            path.strip_prefix("properties['")
-                .and_then(|s| s.strip_suffix("']"))
-        })
-        .or_else(|| {
-            path.strip_prefix("properties[\"")
-                .and_then(|s| s.strip_suffix("\"]"))
-        })?;
-    (!key.is_empty()).then(|| key.to_owned())
-}
+use thot_core::on_demand::student::student_property_selector as student_property_key;
 
 pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> {
     if let Some(reports) = assessment.get("reports") {
@@ -224,12 +214,18 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         let predicate = match kind {
             "exit_code" => {
                 keys(&parameters, &field, &["equals"])?;
-                let equals = parameters
-                    .get("equals")
-                    .map_or(Some(0), Value::as_u64)
-                    .and_then(|value| u8::try_from(value).ok())
-                    .ok_or_else(|| format!("{field}.equals: expected exit code 0..=255"))?;
-                Predicate::ExitCode { equals }
+                if let Some(student_property) =
+                    parameters["equals"].as_str().and_then(student_property_key)
+                {
+                    Predicate::StudentExitCode { student_property }
+                } else {
+                    let equals = parameters
+                        .get("equals")
+                        .map_or(Some(0), Value::as_u64)
+                        .and_then(|value| u8::try_from(value).ok())
+                        .ok_or_else(|| format!("{field}.equals: expected exit code 0..=255"))?;
+                    Predicate::ExitCode { equals }
+                }
             }
             "regex" => {
                 keys(&parameters, &field, &["field", "pattern"])?;

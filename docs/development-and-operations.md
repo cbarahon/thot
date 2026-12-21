@@ -101,7 +101,24 @@ The provider prepares pinned images offline from the Alpine main mirror. Cache a
 
 ### 2.3. Detached Runs and systemd Lingering
 
-**Instance operations.** [Plan 006](on-demand-architecture-migration/006-instance-flow-plan.md) introduces `--instance` with `--group` compatibility. Preview with `thot instance prepare --instance ID --dry-run`; `thot validate` and `thot run --plan` are read-only. A normal new launch prepares a selected or unique CSV-backed instance under the instance lock before compiling the final plan. Destructive conflicts stop the launch. Protect CSV inputs, generated files, overrides, backups and snapshots as student data. Every nonempty extra CSV column is retained as a student property; blank cells are omitted and therefore resolve as missing inputs. Recovery, reports and reevaluation use the saved run without regenerating the roster.
+**Instance operations.** [Plan 006](on-demand-architecture-migration/006-instance-flow-plan.md) introduces `--instance` with `--group` compatibility. Preview with `thot instance prepare --instance ID --dry-run`; `thot validate` and `thot run --plan` are read-only. A normal new launch prepares a selected or unique CSV-backed instance under the instance lock before compiling the final plan. Destructive conflicts stop the launch. Protect CSV inputs, generated files, overrides, backups and snapshots as student data. Every nonempty extra CSV column is retained as a student property; blank cells retain a null value and resolve as missing inputs. Recovery, reports and reevaluation use the saved run without regenerating the roster.
+
+#### Upgrading and rolling back generated instances
+
+Install the CLI, engine and matching catalog together while the agent is idle.
+A v1 installation can reject a v2 instance even when the version strings match.
+Back up the complete instance directory privately, including hidden state,
+originals and overrides. Keep the previous distribution for rollback.
+Run `thot validate --instance ID` and `thot instance prepare --instance ID --dry-run`
+before publishing. A manual v1 instance without a CSV still works. For migration
+use a fresh instance directory and transfer corrections explicitly.
+
+To roll back, stop new launches and restore the saved directory as a unit.
+An `instance.bak_*` file alone contains only generated YAML. Compare it with
+the current output to recover corrections, or regenerate from the corresponding
+original CSV, sources and overrides in a fresh directory. Restore the earlier
+distribution together with the v1 project if reverting binaries. Retain the
+run directories and snapshots. Never edit the digest to bypass a conflict.
 
 The on-demand CLI installs `thot-engine` beside `thot` and uses `/etc/systemd/user/thot-local-agent.service`. Launch with `thot run [PROJECT] [--group ID]`. The launcher waits for engine confirmation and then for running or terminal status. Use `thot status --watch`, `thot cancel [RUN_ID]`, and `thot report [RUN_ID]` to inspect or control the run. For a terminal run, `thot run checks [RUN_ID]` recomputes and updates checks, marks, rubrics, and grades from committed evidence without rerunning tests or creating a run; omit the ID to use the project's selected run. For each frozen instructor-review check, record one immutable decision with `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]`; the evaluation and report are refreshed from committed evidence. A review command must run as the instructor account that should be recorded and can only edit a terminal run.
 

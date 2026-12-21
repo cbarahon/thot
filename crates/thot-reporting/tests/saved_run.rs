@@ -308,3 +308,21 @@ fn reads_legacy_records_and_reports_the_replaced_evaluation() {
         "Ok"
     );
 }
+
+#[test]
+fn missing_input_is_visible_without_revealing_unused_properties() {
+    let fixture = Fixture::new(false);
+    let path = fixture.run().join("id-s01/runtime.yaml");
+    let mut saved: Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["properties"] = json!({"unused":"private-value"});
+    let attempt = &mut saved["tests"]["inventory"][1];
+    attempt["outcome"] = json!("invalid_input");
+    attempt["process_diagnostic"] = json!("missing student input api_ip for base_url");
+    write_yaml(&path, &saved);
+    let matrix = fixture.json(&["expedients", "--json"]);
+    assert_eq!(
+        matrix["expedient_x_test"]["rows"][0]["values"]["inventory"],
+        "missing student input api_ip for base_url"
+    );
+    assert!(!matrix.to_string().contains("private-value"));
+}

@@ -10,8 +10,7 @@ properties without declarations in the assessment.
 The fixture has 14 students with both origins, one with only a frontend origin,
 and three without either origin. The five frontend nodes use
 `$.student.properties.web_ip`; the eleven REST nodes use
-`$.student.properties.api_ip`. Blank URL cells remain absent properties and
-are handled as missing input by the planner. Every host uses the reserved
+`$.student.properties.api_ip`. Blank URL cells keep their keys with a null value. A missing or invalid origin blocks only nodes that depend on it. Every host uses the reserved
 `.invalid` domain, so the fixture cannot reach a student deployment.
 
 ## Prepare and review
@@ -20,6 +19,7 @@ From this directory:
 
 ```sh
 thot instance list
+thot validate --instance demo
 thot instance prepare --instance demo --dry-run
 thot instance prepare --instance demo
 thot instance review --instance demo
@@ -51,6 +51,13 @@ May 20–21, 2030. The suite creates two bookings for room 2 on May 20, from
 data before every rerun, including after interrupted runs. The backend has no
 delete route and ignores idempotency keys. Keep real user data out of the
 database because the unfiltered list is retained.
+
+Review should show 14 ready, one missing only api_ip and three missing both
+origins. The frontend-only row has five eligible tests. The last three have
+none. Check the warning for repeated write destinations before approving
+network access. After a run, use `thot report --instance demo --json` to
+inspect individual input diagnostics. Use `thot run checks RUN_ID` only
+when the execution inputs still match the saved run.
 
 ## Troubleshooting
 

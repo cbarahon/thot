@@ -1,102 +1,112 @@
-schema_version: thot.instance/v2
-instance_id: demo
-students:
-- student_id: student01@example.invalid
-  name: Student01 Demo
-  email: student01@example.invalid
-  properties:
-    web_ip: https://web-01.example.invalid
-    api_ip: https://api-01.example.invalid
-- student_id: student02@example.invalid
-  name: Student02 Demo
-  email: student02@example.invalid
-  properties:
-    web_ip: https://web-02.example.invalid
-    api_ip: https://api-02.example.invalid
-- student_id: student03@example.invalid
-  name: Student03 Demo
-  email: student03@example.invalid
-  properties:
-    web_ip: https://web-03.example.invalid
-    api_ip: https://api-03.example.invalid
-- student_id: student04@example.invalid
-  name: Student04 Demo
-  email: student04@example.invalid
-  properties:
-    web_ip: https://web-04.example.invalid
-    api_ip: https://api-04.example.invalid
-- student_id: student05@example.invalid
-  name: Student05 Demo
-  email: student05@example.invalid
-  properties:
-    web_ip: https://web-05.example.invalid
-    api_ip: https://api-05.example.invalid
-- student_id: student06@example.invalid
-  name: Student06 Demo
-  email: student06@example.invalid
-  properties:
-    web_ip: https://web-06.example.invalid
-    api_ip: https://api-06.example.invalid
-- student_id: student07@example.invalid
-  name: Student07 Demo
-  email: student07@example.invalid
-  properties:
-    web_ip: https://web-07.example.invalid
-    api_ip: https://api-07.example.invalid
-- student_id: student08@example.invalid
-  name: Student08 Demo
-  email: student08@example.invalid
-  properties:
-    web_ip: https://web-08.example.invalid
-    api_ip: https://api-08.example.invalid
-- student_id: student09@example.invalid
-  name: Student09 Demo
-  email: student09@example.invalid
-  properties:
-    web_ip: https://web-09.example.invalid
-    api_ip: https://api-09.example.invalid
-- student_id: student10@example.invalid
-  name: Student10 Demo
-  email: student10@example.invalid
-  properties:
-    web_ip: https://web-10.example.invalid
-    api_ip: https://api-10.example.invalid
-- student_id: student11@example.invalid
-  name: Student11 Demo
-  email: student11@example.invalid
-  properties:
-    web_ip: https://web-11.example.invalid
-    api_ip: https://api-11.example.invalid
-- student_id: student12@example.invalid
-  name: Student12 Demo
-  email: student12@example.invalid
-  properties:
-    web_ip: https://web-12.example.invalid
-    api_ip: https://api-12.example.invalid
-- student_id: student13@example.invalid
-  name: Student13 Demo
-  email: student13@example.invalid
-  properties:
-    web_ip: https://web-13.example.invalid
-    api_ip: https://api-13.example.invalid
-- student_id: student14@example.invalid
-  name: Student14 Demo
-  email: student14@example.invalid
-  properties:
-    web_ip: https://web-14.example.invalid
-    api_ip: https://api-14.example.invalid
-- student_id: student15@example.invalid
-  name: Student15 Demo
-  email: student15@example.invalid
-  properties:
-    web_ip: https://web-15.example.invalid
-- student_id: student16@example.invalid
-  name: Student16 Demo
-  email: student16@example.invalid
-- student_id: student17@example.invalid
-  name: Student17 Demo
-  email: student17@example.invalid
-- student_id: student18@example.invalid
-  name: Student18 Demo
-  email: student18@example.invalid
 assignments: []
+instance_id: demo
+schema_version: thot.instance/v2
+students:
+- email: student01@example.invalid
+  name: Student01 Demo
+  properties:
+    api_ip: https://api-01.example.invalid
+    web_ip: https://web-01.example.invalid
+  student_id: student01@example.invalid
+- email: student02@example.invalid
+  name: Student02 Demo
+  properties:
+    api_ip: https://api-02.example.invalid
+    web_ip: https://web-02.example.invalid
+  student_id: student02@example.invalid
+- email: student03@example.invalid
+  name: Student03 Demo
+  properties:
+    api_ip: https://api-03.example.invalid
+    web_ip: https://web-03.example.invalid
+  student_id: student03@example.invalid
+- email: student04@example.invalid
+  name: Student04 Demo
+  properties:
+    api_ip: https://api-04.example.invalid
+    web_ip: https://web-04.example.invalid
+  student_id: student04@example.invalid
+- email: student05@example.invalid
+  name: Student05 Demo
+  properties:
+    api_ip: https://api-05.example.invalid
+    web_ip: https://web-05.example.invalid
+  student_id: student05@example.invalid
+- email: student06@example.invalid
+  name: Student06 Demo
+  properties:
+    api_ip: https://api-06.example.invalid
+    web_ip: https://web-06.example.invalid
+  student_id: student06@example.invalid
+- email: student07@example.invalid
+  name: Student07 Demo
+  properties:
+    api_ip: https://api-07.example.invalid
+    web_ip: https://web-07.example.invalid
+  student_id: student07@example.invalid
+- email: student08@example.invalid
+  name: Student08 Demo
+  properties:
+    api_ip: https://api-08.example.invalid
+    web_ip: https://web-08.example.invalid
+  student_id: student08@example.invalid
+- email: student09@example.invalid
+  name: Student09 Demo
+  properties:
+    api_ip: https://api-09.example.invalid
+    web_ip: https://web-09.example.invalid
+  student_id: student09@example.invalid
+- email: student10@example.invalid
+  name: Student10 Demo
+  properties:
+    api_ip: https://api-10.example.invalid
+    web_ip: https://web-10.example.invalid
+  student_id: student10@example.invalid
+- email: student11@example.invalid
+  name: Student11 Demo
+  properties:
+    api_ip: https://api-11.example.invalid
+    web_ip: https://web-11.example.invalid
+  student_id: student11@example.invalid
+- email: student12@example.invalid
+  name: Student12 Demo
+  properties:
+    api_ip: https://api-12.example.invalid
+    web_ip: https://web-12.example.invalid
+  student_id: student12@example.invalid
+- email: student13@example.invalid
+  name: Student13 Demo
+  properties:
+    api_ip: https://api-13.example.invalid
+    web_ip: https://web-13.example.invalid
+  student_id: student13@example.invalid
+- email: student14@example.invalid
+  name: Student14 Demo
+  properties:
+    api_ip: https://api-14.example.invalid
+    web_ip: https://web-14.example.invalid
+  student_id: student14@example.invalid
+- email: student15@example.invalid
+  name: Student15 Demo
+  properties:
+    api_ip: null
+    web_ip: https://web-15.example.invalid
+  student_id: student15@example.invalid
+- email: student16@example.invalid
+  name: Student16 Demo
+  properties:
+    api_ip: null
+    web_ip: null
+  student_id: student16@example.invalid
+- email: student17@example.invalid
+  name: Student17 Demo
+  properties:
+    api_ip: null
+    web_ip: null
+  student_id: student17@example.invalid
+- email: student18@example.invalid
+  name: Student18 Demo
+  properties:
+    api_ip: null
+    web_ip: null
+  student_id: student18@example.invalid

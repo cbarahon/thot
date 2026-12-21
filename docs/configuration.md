@@ -51,7 +51,7 @@ Use UTF-8 YAML 1.2, one mapping per file. Reject custom tags, merge keys, aliase
 
 ### Automated instance preparation
 
-**Approved and partially implemented under [ADR 0017](decisions/0017-automated-instance-preparation.md).** This section takes precedence over the v1 examples below for generated instances. See [plan 006](on-demand-architecture-migration/006-instance-flow-plan.md) for implemented behavior and remaining work.
+**On-demand instance flow under [ADR 0017](decisions/0017-automated-instance-preparation.md).** This section takes precedence over the v1 examples below for generated instances. See [plan 006](on-demand-architecture-migration/006-instance-flow-plan.md) for implemented behavior and remaining work.
 
 Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclosing instance directory, then by a unique candidate. Include directories containing only `students.csv`. Report ambiguity with the available IDs. Accept `--group` as a migration alias and reject conflicting selections. Read v1 `group_id` and require the effective ID to match the directory. Write `schema_version: thot.instance/v2` and `instance_id` for newly generated documents. Keep existing hand-authored v1 projects usable without a CSV.
 
@@ -79,8 +79,12 @@ serializes updates under a private instance lock. It creates a timestamped
 backup before refreshing managed output. If the generated YAML was edited
 directly, or a correction refers to a removed student, role, source, or file,
 preparation stops and preserves the previous instance. Use `--dry-run` to
-preview roster additions and removals; preview does not inventory sources or
-write the instance, state, overrides, or lock file.
+preview roster additions and removals. Preview and validation inspect local
+inventory in memory. Drive inventory is reported as unavailable offline.
+Neither operation writes the instance, state, overrides or lock file.
+CSV-only instances can be validated before the first preparation.
+For a local directory role, point the source at the parent of the submission
+directories. Each immediate child directory represents a submission.
 
 #### CSV and student JSONPath
 
@@ -109,7 +113,7 @@ students:
       Code: "0012"
 ```
 
-Use whole-value JSONPath selectors in `assessment.yaml`. The canonical path is `$.student.properties.web_ip`. The proposed shorthand `$.student.web_ip` selects the same value for unambiguous simple names. Built-in student fields take precedence. Bracket notation such as `$.student.properties['API.URL']` selects one literal key, including a key that collides with a built-in field. Support escaped quotes in keys. Keep `$.student.handtime_url` working through the same resolution rule.
+Use whole-value JSONPath selectors in `assessment.yaml`. The canonical path is `$.student.properties.web_ip`. The shorthand `$.student.web_ip` selects the same value for unambiguous simple names. Built-in student fields take precedence. Bracket notation such as `$.student.properties['API.URL']` selects one literal key, including a key that collides with a built-in field. Support escaped quotes in keys. Keep `$.student.handtime_url` working through the same resolution rule.
 
 ```yaml
 # Inside a platform's tests
@@ -122,7 +126,7 @@ Use whole-value JSONPath selectors in `assessment.yaml`. The canonical path is `
 ```
 
 ```yaml
-# At assessment level, using the proposed scalar comparison form
+# At assessment level, using the scalar comparison form
 checks:
   rooms-status:
     tests: [rooms]

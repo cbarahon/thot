@@ -372,7 +372,7 @@ fn formula_mark(run: &Path, student: &Expedient, properties: &Value, rule: &Mark
                 .and_then(|value| value.as_str())
                 .and_then(|value| value.parse::<f64>().ok())
                 .filter(|value| value.is_finite())
-                .ok_or_else(|| format!("student property {key:?} is missing or not numeric"))
+                .ok_or_else(|| format!("missing or invalid student input {key:?} for numeric mark"))
         } else {
             let test = binding.test.as_deref().unwrap_or_default();
             match latest(student, test) {
@@ -425,19 +425,21 @@ fn formula_mark(run: &Path, student: &Expedient, properties: &Value, rule: &Mark
     result
 }
 
-fn student_scalar_matches(actual: &Value, expected: &Value) -> bool {
-    let Some(text) = expected.as_str() else {
-        return actual == expected;
-    };
+fn student_scalar_matches(actual: &Value, expected: &Value) -> Option<bool> {
+    let text = expected.as_str()?;
     match actual {
-        Value::String(value) => value == text,
-        Value::Number(value) => text
-            .parse::<f64>()
-            .ok()
-            .is_some_and(|number| value.as_f64() == Some(number)),
-        Value::Bool(value) => text.parse::<bool>().ok() == Some(*value),
-        Value::Null => text.trim().is_empty(),
-        _ => false,
+        Value::String(value) => Some(value == text),
+        Value::Number(value) if value.is_u64() => {
+            Some(value.as_u64()? == text.parse::<u64>().ok()?)
+        }
+        Value::Number(value) if value.is_i64() => {
+            Some(value.as_i64()? == text.parse::<i64>().ok()?)
+        }
+        Value::Number(value) => {
+            Some(value.as_f64()? == text.parse::<f64>().ok().filter(|n| n.is_finite())?)
+        }
+        Value::Bool(value) => Some(*value == text.parse::<bool>().ok()?),
+        _ => None,
     }
 }
 
@@ -556,6 +558,20 @@ fn check(
                 causes(plan, student, test, &mut BTreeSet::new())
             } else {
                 match &rule.predicate {
+                    Predicate::StudentExitCode {
+                        student_property: key,
+                    } => match (
+                        properties[key].as_str().and_then(|v| v.parse::<u8>().ok()),
+                        attempt.exit_code,
+                    ) {
+                        (Some(expected), Some(code)) if (0..=255).contains(&code) => {
+                            ValueResult::resolved(f64::from(i32::from(expected) == code))
+                        }
+                        _ => ValueResult::unresolved(
+                            State::Pending,
+                            format!("missing or invalid student input for exit code {key:?}"),
+                        ),
+                    },
                     Predicate::ExitCode { equals } => match attempt.exit_code {
                         Some(code)
                             if code != i32::from(*equals)
@@ -644,13 +660,14 @@ fn check(
                                             let expected = properties.get(key);
                                             match (observed, expected) {
                                                 (Some(actual), Some(expected)) => {
-                                                    ValueResult::resolved(f64::from(
-                                                        student_scalar_matches(actual, expected),
-                                                    ))
+                                                    match student_scalar_matches(actual,expected){
+Some(matches)=>ValueResult::resolved(f64::from(matches)),
+None=>ValueResult::unresolved(State::Pending,format!("invalid student input {key:?} for comparison")),
+}
                                                 }
                                                 (_, None) => ValueResult::unresolved(
                                                     State::Pending,
-                                                    format!("student property {key:?} is missing"),
+                                                    format!("missing student input {key:?}"),
                                                 ),
                                                 (None, _) => ValueResult::unresolved(
                                                     State::Pending,
@@ -856,5 +873,17 @@ mod student_property_evaluation_tests {
         let expected = serde_json::json!(200);
         let observed = simple_json_value(&doc, "$.status").unwrap();
         assert_eq!(observed, &expected);
+        assert_eq!(
+            student_scalar_matches(observed, &serde_json::json!("200")),
+            Some(true)
+        );
+        assert_eq!(
+            student_scalar_matches(observed, &serde_json::json!("201")),
+            Some(false)
+        );
+        assert_eq!(
+            student_scalar_matches(observed, &serde_json::json!("oops")),
+            None
+        );
     }
 }
