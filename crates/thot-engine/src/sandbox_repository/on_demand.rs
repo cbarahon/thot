@@ -178,6 +178,55 @@ pub struct Expedient {
     pub evaluation: serde_yaml::Value,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ActiveEvaluationRevision {
+    pub(crate) schema_version: String,
+    pub(crate) revision_id: String,
+    pub(crate) evaluation_plan_digest: String,
+}
+
+pub(crate) fn active_evaluation_revision(run: &Path) -> Result<Option<ActiveEvaluationRevision>> {
+    let path = run.join("snapshots/evaluation-revision.yaml");
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            Err("active evaluation revision is not a regular file".into())
+        }
+        Ok(_) => {
+            let revision: ActiveEvaluationRevision = read_yaml(&path)?;
+            if revision.schema_version != "thot.evaluation-revision/v1"
+                || revision.revision_id.is_empty()
+                || !revision
+                    .revision_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                || revision.evaluation_plan_digest.len() != 64
+            {
+                return Err("active evaluation revision identity is invalid".into());
+            }
+            Ok(Some(revision))
+        }
+    }
+}
+
+fn evaluation_revision_student_path(run: &Path, revision: &str, student_id: &str) -> PathBuf {
+    run.join("evaluation-revisions")
+        .join(revision)
+        .join("students")
+        .join(format!("{}.yaml", encode_id(student_id)))
+}
+
+pub(crate) fn evaluation_revision_plan(run: &Path, revision: &str) -> Result<serde_yaml::Value> {
+    read_yaml(&evaluation_revision_plan_path(run, revision))
+}
+
+fn evaluation_revision_plan_path(run: &Path, revision: &str) -> PathBuf {
+    run.join("evaluation-revisions")
+        .join(revision)
+        .join("evaluation-plan.yaml")
+}
+
 /// Resolve the engine-owned sidecar for one student's runtime-only assessment state.
 ///
 /// # Parameters
@@ -209,6 +258,15 @@ fn reported_exit_code(outcome: &str, exit_code: Option<i32>) -> Option<i32> {
 /// - `run`: durable assessment run directory.
 /// - `encoded_id`: filesystem-safe student ID used by the public expedient filename.
 fn read_expedient(run: &Path, encoded_id: &str) -> Result<Expedient> {
+    let active = active_evaluation_revision(run)?;
+    read_expedient_revision(run, encoded_id, active.as_ref())
+}
+
+fn read_expedient_revision(
+    run: &Path,
+    encoded_id: &str,
+    active: Option<&ActiveEvaluationRevision>,
+) -> Result<Expedient> {
     let summary = run.join(format!("{encoded_id}.yaml"));
     let student_id = read_yaml::<serde_yaml::Value>(&summary)
         .ok()
@@ -218,11 +276,25 @@ fn read_expedient(run: &Path, encoded_id: &str) -> Result<Expedient> {
         .as_deref()
         .map(|id| runtime_student_path(run, &encode_id(id)))
         .unwrap_or_else(|| runtime_student_path(run, encoded_id));
-    if runtime.is_file() {
+    let mut student: Expedient = if runtime.is_file() {
         read_yaml(&runtime).map_err(|error| format!("{}: {error}", runtime.display()))
     } else {
         read_yaml(&summary).map_err(|error| format!("{}: {error}", summary.display()))
+    }?;
+    if let Some(active) = active {
+        let evaluation_path =
+            evaluation_revision_student_path(run, &active.revision_id, &student.student_id);
+        if evaluation_path.is_file() {
+            student.evaluation = read_yaml(&evaluation_path)
+                .map_err(|error| format!("{}: {error}", evaluation_path.display()))?;
+        } else {
+            return Err(format!(
+                "active evaluation revision is missing {}",
+                student.student_id
+            ));
+        }
     }
+    Ok(student)
 }
 
 /// Produce the ordered instructor-facing expedient value from a complete engine state.
@@ -759,11 +831,11 @@ impl RunWriter {
         Ok(self.ack())
     }
 
-    /// Replace the mutable evaluation plan after verifying its saved-evidence contract is unchanged.
+    /// Recompute and atomically publish one complete evaluation revision.
     ///
     /// # Parameters
     /// - `candidate`: freshly compiled project plan whose workflow and evidence identity must match this run.
-    pub fn update_evaluation_plan(&self, candidate: &CompiledPlan) -> Result<()> {
+    pub fn reevaluate(&self, candidate: &CompiledPlan) -> Result<()> {
         if !matches!(self.status.state, State::Completed | State::Failed) {
             return Err("evaluation rules can only be updated for a terminal run".into());
         }
@@ -781,12 +853,14 @@ impl RunWriter {
             return Err("compiled evaluation plan digest is invalid".into());
         }
         let previous = crate::grading::evaluation_plan(&self.path)?;
-        for student in expedients(&self.path)? {
+        let students = expedients(&self.path)?;
+        for student in &students {
             if student.evaluation.is_null() {
                 continue;
             }
             let evaluation: crate::grading::StudentEvaluation =
-                serde_yaml::from_value(student.evaluation).map_err(|error| error.to_string())?;
+                serde_yaml::from_value(student.evaluation.clone())
+                    .map_err(|error| error.to_string())?;
             for check_id in evaluation.reviews.keys() {
                 if previous["definition"]["checks"][check_id]
                     != evaluation_plan.definition["checks"][check_id]
@@ -797,31 +871,62 @@ impl RunWriter {
                 }
             }
         }
-        self.yaml("snapshots/evaluation-plan.yaml", &evaluation_plan)?;
-        if frozen["schema_version"] != "thot.run-plan/v2" {
-            let effective_path = self.path.join("snapshots/effective-plan.yaml");
-            let mut effective: serde_yaml::Value = read_yaml(&effective_path)?;
-            let effective_json =
-                serde_json::to_value(&effective).map_err(|error| error.to_string())?;
-            let execution_digest = crate::planning::execution_plan_digest(&effective_json)?;
-            let envelope = effective
-                .as_mapping_mut()
-                .ok_or("frozen plan envelope must be a mapping")?;
-            envelope.insert(
-                serde_yaml::Value::from("schema_version"),
-                serde_yaml::Value::from("thot.run-plan/v2"),
+        let evaluation_plan =
+            serde_json::to_value(evaluation_plan).map_err(|error| error.to_string())?;
+        let evaluations =
+            crate::grading::evaluate_run_fresh_with_plan(&self.path, &evaluation_plan)?;
+        let expected = students
+            .iter()
+            .map(|student| student.student_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let actual = evaluations
+            .iter()
+            .map(|evaluation| evaluation.student_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if expected != actual || actual.len() != evaluations.len() {
+            return Err(
+                "candidate evaluation does not cover every run student exactly once".into(),
             );
-            envelope.insert(
-                serde_yaml::Value::from("digest"),
-                serde_yaml::Value::from(execution_digest),
-            );
-            envelope.remove(serde_yaml::Value::from("evaluation_digest"));
-            effective["plan"]
-                .as_mapping_mut()
-                .ok_or("frozen plan data must be a mapping")?
-                .remove(serde_yaml::Value::from("evaluation"));
-            self.yaml("snapshots/effective-plan.yaml", &effective)?;
         }
+        let revision_id = uuid::Uuid::new_v4().simple().to_string();
+        directory(&self.path.join("evaluation-revisions"))?;
+        let revision = self.path.join("evaluation-revisions").join(&revision_id);
+        directory(&revision)?;
+        directory(&revision.join("students"))?;
+        self.yaml(
+            &format!("evaluation-revisions/{revision_id}/evaluation-plan.yaml"),
+            &evaluation_plan,
+        )?;
+        for evaluation in evaluations {
+            if evaluation.schema_version != "thot.evaluation/v1"
+                || evaluation.execution_plan_digest != crate::recovery::execution_digest(&frozen)?
+                || evaluation.evaluation_plan_digest
+                    != evaluation_plan["digest"].as_str().unwrap_or_default()
+            {
+                return Err(format!(
+                    "candidate evaluation identity is invalid for {}",
+                    evaluation.student_id
+                ));
+            }
+            self.yaml(
+                &format!(
+                    "evaluation-revisions/{revision_id}/students/{}.yaml",
+                    encode_id(&evaluation.student_id)
+                ),
+                &evaluation,
+            )?;
+        }
+        self.yaml(
+            "snapshots/evaluation-revision.yaml",
+            &ActiveEvaluationRevision {
+                schema_version: "thot.evaluation-revision/v1".into(),
+                revision_id,
+                evaluation_plan_digest: evaluation_plan["digest"]
+                    .as_str()
+                    .ok_or("candidate evaluation digest missing")?
+                    .into(),
+            },
+        )?;
         Ok(())
     }
 
@@ -1809,7 +1914,23 @@ impl RunWriter {
             )?;
         }
         let summary = expedient_summary(&self.path, student)?;
-        self.yaml(file, &summary)
+        self.yaml(file, &summary)?;
+        if !student.evaluation.is_null()
+            && let Some(active) = active_evaluation_revision(&self.path)?
+        {
+            let evaluation = evaluation_revision_student_path(
+                &self.path,
+                &active.revision_id,
+                &student.student_id,
+            );
+            atomic(
+                &evaluation,
+                serde_yaml::to_string(&student.evaluation)
+                    .map_err(|error| error.to_string())?
+                    .as_bytes(),
+            )?;
+        }
+        Ok(())
     }
 
     /// Load complete runtime state by the public expedient filename.
@@ -1902,6 +2023,14 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     .map_err(|error| format!("{}: {error}", path.display()))
 }
 pub fn expedients(path: &Path) -> Result<Vec<Expedient>> {
+    let active = active_evaluation_revision(path)?;
+    expedients_at_revision(path, active.as_ref())
+}
+
+pub(crate) fn expedients_at_revision(
+    path: &Path,
+    active: Option<&ActiveEvaluationRevision>,
+) -> Result<Vec<Expedient>> {
     let mut records = Vec::new();
     for entry in io(fs::read_dir(path))? {
         let entry = io(entry)?;
@@ -1921,7 +2050,7 @@ pub fn expedients(path: &Path) -> Result<Vec<Expedient>> {
                     "expedient filename does not match student ID in {name}"
                 ));
             }
-            let record = read_expedient(path, filename)?;
+            let record = read_expedient_revision(path, filename, active)?;
             if record.student_id != id {
                 return Err("expedient identity mismatch".into());
             }

@@ -98,23 +98,41 @@ pub struct ReviewRecord {
 /// # Parameters
 /// - `run`: durable assessment run directory.
 pub fn evaluation_plan(run: &Path) -> Result<Value> {
+    let active = repository::active_evaluation_revision(run)?;
+    evaluation_plan_at_revision(run, active.as_ref())
+}
+
+fn evaluation_plan_at_revision(
+    run: &Path,
+    active: Option<&repository::ActiveEvaluationRevision>,
+) -> Result<Value> {
     let frozen: Value = serde_yaml::from_slice(
         &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    let path = run.join("snapshots/evaluation-plan.yaml");
-    let snapshot = if path.is_file() {
-        serde_yaml::from_slice::<Value>(&fs::read(path).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?
-    } else {
-        if frozen["schema_version"] == "thot.run-plan/v2" {
-            return Err("separate evaluation plan is missing".into());
-        }
-        serde_json::to_value(
-            crate::planning::evaluation_plan_snapshot(&frozen)
-                .map_err(|error| error.to_string())?,
-        )
+    let snapshot = if let Some(active) = active {
+        serde_json::to_value(repository::evaluation_revision_plan(
+            run,
+            &active.revision_id,
+        )?)
         .map_err(|error| error.to_string())?
+    } else {
+        let snapshot_path = run.join("snapshots/evaluation-plan.yaml");
+        if snapshot_path.is_file() {
+            serde_yaml::from_slice::<Value>(
+                &fs::read(&snapshot_path).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?
+        } else {
+            if frozen["schema_version"] == "thot.run-plan/v2" {
+                return Err("separate evaluation plan is missing".into());
+            }
+            serde_json::to_value(
+                crate::planning::evaluation_plan_snapshot(&frozen)
+                    .map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?
+        }
     };
     let payload = serde_json::json!({
         "definition": snapshot["definition"],
@@ -126,6 +144,9 @@ pub fn evaluation_plan(run: &Path) -> Result<Value> {
     );
     if snapshot["schema_version"] != "thot.evaluation-plan/v1"
         || snapshot["digest"].as_str() != Some(&digest)
+        || active
+            .as_ref()
+            .is_some_and(|active| snapshot["digest"] != active.evaluation_plan_digest)
     {
         return Err("evaluation plan identity or digest mismatch".into());
     }
@@ -150,7 +171,7 @@ pub fn plan_digests(run: &Path) -> Result<(String, String)> {
 
 /// Only complete expedient references participate. Orphan stream files are ignored.
 pub fn evaluate_run(run: &Path) -> Result<Vec<StudentEvaluation>> {
-    evaluate_run_mode(run, true)
+    evaluate_run_mode(run, true, None)
 }
 
 /// Recompute all checks, marks, rubrics, and grades from the run's current rules and evidence.
@@ -158,7 +179,14 @@ pub fn evaluate_run(run: &Path) -> Result<Vec<StudentEvaluation>> {
 /// # Parameters
 /// - `run`: terminal assessment run directory.
 pub fn evaluate_run_fresh(run: &Path) -> Result<Vec<StudentEvaluation>> {
-    evaluate_run_mode(run, false)
+    evaluate_run_mode(run, false, None)
+}
+
+pub(crate) fn evaluate_run_fresh_with_plan(
+    run: &Path,
+    evaluation_plan: &Value,
+) -> Result<Vec<StudentEvaluation>> {
+    evaluate_run_mode(run, false, Some(evaluation_plan))
 }
 
 /// Evaluate each student, optionally preserving resolved values from the same evaluation plan.
@@ -166,16 +194,24 @@ pub fn evaluate_run_fresh(run: &Path) -> Result<Vec<StudentEvaluation>> {
 /// # Parameters
 /// - `run`: durable assessment run directory.
 /// - `reuse_results`: preserve resolved values when the current evaluation digest is unchanged.
-fn evaluate_run_mode(run: &Path, reuse_results: bool) -> Result<Vec<StudentEvaluation>> {
+fn evaluate_run_mode(
+    run: &Path,
+    reuse_results: bool,
+    evaluation_override: Option<&Value>,
+) -> Result<Vec<StudentEvaluation>> {
     let frozen = crate::recovery::frozen(run)?;
-    let evaluation = evaluation_plan(run)?;
+    let active = repository::active_evaluation_revision(run)?;
+    let evaluation = match evaluation_override {
+        Some(evaluation) => evaluation.clone(),
+        None => evaluation_plan_at_revision(run, active.as_ref())?,
+    };
     let rules: Evaluation = serde_json::from_value(evaluation["rules"].clone())
         .map_err(|e| format!("frozen evaluation: {e}"))?;
     let execution_digest = crate::recovery::execution_digest(&frozen)?;
     let evaluation_digest = evaluation["digest"]
         .as_str()
         .ok_or("evaluation plan digest missing")?;
-    repository::expedients(run)?
+    repository::expedients_at_revision(run, active.as_ref())?
         .iter()
         .map(|student| {
             evaluate(

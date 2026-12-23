@@ -310,6 +310,45 @@ fn reads_legacy_records_and_reports_the_replaced_evaluation() {
 }
 
 #[test]
+fn reports_pin_the_active_evaluation_revision() {
+    let fixture = Fixture::new(false);
+    let run = fixture.run();
+    let mut plan: Value =
+        serde_yaml::from_slice(&fs::read(run.join("snapshots/evaluation-plan.yaml")).unwrap())
+            .unwrap();
+    plan["rules"]["grades"]["automated"]["scale"] = json!(12);
+    let payload = json!({"definition": plan["definition"], "rules": plan["rules"]});
+    plan["digest"] = json!(hex(&serde_json::to_vec(&payload).unwrap()));
+    let revision_id = "a".repeat(32);
+    let revision = run.join("evaluation-revisions").join(&revision_id);
+    fs::create_dir_all(revision.join("students")).unwrap();
+    write_yaml(&revision.join("evaluation-plan.yaml"), &plan);
+    let runtime = run.join("id-s01/runtime.yaml");
+    let mut student: Value = serde_yaml::from_slice(&fs::read(&runtime).unwrap()).unwrap();
+    student["evaluation"]["evaluation_plan_digest"] = plan["digest"].clone();
+    student["evaluation"]["grades"]["automated"]["value"] = json!(12.0);
+    student["evaluation"]["grades"]["automated"]["scale"] = json!(12.0);
+    write_yaml(
+        &revision.join("students/id-s01.yaml"),
+        &student["evaluation"],
+    );
+    write_yaml(
+        &run.join("snapshots/evaluation-revision.yaml"),
+        &json!({
+            "schema_version":"thot.evaluation-revision/v1",
+            "revision_id":revision_id,
+            "evaluation_plan_digest":plan["digest"]
+        }),
+    );
+
+    let report = fixture.json(&["expedients", "--json"]);
+    assert_eq!(
+        report["expedient_x_evaluation"]["rows"][0]["values"]["automated"],
+        "12"
+    );
+}
+
+#[test]
 fn missing_input_is_visible_without_revealing_unused_properties() {
     let fixture = Fixture::new(false);
     let path = fixture.run().join("id-s01/runtime.yaml");

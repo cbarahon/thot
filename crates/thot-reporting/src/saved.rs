@@ -31,6 +31,13 @@ pub(crate) struct Status {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Deserialize)]
+struct ActiveEvaluationRevision {
+    schema_version: String,
+    revision_id: String,
+    evaluation_plan_digest: String,
+}
+
 impl Status {
     /// Tell whether the saved state represents a run still in progress.
     pub fn active(&self) -> bool {
@@ -209,9 +216,35 @@ impl Run {
         }
         let frozen: Value =
             yaml(&path, Path::new("snapshots/effective-plan.yaml"))?.unwrap_or_default();
-        let evaluation: Value =
-            yaml(&path, Path::new("snapshots/evaluation-plan.yaml"))?.unwrap_or_default();
+        let active: Option<ActiveEvaluationRevision> =
+            yaml(&path, Path::new("snapshots/evaluation-revision.yaml"))?;
+        if active.as_ref().is_some_and(|active| {
+            active.schema_version != "thot.evaluation-revision/v1"
+                || active.revision_id.is_empty()
+                || !active
+                    .revision_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                || active.evaluation_plan_digest.len() != 64
+        }) {
+            return Err("active evaluation revision identity is invalid".into());
+        }
+        let evaluation_path = active.as_ref().map_or_else(
+            || PathBuf::from("snapshots/evaluation-plan.yaml"),
+            |active| {
+                PathBuf::from("evaluation-revisions")
+                    .join(&active.revision_id)
+                    .join("evaluation-plan.yaml")
+            },
+        );
+        let evaluation: Value = yaml(&path, &evaluation_path)?.unwrap_or_default();
         let (execution_digest, evaluation) = snapshots(&status, &frozen, evaluation)?;
+        if active
+            .as_ref()
+            .is_some_and(|active| evaluation["digest"] != active.evaluation_plan_digest)
+        {
+            return Err("active evaluation revision digest does not match its plan".into());
+        }
 
         let mut students = Vec::new();
         for entry in fs::read_dir(&path)? {
@@ -234,7 +267,7 @@ impl Run {
                 continue;
             }
             let runtime = Path::new(&encoded).join("runtime.yaml");
-            let student: Student = match yaml(&path, &runtime)? {
+            let mut student: Student = match yaml(&path, &runtime)? {
                 Some(student) => student,
                 None => serde_json::from_value(summary)
                     .map_err(|error| format!("{}: {error}", entry.path().display()))?,
@@ -243,6 +276,15 @@ impl Run {
                 return Err(
                     format!("expedient identity mismatch in {}", entry.path().display()).into(),
                 );
+            }
+            if let Some(active) = &active {
+                let revision_evaluation = Path::new("evaluation-revisions")
+                    .join(&active.revision_id)
+                    .join("students")
+                    .join(format!("{}.yaml", encode_id(&student.student_id)));
+                student.evaluation = yaml(&path, &revision_evaluation)?.ok_or_else(|| {
+                    format!("active evaluation is missing {}", student.student_id)
+                })?;
             }
             validate_evaluation(&student, &frozen, &execution_digest, &evaluation)?;
             students.push(student);

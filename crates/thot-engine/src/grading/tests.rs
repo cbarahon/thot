@@ -268,7 +268,7 @@ fn review_decisions_are_durable_immutable_and_recompute_pending_grades() {
 /// # Parameters
 /// This test takes no parameters.
 #[test]
-fn terminal_run_replaces_evaluation_plan_and_regrades_saved_evidence() {
+fn terminal_run_publishes_a_complete_evaluation_revision() {
     let fixture = Fixture::new();
     let mut writer = writer(&fixture);
     commit(
@@ -343,15 +343,26 @@ fn terminal_run_replaces_evaluation_plan_and_regrades_saved_evidence() {
         crate::planning::execution_plan_digest(&candidate_json).unwrap(),
         "evaluation-only assessment edits must not alter execution identity"
     );
-    writer.update_evaluation_plan(&candidate).unwrap();
-    let migrated: serde_json::Value =
-        serde_yaml::from_slice(&std::fs::read(&effective_path).unwrap()).unwrap();
-    assert_eq!(migrated["schema_version"], "thot.run-plan/v2");
-    assert!(migrated["plan"].get("evaluation").is_none());
-    assert_eq!(
-        migrated["digest"],
-        crate::planning::execution_plan_digest(&migrated).unwrap()
-    );
+    let execution_snapshot = std::fs::read(&effective_path).unwrap();
+    writer.reevaluate(&candidate).unwrap();
+    assert_eq!(std::fs::read(&effective_path).unwrap(), execution_snapshot);
+    let active: serde_json::Value = serde_yaml::from_slice(
+        &std::fs::read(writer.path().join("snapshots/evaluation-revision.yaml")).unwrap(),
+    )
+    .unwrap();
+    let revision = active["revision_id"].as_str().unwrap();
+    let revision_plan: serde_json::Value = serde_yaml::from_slice(
+        &std::fs::read(
+            writer
+                .path()
+                .join("evaluation-revisions")
+                .join(revision)
+                .join("evaluation-plan.yaml"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(active["evaluation_plan_digest"], revision_plan["digest"]);
 
     let current = evaluate_run_fresh(writer.path()).unwrap().remove(0);
     assert_eq!(
@@ -363,7 +374,6 @@ fn terminal_run_replaces_evaluation_plan_and_regrades_saved_evidence() {
         previous.evaluation_plan_digest
     );
     assert_eq!(current.checks["division"].value, Some(0.0));
-    writer.replace_evaluation(current).unwrap();
 }
 /// Commit a single synthetic test observation to the run.
 ///
@@ -790,9 +800,7 @@ fn offline_checks_accept_legacy_and_wrapped_bash_and_leave_runner_failures_pendi
     legacy.transition(RunState::Completed, None).unwrap();
 
     fixture.configure_standalone_bash();
-    legacy
-        .update_evaluation_plan(&fixture.compile().unwrap())
-        .unwrap();
+    legacy.reevaluate(&fixture.compile().unwrap()).unwrap();
     assert_eq!(
         student(legacy.path()).checks["zero-status"].value,
         Some(1.0)
@@ -849,9 +857,7 @@ fn offline_checks_accept_legacy_and_wrapped_bash_and_leave_runner_failures_pendi
             .unwrap();
     }
     standalone.transition(RunState::Completed, None).unwrap();
-    standalone
-        .update_evaluation_plan(&fixture.compile().unwrap())
-        .unwrap();
+    standalone.reevaluate(&fixture.compile().unwrap()).unwrap();
     let fresh = evaluate_run_fresh(standalone.path()).unwrap();
     let graded = fresh
         .iter()

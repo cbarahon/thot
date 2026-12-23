@@ -394,11 +394,7 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
         group.as_deref(),
         &thot_core::on_demand::Installation::installed(),
     )?;
-    writer.update_evaluation_plan(&candidate)?;
-    let evaluations = thot_engine::grading::evaluate_run_fresh(&run)?;
-    for evaluation in evaluations {
-        writer.replace_evaluation(evaluation)?;
-    }
+    writer.reevaluate(&candidate)?;
     println!(
         "Updated the evaluation plan and reevaluated checks, rubrics, and grades for {}",
         writer.status().run_id
