@@ -186,12 +186,30 @@ fn guess_all_with_installation_and_lock(
                 .into(),
         );
     }
+    let legacy_root_fallback =
+        group.is_some() && current_instance["schema_version"] == "thot.instance/v1";
+    let roster_path = thot_core::on_demand::roster::resolve_roster_csv(
+        &resolved.root,
+        &resolved.group,
+        legacy_root_fallback,
+    )?;
+    if roster_path
+        .as_ref()
+        .is_some_and(|path| path == &resolved.root.join("students.csv"))
+    {
+        eprintln!(
+            "Using legacy project roster {} for explicitly selected instance {}",
+            resolved.root.join("students.csv").display(),
+            resolved.group
+        );
+    }
     let path = instance_path;
     let instance = match_candidate(
         &resolved.root,
         &resolved.group,
         resolved.instance.value,
         &resolved.assessment.value,
+        roster_path.as_deref(),
         source_id,
         student_id,
         false,
@@ -231,6 +249,7 @@ pub(crate) fn match_candidate(
     group: &str,
     mut instance: serde_yaml::Value,
     assessment: &serde_yaml::Value,
+    roster_path: Option<&Path>,
     source_id: Option<&str>,
     student_id: Option<&str>,
     offline: bool,
@@ -330,13 +349,11 @@ pub(crate) fn match_candidate(
             _ => return Err(format!("unsupported delivery source kind for {selected:?}")),
         }
     }
-    let roster_path = root.join("instances").join(group).join("students.csv");
-    let roster_path = if roster_path.is_file() {
-        roster_path
+    let roster = if let Some(path) = roster_path {
+        roster(path, &instance["students"])?
     } else {
-        root.join("students.csv")
+        roster_rows(&instance["students"])
     };
-    let roster = roster(&roster_path, &instance["students"])?;
     let mut invalid_references = Vec::new();
     for selected in &selected_sources {
         if offline

@@ -74,12 +74,14 @@ pub fn resolve_candidate(
     let group = select_instance(&root, start, group)?;
     let instance_path = root.join("instances").join(&group).join("instance.yaml");
     if candidate.is_none() && !instance_path.is_file() {
-        let roster = root.join("instances").join(&group).join("students.csv");
-        if roster.is_file() {
+        if roster::resolve_roster_csv(&root, &group, false)?.is_some() {
             return Err(format!(
                 "{}: instance is not prepared; roster found at {}. Run thot instance prepare --instance {group}.",
                 instance_path.display(),
-                roster.display()
+                root.join("instances")
+                    .join(&group)
+                    .join("students.csv")
+                    .display()
             ));
         }
         return Err(format!(
@@ -236,7 +238,8 @@ fn select_group(root: &Path, requested: Option<&str>) -> Result<String> {
                 .join("instance.yaml")
                 .symlink_metadata()
                 .is_ok()
-                || entry.path().join("students.csv").is_file())
+                || roster::resolve_roster_csv(root, &entry.file_name().to_string_lossy(), false)?
+                    .is_some())
         {
             let group = entry
                 .file_name()

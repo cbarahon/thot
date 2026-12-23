@@ -91,11 +91,13 @@ Recovery and reporting previously inferred unavailable student input and externa
 
 ### C07 · Make roster selection and corrections consistent
 
-The configuration table at line 60 retains a project CSV fallback. `apps/thot-cli/src/deliveries.rs:333–337` implements it. Discovery in `crates/thot-core/src/on_demand/mod.rs:239`, launch and preview in `jobs.rs:366,419`, and `instance.rs:688–703` depend on the instance CSV. Also, configuration lines 184–193 suggest directly editing assignments. Managed output explicitly rejects manual edits at `instance.rs:715–729`.
+Roster selection differed by command: discovery and preparation used `instances/<id>/students.csv`, while delivery guessing could fall back to `<project>/students.csv` without identifying the legacy case. Configuration also invited direct edits to generated assignments, which managed preparation later rejects.
 
-**Change** — Use one roster resolver for preparation, inventory, preview, digesting and launch. Limit the root fallback to explicitly selected legacy instances, with a diagnostic identifying the chosen file. Preserve prepared v1 instances without auto-overwriting them. Document corrections through `instance assign` and `instance set` for managed output. Document filtered guessing restrictions separately.
+**Implemented** — `thot-core::on_demand::roster::resolve_roster_csv` is the shared file selector for instance discovery, validation, preparation, input digests, offline planning and launch preparation. It prefers the instance-local CSV and rejects symlinks or non-regular roster files. Delivery guessing may use a project-root roster only when the caller explicitly selected an existing v1 instance and no instance-local CSV exists; it prints the selected legacy roster path. Launch does not regenerate a prepared v1 instance just because a project-root roster exists. Managed filtered guessing remains rejected and names `instance assign` as the correction path. Configuration now directs instructors to `instance assign` and `instance set`, and documents the fallback and filtered-guessing rules.
 
-**Accept when** both CSVs, root-only legacy input, no CSV, multiple cohorts and manually edited output yield consistent decisions across commands. Dry runs leave no files. Corrections survive regeneration.
+**Evidence** — The shared resolver is used by discovery, candidate preparation, preparation digests, launch preparation and delivery guessing. Managed overrides are reapplied by instance preparation, and `instance.yaml` edits remain protected by the generated-output digest. `cargo check --workspace --all-targets` passed after the changes.
+
+**Remaining qualification** — Exercise instance-local and project-root rosters, a root-only roster with an explicitly selected v1 instance, inferred versus explicit selection, no roster, multiple cohorts, and manually edited managed output across list, prepare, preview, guess and launch. Confirm dry-run and validation leave no files, filtered managed guessing refuses without changing assignments, and `instance assign`/`instance set` corrections survive refresh. A project-root roster is intentionally not an automatic source for new or managed instances.
 
 ### C08 · Decide which target features belong in the release
 
@@ -167,9 +169,9 @@ Use the [Bash recovery record](recovery-qualification-evidence.md) as a regressi
 
 | Stage | Work and suggested owner | Exit condition |
 | --- | --- | --- |
-| 0 · Scope and reproductions | Maintainer decides C07, C08a–e and VirtualBox scope. CLI and engine contributors add failing boundary tests for remaining blockers. Start C13 and arrange C14 hosts. | Supported matrix, fixture inventory and expected failures recorded. |
+| 0 · Scope and reproductions | Maintainer decides C08a–e and VirtualBox scope. CLI and engine contributors add failing boundary tests for remaining blockers. Start C13 and arrange C14 hosts. | Supported matrix, fixture inventory and expected failures recorded. |
 | 1 · Correctness | C01–C05 implementation is complete; include C01 guest resume and cleanup, C04 fault-boundary, and C05 provider-unavailable and snapshot compatibility trials in C14. Contract maintainers implement C02 before C03. | Remaining blocker tests pass including fault cases. No migration of old evidence without a tested reader. |
-| 2 · Consistency | Finish C06's typed transport classification, complete C07 and approved C08 items. Separate C06 reason codes from translated output before C08c. | Cross-command, saved-run and projection tests pass. Deferred features have explicit limitations. |
+| 2 · Consistency | Finish C06's typed transport classification and approved C08 items. Separate C06 reason codes from translated output before C08c. Include C07's cross-command roster qualification. | Cross-command, saved-run and projection tests pass. Deferred features have explicit limitations. |
 | 3 · Simplification | Use C09 characterization tests before extracting handlers. Measure C10, centralize C11 and simplify C12 in separate changes. Finish C13. | Identical evidence semantics, measured costs, updated help and documented compatibility window. |
 | 4 · Candidate | Release maintainer runs C14 on the exact packaged revision. | Each advertised capability has linked passing evidence. Record exclusions, residual risks and sign-off below. |
 

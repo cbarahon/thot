@@ -360,12 +360,7 @@ fn prepare_csv_instance(
 ) -> Result<Option<String>> {
     let root = thot_core::on_demand::discover(start, explicit)?;
     let id = thot_core::on_demand::select_instance(&root, start, selected)?;
-    if root
-        .join("instances")
-        .join(&id)
-        .join("students.csv")
-        .is_file()
-    {
+    if thot_core::on_demand::roster::resolve_roster_csv(&root, &id, false)?.is_some() {
         crate::instance::candidate(&root, &id, crate::instance::Mode::Launch)?;
     }
     Ok(Some(id))
@@ -411,11 +406,8 @@ fn offline_plan(
     let start = project.unwrap_or(Path::new("."));
     let root = thot_core::on_demand::discover(start, project.is_some())?;
     let id = thot_core::on_demand::select_instance(&root, start, group)?;
-    let candidate = root
-        .join("instances")
-        .join(&id)
-        .join("students.csv")
-        .is_file()
+    let candidate = thot_core::on_demand::roster::resolve_roster_csv(&root, &id, false)?
+        .is_some()
         .then(|| crate::instance::candidate(&root, &id, crate::instance::Mode::Validate))
         .transpose()?;
     Ok(thot_engine::planning::compile_candidate(

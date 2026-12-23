@@ -605,8 +605,10 @@ pub(crate) fn preparation_input_digest(
 ) -> Result<String, Box<dyn std::error::Error>> {
     use sha2::{Digest, Sha256};
     let directory = root.join("instances").join(id);
+    let roster = thot_core::on_demand::roster::resolve_roster_csv(root, id, false)?
+        .unwrap_or_else(|| directory.join("students.csv"));
     let paths = [
-        directory.join("students.csv"),
+        roster,
         root.join("sources.yaml"),
         directory.join("sources.yaml"),
         root.join("definition/assessment.yaml"),
@@ -685,7 +687,8 @@ pub fn candidate(root: &Path, id: &str, mode: Mode) -> Result<Value, Box<dyn std
         .then(|| InstanceLock::acquire(&directory))
         .transpose()?;
     let target = directory.join("instance.yaml");
-    let roster = directory.join("students.csv");
+    let roster = thot_core::on_demand::roster::resolve_roster_csv(root, id, false)?
+        .ok_or_else(|| format!("{}: students.csv roster not found", directory.display()))?;
     for path in [
         &target,
         &roster,
@@ -699,7 +702,7 @@ pub fn candidate(root: &Path, id: &str, mode: Mode) -> Result<Value, Box<dyn std
         }
     }
     let inputs = preparation_input_digest(root, id)?;
-    let students = thot_core::on_demand::roster::parse_roster_csv(&fs::read_to_string(roster)?)?;
+    let students = thot_core::on_demand::roster::parse_roster_csv(&fs::read_to_string(&roster)?)?;
     let assessment = thot_core::on_demand::Document::load(
         root,
         &root.join("definition/assessment.yaml"),
@@ -737,6 +740,7 @@ pub fn candidate(root: &Path, id: &str, mode: Mode) -> Result<Value, Box<dyn std
             id,
             candidate,
             &assessment,
+            Some(&roster),
             None,
             None,
             !publish,

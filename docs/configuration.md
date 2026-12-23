@@ -57,7 +57,8 @@ Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclo
 
 | Input | Resolution |
 | --- | --- |
-| `instances/<id>/students.csv` | Authored roster for generation. Prefer the instance copy. Retain the project roster fallback for legacy projects |
+| `instances/<id>/students.csv` | Authored roster for generation, inventory, preview, digesting and automatic launch preparation. Prefer this instance-local CSV |
+| `<project>/students.csv` | Legacy inventory fallback only when `deliveries guess` explicitly selects an existing v1 instance with `--instance ID`/`--group ID` and that instance has no local roster |
 | `definition/assessment.yaml` | References student values and declares logical deliveries. The CSV determines available property names |
 | `instances/<id>/deliveries/` | Default local source when files are expected. Preserve nested paths under the instance root |
 | `sources.yaml` | Optional project catalogue. An instance-local catalogue replaces matching source IDs and inherits the others |
@@ -173,8 +174,8 @@ If the assessment declares only one delivery, that role is the default.
 A source's optional `extensions` limits automatic matching. Files outside that
 filter still appear in the instance and the review list.
 
-Optional `reference_column` names an exact extra header in that instance's
-`students.csv`. A nonempty cell is matched against one source inventory item by
+Optional `reference_column` names an exact extra header in the selected roster
+CSV. A nonempty cell is matched against one source inventory item by
 its source locator, provider ID, Drive file URL, or display name. A valid
 reference takes precedence over filename guessing. Missing or multiply matched
 references create unresolved assignment rows with a diagnostic; Thot does not
@@ -182,15 +183,14 @@ guess another file for that student. The column remains in the generated
 student `properties` map.
 
 The command reports unassigned files with reasons and lists students with no
-assignment. Every inventoried file appears once in `assignments`. To review an
-unassigned file, replace its empty `student_id` with a roster ID. If its resource
-key is empty, replace that with the intended delivery ID as well. A student can
-receive several different delivery roles, including in separate rows. For two
-files competing for the same role, select one and leave the other blank.
-Blank rows remain in the instance for review and produce no student assignment.
-`--student` keeps the selected student in the generated roster and limits
-automatic assignments to that student, while retaining other inventoried
-files as unassigned. Review the backup before rerunning a guess over manual edits.
+assignment. Every inventoried file appears once in `assignments`. Review
+proposals with `thot instance review`; use `thot instance assign` to assign a
+specific source locator and `thot instance set` to change a custom student
+property. Do not edit managed `instance.yaml` output directly. For managed
+instances, filtered `deliveries guess --student` and `--source` requests are
+rejected because a filtered replacement could discard other assignments; use
+the correction commands instead. Unfiltered guessing may regenerate managed
+output after checking its state and preserving overrides.
 
 Roster CSV headers may identify student ID, name, and email using common English, Spanish, or Catalan labels. If the CSV omits a dedicated full-name field, given name and surname columns are combined. Keep the CSV as the only authored roster source; do not copy roster data into a second hand-maintained file.
 

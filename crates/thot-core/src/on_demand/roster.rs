@@ -1,4 +1,42 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
 use serde_yaml::{Mapping, Value};
+
+/// Select the roster CSV for one instance, preferring its local copy.
+///
+/// The project-root fallback is opt-in and is intended only for an explicitly selected
+/// legacy instance. Both candidate paths must be regular files; symlinks and other file
+/// types are rejected before they are read.
+pub fn resolve_roster_csv(
+    root: &Path,
+    instance_id: &str,
+    allow_legacy_project_roster: bool,
+) -> Result<Option<PathBuf>, String> {
+    let instance = root.join("instances").join(instance_id);
+    let local = instance.join("students.csv");
+    if regular_roster(&local)? {
+        return Ok(Some(local));
+    }
+    if allow_legacy_project_roster {
+        let project = root.join("students.csv");
+        if regular_roster(&project)? {
+            return Ok(Some(project));
+        }
+    }
+    Ok(None)
+}
+
+fn regular_roster(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(format!("{} must be a regular file", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
 
 /// Import a CSV roster, retaining every non-identity column as a student property.
 pub fn parse_roster_csv(input: &str) -> Result<Vec<Value>, String> {
