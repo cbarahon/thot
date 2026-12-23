@@ -55,7 +55,12 @@ enum Binding {
 struct ResultSelector {
     test: String,
     field: String,
-    jsonpath: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jsonpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    regex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<u32>,
     on_missing: MissingResult,
 }
 
@@ -280,9 +285,6 @@ pub(super) fn compile(
                 }
             }
         }
-        if super::disk_identity_operation(name) {
-            validate_result_pairs(&parameters, &params_path)?;
-        }
         if name == "import/csv"
             && parameters.contains_key("external_id") == parameters.contains_key("delivery_name")
         {
@@ -477,13 +479,6 @@ fn validate_standalone_bindings(
             "{field}: ports and top_ports are mutually exclusive"
         ));
     }
-    if contract.id == "rest/request_from_result"
-        && !matches!(bindings.get("result_value"), Some(Binding::FromResult(_)))
-    {
-        return Err(format!(
-            "{field}.result_value: expected an earlier result binding"
-        ));
-    }
     let source_count = ["disk_path", "ova", "imported_vm"]
         .iter()
         .filter(|name| bindings.contains_key(**name))
@@ -582,29 +577,9 @@ fn bind(
     if let Some(raw) = value.as_str().filter(|s| s.starts_with("$.student.")) {
         let selector = student_property_selector(raw)
             .ok_or_else(|| format!("{field}: invalid student property selector"))?;
-        let name = field.rsplit('.').next().unwrap_or_default();
-        if !matches!(
-            spec.kind,
-            ParameterKind::Text
-                | ParameterKind::Integer
-                | ParameterKind::Boolean
-                | ParameterKind::Scalar
-        ) || matches!(
-            name,
-            "command"
-                | "script"
-                | "pattern"
-                | "regex"
-                | "formula"
-                | "query"
-                | "jsonpath"
-                | "method"
-                | "path"
-                | "executable"
-                | "args"
-        ) {
+        if spec.kind == ParameterKind::DeliveryId {
             return Err(format!(
-                "{field}: student selectors require data parameters"
+                "{field}: selectors cannot provide engine-owned delivery IDs"
             ));
         }
         return Ok(Binding::StudentProperty(selector));
@@ -700,31 +675,56 @@ fn bind_result(
     spec: &thot_core::sandbox_contracts::planning::Parameter,
     field: &str,
 ) -> Result<Binding> {
-    if !matches!(
-        (spec.kind, spec.cardinality),
-        (
-            ParameterKind::Text
-                | ParameterKind::Integer
-                | ParameterKind::Boolean
-                | ParameterKind::Scalar
-                | ParameterKind::Json,
-            Cardinality::One
-        )
-    ) {
+    if spec.kind == ParameterKind::DeliveryId {
         return Err(format!(
-            "{field}: result bindings require a single value parameter"
+            "{field}: selectors cannot provide engine-owned delivery IDs"
         ));
     }
     let path = format!("{field}.from_result");
-    keys(value, &path, &["test", "field", "jsonpath", "on_missing"])?;
+    keys(
+        value,
+        &path,
+        &["test", "field", "jsonpath", "regex", "group", "on_missing"],
+    )?;
     let test = id(&value["test"], &format!("{path}.test"))?.to_owned();
     let field_path = string(&value["field"], &format!("{path}.field"))?;
     validate_field_path(field_path, &format!("{path}.field"))?;
-    let jsonpath = string(&value["jsonpath"], &format!("{path}.jsonpath"))?;
-    if jsonpath.contains("[?(") {
-        validate_result_jsonpath(jsonpath, &format!("{path}.jsonpath"))?;
-    } else {
-        validate_field_path(jsonpath, &format!("{path}.jsonpath"))?;
+    let (jsonpath, regex, group) = match (value.get("jsonpath"), value.get("regex")) {
+        (Some(jsonpath), None) => {
+            let jsonpath = string(jsonpath, &format!("{path}.jsonpath"))?;
+            if jsonpath.contains("[?(") {
+                validate_result_jsonpath(jsonpath, &format!("{path}.jsonpath"))?;
+            } else {
+                validate_field_path(jsonpath, &format!("{path}.jsonpath"))?;
+            }
+            (Some(jsonpath.to_owned()), None, None)
+        }
+        (None, Some(regex)) => {
+            let regex = string(regex, &format!("{path}.regex"))?;
+            let expression =
+                regex::Regex::new(regex).map_err(|error| format!("{path}.regex: {error}"))?;
+            let group = value
+                .get("group")
+                .map(|group| {
+                    group
+                        .as_u64()
+                        .and_then(|index| u32::try_from(index).ok())
+                        .ok_or_else(|| format!("{path}.group: expected a nonnegative integer"))
+                })
+                .transpose()?;
+            if group.is_some_and(|group| group as usize >= expression.captures_len()) {
+                return Err(format!(
+                    "{path}.group: capture group is not present in regex"
+                ));
+            }
+            (None, Some(regex.to_owned()), group)
+        }
+        _ => {
+            return Err(format!("{path}: specify exactly one of jsonpath or regex"));
+        }
+    };
+    if value.get("group").is_some() && regex.is_none() {
+        return Err(format!("{path}.group: only valid with regex"));
     }
     let on_missing = match value
         .get("on_missing")
@@ -738,7 +738,9 @@ fn bind_result(
     Ok(Binding::FromResult(ResultSelector {
         test,
         field: field_path.into(),
-        jsonpath: jsonpath.into(),
+        jsonpath,
+        regex,
+        group,
         on_missing,
     }))
 }
@@ -836,48 +838,6 @@ fn validate_result_jsonpath(path: &str, field: &str) -> Result<()> {
         return Err(format!("{field}: invalid result JSONPath property"));
     }
     Ok(())
-}
-
-/// Ensure deferred disk identity fields select properties from the same unique inventory row.
-///
-/// # Parameters
-/// - `parameters`: frozen node bindings indexed by parameter name.
-/// - `path`: parameter map path used for diagnostics.
-fn validate_result_pairs(parameters: &BTreeMap<String, Binding>, path: &str) -> Result<()> {
-    let disk_id = parameters.get("disk_id");
-    let partition_number = parameters.get("partition_number");
-    let has_result_pair = matches!(disk_id, Some(Binding::FromResult(_)))
-        || matches!(partition_number, Some(Binding::FromResult(_)));
-    if !has_result_pair {
-        return Ok(());
-    }
-    let (Some(Binding::FromResult(disk_id)), Some(Binding::FromResult(partition_number))) =
-        (disk_id, partition_number)
-    else {
-        return Err(format!(
-            "{path}: disk_id and partition_number must both use result bindings"
-        ));
-    };
-    let same_row = disk_id.jsonpath.contains("[?(@.")
-        && partition_number.jsonpath.contains("[?(@.")
-        && disk_id.test == partition_number.test
-        && disk_id.field == partition_number.field
-        && disk_id.on_missing == partition_number.on_missing
-        && result_filter(&disk_id.jsonpath) == result_filter(&partition_number.jsonpath);
-    if !same_row {
-        return Err(format!(
-            "{path}: disk_id and partition_number must select the same inventory row"
-        ));
-    }
-    Ok(())
-}
-
-/// Return the row filter shared by result selectors, excluding their selected property.
-///
-/// # Parameters
-/// - `path`: validated JSONPath expression.
-fn result_filter(path: &str) -> &str {
-    path.rsplit_once("].").map_or(path, |(filter, _)| filter)
 }
 
 /// Convert a JSON catalog default through the same typing rules as an authored value.
@@ -1074,12 +1034,12 @@ mod result_binding_tests {
         );
     }
 
-    /// Validate typed result selectors and reject malformed paths and unsupported kinds.
+    /// Validate JSONPath and regex selectors without imposing the target parameter's type.
     ///
     /// # Parameters
     /// This test takes no parameters.
     #[test]
-    fn result_selector_is_typed_and_accepts_the_activity_filter_shape() {
+    fn result_selector_is_untyped_and_accepts_jsonpath_or_regex() {
         let integer = thot_core::sandbox_contracts::planning::Parameter {
             kind: ParameterKind::Integer,
             cardinality: Cardinality::One,
@@ -1101,6 +1061,20 @@ mod result_binding_tests {
         .unwrap();
         assert!(matches!(binding, Binding::FromResult(_)));
 
+        let regex: Value = serde_yaml::from_str(
+            "{from_result: {test: inventory, field: '$.stdout', regex: 'partition=([0-9]+)', group: 1}}",
+        )
+        .unwrap();
+        assert!(matches!(
+            bind_result(&regex["from_result"], &integer, "parameters.regex").unwrap(),
+            Binding::FromResult(_)
+        ));
+        let invalid_group: Value = serde_yaml::from_str(
+            "{from_result: {test: inventory, field: '$.stdout', regex: 'partition=([0-9]+)', group: 2}}",
+        )
+        .unwrap();
+        assert!(bind_result(&invalid_group["from_result"], &integer, "parameters.regex").is_err());
+
         let invalid: Value = serde_yaml::from_str(
             "{from_result: {test: inventory, field: '$.stdout', jsonpath: '$.partitions[*].partition_number'}}",
         )
@@ -1114,53 +1088,11 @@ mod result_binding_tests {
             .is_err()
         );
     }
-
-    /// Require result-derived disk and partition values to name one common inventory row.
-    ///
-    /// # Parameters
-    /// This test takes no parameters.
-    #[test]
-    fn disk_identity_pair_must_share_its_source_filter_and_missing_policy() {
-        let selector = |property: &str, filter: &str, missing: &str| {
-            Binding::FromResult(ResultSelector {
-                test: "inventory".into(),
-                field: "$.stdout".into(),
-                jsonpath: format!("$.partitions[?(@.os_hint == \"{filter}\")].{property}"),
-                on_missing: if missing == "skip" {
-                    MissingResult::Skip
-                } else {
-                    MissingResult::Error
-                },
-            })
-        };
-        let valid = BTreeMap::from([
-            ("disk_id".into(), selector("disk_id", "arch", "skip")),
-            (
-                "partition_number".into(),
-                selector("partition_number", "arch", "skip"),
-            ),
-        ]);
-        assert!(validate_result_pairs(&valid, "parameters").is_ok());
-        let mismatched = BTreeMap::from([
-            ("disk_id".into(), selector("disk_id", "arch", "skip")),
-            (
-                "partition_number".into(),
-                selector("partition_number", "windows", "skip"),
-            ),
-        ]);
-        assert!(validate_result_pairs(&mismatched, "parameters").is_err());
-        let mut mixed_policy = valid;
-        mixed_policy.insert(
-            "partition_number".into(),
-            selector("partition_number", "arch", "error"),
-        );
-        assert!(validate_result_pairs(&mixed_policy, "parameters").is_err());
-    }
 }
 
 #[cfg(test)]
 mod student_selector_tests {
-    use super::student_property_selector;
+    use super::*;
 
     #[test]
     fn resolves_simple_and_bracketed_student_property_selectors() {
@@ -1181,5 +1113,31 @@ mod student_selector_tests {
             Some("Expected status")
         );
         assert_eq!(student_property_selector("$.student.name"), None);
+    }
+
+    #[test]
+    fn student_selectors_are_allowed_for_expression_and_cli_parameters() {
+        let spec = thot_core::sandbox_contracts::planning::Parameter {
+            kind: ParameterKind::Text,
+            cardinality: Cardinality::One,
+            required: true,
+            default: None,
+            minimum: None,
+            maximum: None,
+            max_bytes: None,
+        };
+        for name in ["regex", "jsonpath", "args"] {
+            let value: Value = serde_yaml::from_str("'$.student.properties.input'").unwrap();
+            assert!(matches!(
+                bind(
+                    &value,
+                    &spec,
+                    &format!("parameters.{name}"),
+                    &BTreeMap::new()
+                )
+                .unwrap(),
+                Binding::StudentProperty(ref property) if property == "input"
+            ));
+        }
     }
 }

@@ -18,7 +18,7 @@ Supply either `url`, or `base_url` and an origin-relative `path`. Use `allowed_h
 
 ## Deferred values
 
-`rest/request_from_result` requires a `result_value` bound with `from_result`. The selector must name an earlier required node on the same student's platform and resolve to exactly one nonempty string from committed, complete stdout. Failed, missing, ambiguous or truncated observations are rejected before dispatch. Dot-segment values, slash and backslash are rejected. The value is appended as one encoded path segment, or assigned to `value_body_field` in a JSON object body. For example:
+`rest/request_from_result` accepts `result_value` as ordinary CLI text. A professor can bind a literal, a student property, or a `from_result` selector. A result selector must name an earlier required node on the same student's platform and resolve to exactly one value from committed, complete stdout. Failed, missing, ambiguous or truncated observations are rejected before dispatch. The test validates the selected text as a safe path identifier, then appends it as one encoded path segment or assigns it to `value_body_field` in a JSON object body. For example:
 
 ```yaml
 result_value:

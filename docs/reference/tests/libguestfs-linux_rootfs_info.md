@@ -27,7 +27,7 @@ All three project parameters are required. The example uses [inventory](ova-insp
 | `disk_id` | Exact OVF disk ID in the ownership manifest |
 | `partition_number` | Integer 1–4,294,967,295. Must match a partition among the first 256 entries returned by the appliance. |
 
-Both names must match `^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$`. When either identity field uses `from_result`, both must use the same required source, field, row filter and missing policy. `on_missing` defaults to `error`. Use `skip` for optional installations. Avoid filters matching multiple rows.
+Both names must match `^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$`. When selecting both values from an inventory, author selectors that identify the intended disk and partition. Each selected result is passed as CLI text; this test parses and validates the values. `on_missing` defaults to `error`. Use `skip` for optional installations and avoid filters matching multiple rows.
 
 Provide `virt-filesystems`, `virt-inspector` and `guestfish` and a working libguestfs appliance. The [disk module](../../../apps/thot-test-modules/src/disk.rs) attaches a single image read-only with a 300-second partition probe deadline. A missing disk or partition is an invalid request. Tool or appliance errors can be infrastructure failures.
 

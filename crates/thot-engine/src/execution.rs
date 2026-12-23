@@ -2031,30 +2031,7 @@ pub fn student_bindings(bindings: &Value, operation: &Value, student: &Value) ->
         {
             return Err(invalid());
         }
-        if name == "base_url" && !valid_origin(raw) {
-            return Err(invalid());
-        }
-        let value = match spec["kind"].as_str() {
-            Some("integer") => {
-                let n = raw.parse::<i64>().map_err(|_| invalid())?;
-                if spec["minimum"].as_i64().is_some_and(|min| n < min)
-                    || spec["maximum"].as_i64().is_some_and(|max| n > max)
-                {
-                    return Err(invalid());
-                }
-                Value::from(n)
-            }
-            Some("boolean") => Value::from(raw.parse::<bool>().map_err(|_| invalid())?),
-            Some("text" | "scalar") => Value::from(raw),
-            _ => return Err(invalid()),
-        };
-        resolved[name] = if spec["kind"] == "text" {
-            serde_json::json!({"text":[value]})
-        } else if spec["cardinality"] == "many" {
-            serde_json::json!({"list":[value]})
-        } else {
-            serde_json::json!({"scalar":value})
-        };
+        resolved[name] = serde_json::json!({"text":[raw]});
     }
     Ok(resolved)
 }
@@ -2087,70 +2064,102 @@ fn resolve_result_bindings(
 ) -> Result<Option<Value>> {
     let mut resolved = bindings.clone();
     let source = bindings.as_object().ok_or("node bindings are missing")?;
-    let disk_identity = operation["id"]
-        .as_str()
-        .is_none_or(crate::planning::disk_identity_operation);
-    let disk_id = result_selector(source.get("disk_id"));
-    let partition_number = result_selector(source.get("partition_number"));
-    if disk_identity && let (Some(disk_id), Some(partition_number)) = (disk_id, partition_number) {
-        let document = selector_document(disk_id, observations)?;
-        let jsonpath = disk_id["jsonpath"]
-            .as_str()
-            .ok_or("result JSONPath missing")?;
-        let rows = matching_rows(&document, jsonpath)?;
-        if rows.is_empty() {
-            if disk_id["on_missing"] == "skip" {
-                return Ok(None);
-            }
-            return Err(format!(
-                "result selector {} returned no inventory row",
-                disk_id["test"].as_str().unwrap_or("unknown")
-            ));
-        }
-        if rows.len() != 1 {
-            return Err(format!(
-                "result selector {} is ambiguous across {} inventory rows",
-                disk_id["test"].as_str().unwrap_or("unknown"),
-                rows.len()
-            ));
-        }
-        for (name, selector) in [("disk_id", disk_id), ("partition_number", partition_number)] {
-            let property = result_property(
-                selector["jsonpath"]
-                    .as_str()
-                    .ok_or("result JSONPath missing")?,
-            )?;
-            let value = rows[0]
-                .get(&property)
-                .ok_or_else(|| format!("inventory row is missing {property}"))?;
-            resolved[name] = result_binding(name, value, &operation["parameters"][name])?;
-        }
-    }
     for (name, binding) in source {
         let Some(selector) = result_selector(Some(binding)) else {
             continue;
         };
-        if disk_identity && matches!(name.as_str(), "disk_id" | "partition_number") {
-            continue;
-        }
-        let document = selector_document(selector, observations)?;
-        let jsonpath = selector["jsonpath"]
-            .as_str()
-            .ok_or("result JSONPath missing")?;
-        let values = select_values(&document, jsonpath)?;
+        let values = if let Some(pattern) = selector["regex"].as_str() {
+            let text = selector_raw_text(selector, observations)?;
+            let expression = regex::Regex::new(pattern).map_err(|error| error.to_string())?;
+            let group = selector["group"].as_u64().unwrap_or(0) as usize;
+            expression
+                .captures_iter(&text)
+                .map(|captures| {
+                    captures
+                        .get(group)
+                        .map(|value| Value::String(value.as_str().to_owned()))
+                        .ok_or_else(|| format!("result regex capture group {group} did not match"))
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            let document = selector_document(selector, observations)?;
+            let jsonpath = selector["jsonpath"]
+                .as_str()
+                .ok_or("result JSONPath missing")?;
+            select_values(&document, jsonpath)?
+        };
         if values.is_empty() && selector["on_missing"] == "skip" {
             return Ok(None);
         }
-        if values.len() != 1 {
+        if values.is_empty() {
+            return Err(format!(
+                "result selector {} returned no values",
+                selector["test"].as_str().unwrap_or("unknown")
+            ));
+        }
+        let values = values
+            .iter()
+            .map(selector_value_text)
+            .collect::<Result<Vec<_>>>()?;
+        if operation["parameters"][name]["cardinality"] == "many" {
+            resolved[name] = serde_json::json!({"text":values});
+        } else if values.len() == 1 {
+            resolved[name] = serde_json::json!({"text":[values[0]]});
+        } else {
             return Err(format!(
                 "result selector {} returned {} values; expected exactly one",
                 selector["test"].as_str().unwrap_or("unknown"),
                 values.len()
             ));
         }
-        resolved[name] = result_binding(name, &values[0], &operation["parameters"][name])?;
     }
     Ok(Some(resolved))
+}
+
+fn selector_value_text(value: &Value) -> Result<String> {
+    let text = match value {
+        Value::String(value) => value.clone(),
+        Value::Null => "null".into(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+        Value::Array(_) | Value::Object(_) => {
+            serde_json::to_string(value).map_err(|error| error.to_string())?
+        }
+    };
+    if text.contains('\0') || text.len() > 65_536 {
+        return Err("selected result is not valid CLI text".into());
+    }
+    Ok(text)
+}
+
+fn selector_raw_text(selector: &Value, observations: &BTreeMap<String, Value>) -> Result<String> {
+    let test = selector["test"]
+        .as_str()
+        .ok_or("result source test missing")?;
+    let observation = observations
+        .get(test)
+        .ok_or_else(|| format!("result source {test} has no committed observation"))?;
+    let field = selector["field"].as_str().ok_or("result field missing")?;
+    if observation["outcome"] != "completed"
+        || observation["exit_code"] != 0
+        || (field == "$.stdout" && observation["stdout_truncated"] == true)
+        || (field == "$.stderr" && observation["stderr_truncated"] == true)
+    {
+        return Err(format!(
+            "result source {test} is failed, truncated, or incomplete"
+        ));
+    }
+    let mut value = observation;
+    for component in field
+        .strip_prefix("$.")
+        .ok_or("result field path is invalid")?
+        .split('.')
+    {
+        value = value
+            .get(component)
+            .ok_or_else(|| format!("result source {test} has no field {field}"))?;
+    }
+    selector_value_text(value)
 }
 
 /// Borrow the result selector mapping from a serialized tagged binding.
@@ -2317,54 +2326,6 @@ fn result_property(path: &str) -> Result<String> {
         .ok_or_else(|| "malformed result JSONPath property".into())
 }
 
-/// Check a selected result value against the installed scalar parameter contract.
-///
-/// # Parameters
-/// - `name`: parameter ID receiving the selected result value.
-/// - `value`: selected JSON value.
-/// - `spec`: installed parameter kind and numeric bounds.
-fn result_binding(name: &str, value: &Value, spec: &Value) -> Result<Value> {
-    match spec["kind"].as_str() {
-        Some("text")
-            if value.as_str().is_some_and(|text| {
-                !text.contains('\0')
-                    && text.len() <= 65_536
-                    && (name != "result_value"
-                        || (!text.is_empty()
-                            && !matches!(text, "." | "..")
-                            && !text.contains('/')
-                            && !text.contains('\\')))
-            }) =>
-        {
-            Ok(serde_json::json!({"text":[value]}))
-        }
-        Some("boolean") if value.is_boolean() => Ok(serde_json::json!({"boolean":value})),
-        Some("scalar") if value.is_string() || value.is_boolean() || value.is_number() => {
-            Ok(serde_json::json!({"scalar":value}))
-        }
-        Some("json") => Ok(serde_json::json!({"json":value})),
-        Some("integer") => {
-            let number = value
-                .as_i64()
-                .or_else(|| value.as_u64().and_then(|number| i64::try_from(number).ok()))
-                .ok_or_else(|| format!("result for {name} is not an integer"))?;
-            if spec["minimum"]
-                .as_i64()
-                .is_some_and(|minimum| number < minimum)
-                || spec["maximum"]
-                    .as_i64()
-                    .is_some_and(|maximum| number > maximum)
-            {
-                return Err(format!("result for {name} is outside installed bounds"));
-            }
-            Ok(serde_json::json!({"integer":number}))
-        }
-        _ => Err(format!(
-            "result for {name} does not match its installed scalar kind"
-        )),
-    }
-}
-
 #[cfg(test)]
 mod native_dispatch_tests {
     use super::*;
@@ -2392,7 +2353,7 @@ mod native_dispatch_tests {
     /// # Parameters
     /// This test takes no parameters.
     #[test]
-    fn result_bindings_require_a_unique_complete_inventory_row() {
+    fn result_bindings_are_passed_as_text_without_typed_conversion() {
         let binding = |property: &str| {
             serde_json::json!({"from_result":{
                 "test":"inventory",
@@ -2423,7 +2384,62 @@ mod native_dispatch_tests {
         assert_eq!(resolved["disk_id"], serde_json::json!({"text":["disk-0"]}));
         assert_eq!(
             resolved["partition_number"],
-            serde_json::json!({"integer":3})
+            serde_json::json!({"text":["3"]})
+        );
+    }
+
+    #[test]
+    fn regex_result_selector_returns_capture_text_and_preserves_leading_zeroes() {
+        let binding = serde_json::json!({"count":{"from_result":{
+            "test":"probe", "field":"$.stdout", "regex":"partition=([0-9]+)", "group":1
+        }}});
+        let operation =
+            serde_json::json!({"parameters":{"count":{"kind":"integer","cardinality":"one"}}});
+        let observations = BTreeMap::from([(
+            "probe".into(),
+            serde_json::json!({
+                "outcome":"completed", "exit_code":0, "stdout":"found partition=007 and partition=009", "stdout_truncated":false
+            }),
+        )]);
+        assert_eq!(
+            resolve_result_bindings(&binding, &operation, &observations).unwrap_err(),
+            "result selector probe returned 2 values; expected exactly one"
+        );
+        let binding = serde_json::json!({"count":{"from_result":{
+            "test":"probe", "field":"$.stdout", "regex":"partition=([0-9]+)", "group":1
+        }}});
+        let observations = BTreeMap::from([(
+            "probe".into(),
+            serde_json::json!({
+                "outcome":"completed", "exit_code":0, "stdout":"found partition=007", "stdout_truncated":false
+            }),
+        )]);
+        assert_eq!(
+            resolve_result_bindings(&binding, &operation, &observations)
+                .unwrap()
+                .unwrap()["count"],
+            serde_json::json!({"text":["007"]})
+        );
+    }
+
+    #[test]
+    fn repeated_result_selector_preserves_match_order_as_text() {
+        let binding = serde_json::json!({"values":{"from_result":{
+            "test":"probe", "field":"$.stdout", "jsonpath":"$.items[?(@.ok == true)].value"
+        }}});
+        let operation =
+            serde_json::json!({"parameters":{"values":{"kind":"integer","cardinality":"many"}}});
+        let observations = BTreeMap::from([(
+            "probe".into(),
+            serde_json::json!({
+                "outcome":"completed", "exit_code":0, "stdout":"{\"items\":[{\"ok\":true,\"value\":\"007\"},{\"ok\":true,\"value\":8}]}", "stdout_truncated":false
+            }),
+        )]);
+        assert_eq!(
+            resolve_result_bindings(&binding, &operation, &observations)
+                .unwrap()
+                .unwrap()["values"],
+            serde_json::json!({"text":["007", "8"]})
         );
     }
 
@@ -2446,21 +2462,21 @@ mod native_dispatch_tests {
             resolved["result_value"],
             serde_json::json!({"text":["watch-1"]})
         );
-        assert!(
-            result_binding(
-                "result_value",
-                &Value::String("..".into()),
-                &serde_json::json!({"kind":"text"})
-            )
-            .is_err()
-        );
-        assert!(
-            result_binding(
-                "result_value",
-                &Value::String("".into()),
-                &serde_json::json!({"kind":"text"})
-            )
-            .is_err()
+        let operation = serde_json::json!({"id":"rest/request_from_result","parameters":{"result_value":{"kind":"text"}}});
+        let dot_segment = serde_json::json!({"result_value":{"from_result":{
+            "test":"catalog","field":"$.stdout","jsonpath":"$.json.items[0].dot"
+        }}});
+        let dot_observation = BTreeMap::from([(
+            "catalog".into(),
+            serde_json::json!({
+                "outcome":"completed","exit_code":0,"stdout":r#"{"json":{"items":[{"dot":".."}]}}"#,"stdout_truncated":false
+            }),
+        )]);
+        assert_eq!(
+            resolve_result_bindings(&dot_segment, &operation, &dot_observation)
+                .unwrap()
+                .unwrap()["result_value"],
+            serde_json::json!({"text":[".."]})
         );
     }
 
@@ -2506,7 +2522,7 @@ mod native_dispatch_tests {
         assert!(
             resolve_result_bindings(&bindings, &operation, &ambiguous)
                 .unwrap_err()
-                .contains("ambiguous")
+                .contains("expected exactly one")
         );
 
         let absent_required =
@@ -2517,7 +2533,7 @@ mod native_dispatch_tests {
         assert!(
             resolve_result_bindings(&required, &operation, &absent_required)
                 .unwrap_err()
-                .contains("no inventory row")
+                .contains("returned no values")
         );
 
         let malformed = BTreeMap::from([("inventory".into(), inventory("not json"))]);
@@ -3174,28 +3190,22 @@ mod student_input_tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn typed_inputs_are_checked_before_dispatch() {
+    fn standalone_student_inputs_remain_text_until_the_test_parses_them() {
         let bindings = json!({"base_url":{"student_property":"api"},"limit":{"student_property":"n"},"flag":{"student_property":"b"}});
-        let operation = json!({"parameters":{"base_url":{"kind":"text","required":true},"limit":{"kind":"integer","minimum":1,"maximum":10},"flag":{"kind":"boolean"}}});
+        let operation = json!({"interface":"single_v1","parameters":{"base_url":{"kind":"text","required":true},"limit":{"kind":"integer","minimum":1,"maximum":10},"flag":{"kind":"boolean"}}});
         let mut student =
             json!({"properties":{"api":"https://demo.example.invalid/prod","n":"007","b":"false"}});
         let resolved = student_bindings(&bindings, &operation, &student).unwrap();
-        assert_eq!(resolved["limit"]["scalar"], 7);
-        assert_eq!(resolved["flag"]["scalar"], false);
+        assert_eq!(resolved["limit"]["text"][0], "007");
+        assert_eq!(resolved["flag"]["text"][0], "false");
         assert_eq!(
             resolved["base_url"]["text"][0],
             "https://demo.example.invalid/prod"
         );
-        for (field, value) in [
-            ("api", "ftp://example.invalid"),
-            ("api", "https://user:pass@example.invalid"),
-            ("api", ""),
-            ("n", "11"),
-            ("b", "no"),
-        ] {
+        for (field, value) in [("api", "ftp://example.invalid"), ("n", "11"), ("b", "no")] {
             let mut invalid = student.clone();
             invalid["properties"][field] = json!(value);
-            assert!(student_bindings(&bindings, &operation, &invalid).is_err());
+            assert!(student_bindings(&bindings, &operation, &invalid).is_ok());
         }
         student["properties"]["api"] = Value::Null;
         assert!(

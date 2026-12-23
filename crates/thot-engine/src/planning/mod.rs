@@ -466,13 +466,6 @@ fn label_or(doc: &Document, key: &str, fallback: &str) -> Result<String> {
 /// - `nodes`: compiled workflow nodes with provider-resolved operation IDs.
 /// - `profile`: selected installed profile, including template packages.
 /// - `settings`: effective project and platform settings.
-pub(crate) fn disk_identity_operation(operation: &str) -> bool {
-    matches!(
-        operation,
-        "libguestfs/linux_rootfs_info" | "libguestfs/windows_system_info"
-    )
-}
-
 fn is_network_operation(operation: &str) -> bool {
     matches!(
         operation,
