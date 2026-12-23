@@ -985,6 +985,41 @@ checks:
     );
     assert_eq!(plan["deliveries"]["tree"]["kind"], "directory");
     assert_eq!(node["requires"], json!([{"test":"transfer-tree"}]));
+    assert!(require_dispatchable_interfaces(plan).is_ok());
+
+    let mut shared_input = plan.clone();
+    shared_input["settings"]["platform"]["input_mode"] = json!("share");
+    assert!(
+        require_dispatchable_interfaces(&shared_input)
+            .unwrap_err()
+            .contains("transfer input mode")
+    );
+
+    let mut drive_source = plan.clone();
+    let source = drive_source["students"][0]["assignments"]["tree"]["source"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drive_source["sources"][&source]["kind"] = json!("gdrive");
+    assert!(
+        require_dispatchable_interfaces(&drive_source)
+            .unwrap_err()
+            .contains("local source")
+    );
+
+    let mut wrong_parameter_kind = plan.clone();
+    wrong_parameter_kind["operations"]["extern/tree-reader"]["parameters"]["input"]["kind"] =
+        json!("file");
+    assert!(
+        require_dispatchable_interfaces(&wrong_parameter_kind)
+            .unwrap_err()
+            .contains("operation directory parameter")
+    );
+
+    let mut unused_directory = plan.clone();
+    unused_directory["deliveries"]["unused-tree"] = json!({"kind":"directory"});
+    assert!(require_dispatchable_interfaces(&unused_directory).is_ok());
+
     let args = crate::execution::standalone_arguments(
         &plan["operations"]["extern/tree-reader"],
         node,

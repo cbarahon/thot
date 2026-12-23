@@ -619,14 +619,56 @@ fn validate_operation_requirements(
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Reject an interface or input type that the current guest dispatcher cannot launch.
+/// Verify that directory inputs used by a frozen plan fit the supported execution path.
+///
+/// Directory delivery currently means a local directory copied through the transfer
+/// channel and extracted for an operation that declares a directory parameter.
 pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
-    if plan["deliveries"].as_object().is_some_and(|deliveries| {
-        deliveries
-            .values()
-            .any(|delivery| delivery["kind"] == "directory")
-    }) {
-        return Err("directory delivery staging is unavailable".into());
+    let nodes = plan["nodes"].as_array().ok_or("frozen nodes missing")?;
+    for node in nodes {
+        let parameters = node["parameters"]
+            .as_object()
+            .ok_or("frozen node parameters missing")?;
+        for (parameter, binding) in parameters {
+            let Some(delivery) = binding["directory_delivery"].as_str() else {
+                continue;
+            };
+            if plan["settings"]["platform"]["input_mode"] != "transfer" {
+                return Err(format!(
+                    "directory delivery {delivery:?} requires transfer input mode"
+                ));
+            }
+            if plan["deliveries"][delivery]["kind"] != "directory" {
+                return Err(format!(
+                    "directory delivery binding {delivery:?} does not name a directory role"
+                ));
+            }
+            let operation = node["operation"]
+                .as_str()
+                .and_then(|operation| plan["operations"].get(operation))
+                .ok_or("frozen operation missing for directory binding")?;
+            if operation["parameters"][parameter]["kind"] != "directory" {
+                return Err(format!(
+                    "directory delivery binding {delivery:?} requires an operation directory parameter"
+                ));
+            }
+            for student in plan["students"]
+                .as_array()
+                .ok_or("frozen students missing")?
+            {
+                let Some(assignment) = student["assignments"].get(delivery) else {
+                    continue;
+                };
+                let source = assignment["source"]
+                    .as_str()
+                    .ok_or("assignment source missing")?;
+                if plan["sources"][source]["kind"] != "local" {
+                    return Err(format!(
+                        "directory delivery {delivery:?} currently requires a local source"
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
