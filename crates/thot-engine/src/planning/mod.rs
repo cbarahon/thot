@@ -295,52 +295,6 @@ fn compile_resolved(
         ]),
     };
     let canonical = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
-    let roster = &canonical["snapshots"]["instance"]["students"];
-    let check_key = |key: &str| -> Result<()> {
-        if !roster
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|student| student["properties"].get(key).is_some())
-        {
-            return Err(format!(
-                "unknown student property {key:?} across the roster"
-            ));
-        }
-        Ok(())
-    };
-    for node in canonical["nodes"].as_array().into_iter().flatten() {
-        for binding in node["parameters"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(_, v)| v)
-        {
-            if let Some(key) = binding["student_property"].as_str() {
-                check_key(key)?;
-            }
-        }
-    }
-    fn check_operands(value: &JsonValue, check: &impl Fn(&str) -> Result<()>) -> Result<()> {
-        match value {
-            JsonValue::Object(map) => {
-                if let Some(key) = value["student_property"].as_str() {
-                    check(key)?
-                }
-                for v in map.values() {
-                    check_operands(v, check)?
-                }
-            }
-            JsonValue::Array(items) => {
-                for v in items {
-                    check_operands(v, check)?
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    check_operands(&canonical["evaluation"], &check_key)?;
     let digest = execution_plan_digest(&canonical)?;
     let evaluation_digest = evaluation_plan_snapshot(&canonical)?.digest;
     Ok(CompiledPlan {

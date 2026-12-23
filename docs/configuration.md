@@ -141,7 +141,7 @@ Here `path` reads the persisted observation. `equals` reads the frozen student a
 
 Resolve only data parameters. Keep JSONPath programs, regex patterns, formula text, query expressions, test IDs, commands, delivery paths and security policy under author control. Never splice student text into expressions. Require one value for scalar parameters. Validate list cardinality for many-valued inputs. Apply the destination contract after selection, including strict numeric, Boolean, range and HTTP(S) checks. Preserve URL stage prefixes when joining request paths without changing the approved origin or weakening transport policy.
 
-A malformed selector or unknown header across the roster is an authoring diagnostic. A missing or invalid required value for one student blocks only dependent work and leaves affected evaluation pending with a reason. Apply existing defaults to omitted optional inputs. Continue independent tests. Only confirmed missing submissions qualify for a configured non-delivery mark. Reevaluation reads frozen properties and committed evidence.
+A malformed selector is an authoring diagnostic. A property may be absent from every row or from an individual student; a missing or invalid required value blocks only that student's dependent work and leaves affected evaluation pending with a reason. Apply existing defaults to omitted optional inputs. Continue independent tests. Only confirmed missing submissions qualify for a configured non-delivery mark. Reevaluation reads frozen properties and committed evidence.
 
 ### Delivery source catalogue and roster
 
