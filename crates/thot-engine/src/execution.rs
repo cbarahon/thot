@@ -2003,10 +2003,7 @@ pub fn student_bindings(bindings: &Value, operation: &Value, student: &Value) ->
         };
         let spec = &operation["parameters"][name];
         let invalid = || format!("invalid student input {key} for {name}");
-        let Some(raw) = student["properties"][key]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-        else {
+        let Some(raw) = student["properties"][key].as_str() else {
             if !spec["default"].is_null() {
                 let default = &spec["default"];
                 resolved[name] = if spec["kind"] == "text" && !default.is_array() {
@@ -2016,7 +2013,7 @@ pub fn student_bindings(bindings: &Value, operation: &Value, student: &Value) ->
                 };
                 continue;
             }
-            if spec["required"] == false && name != "base_url" {
+            if spec["required"] == false {
                 resolved
                     .as_object_mut()
                     .expect("parameter mapping")
@@ -2034,18 +2031,6 @@ pub fn student_bindings(bindings: &Value, operation: &Value, student: &Value) ->
         resolved[name] = serde_json::json!({"text":[raw]});
     }
     Ok(resolved)
-}
-
-pub fn valid_origin(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.port().is_none()
-    })
 }
 
 /// Resolve deferred scalar parameters from successful, committed earlier observations.
@@ -3207,11 +3192,23 @@ mod student_input_tests {
             invalid["properties"][field] = json!(value);
             assert!(student_bindings(&bindings, &operation, &invalid).is_ok());
         }
+        student["properties"]["api"] = json!("  malformed URL/  ");
+        assert_eq!(
+            student_bindings(&bindings, &operation, &student).unwrap()["base_url"]["text"][0],
+            "  malformed URL/  "
+        );
         student["properties"]["api"] = Value::Null;
         assert!(
             student_bindings(&bindings, &operation, &student)
                 .unwrap_err()
                 .contains("missing student input api")
+        );
+
+        let optional = json!({"url":{"student_property":"optional_url"}});
+        let operation = json!({"parameters":{"url":{"kind":"text","required":false}}});
+        assert_eq!(
+            student_bindings(&optional, &operation, &json!({"properties":{}})).unwrap(),
+            json!({})
         );
     }
 }

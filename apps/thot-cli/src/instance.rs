@@ -965,23 +965,38 @@ fn apply_overrides(
 }
 
 pub fn readiness(assessment: &Value, instance: &Value) {
-    use thot_core::on_demand::student::student_property_selector;
-    let mut required = BTreeMap::new();
-    let mut destinations = BTreeMap::new();
+    let required = selected_student_properties(assessment);
+    if required.is_empty() {
+        return;
+    }
+    let mut counts = BTreeMap::new();
+    for row in instance["students"].as_sequence().into_iter().flatten() {
+        let id = row["student_id"].as_str().unwrap_or_default();
+        let missing = missing_student_properties(row, &required);
+        let status = if missing.is_empty() {
+            "ready".to_owned()
+        } else {
+            missing.join(", ")
+        };
+        println!("{id}\t{status}");
+        *counts.entry(status).or_insert(0) += 1;
+    }
+    for (status, count) in counts {
+        println!("{count} {status}");
+    }
+}
+
+fn selected_student_properties(assessment: &Value) -> std::collections::BTreeSet<String> {
+    let mut required = std::collections::BTreeSet::new();
     for platform in assessment["platforms"].as_sequence().into_iter().flatten() {
         for test in platform["tests"].as_sequence().into_iter().flatten() {
-            for (name, value) in test["parameters"].as_mapping().into_iter().flatten() {
-                if let Some(key) = value.as_str().and_then(student_property_selector) {
-                    let url = name == "base_url";
-                    let writes = url
-                        && matches!(
-                            test["parameters"]["method"].as_str(),
-                            Some("POST" | "PATCH" | "PUT" | "DELETE")
-                        );
-                    let entry = required.entry(key).or_insert((false, false));
-                    entry.0 |= url;
-                    entry.1 |= writes;
-                }
+            for value in test["parameters"]
+                .as_mapping()
+                .into_iter()
+                .flatten()
+                .map(|(_, v)| v)
+            {
+                collect_student_selectors(value, &mut required);
             }
         }
     }
@@ -991,12 +1006,7 @@ pub fn readiness(assessment: &Value, instance: &Value) {
         .flatten()
         .map(|(_, v)| v)
     {
-        if let Some(key) = check["parameters"]["equals"]
-            .as_str()
-            .and_then(student_property_selector)
-        {
-            required.entry(key).or_insert((false, false));
-        }
+        collect_student_selectors(&check["parameters"]["equals"], &mut required);
     }
     for mark in assessment["marks"]
         .as_mapping()
@@ -1010,48 +1020,36 @@ pub fn readiness(assessment: &Value, instance: &Value) {
             .flatten()
             .map(|(_, v)| v)
         {
-            if let Some(key) = value.as_str().and_then(student_property_selector) {
-                required.entry(key).or_insert((false, false));
-            }
+            collect_student_selectors(value, &mut required);
         }
     }
-    if required.is_empty() {
-        return;
-    }
-    let mut counts = BTreeMap::new();
-    for row in instance["students"].as_sequence().into_iter().flatten() {
-        let mut missing = Vec::new();
-        let id = row["student_id"].as_str().unwrap_or_default();
-        for (key, (url, writes)) in &required {
-            match row["properties"][key].as_str() {
-                Some(raw)
-                    if !raw.trim().is_empty()
-                        && (!url || thot_engine::execution::valid_origin(raw)) =>
-                {
-                    if *writes
-                        && let Some(previous) = destinations.insert(raw.trim_end_matches('/'), id)
-                        && previous != id
-                    {
-                        eprintln!(
-                            "Warning: {previous} and {id} share a write destination for {key}"
-                        );
-                    }
-                }
-                Some(_) => missing.push(format!("invalid {key}")),
-                None => missing.push(format!("missing {key}")),
-            }
+    required
+}
+
+fn collect_student_selectors(value: &Value, required: &mut std::collections::BTreeSet<String>) {
+    use thot_core::on_demand::student::student_property_selector;
+    if let Some(key) = value.as_str().and_then(student_property_selector) {
+        required.insert(key);
+    } else if let Some(values) = value.as_sequence() {
+        for value in values {
+            collect_student_selectors(value, required);
         }
-        let status = if missing.is_empty() {
-            "ready".to_owned()
-        } else {
-            missing.join(", ")
-        };
-        println!("{id}\t{status}");
-        *counts.entry(status).or_insert(0) += 1;
     }
-    for (status, count) in counts {
-        println!("{count} {status}");
-    }
+}
+
+fn missing_student_properties(
+    student: &Value,
+    required: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    required
+        .iter()
+        .filter(|key| {
+            student["properties"]
+                .get(key.as_str())
+                .is_none_or(Value::is_null)
+        })
+        .map(|key| format!("missing {key}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1167,6 +1165,26 @@ mod tests {
         assert!(!directory.join(".instance.lock").exists());
         assert!(!directory.join(".instance-state.yaml").exists());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn readiness_only_checks_selected_property_presence() {
+        let assessment: Value = serde_yaml::from_str(
+            "platforms: [{tests: [{parameters: {base_url: '$.student.properties.endpoint', regex: \"$.student.properties['Regex input']\", args: ['$.student.properties.extra']}}]}]",
+        )
+        .unwrap();
+        let required = selected_student_properties(&assessment);
+        assert_eq!(required.len(), 3);
+        let present = serde_yaml::from_str::<Value>(
+            "properties: {endpoint: 'not a URL/  ', 'Regex input': '  exact text  ', extra: ''}\n",
+        )
+        .unwrap();
+        assert!(missing_student_properties(&present, &required).is_empty());
+        let missing = serde_yaml::from_str::<Value>("properties: {endpoint: null}\n").unwrap();
+        assert_eq!(
+            missing_student_properties(&missing, &required),
+            ["missing Regex input", "missing endpoint", "missing extra"]
+        );
     }
 
     #[test]

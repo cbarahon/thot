@@ -177,30 +177,7 @@ pub(super) fn read_students(
                     continue;
                 }
                 let value = string(value, &format!("{field}.properties.{key}"))?;
-                if key == "handtime_url" {
-                    let url = url::Url::parse(value).map_err(|_| {
-                        format!("{field}.properties.{key}: expected an HTTP(S) URL")
-                    })?;
-                    if !matches!(url.scheme(), "http" | "https")
-                        || url.host_str().is_none()
-                        || !url.username().is_empty()
-                        || url.password().is_some()
-                        || url.query().is_some()
-                        || url.fragment().is_some()
-                    {
-                        return Err(format!(
-                            "{field}.properties.{key}: expected an HTTP(S) URL without credentials, query, or fragment"
-                        ));
-                    }
-                }
-                properties.insert(
-                    key.to_owned(),
-                    if key == "handtime_url" {
-                        value.trim_end_matches('/').to_owned()
-                    } else {
-                        value.to_owned()
-                    },
-                );
+                properties.insert(key.to_owned(), value.to_owned());
             }
         }
         let student_id = string(&record["student_id"], &format!("{field}.student_id"))?;

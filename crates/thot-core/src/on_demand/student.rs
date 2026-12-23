@@ -35,9 +35,6 @@ pub fn student_property_selector(selector: &str) -> Option<String> {
         }
         return (!decoded.is_empty()).then_some(decoded);
     }
-    if path == "handtime_url" {
-        return Some(path.to_owned());
-    }
     (!path.is_empty()
         && !matches!(
             path,

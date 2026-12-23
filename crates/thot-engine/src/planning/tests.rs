@@ -1207,7 +1207,7 @@ checks:
 }
 
 #[test]
-fn handtime_v1_example_compiles_with_student_url_and_deferred_rest_inputs() {
+fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
     let fixture = Fixture::new();
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
@@ -1221,6 +1221,12 @@ fn handtime_v1_example_compiles_with_student_url_and_deferred_rest_inputs() {
         )
         .unwrap();
     }
+    let instance = fixture.root.join("instances/demo/instance.yaml");
+    let source = fs::read_to_string(&instance).unwrap().replace(
+        "handtime_url: https://handtime.com",
+        "handtime_url: 'https://handtime.com/'\n    base_url: 'not an origin/  '\n    Arbitrary name: '  preserved exactly  '",
+    );
+    fs::write(instance, source).unwrap();
     let registry = thot_core::sandbox_contracts::planning::standalone_contracts().unwrap();
     let mut tests: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.install.catalog.join("tests.json")).unwrap())
@@ -1287,7 +1293,15 @@ fn handtime_v1_example_compiles_with_student_url_and_deferred_rest_inputs() {
     );
     assert_eq!(
         plan["plan"]["students"][0]["properties"]["handtime_url"],
-        "https://handtime.com"
+        "https://handtime.com/"
+    );
+    assert_eq!(
+        plan["plan"]["students"][0]["properties"]["base_url"],
+        "not an origin/  "
+    );
+    assert_eq!(
+        plan["plan"]["students"][0]["properties"]["Arbitrary name"],
+        "  preserved exactly  "
     );
     assert_eq!(
         plan["plan"]["nodes"][0]["parameters"]["base_url"],
@@ -1330,5 +1344,5 @@ fn handtime_v1_example_compiles_with_student_url_and_deferred_rest_inputs() {
                 .count()
         })
         .collect::<Vec<_>>();
-    assert_eq!(counts, [vec![16; 14], vec![5, 0, 0, 0]].concat());
+    assert_eq!(counts, vec![16; plan["students"].as_array().unwrap().len()]);
 }

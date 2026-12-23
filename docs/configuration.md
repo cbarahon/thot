@@ -113,7 +113,7 @@ students:
       Code: "0012"
 ```
 
-Use whole-value JSONPath selectors in `assessment.yaml`. The canonical path is `$.student.properties.web_ip`. The shorthand `$.student.web_ip` selects the same value for unambiguous simple names. Built-in student fields take precedence. Bracket notation such as `$.student.properties['API.URL']` selects one literal key, including a key that collides with a built-in field. Support escaped quotes in keys. Keep `$.student.handtime_url` working through the same resolution rule.
+Use whole-value JSONPath selectors in `assessment.yaml`. The canonical path is `$.student.properties.web_ip`. The shorthand `$.student.web_ip` selects the same value for unambiguous simple names. Built-in student fields take precedence. Bracket notation such as `$.student.properties['API.URL']` selects one literal key, including a key that collides with a built-in field. Support escaped quotes in keys. Every custom property name uses this same resolution rule.
 
 ```yaml
 # Inside a platform's tests
