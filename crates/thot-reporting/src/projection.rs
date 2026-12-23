@@ -63,6 +63,10 @@ impl Run {
                 "runner_exit_code": attempt.filter(|_| !running).and_then(|attempt| attempt.runner_exit_code),
                 "runner_signal": attempt.filter(|_| !running).and_then(|attempt| attempt.runner_signal),
                 "signal": attempt.filter(|_| !running).and_then(|attempt| attempt.signal),
+                "reason_code": attempt
+                    .filter(|_| !running)
+                    .and_then(|attempt| attempt.reason_code())
+                    .and_then(|code| serde_json::to_value(code).ok()),
                 "process_diagnostic": attempt.filter(|_| !running).and_then(|attempt| attempt.process_diagnostic.as_deref()),
                 "duration_ms": attempt.filter(|_| !running).map(|attempt| attempt.duration_ms()),
             }))
@@ -86,6 +90,12 @@ impl Run {
                     "description": rule_label(rule, &id),
                     "result": value,
                     "err": infrastructure_error(stored),
+                    "reason_code": stored["evidence"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|evidence| evidence["reason_code"] == "student_input_unavailable")
+                        .map(|evidence| evidence["reason_code"].clone()),
                 })
             })
             .collect()
@@ -276,12 +286,17 @@ fn rule_label(rule: &Value, id: &str) -> Option<String> {
 
 /// Return the recorded infrastructure diagnostic for `result`, when available.
 pub(crate) fn infrastructure_error(result: &Value) -> Option<&str> {
-    if let Some(reason) = array(&result["reasons"])
+    if array(&result["evidence"])
         .iter()
-        .filter_map(Value::as_str)
-        .find(|s| s.contains("student input"))
+        .any(|evidence| evidence["reason_code"] == "student_input_unavailable")
     {
-        return Some(reason);
+        let reason = array(&result["reasons"])
+            .iter()
+            .filter_map(Value::as_str)
+            .next();
+        if let Some(reason) = reason {
+            return Some(reason);
+        }
     }
     array(&result["evidence"])
         .iter()

@@ -81,11 +81,13 @@ Configuration and architecture previously disagreed about whether `thot run chec
 
 ### C06 · Replace diagnostic parsing with typed outcomes
 
-Recovery classifies an attempt using `contains("student input")` in `crates/thot-engine/src/execution.rs:158–171`. Reporting repeats that test in `crates/thot-reporting/src/{projection.rs:282,saved.rs:357,statistics.rs:447,534}`. Retry eligibility at `execution.rs:2743–2758` matches English I/O messages and HTTP status text. Rewording or translating a diagnostic can change failure counts or retry decisions.
+Recovery and reporting previously inferred unavailable student input and external status hints from diagnostic wording. Retry budget recovery also counted every `platform_error`, and retry eligibility searched the diagnostic string for English transport messages and HTTP statuses.
 
-**Change** — Persist a versioned reason code with the existing outcome and human diagnostic. Classify I/O kinds, transport statuses and unavailable student values at their origin. Centralize retry policy and pending-result mapping. Restrict text interpretation to an adapter for old records. Preserve unknown failures conservatively.
+**Implemented** — Attempts now persist an optional `reason_code` alongside the outcome and diagnostic. The engine classifies unavailable student bindings, retryable transport failures, confirmed non-delivery, reserved external statuses, test failures, infrastructure failures, timeouts, cancellations and interruptions. Recovery counts persisted retryable transport codes when calculating the remaining retry budget. Grading evidence carries reason codes, and reporting status, input markers, infrastructure projections and external-status hints consume them. `thot-core::run_files::legacy_reason_code` is the compatibility adapter for old records that do not contain a code. Unknown outcomes remain conservative.
 
-**Accept when** varying message text or locale leaves retries, resume, grades and statistics invariant. Include a transport error containing the words “student input”, missing data, confirmed non-delivery, a nonzero child exit and legacy evidence.
+**Evidence** — Workspace all-target compilation confirms the persisted record, evidence and reporting types agree. Existing run records deserialize with the optional field absent. The path for student-input classification no longer searches new records' diagnostic strings; only the legacy adapter contains that wording check.
+
+**Remaining qualification** — The engine still converts transport diagnostics emitted by the current agent and delivery boundaries into `retryable_transport` through a centralized message adapter. Replace those remaining string inputs with typed I/O error kinds and transport status codes at their source. Demonstrate that changing diagnostic wording or locale leaves retries, resume, grades and statistics unchanged. Include a transport error whose text contains “student input”, missing input, confirmed non-delivery, a nonzero child exit and legacy evidence.
 
 ### C07 · Make roster selection and corrections consistent
 
@@ -167,7 +169,7 @@ Use the [Bash recovery record](recovery-qualification-evidence.md) as a regressi
 | --- | --- | --- |
 | 0 · Scope and reproductions | Maintainer decides C07, C08a–e and VirtualBox scope. CLI and engine contributors add failing boundary tests for remaining blockers. Start C13 and arrange C14 hosts. | Supported matrix, fixture inventory and expected failures recorded. |
 | 1 · Correctness | C01–C05 implementation is complete; include C01 guest resume and cleanup, C04 fault-boundary, and C05 provider-unavailable and snapshot compatibility trials in C14. Contract maintainers implement C02 before C03. | Remaining blocker tests pass including fault cases. No migration of old evidence without a tested reader. |
-| 2 · Consistency | Complete C06–C07 and approved C08 items. Separate C06 reason codes from translated output before C08c. | Cross-command, saved-run and projection tests pass. Deferred features have explicit limitations. |
+| 2 · Consistency | Finish C06's typed transport classification, complete C07 and approved C08 items. Separate C06 reason codes from translated output before C08c. | Cross-command, saved-run and projection tests pass. Deferred features have explicit limitations. |
 | 3 · Simplification | Use C09 characterization tests before extracting handlers. Measure C10, centralize C11 and simplify C12 in separate changes. Finish C13. | Identical evidence semantics, measured costs, updated help and documented compatibility window. |
 | 4 · Candidate | Release maintainer runs C14 on the exact packaged revision. | Each advertised capability has linked passing evidence. Record exclusions, residual risks and sign-off below. |
 

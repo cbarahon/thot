@@ -22,6 +22,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use thot_core::run_files::{ReasonCode, legacy_reason_code};
 use thot_core::{
     native_test::{
         AttemptKey, CHILD_RESULT_ROLE, CaptureOptions, ChildResult, TestRequest,
@@ -164,10 +165,9 @@ pub fn execute(
                             | "timed_out"
                             | "inaccessible"
                             | "invalid_input"
-                    ) && !prior
-                        .process_diagnostic
-                        .as_deref()
-                        .is_some_and(|s| s.contains("student input"))
+                    ) && prior.reason_code.or_else(|| {
+                        legacy_reason_code(&prior.outcome, prior.process_diagnostic.as_deref())
+                    }) != Some(ReasonCode::StudentInputUnavailable)
                     {
                         infrastructure.push(format!("{id}/{test}: {}", prior.outcome));
                     }
@@ -221,7 +221,19 @@ pub fn execute(
                 let mut node_deadline = None;
                 let failures = previous
                     .and_then(|s| s.tests.get(test))
-                    .map(|a| a.iter().filter(|a| a.outcome == "platform_error").count() as u32)
+                    .map(|attempts| {
+                        attempts
+                            .iter()
+                            .filter(|attempt| {
+                                attempt.reason_code.or_else(|| {
+                                    legacy_reason_code(
+                                        &attempt.outcome,
+                                        attempt.process_diagnostic.as_deref(),
+                                    )
+                                }) == Some(ReasonCode::RetryableTransport)
+                            })
+                            .count() as u32
+                    })
                     .unwrap_or(0);
                 let retries = retries.saturating_sub(failures);
                 for attempt in start_attempt..=start_attempt + retries {
@@ -244,6 +256,9 @@ pub fn execute(
                     let mut observation = Observation {
                         standalone: !source["operations"][operation]["interface"].is_null(),
                         process_diagnostic: blocked_reason.clone(),
+                        reason_code: inputs
+                            .is_err()
+                            .then_some(ReasonCode::StudentInputUnavailable),
                         ..Observation::default()
                     };
                     let mut outcome = if blocked {
@@ -500,8 +515,13 @@ pub fn execute(
                                     if result["reason"] == "acquisition timed out" {
                                         observation.outcome = Some("timed_out".into());
                                     }
-                                    observation.retryable =
-                                        result["reason"].as_str().is_some_and(retryable);
+                                    observation.retryable = result["reason"]
+                                        .as_str()
+                                        .is_some_and(retryable_transport_diagnostic);
+                                    if observation.retryable {
+                                        observation.reason_code =
+                                            Some(ReasonCode::RetryableTransport);
+                                    }
                                     available.insert(delivery.into(), result);
                                 }
                                 "delivery/transfer" => {
@@ -712,7 +732,12 @@ pub fn execute(
                                         return Err("Bash result has no raw capture".into());
                                     }
                                     if result.platform_error {
-                                        observation.retryable = retryable(&result.diagnostics);
+                                        observation.retryable =
+                                            retryable_transport_diagnostic(&result.diagnostics);
+                                        if observation.retryable {
+                                            observation.reason_code =
+                                                Some(ReasonCode::RetryableTransport);
+                                        }
                                         observation.stderr = result.diagnostics.into_bytes();
                                     }
                                 }
@@ -947,15 +972,20 @@ pub fn execute(
                                     observation.exit_code = result.exit_code;
                                     observation.signal =
                                         result.signal.filter(|_| offered.interface.is_some());
-                                    let (outcome, diagnostic) = standalone_outcome(
+                                    let (outcome, diagnostic, reason_code) = standalone_outcome(
                                         &result,
                                         offered.interface.is_some(),
                                         operation.starts_with("extern/"),
                                     );
                                     observation.outcome = Some(outcome.into());
                                     observation.process_diagnostic = diagnostic;
-                                    observation.retryable =
-                                        result.platform_error && retryable(&result.diagnostics);
+                                    observation.reason_code = reason_code;
+                                    observation.retryable = result.platform_error
+                                        && retryable_transport_diagnostic(&result.diagnostics);
+                                    if observation.retryable {
+                                        observation.reason_code =
+                                            Some(ReasonCode::RetryableTransport);
+                                    }
                                     if offered.interface.is_some() {
                                         observation.runner_exit_code = result.exit_code;
                                         observation.runner_signal = result.signal;
@@ -1049,7 +1079,10 @@ pub fn execute(
                             }
                             Ok(()) => observation.outcome.clone().unwrap_or("completed".into()),
                             Err(error) => {
-                                observation.retryable = retryable(&error);
+                                observation.retryable = retryable_transport_diagnostic(&error);
+                                if observation.retryable {
+                                    observation.reason_code = Some(ReasonCode::RetryableTransport);
+                                }
                                 let timed_out = Instant::now() >= deadline
                                     || error.starts_with("input transfer deadline exceeded");
                                 if observation.standalone {
@@ -1061,8 +1094,11 @@ pub fn execute(
                                 if running.cancel.load(Ordering::SeqCst) {
                                     "cancelled".into()
                                 } else if timed_out {
+                                    observation.reason_code = Some(ReasonCode::TimedOut);
                                     "timed_out".into()
                                 } else {
+                                    observation.reason_code =
+                                        Some(ReasonCode::InfrastructureFailure);
                                     "platform_error".into()
                                 }
                             }
@@ -1079,6 +1115,7 @@ pub fn execute(
                                 rebuild_mismatch = Some(error.clone());
                                 observation.outcome = Some("platform_error".into());
                                 observation.retryable = false;
+                                observation.reason_code = Some(ReasonCode::InfrastructureFailure);
                                 observation.stderr = error.into_bytes();
                                 outcome = "platform_error".into();
                             }
@@ -1108,6 +1145,20 @@ pub fn execute(
                         "stdout_truncated": observation.stdout_truncated,
                         "stderr_truncated": observation.stderr_truncated
                     });
+                    let reason_code = observation.reason_code.or_else(|| match outcome.as_str() {
+                        "missing" | "not_delivered" => Some(ReasonCode::ConfirmedNotDelivered),
+                        "timed_out" => Some(ReasonCode::TimedOut),
+                        "cancelled" => Some(ReasonCode::Cancelled),
+                        "interrupted" => Some(ReasonCode::Interrupted),
+                        "test_error" => Some(ReasonCode::TestFailure),
+                        "platform_error" | "contract_error" | "inaccessible" => {
+                            Some(ReasonCode::InfrastructureFailure)
+                        }
+                        "completed" if observation.exit_code.is_some_and(|code| code != 0) => {
+                            Some(ReasonCode::TestFailure)
+                        }
+                        _ => None,
+                    });
                     control::durable_rpc(
                         &runtime,
                         &Command::Attempt {
@@ -1123,6 +1174,7 @@ pub fn execute(
                                 started_at,
                                 finished_at: Utc::now(),
                                 outcome: outcome.clone(),
+                                reason_code,
                                 exit_code: observation.exit_code,
                                 signal: observation.signal,
                                 standalone: observation.standalone,
@@ -2644,6 +2696,7 @@ struct Observation {
     runner_signal: Option<i32>,
     child_result: Option<ChildResult>,
     process_diagnostic: Option<String>,
+    reason_code: Option<ReasonCode>,
     signal: Option<i32>,
     standalone: bool,
     retryable: bool,
@@ -2741,55 +2794,53 @@ fn pull_capture(
     Ok(bytes)
 }
 
+fn retryable_transport_diagnostic(error: &str) -> bool {
+    legacy_reason_code("platform_error", Some(error)) == Some(ReasonCode::RetryableTransport)
+}
+
+#[cfg(test)]
 fn retryable(error: &str) -> bool {
-    [
-        "agent transport:",
-        "Resource temporarily unavailable",
-        "Connection reset",
-        "Connection refused",
-        "Broken pipe",
-        "frame I/O error: failed to fill whole buffer",
-        "Input/output error",
-        "guest agent did not connect over VSOCK",
-        "502 Bad Gateway",
-        "503 Service Unavailable",
-    ]
-    .iter()
-    .any(|cause| error.contains(cause))
+    retryable_transport_diagnostic(error)
 }
 
 fn standalone_outcome(
     result: &ExecuteTaskResult,
     standalone: bool,
     external: bool,
-) -> (&'static str, Option<String>) {
+) -> (&'static str, Option<String>, Option<ReasonCode>) {
     let diagnostic =
         (standalone && !result.diagnostics.is_empty()).then(|| result.diagnostics.clone());
     if result.cancelled || result.status == ExecutionStatus::Cancelled {
-        return ("cancelled", diagnostic);
+        return ("cancelled", diagnostic, Some(ReasonCode::Cancelled));
     }
     if result.interrupted || result.status == ExecutionStatus::Interrupted {
-        return ("interrupted", diagnostic);
+        return ("interrupted", diagnostic, Some(ReasonCode::Interrupted));
     }
     if result.timed_out || result.status == ExecutionStatus::TimedOut {
-        return ("timed_out", diagnostic);
+        return ("timed_out", diagnostic, Some(ReasonCode::TimedOut));
     }
     if result.platform_error || result.status != ExecutionStatus::Completed {
-        return ("platform_error", diagnostic);
+        return (
+            "platform_error",
+            diagnostic,
+            Some(ReasonCode::InfrastructureFailure),
+        );
     }
     if !standalone {
-        return ("completed", diagnostic);
+        return ("completed", diagnostic, None);
     }
     if result.signal.is_some() {
         return (
             if external { "completed" } else { "test_error" },
             diagnostic,
+            (!external).then_some(ReasonCode::TestFailure),
         );
     }
     let Some(code) = result.exit_code else {
         return (
             "contract_error",
             Some("missing standalone process status".into()),
+            Some(ReasonCode::InfrastructureFailure),
         );
     };
     if external {
@@ -2798,19 +2849,35 @@ fn standalone_outcome(
                 "external status {code} matches a reserved infrastructure code and merits review"
             )
         });
-        return ("completed", hint.or(diagnostic));
+        return (
+            "completed",
+            hint.or(diagnostic),
+            (101..=119)
+                .contains(&code)
+                .then_some(ReasonCode::ExternalStatusReview),
+        );
     }
     match (code, standalone_exit_meaning(code)) {
-        (0, _) => ("completed", diagnostic),
+        (0, _) => ("completed", diagnostic, None),
         (101..=114, Some(cause)) => (
             "platform_error",
             Some(format!("probable infrastructure error ({code}): {cause}")),
+            Some(ReasonCode::InfrastructureFailure),
         ),
-        (6, Some(cause)) => ("timed_out", Some(format!("test exit {code}: {cause}"))),
-        (_, Some(cause)) => ("test_error", Some(format!("test exit {code}: {cause}"))),
+        (6, Some(cause)) => (
+            "timed_out",
+            Some(format!("test exit {code}: {cause}")),
+            Some(ReasonCode::TimedOut),
+        ),
+        (_, Some(cause)) => (
+            "test_error",
+            Some(format!("test exit {code}: {cause}")),
+            Some(ReasonCode::TestFailure),
+        ),
         _ => (
             "contract_error",
             Some(format!("unassigned internal test exit code {code}")),
+            Some(ReasonCode::InfrastructureFailure),
         ),
     }
 }

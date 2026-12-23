@@ -197,11 +197,7 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
         if let Some(result) = result {
             observed_signals += usize::from(status == "failed" && result["signal"].is_i64());
             runner_errors += usize::from(status == "error" && result["runner_exit_code"].is_i64());
-            review_hints += usize::from(
-                result["process_diagnostic"]
-                    .as_str()
-                    .is_some_and(|message| message.starts_with("external status ")),
-            );
+            review_hints += usize::from(result["reason_code"] == "external_status_review");
         }
         if let Some(duration) = result.and_then(|row| row["duration_ms"].as_u64()) {
             durations.push(duration as f64);
@@ -412,9 +408,13 @@ fn test_matrix(names: &[String], expedients: &[ExpedientData]) -> Value {
                         .find(|row| row["test_id"].as_str() == Some(name));
                     if let Some(reason) = row
                         .filter(|r| r["status"] == "input_unavailable")
-                        .and_then(|r| r["process_diagnostic"].as_str())
+                        .and_then(|r| r["reason_code"].as_str())
+                        .filter(|reason| *reason == "student_input_unavailable")
                     {
-                        return (name.clone(), json!(reason));
+                        let diagnostic = row
+                            .and_then(|row| row["process_diagnostic"].as_str())
+                            .unwrap_or(reason);
+                        return (name.clone(), json!(diagnostic));
                     }
                     let value = row
                         .and_then(|row| row["status"].as_str())
@@ -443,8 +443,9 @@ fn check_matrix(names: &[String], expedients: &[ExpedientData]) -> Value {
                 .map(|name| {
                     let row = find_named_result(&expedient.report["checks"], name);
                     let value = row
-                        .and_then(|r| r["err"].as_str())
-                        .filter(|reason| reason.contains("student input"))
+                        .and_then(|r| r["reason_code"].as_str())
+                        .filter(|reason| *reason == "student_input_unavailable")
+                        .map(|_| "Input")
                         .or_else(|| row.map(check_matrix_marker))
                         .unwrap_or_default();
                     (name.clone(), json!(value))
@@ -529,10 +530,7 @@ fn test_matrix_marker(status: &str) -> &'static str {
 
 /// Map the check result `row` to its compact matrix marker.
 fn check_matrix_marker(row: &Value) -> &'static str {
-    if row["err"]
-        .as_str()
-        .is_some_and(|reason| reason.contains("student input"))
-    {
+    if row["reason_code"] == "student_input_unavailable" {
         "Input"
     } else if !row["err"].is_null() || row["result"].as_i64() == Some(0) {
         "X"

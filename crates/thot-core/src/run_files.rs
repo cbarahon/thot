@@ -1,11 +1,72 @@
 //! Shared identities and digests for Thot's persisted run format.
 //! Author: Carlos; extracted for independent reporting by Codex on 2026-12-15.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use crate::on_demand::Result;
+
+/// Stable machine-readable reason attached to an observation or assessment evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonCode {
+    StudentInputUnavailable,
+    RetryableTransport,
+    ConfirmedNotDelivered,
+    ExternalStatusReview,
+    TestFailure,
+    InfrastructureFailure,
+    TimedOut,
+    Cancelled,
+    Interrupted,
+}
+
+/// Interpret diagnostics from persisted records written before reason codes existed.
+///
+/// New records must set a reason code at the point where the outcome is known. This
+/// adapter is only for legacy evidence that has no `reason_code` field.
+pub fn legacy_reason_code(outcome: &str, diagnostic: Option<&str>) -> Option<ReasonCode> {
+    match outcome {
+        "missing" | "not_delivered" => Some(ReasonCode::ConfirmedNotDelivered),
+        "timed_out" => Some(ReasonCode::TimedOut),
+        "cancelled" => Some(ReasonCode::Cancelled),
+        "interrupted" => Some(ReasonCode::Interrupted),
+        "invalid_input" if diagnostic.is_some_and(|message| message.contains("student input")) => {
+            Some(ReasonCode::StudentInputUnavailable)
+        }
+        "completed"
+            if diagnostic.is_some_and(|message| message.starts_with("external status ")) =>
+        {
+            Some(ReasonCode::ExternalStatusReview)
+        }
+        "test_error" => Some(ReasonCode::TestFailure),
+        "platform_error"
+            if diagnostic.is_some_and(|message| {
+                [
+                    "agent transport:",
+                    "Resource temporarily unavailable",
+                    "Connection reset",
+                    "Connection refused",
+                    "Broken pipe",
+                    "frame I/O error: failed to fill whole buffer",
+                    "Input/output error",
+                    "guest agent did not connect over VSOCK",
+                    "502 Bad Gateway",
+                    "503 Service Unavailable",
+                ]
+                .iter()
+                .any(|marker| message.contains(marker))
+            }) =>
+        {
+            Some(ReasonCode::RetryableTransport)
+        }
+        "platform_error" | "inaccessible" | "contract_error" => {
+            Some(ReasonCode::InfrastructureFailure)
+        }
+        _ => None,
+    }
+}
 
 /// Hash the executable part of a compiled plan, excluding evaluation rules.
 ///

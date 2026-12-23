@@ -28,6 +28,8 @@ pub struct Evidence {
     pub test: String,
     pub attempt: u32,
     pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<thot_core::run_files::ReasonCode>,
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_exit_code: Option<i32>,
@@ -537,6 +539,12 @@ fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence 
         test: test.into(),
         attempt: attempt.number,
         outcome: attempt.outcome.clone(),
+        reason_code: attempt.reason_code.or_else(|| {
+            thot_core::run_files::legacy_reason_code(
+                &attempt.outcome,
+                attempt.process_diagnostic.as_deref(),
+            )
+        }),
         exit_code: attempt.exit_code,
         runner_exit_code: attempt.runner_exit_code,
         signal: attempt.signal,

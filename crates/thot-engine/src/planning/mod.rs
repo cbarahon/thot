@@ -36,6 +36,14 @@ use workflow::Node;
 pub struct CompiledPlan {
     digest: String,
     evaluation_digest: String,
+    plan: Plan,
+}
+
+/// Candidate evaluation compiled against contracts frozen in an existing run.
+#[derive(Debug, Serialize)]
+pub struct ReevaluationCandidate {
+    digest: String,
+    evaluation_digest: String,
     plan: JsonValue,
 }
 
@@ -47,7 +55,9 @@ impl CompiledPlan {
     pub fn provider_configuration(
         &self,
     ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
-        configuration_from_value(&self.plan)
+        configuration_from_value(
+            &serde_json::to_value(self).map_err(|error| error.to_string())?["plan"],
+        )
     }
     pub fn digest(&self) -> &str {
         &self.digest
@@ -60,16 +70,16 @@ impl CompiledPlan {
         &self.evaluation_digest
     }
     pub fn project_name(&self) -> &str {
-        self.plan["project_name"].as_str().unwrap_or_default()
+        &self.plan.project_name
     }
     pub fn group(&self) -> &str {
-        self.plan["group"].as_str().unwrap_or_default()
+        &self.plan.group
     }
     pub fn node_count(&self) -> usize {
-        self.plan["nodes"].as_array().map_or(0, Vec::len)
+        self.plan.nodes.len()
     }
     pub fn student_count(&self) -> usize {
-        self.plan["students"].as_array().map_or(0, Vec::len)
+        self.plan.students.len()
     }
 }
 
@@ -171,7 +181,7 @@ pub fn prepare_reevaluation(
     group: Option<&str>,
     install: &Installation,
     frozen: &JsonValue,
-) -> Result<CompiledPlan> {
+) -> Result<ReevaluationCandidate> {
     let source = on_demand::resolve_candidate(path, explicit, group, install, None)?;
     let frozen_plan = frozen
         .get("plan")
@@ -221,7 +231,7 @@ pub fn prepare_reevaluation(
     let envelope = serde_json::json!({"schema_version": frozen["schema_version"], "digest": frozen["digest"], "plan": plan});
     let evaluation_digest = evaluation_plan_snapshot(&envelope)?.digest;
     let plan = envelope["plan"].clone();
-    Ok(CompiledPlan {
+    Ok(ReevaluationCandidate {
         digest: frozen["digest"].as_str().unwrap_or_default().to_owned(),
         evaluation_digest,
         plan,
@@ -376,7 +386,7 @@ fn compile_resolved(
     Ok(CompiledPlan {
         digest,
         evaluation_digest,
-        plan: canonical,
+        plan,
     })
 }
 

@@ -82,6 +82,8 @@ pub struct Attempt {
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
     pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<thot_core::run_files::ReasonCode>,
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<i32>,
@@ -608,6 +610,8 @@ pub struct AttemptCommit {
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
     pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<thot_core::run_files::ReasonCode>,
     pub exit_code: Option<i32>,
     #[serde(default)]
     pub standalone: bool,
@@ -835,7 +839,7 @@ impl RunWriter {
     ///
     /// # Parameters
     /// - `candidate`: freshly compiled project plan whose workflow and evidence identity must match this run.
-    pub fn reevaluate(&self, candidate: &CompiledPlan) -> Result<()> {
+    pub fn reevaluate(&self, candidate: &impl Serialize) -> Result<()> {
         if !matches!(self.status.state, State::Completed | State::Failed) {
             return Err("evaluation rules can only be updated for a terminal run".into());
         }
@@ -849,7 +853,7 @@ impl RunWriter {
             ));
         }
         let evaluation_plan = crate::planning::evaluation_plan_snapshot(&candidate_json)?;
-        if candidate.evaluation_digest() != evaluation_plan.digest {
+        if candidate_json["evaluation_digest"].as_str() != Some(&evaluation_plan.digest) {
             return Err("compiled evaluation plan digest is invalid".into());
         }
         let previous = crate::grading::evaluation_plan(&self.path)?;
@@ -1532,6 +1536,11 @@ impl RunWriter {
                     started_at: progress.and_then(|p| p.started_at).unwrap_or_else(Utc::now),
                     finished_at: Utc::now(),
                     outcome: outcome.into(),
+                    reason_code: Some(if outcome == "cancelled" {
+                        thot_core::run_files::ReasonCode::Cancelled
+                    } else {
+                        thot_core::run_files::ReasonCode::Interrupted
+                    }),
                     exit_code: Some(if outcome == "cancelled" { 130 } else { 143 }),
                     standalone: false,
                     signal: None,
@@ -1768,6 +1777,7 @@ impl RunWriter {
             started_at: commit.started_at,
             finished_at: commit.finished_at,
             outcome: commit.outcome,
+            reason_code: commit.reason_code,
             exit_code,
             signal: commit.signal,
             process_diagnostic: commit.process_diagnostic,
@@ -2474,6 +2484,7 @@ mod tests {
             started_at: now,
             finished_at: now,
             outcome: "completed".into(),
+            reason_code: None,
             exit_code: Some(99),
             standalone: false,
             signal: None,

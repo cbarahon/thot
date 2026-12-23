@@ -597,9 +597,15 @@ fn internal_and_external_exit_policies_respect_supervisor_precedence() {
             expected,
             "exit {code}"
         );
-        let (external, hint) = standalone_outcome(&result, true, true);
+        let (external, hint, reason_code) = standalone_outcome(&result, true, true);
         assert_eq!(external, "completed");
         assert_eq!(hint.is_some(), (101..=119).contains(&code));
+        assert_eq!(
+            reason_code,
+            (101..=119)
+                .contains(&code)
+                .then_some(ReasonCode::ExternalStatusReview)
+        );
         assert_eq!(standalone_outcome(&result, false, false).0, "completed");
     }
     result.exit_code = Some(101);

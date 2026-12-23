@@ -14,8 +14,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thot_core::run_files::{
-    decode_id, encode_id, evaluation_plan_snapshot, execution_plan_digest,
-    student_expedient_filename, valid_run_id,
+    ReasonCode, decode_id, encode_id, evaluation_plan_snapshot, execution_plan_digest,
+    legacy_reason_code, student_expedient_filename, valid_run_id,
 };
 
 use crate::Result;
@@ -90,6 +90,8 @@ pub(crate) struct Attempt {
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
     pub outcome: String,
+    #[serde(default)]
+    pub reason_code: Option<ReasonCode>,
     pub exit_code: Option<i32>,
     pub runner_exit_code: Option<i32>,
     pub runner_signal: Option<i32>,
@@ -378,26 +380,21 @@ impl Student {
 }
 
 impl Attempt {
+    /// Return the typed reason, adapting diagnostics only for legacy records.
+    pub(crate) fn reason_code(&self) -> Option<ReasonCode> {
+        self.reason_code
+            .or_else(|| legacy_reason_code(&self.outcome, self.process_diagnostic.as_deref()))
+    }
+
     /// Translate the operational outcome and process code into a legacy report status.
     pub(crate) fn status(&self) -> &str {
+        let reason_code = self.reason_code();
         match self.outcome.as_str() {
-            "completed"
-                if self
-                    .process_diagnostic
-                    .as_deref()
-                    .is_some_and(|diagnostic| diagnostic.starts_with("external status ")) =>
-            {
-                "review"
-            }
+            "completed" if reason_code == Some(ReasonCode::ExternalStatusReview) => "review",
             "completed" if self.signal.is_none() && self.exit_code.unwrap_or(0) == 0 => "passed",
             "completed" => "failed",
             "missing" | "not_delivered" => "not_delivered",
-            "invalid_input"
-                if self
-                    .process_diagnostic
-                    .as_deref()
-                    .is_some_and(|v| v.contains("student input")) =>
-            {
+            "invalid_input" if reason_code == Some(ReasonCode::StudentInputUnavailable) => {
                 "input_unavailable"
             }
             "skipped" => "skipped",
