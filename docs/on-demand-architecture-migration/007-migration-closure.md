@@ -71,11 +71,13 @@ If the process stops after the plan is replaced but before all student results a
 
 ### C05 · Define one reassessment contract
 
-[Configuration](../configuration.md#L663) at line 663 promises frozen rules. [Architecture](../architecture.md) at line 175, the CLI and `crates/thot-engine/src/grading/tests.rs:266` allow new evaluation rules. The latter behavior is intentional. There is also a dependency mismatch. `prepare_run` in `planning/mod.rs:118–153` resolves the installed project and loads the catalog before the compatibility comparison at lines 315–336. Even though that comparison excludes platform binaries, missing installation inputs can block a saved-evidence update.
+Configuration and architecture previously disagreed about whether `thot run checks` used frozen or current evaluation rules. The intended behavior is to apply current assessment rules to committed observations. The command also used `prepare_run`, which validates the installed provider catalog and binaries even though reevaluation dispatches no test. That dependency made saved-evidence updates unavailable after provider packages were removed or upgraded.
 
-**Change** — Adopt the architecture behavior in help, examples and reference. Distinguish reading a report from changing grades. Compile current evaluation definitions against frozen operation contracts and compare execution-relevant project inputs without requiring the current provider installation. Keep rejection of changed workflow, roster, assignments and reviewed checks. Explain which project files must remain available.
+**Implemented** — The CLI now calls `prepare_reevaluation`. It resolves the current project and instance inputs, compiles the workflow against operation contracts frozen in the run, and compiles current evaluation rules without loading the installed provider catalog, validating provider binaries, or resolving built-in preparation assets. `RunWriter::reevaluate` still rejects changed workflow nodes, roster, delivery assignments and provider identity before C04 publishes a revision. C04 also retains its reviewed-check compatibility guard. Configuration, architecture and domain-model documentation now state that current rules apply and identify the project/instance inputs that must remain available. Ordinary reporting continues to use only saved run data.
 
-**Accept when** a rule-only edit updates grades with provider assets unavailable, an ordinary report works without the live project definition, and incompatible edits fail before C04 publishes. Test v1 and v2 snapshots.
+**Evidence** — `prepare_reevaluation` uses the saved operation map and then constructs a candidate containing current students, assignments, workflow nodes and evaluation rules. The existing compatibility check runs before revision staging. Focused provider-unavailable and changed-workflow integration coverage remains a release qualification; reporting's saved-run path does not resolve the live project. Compatibility for legacy v1 and current v2 run snapshots must be included in that qualification.
+
+**Remaining qualification** — Demonstrate a rule-only reassessment with provider binaries/catalog entries unavailable, rejection of changed workflow/provider/roster/assignments before C04 publishes, ordinary report generation after removing the live project definition, and reassessment compatibility for v1 and v2 snapshots. Keep the selected project definition, instance/roster, effective settings sources and local delivery directories used to validate assignments available for reassessment.
 
 ### C06 · Replace diagnostic parsing with typed outcomes
 
@@ -163,9 +165,9 @@ Use the [Bash recovery record](recovery-qualification-evidence.md) as a regressi
 
 | Stage | Work and suggested owner | Exit condition |
 | --- | --- | --- |
-| 0 · Scope and reproductions | Maintainer decides C05, C07, C08a–e and VirtualBox scope. CLI and engine contributors add failing boundary tests for remaining blockers. Start C13 and arrange C14 hosts. | Supported matrix, fixture inventory and expected failures recorded. |
-| 1 · Correctness | C01–C04 implementation is complete; include C01 guest resume and cleanup and C04 fault-boundary trials in C14. Contract maintainers implement C02 before C03. | Remaining blocker tests pass including fault cases. No migration of old evidence without a tested reader. |
-| 2 · Consistency | Complete C05–C07 and approved C08 items. Separate C06 reason codes from translated output before C08c. | Cross-command, saved-run and projection tests pass. Deferred features have explicit limitations. |
+| 0 · Scope and reproductions | Maintainer decides C07, C08a–e and VirtualBox scope. CLI and engine contributors add failing boundary tests for remaining blockers. Start C13 and arrange C14 hosts. | Supported matrix, fixture inventory and expected failures recorded. |
+| 1 · Correctness | C01–C05 implementation is complete; include C01 guest resume and cleanup, C04 fault-boundary, and C05 provider-unavailable and snapshot compatibility trials in C14. Contract maintainers implement C02 before C03. | Remaining blocker tests pass including fault cases. No migration of old evidence without a tested reader. |
+| 2 · Consistency | Complete C06–C07 and approved C08 items. Separate C06 reason codes from translated output before C08c. | Cross-command, saved-run and projection tests pass. Deferred features have explicit limitations. |
 | 3 · Simplification | Use C09 characterization tests before extracting handlers. Measure C10, centralize C11 and simplify C12 in separate changes. Finish C13. | Identical evidence semantics, measured costs, updated help and documented compatibility window. |
 | 4 · Candidate | Release maintainer runs C14 on the exact packaged revision. | Each advertised capability has linked passing evidence. Record exclusions, residual risks and sign-off below. |
 

@@ -388,11 +388,13 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
     }
     let project = writer.status().project.clone();
     let group = writer.status().group.clone();
-    let candidate = thot_engine::planning::prepare_run(
+    let frozen = thot_engine::recovery::frozen(&run)?;
+    let candidate = thot_engine::planning::prepare_reevaluation(
         &project,
         true,
         group.as_deref(),
         &thot_core::on_demand::Installation::installed(),
+        &frozen,
     )?;
     writer.reevaluate(&candidate)?;
     println!(

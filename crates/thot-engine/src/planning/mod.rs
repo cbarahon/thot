@@ -36,7 +36,7 @@ use workflow::Node;
 pub struct CompiledPlan {
     digest: String,
     evaluation_digest: String,
-    plan: Plan,
+    plan: JsonValue,
 }
 
 impl CompiledPlan {
@@ -47,7 +47,7 @@ impl CompiledPlan {
     pub fn provider_configuration(
         &self,
     ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
-        configuration_from_value(&serde_json::to_value(self).map_err(|e| e.to_string())?["plan"])
+        configuration_from_value(&self.plan)
     }
     pub fn digest(&self) -> &str {
         &self.digest
@@ -60,16 +60,16 @@ impl CompiledPlan {
         &self.evaluation_digest
     }
     pub fn project_name(&self) -> &str {
-        &self.plan.project_name
+        self.plan["project_name"].as_str().unwrap_or_default()
     }
     pub fn group(&self) -> &str {
-        &self.plan.group
+        self.plan["group"].as_str().unwrap_or_default()
     }
     pub fn node_count(&self) -> usize {
-        self.plan.nodes.len()
+        self.plan["nodes"].as_array().map_or(0, Vec::len)
     }
     pub fn student_count(&self) -> usize {
-        self.plan.students.len()
+        self.plan["students"].as_array().map_or(0, Vec::len)
     }
 }
 
@@ -150,6 +150,82 @@ pub fn prepare_run(
     install: &Installation,
 ) -> Result<CompiledPlan> {
     compile(path, explicit, group, install)
+}
+
+/// Compile the current evaluation definition against a terminal run's frozen contracts.
+///
+/// This path deliberately does not load the installed provider catalog or resolve binaries.
+/// It validates the current project workflow and student inputs using the operation contracts
+/// saved with the run, then replaces only those candidate fields used for compatibility and
+/// evaluation. Execution assets and provider binaries are not needed to reassess saved evidence.
+///
+/// # Parameters
+/// - `path`: project directory or a path below it.
+/// - `explicit`: whether `path` was explicitly selected by the caller.
+/// - `group`: optional group ID when the project has multiple groups.
+/// - `install`: locations of reference defaults and settings used by project resolution.
+/// - `frozen`: validated saved run envelope containing its original plan and operation contracts.
+pub fn prepare_reevaluation(
+    path: &Path,
+    explicit: bool,
+    group: Option<&str>,
+    install: &Installation,
+    frozen: &JsonValue,
+) -> Result<CompiledPlan> {
+    let source = on_demand::resolve_candidate(path, explicit, group, install, None)?;
+    let frozen_plan = frozen
+        .get("plan")
+        .filter(|value| value.is_object())
+        .ok_or("saved run plan is missing")?;
+    let provider_id = frozen_plan["profile"]["kind"]
+        .as_str()
+        .ok_or("saved run provider identity is missing")?;
+    if source.profile.value["kind"].as_str() != Some(provider_id) {
+        return Err("current project provider differs from the terminal run; start a new run to change providers".into());
+    }
+    let operations: BTreeMap<String, Operation> =
+        serde_json::from_value(frozen_plan["operations"].clone())
+            .map_err(|error| format!("saved run operation contracts are invalid: {error}"))?;
+    let deliveries = inputs::deliveries(&source.assessment.value)?;
+    let (students, sources) = inputs::students(&source, &deliveries)?;
+    let nodes = workflow::compile(
+        &source.assessment,
+        &source.settings,
+        &deliveries,
+        &operations,
+        provider_id,
+    )?;
+    let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
+
+    let mut plan = frozen_plan.clone();
+    plan["project_id"] = serde_json::to_value(
+        source.project.value["project_id"]
+            .as_str()
+            .ok_or("project_id is missing")?,
+    )
+    .map_err(|error| error.to_string())?;
+    plan["project_root"] = serde_json::to_value(&source.root).map_err(|error| error.to_string())?;
+    plan["group"] = serde_json::Value::String(source.group);
+    plan["snapshots"]["project"] =
+        serde_json::to_value(source.project.value).map_err(|error| error.to_string())?;
+    plan["snapshots"]["instance"] =
+        serde_json::to_value(source.instance.value).map_err(|error| error.to_string())?;
+    plan["snapshots"]["assessment"] =
+        serde_json::to_value(source.assessment.value).map_err(|error| error.to_string())?;
+    plan["students"] = serde_json::to_value(students).map_err(|error| error.to_string())?;
+    plan["sources"] = serde_json::to_value(sources).map_err(|error| error.to_string())?;
+    plan["deliveries"] = serde_json::to_value(deliveries).map_err(|error| error.to_string())?;
+    plan["nodes"] = serde_json::to_value(nodes).map_err(|error| error.to_string())?;
+    plan["evaluation"] = serde_json::to_value(evaluation).map_err(|error| error.to_string())?;
+
+    let envelope = serde_json::json!({"schema_version": frozen["schema_version"], "digest": frozen["digest"], "plan": plan});
+    let evaluation_digest = evaluation_plan_snapshot(&envelope)?.digest;
+    let plan = envelope["plan"].clone();
+    Ok(CompiledPlan {
+        digest: frozen["digest"].as_str().unwrap_or_default().to_owned(),
+        evaluation_digest,
+        plan,
+    })
 }
 
 /// Compile an already-resolved project against installed provider and operation contracts.
@@ -300,7 +376,7 @@ fn compile_resolved(
     Ok(CompiledPlan {
         digest,
         evaluation_digest,
-        plan,
+        plan: canonical,
     })
 }
 
