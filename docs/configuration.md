@@ -267,13 +267,13 @@ settings:
 
 ### Personal configuration
 
-`~/.config/thot/config.yaml` lets a professor choose the report language, normal timeouts and service restart preferences once.
+`~/.config/thot/config.yaml` lets a professor set the currently supported report language, normal timeouts and service restart preferences once.
 
 ```yaml
 schema_version: thot.user/v1
 supervisor: {restart_attempts: 3}
 settings:
-  language: es
+  language: en
   test: {timeout_seconds: 100}
 ```
 
@@ -388,8 +388,8 @@ grades:
 | Deliveries and extern | Logical input kinds, executable path and digest, typed parameters and declared artifacts |
 | Platforms | ID, profile, platform overrides, test defaults and ordered tests |
 | Tests | ID, operation, parameters, prerequisites, timeout, retries, stream limits and filters |
-| Checks and marks | Observations, operations, parameters, applicability, inputs, calculation, weights, formula and rounding |
-| Rubrics and grades | Criteria, rubrics, calculation, weights, scale, applicability, rounding and missing-work policy |
+| Checks and marks | Observations, operations, parameters, inputs, calculation, weights and formula; applicability and rounding are deferred |
+| Rubrics and grades | Criteria, rubrics, calculation, weights, scale and missing-work policy; applicability and rounding are deferred |
 | Reports | Formats, projection and language through shared settings |
 
 For a different course using only packaged operations omit `extern`. For an observation-only trial omit all four scoring sections. Adding an explicit final `delivery/release` node permits early host cleanup after the last consumer. Without it the acquired copy survives until explicit cleanup.
@@ -426,18 +426,18 @@ The following lists are exhaustive. Each root also accepts the common include li
 | Generated instance (approved) | `schema_version`, `instance_id`, `students` | R all | `thot.instance/v2`, ID matching directory, roster list |
 | Legacy instance | `schema_version`, `group_id`, `students` | R all | `thot.instance/v1`, ID matching directory, roster list |
 | Instance | `settings`, `sources`, `assignments` | O `{}`, `{}`, `[]` | Shared overrides, source map and assignment list |
-| Assessment | `schema_version`, `platforms` | R both | `thot.assessment/v1`, nonempty platform list |
+| Assessment | `schema_version`, `platforms` | R both | `thot.assessment/v1`, exactly one platform entry |
 | Assessment | `name`, `settings` | O project name, `{}` | Report title and highest shared overrides |
 | Assessment | `deliveries`, `extern`, `checks`, `marks`, `rubrics`, `grades`, `reports` | O each `{}` | Named declarations and output preferences defined below |
 
 ### Shared settings
 
-All roots except profiles accept the full `settings` mapping. Profiles accept only `settings.platform` and `settings.test`. Keep common settings independent of any guest. With two platforms, overriding a platform's resources leaves the other's effective resources intact.
+All roots except profiles accept the full `settings` mapping. Profiles accept only `settings.platform` and `settings.test`. Keep common settings independent of any guest. An assessment currently accepts exactly one platform entry; multiple platform entries are rejected during compilation.
 
 | Property under `settings` | Rule and fallback | Values and use |
 | --- | --- | --- |
 | `default_profile` | O `alpine` | Installed profile ID used when an entry omits its profile |
-| `language` | O `en` | `en`, `es`, `ca` for localized reports and messages. Preserve observation bytes in their original language |
+| `language` | O `en` | `en` only. Other locale values are rejected during compilation. Preserve observation bytes in their original language |
 | `runtime`, `delivery`, `platform`, `test` | O each `{}` | Execution deadlines, intake bounds, sandbox settings and per-operation defaults |
 | `runtime.host_command_timeout_seconds` | O 300 | Duration for a host provider command |
 | `runtime.agent_idle_seconds` | O 120 | Duration without a heartbeat before treating the guest agent as unreachable |
@@ -524,7 +524,7 @@ A roster may be empty during authoring. Require at least one student to run. Res
 | `students[].email` | O absent | Single email address for identification and matching |
 | `students[].properties` | O `{}` | Exact string keys. Generated CSV properties hold strings or null. Preserve supported manual scalar and list values. See [student selectors](#csv-and-student-jsonpath) |
 | `assignments[].student_id` | C | Existing roster ID or blank for review. Exclusive with `student_ids` |
-| `assignments[].student_ids` | C | Nonempty unique list of roster IDs for a shared assignment. Each student has at most one assignment per logical role |
+| `assignments[].student_ids` | C | Reserved for shared assignments; planning currently rejects this field. Use one assignment per student |
 | `assignments[].resources` | R | Nonempty mapping from logical delivery ID to one source reference. The key may be blank on an unassigned row |
 | `resources.<id>.source` | R | ID from this instance's sources |
 | `resources.<id>.locator` | R | `file:<relative-path>` or `gdrive:<provider-id>` matching source kind. Reject traversal, ambiguous names and arbitrary URLs |
@@ -579,7 +579,7 @@ For example, given an executable declaring `h`, `c` and an integer `min_lines`, 
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
-| `platforms[].id` | R | Unique platform ID |
+| `platforms[].id` | R | Platform ID; the assessment must contain exactly one platform entry |
 | `platforms[].profile` | O effective default profile | Installed profile ID, chosen before merging defaults |
 | `platforms[].platform`, `platforms[].test` | O each `{}` | Platform settings and test defaults for this entry |
 | `platforms[].tests` | R | Ordered, nonempty list of nodes |
@@ -645,8 +645,7 @@ Evaluation reads persisted observations and, under ADR 0017, the frozen student 
 | `marks.<id>.calculation` | O `formula` | Only `formula` is supported for marks |
 | `marks.<id>.values` | R | Under ADR 0017 a variable may select a numeric student value. Baseline alternatives are a numeric literal or `{test: TEST_ID, jsonpath: $.field.path}` selecting a finite number from that test's JSON stdout |
 | `marks.<id>.formula` | R | Safe arithmetic expression over declared variable names. Supports decimal constants, parentheses, `+ - * /`, unary signs, `abs(x)`, `min(x, y, ...)`, and `max(x, y, ...)`; executable code is never evaluated |
-| `applicable_if` | O always | On any evaluation item, ID of a prerequisite check. False excludes this item, pending propagates |
-| `round_digits` | O no rounding | On marks, rubrics and grades, 0–10 decimal places, ties to even after calculation |
+| `applicable_if`, `round_digits` | Deferred; rejected | These fields are reserved for later work and are rejected during planning |
 
 Marks can combine test observations with student operands under ADR 0017. For example, `values: {actual: {test: disk-probe, jsonpath: $.disk.bytes}, required: 100}` can be paired with `formula: max(0, 1 - abs(actual - required) / required)` to score relative size error. All mark values must resolve to `0..=1`; unresolved tests, invalid JSON, missing numeric paths, and invalid arithmetic yield pending results. `applicable_if` and `round_digits` are specified for later work and are rejected during planning today.
 
@@ -673,10 +672,12 @@ For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rub
 | `grades.<id>.weights` | O all 1 | Positive finite numbers aligned with rubrics for weighted calculations only |
 | `calculation` | O `weighted_avg` | On rubrics or grades, `avg`, `weighted_avg`, `weighted_sum`, `sum`, `min`, `max`, `median`, `p1`–`p99` or compatible installed calculation |
 | `scale` | O 10 | Positive finite maximum score per rubric or grade |
-| `applicable_if`, `round_digits` | O always, no rounding | Same semantics as marks |
+| `applicable_if`, `round_digits` | Deferred; rejected | Reserved for later work and rejected during planning |
 | `grades.<id>.not_delivered_mark` | O null | Null holds the grade for review. A number from 0 through the grade scale explicitly assigns that score for confirmed missing required work on which this grade depends |
-| `reports.formats` | O `[terminal]` | Nonempty unique list of `terminal`, `yaml`, `json`, `csv`, `html`, `pdf`. These select output formats only |
-| `reports.view` | O `instructor` | `instructor`, redacted `student` or `export`. Select a projection appropriate to the recipient |
+| `reports.formats` | O `[terminal]` | Exactly `[terminal]` is currently supported in assessment YAML. Other values or combinations are rejected |
+| `reports.view` | O `instructor` | `instructor` only is currently supported in assessment YAML. Student and export projections are deferred |
+
+Report command formats are selected separately by CLI flags. The migrated CLI currently emits terminal, CSV, YAML and JSON matrices/statistics, student and instructor PDFs, and Moodle CSV. Those command outputs do not make the corresponding `reports.formats` or `reports.view` YAML settings available. HTML output is not currently implemented.
 
 For grades, divide each rubric score by its scale first. For averages, extrema, median and percentiles multiply the normalized result by the destination scale. Weighted averages divide by the sum of included weights. Median averages the middle pair for even counts. Percentiles use linear interpolation at index `(n−1) × p/100` in ascending order. Sums add normalized inputs as points, multiplying by weights for weighted sums. Validate that maximum possible points fit the scale. With no applicable inputs the result is inapplicable. Propagate operational pending before applying missing-work policy. Do not silently clamp or round.
 
@@ -688,7 +689,7 @@ Use a single resolver for validation, effective configuration inspection, run pl
 
 | Trial | Expected result |
 | --- | --- |
-| Resolve the seven examples | Profile `alpine`, language `es`, one CPU, 1024 MiB RAM, 8 GiB disk, student network denied, fetch and copy 210 seconds each, count 15 seconds |
+| Resolve the supported example | Profile `alpine`, language `en`, one platform, one CPU, 1024 MiB RAM, 8 GiB disk, student network denied, fetch and copy 210 seconds each, count 15 seconds |
 | Replace preparation packages with `[]` in the assessment | Effective preparation list is empty. Image template packages are separate |
 | Request 8 CPUs on the example host | Reject the assessment field and report the host ceiling of 4 |
 | Include a cycle, duplicate a key or misspell a property | Identify the file and offending path before guest allocation |

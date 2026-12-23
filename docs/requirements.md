@@ -98,11 +98,11 @@ Thot is migrating from its current split execution model—a local KVM runner (`
 - **Observation vs. evaluation separation**: Checks, marks, rubrics, and grades operate exclusively on previously collected observations and never execute tests themselves.
 - **Output processing**: Apply the current `filter_jsonpath` then `filter_grep` behavior to all test operations, applying `filter_grep` to text and `filter_jsonpath` to structured output, supporting current string/list/labeled-map configuration and YAML processed views while preserving original bounded streams.
 - **Four-level assessment hierarchy**:
-  1. **Checks (`0` or `1`)**: Boolean predicates (`decode: stdout`, JSONPath, regex, `review: instructor`, aggregates, CSV import) with applicability conditions.
-  2. **Marks (`0..1`)**: Partial numerical evaluations and formulas with applicability conditions.
+  1. **Checks (`0` or `1`)**: Boolean predicates (`decode: stdout`, JSONPath, regex, `review: instructor`, aggregates, CSV import). Configured applicability conditions are deferred.
+  2. **Marks (`0..1`)**: Partial numerical evaluations and formulas. Configured applicability conditions and rounding are deferred.
   3. **Rubrics**: Concept/criterion aggregations (`weighted_sum`, `avg`, `max`, `min`, `median`, `p1`–`p99`, `sum`, `weighted_avg`, `import/csv`) with configurable scaling.
-  4. **Grades**: Higher-level aggregations across rubrics (a single final grade or multiple learning outcomes / *Resultados de Aprendizaje*), plus configurable `not_delivered_mark` policies.
-- **Multi-format reporting and projections**: Produce terminal tables, JSON, YAML, CSV, HTML, and PDFs (student progress reports, professor matrices, Moodle CSV), supporting current `instructor`, redacted `student`, and `export` projections and the current signed full-evidence instructor ZIP archive format.
+  4. **Grades**: Higher-level aggregations across rubrics into one final grade, plus configurable `not_delivered_mark` policies. Multiple learning outcomes are deferred.
+- **Reporting (current release)**: CLI report commands produce terminal, JSON, YAML and CSV matrices/statistics, student and instructor PDFs, and Moodle CSV. Assessment YAML currently accepts only `terminal` and the `instructor` view; configurable student/export projections and HTML output are deferred. The signed full-evidence instructor ZIP archive is available through its report command.
 
 ## 4. Quality Requirements
 

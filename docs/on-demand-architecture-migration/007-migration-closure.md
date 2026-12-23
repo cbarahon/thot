@@ -101,15 +101,19 @@ Roster selection differed by command: discovery and preparation used `instances/
 
 ### C08 · Decide which target features belong in the release
 
-The following are distinct scope decisions. I recommend documenting the current supported subset immediately and tracking expansions separately. Keep clear planner errors for unsupported values.
+**Decision implemented: ship the current subset and defer the five expansions below.** The configuration reference, architecture summary and requirements now describe the behavior enforced by the current planner. No release feature is advertised solely because its schema shape or legacy design document mentions it. Planner rejection remains the boundary for unsupported configuration.
 
-| ID | Contract and observed limit | Proposed completion test |
+| ID | Current release contract | Deferred expansion and evidence needed |
 | --- | --- | --- |
-| C08a | Configuration lines 429, 435 and 582–585 describe multiple platforms. `crates/thot-core/src/on_demand/mod.rs:124–126` requires exactly one. Settings and planner select index zero. | Compile per-platform settings and graphs, scope identities and sessions by platform, and recover two profiles independently without crossing observations. |
-| C08b | Configuration line 527 defines shared `student_ids`. `crates/thot-engine/src/planning/inputs.rs:253` rejects them. | Expand a validated assignment into per-student references. Prove independent leases, release, attribution and retry for two students. Reject duplicate role ownership. |
-| C08c | Configuration lines 440 and 691 offer English, Spanish and Catalan and use Spanish in the worked example. `crates/thot-core/src/on_demand/settings.rs:268` accepts only English. | After C06, localize presentation while preserving raw observations and stable machine fields. Compile the worked example in CI. |
-| C08d | Configuration lines 678–679 offer six formats and three projections. `crates/thot-engine/src/planning/evaluation.rs:155–162` accepts only terminal and instructor in YAML. CLI export support is separate. | Connect supported settings to report rendering. Verify student redaction with two synthetic students before enabling that view. Exercise each documented format or mark it deferred. |
-| C08e | Configuration lines 648–651 explicitly defer `applicable_if` and `round_digits`. `planning/evaluation.rs:599–604` rejects both as intended. | Keep deferred for this release. Before enabling, test dependency cycles, false versus pending, excluded weights and ties-to-even across marks, rubrics and grades. |
+| C08a | Exactly one platform per assessment. Multi-platform entries are rejected; same-assessment cross-platform references are not applicable. | Add per-platform settings and graphs, platform-scoped identities and sessions, and independent recovery. Prove observations cannot cross platform boundaries. |
+| C08b | One student per assignment. The reserved `student_ids` form is rejected during planning. | Expand shared assignments into per-student references; prove independent leases, release, attribution and retry for at least two students, and reject duplicate role ownership. |
+| C08c | `settings.language` accepts `en` only. CSV header aliases in English, Spanish and Catalan remain input parsing behavior, not UI localization. | Localize presentation after C06 while preserving raw observations and stable machine fields; validate all supported locales and examples. |
+| C08d | Assessment YAML accepts only `reports.formats: [terminal]` and `reports.view: instructor`. CLI report flags independently provide terminal, CSV, YAML and JSON matrices/statistics, student and instructor PDFs, and Moodle CSV. HTML is unavailable. | Connect settings to report rendering; verify student redaction using synthetic students, and exercise each advertised format and projection before adding it to configuration. |
+| C08e | `applicable_if` and `round_digits` are rejected during planning for checks, marks, rubrics and grades. | Test dependency cycles, false versus pending, excluded weights and ties-to-even across all evaluation levels before enabling either field. |
+
+**Documentation changes** — `docs/configuration.md` now states accepted values and rejection/deferment in the schemas, settings, scoring, report and acceptance sections. Its locale examples use `en`. `docs/architecture.md`, `docs/requirements.md` and `docs/architecture-questions.md` distinguish current on-demand behavior from legacy/target descriptions. CLI report commands remain documented separately from assessment YAML options.
+
+**Acceptance** — The documented settings match planner validation for all five rows. Deferred features are not presented as current guarantees. Existing CLI report commands remain available independently. This closes the release-scope decision; it does not implement the five expansions.
 
 ## Maintainability, efficiency and retirement
 
@@ -169,9 +173,9 @@ Use the [Bash recovery record](recovery-qualification-evidence.md) as a regressi
 
 | Stage | Work and suggested owner | Exit condition |
 | --- | --- | --- |
-| 0 · Scope and reproductions | Maintainer decides C08a–e and VirtualBox scope. CLI and engine contributors add failing boundary tests for remaining blockers. Start C13 and arrange C14 hosts. | Supported matrix, fixture inventory and expected failures recorded. |
+| 0 · Scope and reproductions | C08a–e are deferred as documented; maintainer decides VirtualBox scope. CLI and engine contributors add failing boundary tests for remaining blockers. Start C13 and arrange C14 hosts. | Supported matrix, fixture inventory and expected failures recorded. |
 | 1 · Correctness | C01–C05 implementation is complete; include C01 guest resume and cleanup, C04 fault-boundary, and C05 provider-unavailable and snapshot compatibility trials in C14. Contract maintainers implement C02 before C03. | Remaining blocker tests pass including fault cases. No migration of old evidence without a tested reader. |
-| 2 · Consistency | Finish C06's typed transport classification and approved C08 items. Separate C06 reason codes from translated output before C08c. Include C07's cross-command roster qualification. | Cross-command, saved-run and projection tests pass. Deferred features have explicit limitations. |
+| 2 · Consistency | Finish C06's typed transport classification. Include C07's cross-command roster qualification. Revisit C08c only if localization is approved as a future expansion. | Cross-command and saved-run behavior is qualified. Deferred features have explicit limitations. |
 | 3 · Simplification | Use C09 characterization tests before extracting handlers. Measure C10, centralize C11 and simplify C12 in separate changes. Finish C13. | Identical evidence semantics, measured costs, updated help and documented compatibility window. |
 | 4 · Candidate | Release maintainer runs C14 on the exact packaged revision. | Each advertised capability has linked passing evidence. Record exclusions, residual risks and sign-off below. |
 
@@ -190,11 +194,11 @@ Mark one box per row. For C08 rows, approval means implement the expansion in th
 | C05 | Current rules over frozen evidence | [ ] | [ ] | [ ] |  |
 | C06 | Typed failure reasons | [ ] | [ ] | [ ] |  |
 | C07 | Roster selection and overrides | [ ] | [ ] | [ ] |  |
-| C08a | Multiple platforms | [ ] | [ ] | [ ] |  |
-| C08b | Shared assignments | [ ] | [ ] | [ ] |  |
-| C08c | Localization | [ ] | [ ] | [ ] |  |
-| C08d | Report formats and projections | [ ] | [ ] | [ ] |  |
-| C08e | Conditional evaluation and rounding | [ ] | [ ] | [ ] |  |
+| C08a | Multiple platforms (defer expansion) | [ ] | [ ] | [x] | Current contract is exactly one platform. |
+| C08b | Shared assignments (defer expansion) | [ ] | [ ] | [x] | Current contract is one student per assignment. |
+| C08c | Localization (defer expansion) | [ ] | [ ] | [x] | Current language is English; CSV header aliases are separate. |
+| C08d | Report formats and projections (defer expansion) | [ ] | [ ] | [x] | Configured output is terminal/instructor; CLI flags remain independent. |
+| C08e | Conditional evaluation and rounding (defer expansion) | [ ] | [ ] | [x] | Both settings remain rejected by planning. |
 | C09 | Scheduler and handlers | [ ] | [ ] | [ ] |  |
 | C10 | Package and inventory efficiency | [ ] | [ ] | [ ] |  |
 | C11 | Limits and deadlines | [ ] | [ ] | [ ] |  |

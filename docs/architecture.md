@@ -147,18 +147,18 @@ sequenceDiagram
 
 ### Dependency and parameter binding
 
-For `thot.dev/v4`, compilation checks operation names, parameter specifications, JSONPath/regex syntax, and same-platform references to earlier tests. Before execution, literals and `$.student` selectors are resolved; after `requires` gates pass, `from_result` uses earlier same-platform observations. Shared folders are currently the only cross-platform file-sharing mechanism; record provenance for files exposed through them. Cross-platform result bindings remain unsupported.
+For `thot.dev/v4`, compilation checks operation names, parameter specifications, JSONPath/regex syntax, and references to earlier tests. The current assessment contract allows exactly one platform, so cross-platform file sharing and result bindings are outside the supported release scope. Before execution, literals and `$.student` selectors are resolved; after `requires` gates pass, `from_result` uses earlier observations on that platform.
 
 ## 5. Assessment and reporting
 
 Evaluation is a separate phase over stored observations:
 
 1. **Checks (`0` or `1`)** evaluate predicates, including decoded output, JSONPath, regex, instructor review, aggregates, and CSV imports.
-2. **Marks (`0..1`)** assign partial numerical values and may use formulas and applicability conditions.
-3. **Rubrics** aggregate concepts and criteria using configured aggregation and scaling.
-4. **Grades** aggregate rubrics into a final grade or learning outcomes, applying configured not-delivered policies.
+2. **Marks (`0..1`)** assign partial numerical values and may use formulas. Applicability conditions and rounding are deferred and rejected by the current planner.
+3. **Rubrics** aggregate concepts and criteria using configured aggregation and scaling. Applicability conditions and rounding are deferred.
+4. **Grades** aggregate rubrics into grades, applying configured not-delivered policies. Multiple learning outcomes, applicability conditions and rounding are deferred.
 
-Use current reporting behavior as the baseline: instructor, student-redacted, and export projections, and the current signed full-evidence instructor ZIP archive format. Supported output formats include terminal, JSON, YAML, CSV, HTML, and PDF.
+Assessment YAML currently accepts only the terminal format and instructor view. CLI report commands separately produce terminal, CSV, YAML and JSON matrices and statistics, student and instructor PDFs, and Moodle CSV. Student and export projections in assessment YAML, HTML output, and configurable format-to-view rendering are not implemented. The signed full-evidence instructor ZIP archive remains available through its report command.
 
 The `thot-reporting` crate implements the `thot report` commands and can also
 be built as a standalone tool. It reads `runs/<run-id>/status.yaml`, the frozen
