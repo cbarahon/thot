@@ -1,0 +1,307 @@
+# Ordered OVA screening workflow and evidence evaluation for Thot's on-demand engine.
+# Author: Thot maintainers; created 2026-12-13; last edited by Codex on 2026-12-16.
+schema_version: thot.assessment/v1
+name: Arch Linux dualboot OVA libvirt screening
+settings:
+  delivery:
+    max_bytes: 26843545600
+  runtime:
+    transfer_timeout_seconds: 3600
+deliveries:
+  ova: {kind: file}
+  pdf: {kind: file, required: false}
+platforms:
+  - id: ova-screening
+    profile: debian-libvirt
+    platform:
+      resources: {cpus: 2, memory_mib: 4096, disk_gib: 80}
+      preparation:
+        timeout_seconds: 1800
+        packages:
+          - bash
+          - ca-certificates
+          - cloud-init
+          - dbus
+          - fonts-dejavu-core
+          - guestfish
+          - guestfs-tools
+          - iproute2
+          - kmod
+          - libguestfs-tools
+          - libguestfs-xfs
+          - libhivex-bin
+          - libvirt-clients
+          - libvirt-daemon-system
+          - ovmf
+          - polkitd
+          - python3
+          - python3-pil
+          - qemu-system-x86
+          - qemu-utils
+          - tesseract-ocr
+          - tesseract-ocr-cat
+          - tesseract-ocr-eng
+          - tesseract-ocr-spa
+          - virtinst
+        scripts:
+          - path: builtin/debian-libvirt.sh
+            sha256: 92507225f94b10db16326dd2fd99ae8441514dd8e6667cae2b439ab452062d49
+            timeout_seconds: 180
+          - path: definition/extern/preparation/prepare-disk-inspection.sh
+            sha256: d488c1dfab0e5aefb2b8066347a89eb103383d0d5cbcc2800ae3ea76442d8c01
+            timeout_seconds: 600
+      network: {student_tests: deny}
+      input_mode: share
+    student_timeout_seconds: 18000
+    test: {timeout_seconds: 900, stdout_bytes: 1048576, stderr_bytes: 65536}
+    tests:
+      - id: acquire-ova
+        test: delivery/acquire
+        parameters: {delivery: ova}
+        timeout_seconds: 3600
+      - id: import
+        test: libvirt/import_ova
+        requires: [{delivery: ova}]
+        parameters:
+          ova: {delivery: ova}
+          name: student-multiboot
+          max_vcpus: 2
+          max_memory_mib: 2048
+        timeout_seconds: 3600
+        retries: 1
+      - id: inventory
+        test: ova/inspect_disks
+        requires: [import]
+        parameters: {imported_vm: student-multiboot}
+        timeout_seconds: 900
+      - id: arch-root
+        test: libguestfs/linux_rootfs_info
+        requires: [inventory]
+        parameters:
+          imported_vm: student-multiboot
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id', on_missing: skip}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number', on_missing: skip}
+        timeout_seconds: 900
+      - id: windows-system
+        test: libguestfs/windows_system_info
+        requires: [inventory]
+        parameters:
+          imported_vm: student-multiboot
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id', on_missing: skip}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number', on_missing: skip}
+        timeout_seconds: 900
+      - id: alpine-root
+        test: libguestfs/linux_rootfs_info
+        requires: [inventory]
+        parameters:
+          imported_vm: student-multiboot
+          disk_id:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id', on_missing: skip}
+          partition_number:
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
+        timeout_seconds: 900
+      - id: start-baseline
+        test: libvirt/start_vm
+        requires: [import]
+        parameters: {name: student-multiboot}
+      - id: stop-baseline
+        test: libvirt/stop_vm
+        requires: [start-baseline]
+        parameters: {name: student-multiboot}
+      - id: capture-first
+        test: libvirt/boot_capture
+        requires: [stop-baseline]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 1, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
+        timeout_seconds: 600
+      - id: capture-second
+        test: libvirt/boot_capture
+        requires: [stop-baseline]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 2, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
+        timeout_seconds: 600
+      - id: capture-third
+        test: libvirt/boot_capture
+        requires: [stop-baseline]
+        parameters: {name: student-multiboot, boot_capture: true, boot_option: 3, detection_timeout_ms: 150000, capture_interval_ms: 2000, diagnostic_frame_count: 4, time_to_capture_ms: 30000}
+        timeout_seconds: 600
+      - id: destroy
+        test: libvirt/destroy_vm
+        requires: [import]
+        parameters: {name: student-multiboot}
+      - id: release-ova
+        test: delivery/release
+        requires: [{delivery: ova}]
+        parameters: {delivery: ova}
+checks:
+  gpt_present:
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.disks[?(@.partition_scheme == "gpt")]'
+  efi_partition_present:
+    name: EFI system partition present
+    description: Inventory identifies a GPT EFI System Partition backed by a FAT filesystem.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.gpt_type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" && @.filesystem_type == "vfat")]'
+  efi_partition_fat32:
+    name: EFI partition uses FAT32
+    description: The EFI System Partition is identified as FAT32.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.gpt_type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" && @.fat_variant == "FAT32")]'
+  efi_partition_size:
+    name: EFI partition size
+    description: The EFI System Partition is between 100 and 500 MiB inclusive.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.gpt_type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" && @.size_bytes >= 104857600 && @.size_bytes <= 524288000)]'
+  arch_partition_present:
+    name: Arch Linux partition present
+    description: Inventory identifies an Arch Linux partition.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.os_hint == "arch")]'
+  arch_fstab_root:
+    name: Arch root is mounted
+    description: The Arch root filesystem fstab includes the root mount point.
+    tests: [arch-root]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"mountpoint"\s*:\s*"/"'
+  arch_fstab_efi:
+    name: Arch mounts the EFI partition
+    description: The Arch root filesystem fstab includes /boot/efi.
+    tests: [arch-root]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"mountpoint"\s*:\s*"/boot/efi"'
+  windows_partition_present:
+    name: Installed Windows partition present
+    description: Inventory identifies an installed Windows system partition.
+    tests: [inventory]
+    operation: jsonpath
+    decode: stdout
+    parameters:
+      predicate: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")]'
+  uefi_firmware:
+    name: Imported VM uses UEFI firmware
+    description: Import evidence records EFI firmware for the student VM.
+    tests: [import]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"firmware":"efi"'
+  dades_layout:
+    name: DADES partition layout
+    description: Verify the DADES partition size, filesystem, and intended use.
+    tests: [inventory, arch-root]
+    operation: review
+    parameters:
+      prompt: Identify the DADES partition and verify its expected 10–15 GiB size, filesystem, and intended use.
+  grub_menu:
+    name: GRUB menu detected
+    description: Both independent captures contain the GRUB menu signature.
+    tests: [capture-first, capture-second]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '(?i)GNU GRUB'
+  arch_boot:
+    name: Arch boot review
+    description: Instructor confirms that the Arch boot evidence reaches the expected system.
+    tests: [capture-first, capture-second]
+    operation: review
+    parameters:
+      prompt: Identify evidence that Arch Linux booted from the first two independent captures.
+  windows_boot:
+    name: Windows boot review
+    description: Instructor confirms that the Windows boot evidence reaches the expected system.
+    tests: [capture-first, capture-second]
+    operation: review
+    parameters:
+      prompt: Identify evidence that Windows booted from the first two independent captures.
+  pdf_review:
+    name: Worksheet review
+    description: Instructor reviews the private PDF worksheet against the activity requirements.
+    tests: []
+    operation: review
+    parameters:
+      prompt: Review the private PDF worksheet for BIOS/UEFI, MBR/GPT, installation and resizing, screenshots, administration, updates, drivers, rolling release, justifications, color coding and troubleshooting.
+  alpine_challenge:
+    name: Optional Alpine challenge
+    description: Instructor reviews optional Alpine detection, shared ESP use, and GRUB regeneration.
+    tests: [alpine-root, capture-first, capture-second, capture-third]
+    operation: review
+    parameters:
+      prompt: "Optional challenge: review Alpine root, shared ESP use and regenerated GRUB evidence. This item is excluded from the base grade."
+rubrics:
+  efi_partition:
+    name: EFI partition
+    description: Aggregate the presence, FAT32 format, and reasonable size of the EFI partition.
+    calculation: weighted_sum
+    scale: 3
+    criteria:
+      - {input: efi_partition_present, weight: 1}
+      - {input: efi_partition_fat32, weight: 1}
+      - {input: efi_partition_size, weight: 1}
+  automated_layout:
+    name: Automated layout checks
+    description: Automated checks of partition scheme, OS partitions, fstab, and firmware.
+    calculation: weighted_sum
+    scale: 5
+    criteria:
+      - {input: gpt_present, weight: 1}
+      - {input: arch_partition_present, weight: 1}
+      - {input: arch_fstab_root, weight: 1}
+      - {input: windows_partition_present, weight: 1}
+      - {input: uefi_firmware, weight: 1}
+  screening:
+    calculation: weighted_sum
+    scale: 10
+    criteria:
+      - {input: gpt_present, weight: 1}
+      - {input: efi_partition_present, weight: 0.75}
+      - {input: efi_partition_fat32, weight: 0.75}
+      - {input: efi_partition_size, weight: 0.75}
+      - {input: arch_partition_present, weight: 0.5}
+      - {input: arch_fstab_root, weight: 0.5}
+      - {input: arch_fstab_efi, weight: 0.5}
+      - {input: windows_partition_present, weight: 0.5}
+      - {input: uefi_firmware, weight: 0.5}
+      - {input: dades_layout, weight: 1}
+      - {input: grub_menu, weight: 0.75}
+      - {input: arch_boot, weight: 0.75}
+      - {input: windows_boot, weight: 0.75}
+      - {input: pdf_review, weight: 1}
+grades:
+  automated:
+    name: Automated grade
+    description: Provisional numeric grade from evidence-backed checks only; no instructor reviews.
+    rubrics: [efi_partition, automated_layout]
+    calculation: weighted_avg
+    weights: [3, 5]
+    scale: 10
+    not_delivered_mark: null
+  final:
+    name: Final grade
+    description: Final grade including instructor reviews; remains pending until required reviews are recorded.
+    rubrics: [screening]
+    calculation: weighted_avg
+    weights: [1]
+    scale: 10
+    not_delivered_mark: null

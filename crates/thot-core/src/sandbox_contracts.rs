@@ -1,4 +1,5 @@
 //! Shared, versioned contracts for sandbox providers, test modules and run evidence.
+//! Author: Carlos; created 2026-11-23; last edited 2026-12-13.
 //!
 //! These types are not the legacy VM activity schema.  They describe the target
 //! provider contract while the current `thot.dev/v2` smoke project remains
@@ -8,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::collections::BTreeMap;
 
+pub mod planning;
+pub mod provider;
 pub const SANDBOX_CONTRACT_VERSION: u32 = 1;
 pub const TEST_MODULE_MANIFEST_VERSION: u32 = 1;
 
@@ -18,6 +21,37 @@ pub enum ProviderKind {
     KvmAlpine,
     Docker,
     Host,
+}
+
+impl ProviderKind {
+    /// Return the canonical configuration and catalog ID for this provider kind.
+    ///
+    /// # Parameters
+    /// - `self`: provider kind to name.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::KvmDebian => "kvm-debian",
+            Self::KvmAlpine => "kvm-alpine",
+            Self::Docker => "docker",
+            Self::Host => "host",
+        }
+    }
+
+    /// Parse a canonical configuration and catalog provider ID.
+    ///
+    /// # Parameters
+    /// - `id`: provider identifier from a profile or frozen plan.
+    pub fn from_id(id: &str) -> Result<Self, ContractError> {
+        match id {
+            "kvm-debian" => Ok(Self::KvmDebian),
+            "kvm-alpine" => Ok(Self::KvmAlpine),
+            "docker" => Ok(Self::Docker),
+            "host" => Ok(Self::Host),
+            _ => Err(ContractError::Invalid(format!(
+                "unknown provider kind {id}"
+            ))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

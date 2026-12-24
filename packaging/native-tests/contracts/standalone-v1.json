@@ -1,0 +1,1501 @@
+{
+  "VirtualBox/destroy_vm": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-virtualbox",
+    "parameters": {
+      "name": {
+        "kind": "text",
+        "required": true
+      }
+    },
+    "providers": [
+      "virtualbox"
+    ],
+    "risks": []
+  },
+  "VirtualBox/import_ova": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-virtualbox",
+    "parameters": {
+      "name": {
+        "kind": "text",
+        "required": true
+      },
+      "ova": {
+        "kind": "file",
+        "max_bytes": 21474836480,
+        "required": true
+      }
+    },
+    "providers": [
+      "virtualbox"
+    ],
+    "risks": []
+  },
+  "VirtualBox/start_vm": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-virtualbox",
+    "parameters": {
+      "name": {
+        "kind": "text",
+        "required": true
+      }
+    },
+    "providers": [
+      "virtualbox"
+    ],
+    "risks": []
+  },
+  "VirtualBox/stop_vm": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-virtualbox",
+    "parameters": {
+      "name": {
+        "kind": "text",
+        "required": true
+      }
+    },
+    "providers": [
+      "virtualbox"
+    ],
+    "risks": []
+  },
+  "aggr/join": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-stats",
+    "parameters": {
+      "filter_condition": {
+        "kind": "text",
+        "required": false
+      },
+      "filter_property": {
+        "kind": "text",
+        "required": false
+      },
+      "filter_value": {
+        "kind": "any",
+        "required": false
+      },
+      "tests": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": true
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "aggr/select": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-stats",
+    "parameters": {
+      "condition": {
+        "default": "==",
+        "kind": "text",
+        "required": false
+      },
+      "property": {
+        "default": "exit_code",
+        "kind": "text",
+        "required": false
+      },
+      "tests": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": true
+      },
+      "value": {
+        "default": 0,
+        "kind": "any",
+        "required": false
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "bash/run": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "single_v1",
+    "output_specs": [
+      {
+        "max_bytes": 1024,
+        "path": "child-result.json",
+        "required": true,
+        "role": "child_result"
+      }
+    ],
+    "package": "thot-test-bash",
+    "parameters": {
+      "args": {
+        "cardinality": "many",
+        "default": [],
+        "kind": "text",
+        "required": false
+      },
+      "script": {
+        "cardinality": "one",
+        "kind": "file",
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-alpine"
+    ],
+    "risks": []
+  },
+  "http/collect": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [
+      {
+        "max_bytes": 8388608,
+        "path": "response.body",
+        "required": false,
+        "role": "response-body"
+      },
+      {
+        "max_bytes": 1048576,
+        "path": "response.json",
+        "required": false,
+        "role": "response-metadata"
+      }
+    ],
+    "package": "thot-test-http",
+    "parameters": {
+      "allowed_hosts": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "contains": {
+        "kind": "text",
+        "required": false
+      },
+      "header_contains": {
+        "kind": "any",
+        "required": false
+      },
+      "host_header": {
+        "kind": "text",
+        "required": false
+      },
+      "max_body_bytes": {
+        "default": 65536,
+        "kind": "integer",
+        "required": false
+      },
+      "max_redirects": {
+        "default": 3,
+        "kind": "integer",
+        "required": false
+      },
+      "path": {
+        "kind": "text"
+      },
+      "session": {
+        "kind": "text",
+        "required": false
+      },
+      "timeout_ms": {
+        "default": 10000,
+        "kind": "integer",
+        "required": false
+      },
+      "url": {
+        "kind": "text",
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": [
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      }
+    ]
+  },
+  "http/request": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-http",
+    "parameters": {
+      "allowed_hosts": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "contains": {
+        "kind": "text",
+        "required": false
+      },
+      "header_contains": {
+        "kind": "any",
+        "required": false
+      },
+      "host_header": {
+        "kind": "text",
+        "required": false
+      },
+      "max_body_bytes": {
+        "default": 65536,
+        "kind": "integer",
+        "required": false
+      },
+      "max_redirects": {
+        "default": 3,
+        "kind": "integer",
+        "required": false
+      },
+      "path": {
+        "kind": "text"
+      },
+      "session": {
+        "kind": "text",
+        "required": false
+      },
+      "timeout_ms": {
+        "default": 10000,
+        "kind": "integer",
+        "required": false
+      },
+      "url": {
+        "kind": "text",
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": [
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      }
+    ]
+  },
+  "import/csv": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-stats",
+    "parameters": {
+      "delivery_name": {
+        "kind": "text"
+      },
+      "external_id": {
+        "kind": "text"
+      },
+      "filepath": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libguestfs/disk_info": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-disk",
+    "parameters": {
+      "disk_name": {
+        "kind": "text",
+        "required": false
+      },
+      "disk_path": {
+        "kind": "file",
+        "max_bytes": 137438953472,
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libguestfs/linux_rootfs_info": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-disk",
+    "parameters": {
+      "disk_id": {
+        "kind": "text",
+        "max_bytes": 41
+      },
+      "disk_name": {
+        "kind": "text",
+        "required": false
+      },
+      "disk_path": {
+        "kind": "file",
+        "max_bytes": 137438953472,
+        "required": false
+      },
+      "imported_vm": {
+        "kind": "text",
+        "max_bytes": 64
+      },
+      "ova": {
+        "kind": "file",
+        "max_bytes": 26843545600
+      },
+      "partition_number": {
+        "kind": "integer"
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libguestfs/linux_tinycore_info": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-disk",
+    "parameters": {
+      "disk_name": {
+        "kind": "text",
+        "required": false
+      },
+      "disk_path": {
+        "kind": "file",
+        "max_bytes": 137438953472,
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libguestfs/windows_system_info": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-disk",
+    "parameters": {
+      "disk_id": {
+        "kind": "text",
+        "max_bytes": 41
+      },
+      "disk_name": {
+        "kind": "text",
+        "required": false
+      },
+      "disk_path": {
+        "kind": "file",
+        "max_bytes": 137438953472,
+        "required": false
+      },
+      "imported_vm": {
+        "kind": "text",
+        "max_bytes": 64
+      },
+      "ova": {
+        "kind": "file",
+        "max_bytes": 26843545600
+      },
+      "partition_number": {
+        "kind": "integer",
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libvirt/boot_capture": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [
+      {
+        "max_bytes": 1048576,
+        "path": "capture-diagnostics.json",
+        "required": true,
+        "role": "capture_diagnostics"
+      },
+      {
+        "max_bytes": 8388608,
+        "path": "menu.png",
+        "required": false,
+        "role": "menu"
+      },
+      {
+        "max_bytes": 8388608,
+        "path": "selected-highlight.png",
+        "required": false,
+        "role": "selected_highlight"
+      },
+      {
+        "max_bytes": 8388608,
+        "path": "post-selection.png",
+        "required": false,
+        "role": "post_selection"
+      },
+      {
+        "max_bytes": 8388608,
+        "path": "last-frame.png",
+        "required": false,
+        "role": "last_frame"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-01.jpg",
+        "required": false,
+        "role": "diagnostic_frame_01"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-02.jpg",
+        "required": false,
+        "role": "diagnostic_frame_02"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-03.jpg",
+        "required": false,
+        "role": "diagnostic_frame_03"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-04.jpg",
+        "required": false,
+        "role": "diagnostic_frame_04"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-05.jpg",
+        "required": false,
+        "role": "diagnostic_frame_05"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-06.jpg",
+        "required": false,
+        "role": "diagnostic_frame_06"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-07.jpg",
+        "required": false,
+        "role": "diagnostic_frame_07"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-08.jpg",
+        "required": false,
+        "role": "diagnostic_frame_08"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-09.jpg",
+        "required": false,
+        "role": "diagnostic_frame_09"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-10.jpg",
+        "required": false,
+        "role": "diagnostic_frame_10"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-11.jpg",
+        "required": false,
+        "role": "diagnostic_frame_11"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-12.jpg",
+        "required": false,
+        "role": "diagnostic_frame_12"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-13.jpg",
+        "required": false,
+        "role": "diagnostic_frame_13"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-14.jpg",
+        "required": false,
+        "role": "diagnostic_frame_14"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-15.jpg",
+        "required": false,
+        "role": "diagnostic_frame_15"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-16.jpg",
+        "required": false,
+        "role": "diagnostic_frame_16"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-17.jpg",
+        "required": false,
+        "role": "diagnostic_frame_17"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-18.jpg",
+        "required": false,
+        "role": "diagnostic_frame_18"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-19.jpg",
+        "required": false,
+        "role": "diagnostic_frame_19"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-20.jpg",
+        "required": false,
+        "role": "diagnostic_frame_20"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-21.jpg",
+        "required": false,
+        "role": "diagnostic_frame_21"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-22.jpg",
+        "required": false,
+        "role": "diagnostic_frame_22"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-23.jpg",
+        "required": false,
+        "role": "diagnostic_frame_23"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-24.jpg",
+        "required": false,
+        "role": "diagnostic_frame_24"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-25.jpg",
+        "required": false,
+        "role": "diagnostic_frame_25"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-26.jpg",
+        "required": false,
+        "role": "diagnostic_frame_26"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-27.jpg",
+        "required": false,
+        "role": "diagnostic_frame_27"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-28.jpg",
+        "required": false,
+        "role": "diagnostic_frame_28"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-29.jpg",
+        "required": false,
+        "role": "diagnostic_frame_29"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-30.jpg",
+        "required": false,
+        "role": "diagnostic_frame_30"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-31.jpg",
+        "required": false,
+        "role": "diagnostic_frame_31"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-32.jpg",
+        "required": false,
+        "role": "diagnostic_frame_32"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-33.jpg",
+        "required": false,
+        "role": "diagnostic_frame_33"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-34.jpg",
+        "required": false,
+        "role": "diagnostic_frame_34"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-35.jpg",
+        "required": false,
+        "role": "diagnostic_frame_35"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-36.jpg",
+        "required": false,
+        "role": "diagnostic_frame_36"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-37.jpg",
+        "required": false,
+        "role": "diagnostic_frame_37"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-38.jpg",
+        "required": false,
+        "role": "diagnostic_frame_38"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-39.jpg",
+        "required": false,
+        "role": "diagnostic_frame_39"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-40.jpg",
+        "required": false,
+        "role": "diagnostic_frame_40"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-41.jpg",
+        "required": false,
+        "role": "diagnostic_frame_41"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-42.jpg",
+        "required": false,
+        "role": "diagnostic_frame_42"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-43.jpg",
+        "required": false,
+        "role": "diagnostic_frame_43"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-44.jpg",
+        "required": false,
+        "role": "diagnostic_frame_44"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-45.jpg",
+        "required": false,
+        "role": "diagnostic_frame_45"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-46.jpg",
+        "required": false,
+        "role": "diagnostic_frame_46"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-47.jpg",
+        "required": false,
+        "role": "diagnostic_frame_47"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-48.jpg",
+        "required": false,
+        "role": "diagnostic_frame_48"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-49.jpg",
+        "required": false,
+        "role": "diagnostic_frame_49"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-50.jpg",
+        "required": false,
+        "role": "diagnostic_frame_50"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-51.jpg",
+        "required": false,
+        "role": "diagnostic_frame_51"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-52.jpg",
+        "required": false,
+        "role": "diagnostic_frame_52"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-53.jpg",
+        "required": false,
+        "role": "diagnostic_frame_53"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-54.jpg",
+        "required": false,
+        "role": "diagnostic_frame_54"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-55.jpg",
+        "required": false,
+        "role": "diagnostic_frame_55"
+      },
+      {
+        "max_bytes": 524288,
+        "path": "diagnostic-frame-56.jpg",
+        "required": false,
+        "role": "diagnostic_frame_56"
+      }
+    ],
+    "package": "thot-test-libvirt",
+    "parameters": {
+      "boot_capture": {
+        "cardinality": "one",
+        "kind": "boolean",
+        "required": false,
+        "default": true
+      },
+      "boot_option": {
+        "cardinality": "one",
+        "kind": "integer",
+        "maximum": 32,
+        "minimum": 1,
+        "required": false
+      },
+      "capture_interval_ms": {
+        "cardinality": "one",
+        "kind": "integer",
+        "maximum": 2000,
+        "minimum": 100,
+        "required": false,
+        "default": 400
+      },
+      "detection_timeout_ms": {
+        "cardinality": "one",
+        "kind": "integer",
+        "maximum": 150000,
+        "minimum": 1,
+        "required": false,
+        "default": 60000
+      },
+      "diagnostic_frame_count": {
+        "cardinality": "one",
+        "kind": "integer",
+        "maximum": 56,
+        "minimum": 0,
+        "required": false,
+        "default": 16
+      },
+      "name": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": true
+      },
+      "time_to_capture_ms": {
+        "cardinality": "one",
+        "kind": "integer",
+        "maximum": 150000,
+        "minimum": 0,
+        "required": false,
+        "default": 60000
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libvirt/destroy_vm": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-libvirt",
+    "parameters": {
+      "name": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libvirt/import_ova": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-libvirt",
+    "parameters": {
+      "max_memory_mib": {
+        "cardinality": "one",
+        "default": 65536,
+        "kind": "integer",
+        "required": false
+      },
+      "max_vcpus": {
+        "cardinality": "one",
+        "default": 32,
+        "kind": "integer",
+        "required": false
+      },
+      "name": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": true
+      },
+      "ova": {
+        "cardinality": "one",
+        "kind": "file",
+        "max_bytes": 26843545600,
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libvirt/start_vm": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-libvirt",
+    "parameters": {
+      "name": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "libvirt/stop_vm": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-libvirt",
+    "parameters": {
+      "name": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "network/nmap": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "single_v1",
+    "output_specs": [],
+    "package": "thot-test-network",
+    "parameters": {
+      "exclude_ports": {
+        "kind": "text",
+        "required": false
+      },
+      "host": {
+        "kind": "text",
+        "required": true
+      },
+      "ports": {
+        "kind": "text",
+        "required": false
+      },
+      "top_ports": {
+        "default": 1000,
+        "kind": "integer",
+        "maximum": 65535,
+        "minimum": 1,
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": [
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      }
+    ]
+  },
+  "ssh/get_host_info": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "single_v1",
+    "output_specs": [],
+    "package": "thot-test-ssh",
+    "parameters": {
+      "credential_ref": {
+        "kind": "text",
+        "required": true
+      },
+      "host": {
+        "default": "127.0.0.1",
+        "kind": "text",
+        "required": false
+      },
+      "port": {
+        "default": 2222,
+        "kind": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "required": false
+      },
+      "trust_store_ref": {
+        "kind": "text",
+        "required": true
+      },
+      "user": {
+        "kind": "text",
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": [
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      },
+      {
+        "id": "guest-credentials",
+        "when": "guest_credentials_allowed"
+      }
+    ]
+  },
+  "ova/inspect_disks": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-disk",
+    "parameters": {
+      "imported_vm": {
+        "kind": "text",
+        "max_bytes": 64,
+        "required": false
+      },
+      "ova": {
+        "kind": "file",
+        "max_bytes": 26843545600,
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "rest/collect": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [
+      {
+        "max_bytes": 8388608,
+        "path": "response.body",
+        "required": false,
+        "role": "response-body"
+      },
+      {
+        "max_bytes": 1048576,
+        "path": "response.json",
+        "required": false,
+        "role": "response-metadata"
+      }
+    ],
+    "package": "thot-test-rest",
+    "parameters": {
+      "allowed_hosts": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "assert_json": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "body": {
+        "cardinality": "one",
+        "kind": "any",
+        "required": false
+      },
+      "body_format": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "expected_status": {
+        "cardinality": "one",
+        "kind": "integer",
+        "required": false
+      },
+      "headers": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "host_header": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "max_body_bytes": {
+        "cardinality": "one",
+        "default": 65536,
+        "kind": "integer",
+        "required": false
+      },
+      "method": {
+        "cardinality": "one",
+        "default": "GET",
+        "kind": "text",
+        "required": false
+      },
+      "path": {
+        "kind": "text"
+      },
+      "query": {
+        "cardinality": "one",
+        "kind": "any",
+        "required": false
+      },
+      "session": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "timeout_ms": {
+        "cardinality": "one",
+        "default": 10000,
+        "kind": "integer",
+        "required": false
+      },
+      "url": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "idempotency_key": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "max_bytes": 110
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": [
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      }
+    ]
+  },
+  "rest/request": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-rest",
+    "parameters": {
+      "allowed_hosts": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "assert_json": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "body": {
+        "cardinality": "one",
+        "kind": "any",
+        "required": false
+      },
+      "body_format": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "expected_status": {
+        "cardinality": "one",
+        "kind": "integer",
+        "required": false
+      },
+      "headers": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "host_header": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "max_body_bytes": {
+        "cardinality": "one",
+        "default": 65536,
+        "kind": "integer",
+        "required": false
+      },
+      "method": {
+        "cardinality": "one",
+        "default": "GET",
+        "kind": "text",
+        "required": false
+      },
+      "path": {
+        "kind": "text"
+      },
+      "query": {
+        "cardinality": "one",
+        "kind": "any",
+        "required": false
+      },
+      "session": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "timeout_ms": {
+        "cardinality": "one",
+        "default": 10000,
+        "kind": "integer",
+        "required": false
+      },
+      "url": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "idempotency_key": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "max_bytes": 110
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": [
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      }
+    ]
+  },
+  "rest/request_from_result": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [
+      {
+        "max_bytes": 8388608,
+        "path": "response.body",
+        "required": false,
+        "role": "response-body"
+      },
+      {
+        "max_bytes": 1048576,
+        "path": "response.json",
+        "required": false,
+        "role": "response-metadata"
+      }
+    ],
+    "package": "thot-test-rest",
+    "parameters": {
+      "allowed_hosts": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "assert_json": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "base_url": {
+        "kind": "text"
+      },
+      "body": {
+        "cardinality": "one",
+        "kind": "any",
+        "required": false
+      },
+      "body_format": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "expected_status": {
+        "cardinality": "one",
+        "kind": "integer",
+        "required": false
+      },
+      "headers": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": false
+      },
+      "host_header": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "max_body_bytes": {
+        "cardinality": "one",
+        "default": 65536,
+        "kind": "integer",
+        "required": false
+      },
+      "method": {
+        "cardinality": "one",
+        "default": "GET",
+        "kind": "text",
+        "required": false
+      },
+      "path": {
+        "kind": "text"
+      },
+      "query": {
+        "cardinality": "one",
+        "kind": "any",
+        "required": false
+      },
+      "result_value": {
+        "kind": "text",
+        "required": true
+      },
+      "session": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "timeout_ms": {
+        "cardinality": "one",
+        "default": 10000,
+        "kind": "integer",
+        "required": false
+      },
+      "url": {
+        "cardinality": "one",
+        "kind": "text",
+        "required": false
+      },
+      "value_body_field": {
+        "kind": "text",
+        "required": false
+      },
+      "idempotency_key": {
+        "kind": "text",
+        "cardinality": "one",
+        "required": false,
+        "max_bytes": 110
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": [
+      {
+        "id": "student-network",
+        "when": "student_network_allowed"
+      }
+    ]
+  },
+  "stats/regex_extract": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-stats",
+    "parameters": {
+      "data_type": {
+        "default": "text",
+        "kind": "text",
+        "required": false
+      },
+      "property": {
+        "kind": "text",
+        "required": true
+      },
+      "regex": {
+        "kind": "text",
+        "required": true
+      },
+      "tests": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": true
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "stats/yaml_extract": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "multi_v1",
+    "output_specs": [],
+    "package": "thot-test-stats",
+    "parameters": {
+      "JSONPath": {
+        "kind": "query",
+        "required": true
+      },
+      "data_type": {
+        "default": "text",
+        "kind": "text",
+        "required": false
+      },
+      "property": {
+        "kind": "text",
+        "required": true
+      },
+      "tests": {
+        "cardinality": "many",
+        "kind": "text",
+        "required": true
+      },
+      "results_file": {
+        "kind": "file",
+        "max_bytes": 16777216,
+        "required": false
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": []
+  },
+  "test/output_fixture": {
+    "capability": "module.standalone-cli/v1",
+    "interface": "single_v1",
+    "output_specs": [
+      {
+        "max_bytes": 65011712,
+        "path": "fixture.bin",
+        "required": true,
+        "role": "fixture"
+      }
+    ],
+    "package": "thot-test-output-fixture",
+    "parameters": {
+      "size_bytes": {
+        "cardinality": "one",
+        "kind": "integer",
+        "maximum": 65011712,
+        "minimum": 1,
+        "required": true
+      }
+    },
+    "providers": [
+      "kvm-alpine",
+      "kvm-debian"
+    ],
+    "risks": []
+  }
+}

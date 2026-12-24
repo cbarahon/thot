@@ -1,0 +1,11 @@
+{
+  "module_id": "thot.test.rest",
+  "package": "thot-test-rest",
+  "capabilities": ["network.http-request"],
+  "operations": {
+    "rest/request": null,
+    "rest/collect": null,
+    "rest/request_from_result": null
+  },
+  "standalone": true
+}

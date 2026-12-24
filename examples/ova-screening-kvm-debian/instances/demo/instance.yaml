@@ -1,0 +1,18 @@
+# Demo roster, Drive source, and assigned OVA for this screening group.
+# Author: Thot maintainers; created 2026-12-13; last edited 2026-12-13.
+schema_version: thot.instance/v1
+group_id: demo
+sources:
+  submissions:
+    kind: gdrive
+    folder_url: https://drive.google.com/drive/folders/FOLDER_ID
+students:
+  - student_id: student1
+    name: OVA screening candidate
+assignments:
+  - student_id: student1
+    resources:
+      ova:
+        source: submissions
+        locator: "gdrive:FILE_ID"
+        name: ArchLinux_Dualboot.ova

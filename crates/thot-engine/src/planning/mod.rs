@@ -1,0 +1,921 @@
+//! Compile a selected group, installed contracts and assessment into a frozen run plan.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
+
+pub(crate) mod evaluation;
+mod external;
+mod inputs;
+mod workflow;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+};
+
+use serde::Serialize;
+use serde_json::Value as JsonValue;
+use serde_yaml::Value;
+use sha2::{Digest, Sha256};
+use thot_core::{
+    on_demand::{self, Document, Installation, Result, validate_effective},
+    sandbox_contracts::planning::{InstallationCatalog, Operation, Platform, RiskCondition},
+    sandbox_contracts::{
+        ProviderKind,
+        provider::{FrozenPreparationScript, GuestNetwork, ProviderSettings},
+    },
+};
+
+pub(crate) use thot_core::run_files::{evaluation_plan_snapshot, execution_plan_digest};
+
+use evaluation::Evaluation;
+use inputs::{Delivery, Source, Student};
+use workflow::Node;
+
+#[derive(Debug, Serialize)]
+pub struct CompiledPlan {
+    digest: String,
+    evaluation_digest: String,
+    plan: Plan,
+}
+
+/// Candidate evaluation compiled against contracts frozen in an existing run.
+#[derive(Debug, Serialize)]
+pub struct ReevaluationCandidate {
+    digest: String,
+    evaluation_digest: String,
+    plan: JsonValue,
+}
+
+impl CompiledPlan {
+    /// Resolve the shared and provider-specific runtime configuration from the frozen plan.
+    ///
+    /// # Parameters
+    /// - `self`: compiled immutable plan holding the selected profile and effective settings.
+    pub fn provider_configuration(
+        &self,
+    ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
+        configuration_from_value(
+            &serde_json::to_value(self).map_err(|error| error.to_string())?["plan"],
+        )
+    }
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+    /// Return the digest of the independently frozen evaluation rules.
+    ///
+    /// # Parameters
+    /// - `self`: compiled plan containing execution and evaluation phases.
+    pub fn evaluation_digest(&self) -> &str {
+        &self.evaluation_digest
+    }
+    pub fn project_name(&self) -> &str {
+        &self.plan.project_name
+    }
+    pub fn group(&self) -> &str {
+        &self.plan.group
+    }
+    pub fn node_count(&self) -> usize {
+        self.plan.nodes.len()
+    }
+    pub fn student_count(&self) -> usize {
+        self.plan.students.len()
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Plan {
+    schema_version: &'static str,
+    snapshots: BTreeMap<String, Value>,
+    environment: BTreeMap<String, String>,
+    project_root: PathBuf,
+    catalog_root: PathBuf,
+    project_id: String,
+    project_name: String,
+    assessment_name: String,
+    group: String,
+    platform_id: String,
+    profile_id: String,
+    profile: Value,
+    settings: Value,
+    guest_network: GuestNetwork,
+    platform: Platform,
+    operations: BTreeMap<String, Operation>,
+    preparation_scripts: Vec<FrozenPreparationScript>,
+    risks: BTreeSet<String>,
+    sources: BTreeMap<String, Source>,
+    students: Vec<Student>,
+    deliveries: BTreeMap<String, Delivery>,
+    nodes: Vec<Node>,
+    evaluation: Evaluation,
+    origins: BTreeMap<&'static str, BTreeMap<String, PathBuf>>,
+}
+
+/// Validate generated roster and assignment data without requiring an installed catalog.
+pub fn validate_candidate(directory: &Path, instance: &Value, assessment: &Value) -> Result<()> {
+    let deliveries = inputs::deliveries(assessment)?;
+    inputs::read_students(instance, directory, &deliveries)?;
+    Ok(())
+}
+
+/// Compile the selected project into a provider-qualified immutable plan.
+///
+/// # Parameters
+/// - `path`: project directory or a path below it.
+/// - `explicit`: whether `path` was explicitly selected by the caller.
+/// - `group`: optional group ID when the project has multiple groups.
+/// - `install`: locations of installed defaults, profiles, native assets, and catalogs.
+pub fn compile(
+    path: &Path,
+    explicit: bool,
+    group: Option<&str>,
+    install: &Installation,
+) -> Result<CompiledPlan> {
+    compile_candidate(path, explicit, group, install, None)
+}
+
+pub fn compile_candidate(
+    path: &Path,
+    explicit: bool,
+    group: Option<&str>,
+    install: &Installation,
+    candidate: Option<serde_yaml::Value>,
+) -> Result<CompiledPlan> {
+    let source = on_demand::resolve_candidate(path, explicit, group, install, candidate)?;
+    let catalog = InstallationCatalog::load(&install.catalog)?;
+    compile_resolved(source, &catalog, &install.catalog, &install.native)
+}
+
+/// Compile and validate a run before allocation, authorization, or provisioning.
+///
+/// # Parameters
+/// - `path`: project directory or a path below it.
+/// - `explicit`: whether `path` was explicitly selected by the caller.
+/// - `group`: optional group ID when the project has multiple groups.
+/// - `install`: locations of installed defaults, profiles, native assets, and catalogs.
+pub fn prepare_run(
+    path: &Path,
+    explicit: bool,
+    group: Option<&str>,
+    install: &Installation,
+) -> Result<CompiledPlan> {
+    compile(path, explicit, group, install)
+}
+
+/// Compile the current evaluation definition against a terminal run's frozen contracts.
+///
+/// This path deliberately does not load the installed provider catalog or resolve binaries.
+/// It validates the current project workflow and student inputs using the operation contracts
+/// saved with the run, then replaces only those candidate fields used for compatibility and
+/// evaluation. Execution assets and provider binaries are not needed to reassess saved evidence.
+///
+/// # Parameters
+/// - `path`: project directory or a path below it.
+/// - `explicit`: whether `path` was explicitly selected by the caller.
+/// - `group`: optional group ID when the project has multiple groups.
+/// - `install`: locations of reference defaults and settings used by project resolution.
+/// - `frozen`: validated saved run envelope containing its original plan and operation contracts.
+pub fn prepare_reevaluation(
+    path: &Path,
+    explicit: bool,
+    group: Option<&str>,
+    install: &Installation,
+    frozen: &JsonValue,
+) -> Result<ReevaluationCandidate> {
+    let source = on_demand::resolve_candidate(path, explicit, group, install, None)?;
+    let frozen_plan = frozen
+        .get("plan")
+        .filter(|value| value.is_object())
+        .ok_or("saved run plan is missing")?;
+    let provider_id = frozen_plan["profile"]["kind"]
+        .as_str()
+        .ok_or("saved run provider identity is missing")?;
+    if source.profile.value["kind"].as_str() != Some(provider_id) {
+        return Err("current project provider differs from the terminal run; start a new run to change providers".into());
+    }
+    let operations: BTreeMap<String, Operation> =
+        serde_json::from_value(frozen_plan["operations"].clone())
+            .map_err(|error| format!("saved run operation contracts are invalid: {error}"))?;
+    let deliveries = inputs::deliveries(&source.assessment.value)?;
+    let (students, sources) = inputs::students(&source, &deliveries)?;
+    let nodes = workflow::compile(
+        &source.assessment,
+        &source.settings,
+        &deliveries,
+        &operations,
+        provider_id,
+    )?;
+    let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
+
+    let mut plan = frozen_plan.clone();
+    plan["project_id"] = serde_json::to_value(
+        source.project.value["project_id"]
+            .as_str()
+            .ok_or("project_id is missing")?,
+    )
+    .map_err(|error| error.to_string())?;
+    plan["project_root"] = serde_json::to_value(&source.root).map_err(|error| error.to_string())?;
+    plan["group"] = serde_json::Value::String(source.group);
+    plan["snapshots"]["project"] =
+        serde_json::to_value(source.project.value).map_err(|error| error.to_string())?;
+    plan["snapshots"]["instance"] =
+        serde_json::to_value(source.instance.value).map_err(|error| error.to_string())?;
+    plan["snapshots"]["assessment"] =
+        serde_json::to_value(source.assessment.value).map_err(|error| error.to_string())?;
+    plan["students"] = serde_json::to_value(students).map_err(|error| error.to_string())?;
+    plan["sources"] = serde_json::to_value(sources).map_err(|error| error.to_string())?;
+    plan["deliveries"] = serde_json::to_value(deliveries).map_err(|error| error.to_string())?;
+    plan["nodes"] = serde_json::to_value(nodes).map_err(|error| error.to_string())?;
+    plan["evaluation"] = serde_json::to_value(evaluation).map_err(|error| error.to_string())?;
+
+    let envelope = serde_json::json!({"schema_version": frozen["schema_version"], "digest": frozen["digest"], "plan": plan});
+    let evaluation_digest = evaluation_plan_snapshot(&envelope)?.digest;
+    let plan = envelope["plan"].clone();
+    Ok(ReevaluationCandidate {
+        digest: frozen["digest"].as_str().unwrap_or_default().to_owned(),
+        evaluation_digest,
+        plan,
+    })
+}
+
+/// Compile an already-resolved project against installed provider and operation contracts.
+///
+/// # Parameters
+/// - `source`: project documents and effective settings with provenance.
+/// - `catalog`: validated installed platform and operation catalog.
+/// - `catalog_directory`: directory containing catalog-verified binaries.
+/// - `native_directory`: installed built-in preparation asset directory.
+fn compile_resolved(
+    mut source: on_demand::ResolvedProject,
+    catalog: &InstallationCatalog,
+    catalog_directory: &Path,
+    native_directory: &Path,
+) -> Result<CompiledPlan> {
+    let project = &source.project;
+    let project_id = id(
+        &project.value["project_id"],
+        &project.location("project_id"),
+    )?;
+    let project_name = label_or(project, "name", project_id)?;
+    let assessment_name = label_or(&source.assessment, "name", &project_name)?;
+    let entry = &source.assessment.value["platforms"][0];
+    let platform_id = id(&entry["id"], "platforms[0].id")?;
+    let provider_id = source.profile.value["kind"]
+        .as_str()
+        .ok_or("profile kind missing")?;
+    let provider_kind = ProviderKind::from_id(provider_id).map_err(|error| error.to_string())?;
+    let platform = catalog.platforms.get(provider_id).ok_or_else(|| {
+        format!("platforms[0].profile: provider {provider_id} is not installed or qualified")
+    })?;
+    let deliveries = inputs::deliveries(&source.assessment.value)?;
+    let (students, sources) = inputs::students(&source, &deliveries)?;
+
+    let mut operations_for_provider: BTreeMap<_, _> = catalog
+        .operations
+        .keys()
+        .filter_map(|operation_id| {
+            catalog
+                .resolve_operation(operation_id, provider_kind)
+                .ok()
+                .map(|operation| (operation_id.clone(), operation))
+        })
+        .collect();
+    operations_for_provider.extend(external::compile(
+        &source.assessment.value,
+        &source.root,
+        provider_id,
+    )?);
+    let nodes = workflow::compile(
+        &source.assessment,
+        &source.settings,
+        &deliveries,
+        &operations_for_provider,
+        provider_id,
+    )?;
+    validate_operation_requirements(&nodes, &source.profile, &source.settings)?;
+    let guest_network = resolve_guest_network(&nodes, &source.settings)?;
+    let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
+    validate_effective(&source.settings, &source.profile)?;
+    let preparation_scripts = resolve_scripts(&source.root, native_directory, &source.settings)?;
+    if !source
+        .profile
+        .value
+        .as_mapping()
+        .unwrap()
+        .contains_key("firmware")
+    {
+        source.profile.value["firmware"] = Value::from("bios");
+        source
+            .profile
+            .origins
+            .insert("firmware".to_owned(), "<reference defaults>".into());
+    }
+    let operations: BTreeMap<_, _> = nodes
+        .iter()
+        .map(|node| {
+            (
+                node.operation.clone(),
+                operations_for_provider[&node.operation].clone(),
+            )
+        })
+        .collect();
+    let risks = platform
+        .risks
+        .iter()
+        .chain(operations.values().flat_map(|operation| &operation.risks))
+        .filter(|risk| match risk.when {
+            RiskCondition::StudentNetworkAllowed => {
+                source.settings.value["platform"]["network"]["student_tests"].as_str()
+                    == Some("allow")
+            }
+            RiskCondition::StudentInternetAllowed => guest_network == GuestNetwork::UserNat,
+            RiskCondition::GuestCredentialsAllowed => {
+                source.settings.value["platform"]["guest_credentials"].as_bool() == Some(true)
+                    && source.settings.value["host"]["allow_guest_credentials"].as_bool()
+                        == Some(true)
+            }
+        })
+        .map(|risk| risk.id.clone())
+        .chain((guest_network == GuestNetwork::UserNat).then(|| "student-internet".to_owned()))
+        .collect::<BTreeSet<_>>();
+    let plan = Plan {
+        schema_version: "thot.plan/v1",
+        snapshots: BTreeMap::from([
+            ("project".into(), source.project.value.clone()),
+            ("instance".into(), source.instance.value.clone()),
+            ("assessment".into(), source.assessment.value.clone()),
+        ]),
+        environment: BTreeMap::from([
+            ("os".into(), std::env::consts::OS.into()),
+            ("architecture".into(), std::env::consts::ARCH.into()),
+            ("engine_build".into(), env!("CARGO_PKG_VERSION").into()),
+        ]),
+        project_root: source.root,
+        catalog_root: catalog_directory
+            .canonicalize()
+            .map_err(|error| error.to_string())?,
+        project_id: project_id.to_owned(),
+        project_name,
+        assessment_name,
+        group: source.group,
+        platform_id: platform_id.to_owned(),
+        profile_id: source.profile_id,
+        profile: source.profile.value,
+        settings: source.settings.value,
+        guest_network,
+        platform: platform.clone(),
+        operations,
+        preparation_scripts,
+        risks,
+        sources,
+        students,
+        deliveries,
+        nodes,
+        evaluation,
+        origins: BTreeMap::from([
+            ("project", source.project.origins),
+            ("instance", source.instance.origins),
+            ("assessment", source.assessment.origins),
+            ("profile", source.profile.origins),
+            ("settings", source.settings.origins),
+        ]),
+    };
+    let canonical = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+    let digest = execution_plan_digest(&canonical)?;
+    let evaluation_digest = evaluation_plan_snapshot(&canonical)?.digest;
+    Ok(CompiledPlan {
+        digest,
+        evaluation_digest,
+        plan,
+    })
+}
+
+/// Hash the saved-output compatibility contract used to safely reevaluate a run.
+///
+/// The test workflow, roster and delivery assignments must still identify the same
+/// observations. Platform binaries and host preparation are deliberately omitted because
+/// reevaluation consumes saved evidence and never dispatches those tools again.
+///
+/// # Parameters
+/// - `compiled`: serialized compiled plan envelope containing `plan`.
+pub(crate) fn reevaluation_compatibility_digest(compiled: &JsonValue) -> Result<String> {
+    let plan = compiled.get("plan").unwrap_or(compiled);
+    let mut nodes = plan["nodes"].clone();
+    if let Some(nodes) = nodes.as_array_mut() {
+        for node in nodes.iter_mut().filter_map(JsonValue::as_object_mut) {
+            // Resolved values stay in the comparison. Their installation paths
+            // are provenance and can change across installations.
+            node.remove("origins");
+        }
+    }
+    let contract = serde_json::json!({
+        "project_id": plan["project_id"],
+        "project_root": plan["project_root"],
+        "group": plan["group"],
+        "students": plan["students"],
+        "deliveries": plan["deliveries"],
+        "nodes": nodes,
+    });
+    let bytes = serde_json::to_vec(&contract).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+/// Resolve preparation scripts, verify their pins, and freeze bytes and provenance.
+///
+/// Project-authored files must remain below `definition/`; installed built-ins
+/// are resolved below the supplied native asset directory. Symlink components
+/// and digest mismatches are rejected before the run can allocate resources.
+///
+/// # Parameters
+/// - `root`: canonical project directory.
+/// - `installed`: installed native asset directory containing built-ins.
+/// - `settings`: effective settings document with origin information.
+pub fn resolve_scripts(
+    root: &Path,
+    installed: &Path,
+    settings: &Document,
+) -> Result<Vec<FrozenPreparationScript>> {
+    let declared = settings.value["platform"]["preparation"]["scripts"]
+        .as_sequence()
+        .ok_or("platform.preparation.scripts must resolve to a list")?;
+    let mut result = Vec::with_capacity(declared.len());
+    for (index, script) in declared.iter().enumerate() {
+        let location = format!("platform.preparation.scripts[{index}]");
+        let origin = settings
+            .origins
+            .get(&format!("{location}.path"))
+            .cloned()
+            .unwrap_or_default();
+        let relative = script["path"]
+            .as_str()
+            .ok_or_else(|| format!("{}: path is required", settings.location(&location)))?;
+        let (base, relative_path) = if let Some(path) = relative.strip_prefix("builtin/") {
+            (installed, Path::new("builtin").join(path))
+        } else {
+            if origin
+                .canonicalize()
+                .ok()
+                .and_then(|path| path.strip_prefix(root).ok().map(Path::to_path_buf))
+                .is_none()
+            {
+                return Err(format!(
+                    "{}: non-project layers may reference only builtin scripts",
+                    settings.location(&format!("{location}.path"))
+                ));
+            }
+            if !relative.starts_with("definition/") {
+                return Err(format!(
+                    "{}: project scripts must be below definition/",
+                    settings.location(&format!("{location}.path"))
+                ));
+            }
+            (root, PathBuf::from(relative))
+        };
+        if relative_path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+        {
+            return Err(format!(
+                "{}: script path is not confined",
+                settings.location(&format!("{location}.path"))
+            ));
+        }
+        let base = base
+            .canonicalize()
+            .map_err(|error| format!("{}: {error}", base.display()))?;
+        let target = base.join(&relative_path);
+        let mut current = base.clone();
+        for component in relative_path.components() {
+            if let Component::Normal(part) = component {
+                current.push(part);
+                let metadata = fs::symlink_metadata(&current)
+                    .map_err(|error| format!("{}: {error}", current.display()))?;
+                if metadata.file_type().is_symlink() {
+                    return Err(format!(
+                        "{}: symlinks are not allowed in script paths",
+                        settings.location(&format!("{location}.path"))
+                    ));
+                }
+            }
+        }
+        let metadata =
+            fs::metadata(&target).map_err(|error| format!("{}: {error}", target.display()))?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(format!(
+                "{}: expected a private regular script file",
+                target.display()
+            ));
+        }
+        let bytes = fs::read(&target).map_err(|error| format!("{}: {error}", target.display()))?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if let Some(expected) = script["sha256"].as_str()
+            && expected != digest
+        {
+            return Err(format!(
+                "{}: SHA-256 does not match the declared script pin",
+                settings.location(&format!("{location}.sha256"))
+            ));
+        }
+        let timeout_seconds = script["timeout_seconds"].as_u64().unwrap_or(180) as u32;
+        result.push(FrozenPreparationScript {
+            path: relative.to_owned(),
+            sha256: digest,
+            timeout_seconds,
+            bytes,
+            origin: settings
+                .origins
+                .get(&format!("{location}.path"))
+                .cloned()
+                .unwrap_or_else(|| target.clone()),
+        });
+    }
+    Ok(result)
+}
+
+fn id<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    let id = on_demand::string(value, field)?;
+    on_demand::validate_id(id, field)?;
+    Ok(id)
+}
+
+fn label_or(doc: &Document, key: &str, fallback: &str) -> Result<String> {
+    if let Some(value) = doc.value.get(key) {
+        on_demand::validate_label(value, &doc.location(key))?;
+        return Ok(value.as_str().unwrap().to_owned());
+    }
+    Ok(fallback.to_owned())
+}
+
+/// Check guest package requirements implied by the selected operations.
+///
+/// # Parameters
+/// - `nodes`: compiled workflow nodes with provider-resolved operation IDs.
+/// - `profile`: selected installed profile, including template packages.
+/// - `settings`: effective project and platform settings.
+fn is_network_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        "network/nmap"
+            | "ssh/get_host_info"
+            | "http/request"
+            | "http/collect"
+            | "rest/request"
+            | "rest/collect"
+            | "rest/request_from_result"
+    )
+}
+
+fn resolve_guest_network(nodes: &[Node], settings: &Document) -> Result<GuestNetwork> {
+    let policy = settings.value["platform"]["network"]["student_tests"]
+        .as_str()
+        .unwrap_or("deny");
+    let has_network_operation = nodes
+        .iter()
+        .any(|node| is_network_operation(&node.operation));
+    let default = settings.value["platform"]["network"]["default"].as_str();
+    match policy {
+        "deny" if has_network_operation => Err(format!(
+            "{}: this workflow requires networking; set student_tests to internet or allow with a named isolated network",
+            settings.location("platform.network.student_tests")
+        )),
+        "deny" => Ok(GuestNetwork::Disabled),
+        "internet" => {
+            if has_network_operation
+                && nodes.iter().any(|node| {
+                    matches!(
+                        node.operation.as_str(),
+                        "network/nmap" | "ssh/get_host_info"
+                    )
+                })
+            {
+                return Err(format!(
+                    "{}: network/nmap and ssh/get_host_info require an isolated lab and cannot use student_tests: internet",
+                    settings.location("platform.network.student_tests")
+                ));
+            }
+            if default.is_some_and(|name| name != "disconnected") {
+                return Err(format!(
+                    "{}: student_tests: internet cannot be combined with a named platform.network.default; set it to disconnected",
+                    settings.location("platform.network.default")
+                ));
+            }
+            if !settings.value["host"]["allow_internet"]
+                .as_bool()
+                .unwrap_or(true)
+            {
+                return Err(format!(
+                    "{}: Internet access is disabled by host policy",
+                    settings.location("host.allow_internet")
+                ));
+            }
+            Ok(GuestNetwork::UserNat)
+        }
+        "allow" if has_network_operation => match default {
+            Some(name) if name != "disconnected" => {
+                Ok(GuestNetwork::Isolated { name: name.into() })
+            }
+            _ => Err(format!(
+                "{}: network operations require an approved named network or student_tests: internet",
+                settings.location("platform.network")
+            )),
+        },
+        "allow" => Ok(GuestNetwork::Disabled),
+        _ => Err(format!(
+            "{}: unsupported student network policy",
+            settings.location("platform.network.student_tests")
+        )),
+    }
+}
+
+fn validate_operation_requirements(
+    nodes: &[Node],
+    profile: &Document,
+    settings: &Document,
+) -> Result<()> {
+    let _ = resolve_guest_network(nodes, settings)?;
+    if nodes
+        .iter()
+        .any(|node| node.operation == "ssh/get_host_info")
+        && (settings.value["platform"]["guest_credentials"].as_bool() != Some(true)
+            || settings.value["host"]["allow_guest_credentials"].as_bool() != Some(true))
+    {
+        return Err(format!(
+            "{}: ssh/get_host_info requires explicit host and platform approval for protected guest credentials",
+            settings.location("platform.guest_credentials")
+        ));
+    }
+    let has_package = |package: &str| {
+        [
+            &profile.value["template_packages"],
+            &profile.value["settings"]["platform"]["preparation"]["packages"],
+            &settings.value["platform"]["preparation"]["packages"],
+        ]
+        .iter()
+        .any(|packages| {
+            packages
+                .as_sequence()
+                .is_some_and(|packages| packages.iter().any(|item| item.as_str() == Some(package)))
+        })
+    };
+    if nodes.iter().any(|node| node.operation == "network/nmap") && !has_package("nmap") {
+        return Err(format!(
+            "{}: network/nmap requires nmap in the profile or platform preparation packages",
+            settings.location("platform.preparation.packages")
+        ));
+    }
+    if nodes
+        .iter()
+        .any(|node| node.operation == "ssh/get_host_info")
+        && !has_package("openssh-client")
+    {
+        return Err(format!(
+            "{}: ssh/get_host_info requires openssh-client in the profile or platform preparation packages",
+            settings.location("platform.preparation.packages")
+        ));
+    }
+    if !nodes.iter().any(|node| node.operation == "bash/run") {
+        return Ok(());
+    }
+    let contains_bash = |packages: &Value| {
+        packages.as_sequence().is_some_and(|packages| {
+            packages
+                .iter()
+                .any(|package| package.as_str() == Some("bash"))
+        })
+    };
+    if !contains_bash(&profile.value["template_packages"])
+        && !contains_bash(&profile.value["settings"]["platform"]["preparation"]["packages"])
+        && !contains_bash(&settings.value["platform"]["preparation"]["packages"])
+    {
+        return Err(format!(
+            "{}: bash/run requires Bash in template_packages or platform.preparation.packages",
+            settings.location("platform.preparation.packages")
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+/// Verify that directory inputs used by a frozen plan fit the supported execution path.
+///
+/// Directory delivery currently means a local directory copied through the transfer
+/// channel and extracted for an operation that declares a directory parameter.
+pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
+    let nodes = plan["nodes"].as_array().ok_or("frozen nodes missing")?;
+    for node in nodes {
+        let parameters = node["parameters"]
+            .as_object()
+            .ok_or("frozen node parameters missing")?;
+        for (parameter, binding) in parameters {
+            let Some(delivery) = binding["directory_delivery"].as_str() else {
+                continue;
+            };
+            if plan["settings"]["platform"]["input_mode"] != "transfer" {
+                return Err(format!(
+                    "directory delivery {delivery:?} requires transfer input mode"
+                ));
+            }
+            if plan["deliveries"][delivery]["kind"] != "directory" {
+                return Err(format!(
+                    "directory delivery binding {delivery:?} does not name a directory role"
+                ));
+            }
+            let operation = node["operation"]
+                .as_str()
+                .and_then(|operation| plan["operations"].get(operation))
+                .ok_or("frozen operation missing for directory binding")?;
+            if operation["parameters"][parameter]["kind"] != "directory" {
+                return Err(format!(
+                    "directory delivery binding {delivery:?} requires an operation directory parameter"
+                ));
+            }
+            for student in plan["students"]
+                .as_array()
+                .ok_or("frozen students missing")?
+            {
+                let Some(assignment) = student["assignments"].get(delivery) else {
+                    continue;
+                };
+                let source = assignment["source"]
+                    .as_str()
+                    .ok_or("assignment source missing")?;
+                if plan["sources"][source]["kind"] != "local" {
+                    return Err(format!(
+                        "directory delivery {delivery:?} currently requires a local source"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Build provider configuration from a frozen plan or verified recovery snapshot.
+///
+/// # Parameters
+/// - `plan`: serialized immutable plan containing the selected profile and settings.
+pub fn configuration_from_value(
+    plan: &serde_json::Value,
+) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
+    require_dispatchable_interfaces(plan)?;
+    let profile = &plan["profile"];
+    let settings = &plan["settings"];
+    let guest_network = if !plan["guest_network"].is_null() {
+        serde_json::from_value::<GuestNetwork>(plan["guest_network"].clone())
+            .map_err(|_| "frozen guest network mode is invalid")?
+    } else {
+        // Historical plans predate the frozen field. Reconstruct only their legacy
+        // disconnected or named isolated behavior from the frozen settings.
+        if settings["platform"]["network"]["student_tests"].as_str() == Some("internet") {
+            return Err(
+                "historical plan has an Internet request but no frozen guest network mode".into(),
+            );
+        }
+        let legacy_network_operation = plan["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["operation"].as_str().is_some_and(is_network_operation))
+        });
+        if settings["platform"]["network"]["student_tests"].as_str() == Some("allow")
+            && legacy_network_operation
+        {
+            let name = settings["platform"]["network"]["default"]
+                .as_str()
+                .filter(|name| *name != "disconnected")
+                .ok_or("historical network workflow has no configured isolated network")?;
+            GuestNetwork::Isolated { name: name.into() }
+        } else {
+            GuestNetwork::Disabled
+        }
+    };
+    if !plan["guest_network"].is_null() {
+        let nodes = plan["nodes"]
+            .as_array()
+            .ok_or("frozen workflow nodes are invalid")?;
+        let effective = settings["platform"]["network"]["student_tests"]
+            .as_str()
+            .unwrap_or("deny");
+        match (&guest_network, effective) {
+            (GuestNetwork::UserNat, "internet") => {
+                if settings["platform"]["network"]["default"]
+                    .as_str()
+                    .is_some_and(|name| name != "disconnected")
+                    || settings["host"]["allow_internet"] == false
+                    || nodes.iter().any(|node| {
+                        matches!(
+                            node["operation"].as_str(),
+                            Some("network/nmap" | "ssh/get_host_info")
+                        )
+                    })
+                {
+                    return Err(
+                        "frozen Internet network mode conflicts with settings or workflow".into(),
+                    );
+                }
+            }
+            (GuestNetwork::Isolated { name }, "allow") => {
+                if settings["platform"]["network"]["default"].as_str() != Some(name)
+                    || !nodes
+                        .iter()
+                        .any(|node| node["operation"].as_str().is_some_and(is_network_operation))
+                {
+                    return Err(
+                        "frozen isolated network mode conflicts with settings or workflow".into(),
+                    );
+                }
+            }
+            (GuestNetwork::Disabled, "deny" | "allow")
+                if !nodes
+                    .iter()
+                    .any(|node| node["operation"].as_str().is_some_and(is_network_operation)) => {}
+            _ => return Err("frozen guest network mode conflicts with settings".into()),
+        }
+    }
+    let image = &profile["image"];
+    let resources = &settings["platform"]["resources"];
+    let mut packages: Vec<String> = profile
+        .get("template_packages")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect();
+    packages.extend(
+        settings["platform"]["preparation"]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned()),
+    );
+    let kind_id = profile["kind"]
+        .as_str()
+        .ok_or("frozen provider kind missing")?;
+    let kind = ProviderKind::from_id(kind_id).map_err(|error| error.to_string())?;
+    let provider_settings = match kind {
+        ProviderKind::KvmAlpine => ProviderSettings::Alpine { no_kvmapf: true },
+        ProviderKind::KvmDebian => ProviderSettings::Debian {
+            nested_libvirt: true,
+        },
+        _ => return Err(format!("provider {kind_id} has no qualified configuration")),
+    };
+    Ok(
+        thot_core::sandbox_contracts::provider::ProviderConfiguration {
+            kind,
+            provider_settings,
+            image_url: image["url"].as_str().unwrap().into(),
+            image_sha512: image["sha512"].as_str().unwrap().into(),
+            release: image["release"].as_str().unwrap().into(),
+            cpus: resources["cpus"].as_u64().unwrap() as u32,
+            memory_mib: resources["memory_mib"].as_u64().unwrap() as u32,
+            disk_gib: resources["disk_gib"].as_u64().unwrap() as u32,
+            packages,
+            agent: PathBuf::from(
+                plan["catalog_root"]
+                    .as_str()
+                    .ok_or("frozen catalog root missing")?,
+            )
+            .join(
+                plan["platform"]["agent"]["package"]
+                    .as_str()
+                    .ok_or("frozen agent package missing")?,
+            ),
+            agent_sha256: plan["platform"]["agent"]["sha256"]
+                .as_str()
+                .ok_or("frozen agent identity missing")?
+                .into(),
+            build: plan["platform"]["provider"]["build"]
+                .as_str()
+                .ok_or("frozen build missing")?
+                .into(),
+            host_timeout_seconds: settings["runtime"]["host_command_timeout_seconds"]
+                .as_u64()
+                .unwrap() as u32,
+            preparation_timeout_seconds: settings["platform"]["preparation"]["timeout_seconds"]
+                .as_u64()
+                .unwrap() as u32,
+            guest_boot_timeout_seconds: settings["runtime"]["guest_boot_timeout_seconds"]
+                .as_u64()
+                .unwrap() as u32,
+            guest_network,
+            firmware: profile["firmware"].as_str().unwrap_or("bios").into(),
+            input_mode: settings["platform"]["input_mode"]
+                .as_str()
+                .unwrap_or("transfer")
+                .into(),
+            allow_sharing: settings["host"]["allow_sharing"].as_bool().unwrap_or(false),
+            network_mappings: settings["platform"]["network"]["mappings"]
+                .as_object()
+                .map(|mappings| {
+                    mappings
+                        .iter()
+                        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            preparation_scripts: serde_json::from_value(plan["preparation_scripts"].clone())
+                .unwrap_or_default(),
+        },
+    )
+}

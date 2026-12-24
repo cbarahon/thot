@@ -1,0 +1,66 @@
+schema_version: thot.assessment/v1
+name: Alpine external test migration fixture
+deliveries:
+  sum_script: {kind: file}
+extern:
+  syntax:
+    path: definition/extern/check-syntax.sh
+    parameters:
+      script: {kind: file, required: true}
+  sum:
+    path: definition/extern/check-sum.sh
+    parameters:
+      script: {kind: file, required: true}
+  module_sum:
+    path: definition/extern/sum-module.sh
+    parameters:
+      script: {kind: file, required: true}
+platforms:
+  - id: alpine
+    profile: alpine
+    platform:
+      network: {student_tests: deny}
+    tests:
+      - id: acquire-script
+        test: delivery/acquire
+        parameters: {delivery: sum_script}
+      - id: transfer-script
+        test: delivery/transfer
+        requires: [{delivery: sum_script}]
+        parameters: {delivery: sum_script}
+      - id: syntax
+        test: extern/syntax
+        requires: [transfer-script]
+        parameters:
+          script: {delivery: sum_script}
+      - id: sum
+        test: extern/sum
+        requires: [syntax]
+        parameters:
+          script: {delivery: sum_script}
+      - id: module-sum
+        test: extern/module_sum
+        requires: [syntax]
+        parameters:
+          script: {delivery: sum_script}
+checks:
+  syntax-valid:
+    tests: [syntax]
+    parameters: {equals: 0}
+  sum-is-42:
+    tests: [sum]
+    operation: regex
+    parameters: {pattern: '^42\n?$'}
+  module-sum-is-42:
+    tests: [module-sum]
+    operation: regex
+    parameters: {pattern: '^42\n?$'}
+rubrics:
+  correctness:
+    calculation: weighted_sum
+    criteria:
+      - {input: syntax-valid, weight: 2}
+      - {input: sum-is-42, weight: 4}
+      - {input: module-sum-is-42, weight: 4}
+grades:
+  final: {rubrics: [correctness]}

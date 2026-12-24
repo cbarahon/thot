@@ -1,0 +1,321 @@
+schema_version: thot.assessment/v1
+name: RoomBook deployment
+platforms:
+  - id: roombook
+    profile: alpine
+    platform:
+      network: {student_tests: internet}
+    student_timeout_seconds: 600
+    test: {timeout_seconds: 20, retries: 0, stdout_bytes: 1048576}
+    tests:
+      - id: home
+        test: http/collect
+        parameters:
+          base_url: $.student.properties.web_ip
+          path: /
+          max_body_bytes: 131072
+      - id: index
+        test: http/collect
+        parameters:
+          base_url: $.student.properties.web_ip
+          path: /index.html
+          max_body_bytes: 131072
+      - id: styles
+        test: http/collect
+        parameters:
+          base_url: $.student.properties.web_ip
+          path: /styles.css
+          max_body_bytes: 131072
+      - id: client
+        test: http/collect
+        parameters:
+          base_url: $.student.properties.web_ip
+          path: /app.js
+          max_body_bytes: 131072
+      - id: configuration
+        test: http/collect
+        parameters:
+          base_url: $.student.properties.web_ip
+          path: /config.js
+          max_body_bytes: 131072
+      - id: rooms
+        test: rest/collect
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /rooms
+          max_body_bytes: 131072
+          method: GET
+      - id: room-detail
+        test: rest/collect
+        requires: [rooms]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /rooms/2
+          max_body_bytes: 131072
+          method: GET
+      - id: missing-room
+        test: rest/collect
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /rooms/999999
+          max_body_bytes: 131072
+          method: GET
+      - id: before
+        test: rest/collect
+        requires: [rooms]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: GET
+          query: {date: "2030-05-20"}
+      - id: create
+        test: rest/collect
+        requires: [before]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: POST
+          idempotency_key: roombook-create
+          body_format: json
+          body:
+            room_id: 2
+            name: Thot Demo
+            email: booking@example.invalid
+            date: "2030-05-20"
+            start_time: "10:00"
+            end_time: "11:00"
+      - id: list-bookings
+        test: rest/collect
+        requires: [create]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: GET
+      - id: on-date
+        test: rest/collect
+        requires: [list-bookings]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: GET
+          query: {date: "2030-05-20"}
+      - id: other-date
+        test: rest/collect
+        requires: [create]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: GET
+          query: {date: "2030-05-21"}
+      - id: overlap
+        test: rest/collect
+        requires: [on-date]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: POST
+          idempotency_key: roombook-overlap
+          body_format: json
+          body:
+            room_id: 2
+            name: Thot Demo
+            email: booking@example.invalid
+            date: "2030-05-20"
+            start_time: "10:30"
+            end_time: "11:30"
+      - id: invalid-interval
+        test: rest/collect
+        requires: [on-date]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: POST
+          idempotency_key: roombook-invalid-interval
+          body_format: json
+          body:
+            room_id: 2
+            name: Thot Demo
+            email: booking@example.invalid
+            date: "2030-05-20"
+            start_time: "14:00"
+            end_time: "13:00"
+      - id: adjacent
+        test: rest/collect
+        requires: [overlap, invalid-interval]
+        parameters:
+          base_url: $.student.properties.api_ip
+          path: /reservations
+          max_body_bytes: 131072
+          method: POST
+          idempotency_key: roombook-adjacent
+          body_format: json
+          body:
+            room_id: 2
+            name: Thot Demo
+            email: booking@example.invalid
+            date: "2030-05-20"
+            start_time: "11:00"
+            end_time: "12:00"
+checks:
+  home:
+    name: Home
+    tests: [home]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body":"[^\n]*?RoomBook.*reservation-form.*?"body_truncated":false.*"status":200\b'
+  index:
+    name: Index
+    tests: [index]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body":"[^\n]*?styles\.css.*config\.js.*app\.js.*?"body_truncated":false.*"status":200\b'
+  styles:
+    name: Styles
+    tests: [styles]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body":"[^\n]*?\.rooms\s*\{.*?"body_truncated":false.*"status":200\b'
+  client:
+    name: Client
+    tests: [client]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body":"[^\n]*?API_BASE_URL.*fetch\(.*(/rooms.*/reservations|/reservations.*/rooms).*?"body_truncated":false.*"status":200\b'
+  configuration:
+    name: Configuration
+    tests: [configuration]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body":"[^\n]*?ROOMBOOK_CONFIG.*API_BASE_URL\s*:\s*\\"https?://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^"\\]*)?\\".*?"body_truncated":false.*"status":200\b'
+  rooms:
+    name: Rooms
+    tests: [rooms]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"rooms":\[\{"capacity":8,"description":"[^"]+","id":1,"location":"Planta 1","name":"Sala Mediterrània"\},\{"capacity":14,"description":"[^"]+","id":2,"location":"Planta 2","name":"Sala Montserrat"\},\{"capacity":10,"description":"[^"]+","id":3,"location":"Planta 2","name":"Sala Barcelona"\},\{"capacity":20,"description":"[^"]+","id":4,"location":"Planta 0","name":"Sala Delta"\},\{"capacity":4,"description":"[^"]+","id":5,"location":"Planta 1","name":"Sala Focus"\}\].*"json_valid":true.*"status":200\b'
+  room-detail:
+    name: Room detail
+    tests: [room-detail]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"room":\{"capacity":14,"description":"[^"]+","id":2,"location":"Planta 2","name":"Sala Montserrat".*"json_valid":true.*"status":200\b'
+  missing-room:
+    name: Missing room
+    tests: [missing-room]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"error":\{"code":"ROOM_NOT_FOUND".*"json_valid":true.*"status":404\b'
+  before:
+    name: Before
+    tests: [before]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"reservations":\[\].*"json_valid":true.*"status":200\b'
+  create:
+    name: Create
+    tests: [create]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"message":"[^"]+","reservation":\{"date":"2030-05-20","email":"booking@example\.invalid","end_time":"11:00(:00)?","id":[1-9][0-9]*,"name":"Thot Demo","room_id":2,"start_time":"10:00(:00)?","status":"confirmed"\}.*"json_valid":true.*"status":201\b'
+  list-bookings:
+    name: List bookings
+    tests: [list-bookings]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"reservations":\[(\{[^{}]*\},)*\{"date":"2030-05-20","email":"booking@example\.invalid","end_time":"11:00(:00)?","id":[1-9][0-9]*,"name":"Thot Demo","room_id":2,"room_name":"Sala Montserrat","start_time":"10:00(:00)?","status":"confirmed"\}.*"json_valid":true.*"status":200\b'
+  on-date:
+    name: On date
+    tests: [on-date]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"reservations":\[\{"date":"2030-05-20","email":"booking@example\.invalid","end_time":"11:00(:00)?","id":[1-9][0-9]*,"name":"Thot Demo","room_id":2,"room_name":"Sala Montserrat","start_time":"10:00(:00)?","status":"confirmed"\}\].*"json_valid":true.*"status":200\b'
+  other-date:
+    name: Other date
+    tests: [other-date]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"reservations":\[\].*"json_valid":true.*"status":200\b'
+  overlap:
+    name: Overlap
+    tests: [overlap]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"error":\{"code":"ROOM_NOT_AVAILABLE".*"json_valid":true.*"status":409\b'
+  invalid-interval:
+    name: Invalid interval
+    tests: [invalid-interval]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"error":\{"code":"INVALID_REQUEST".*"json_valid":true.*"status":400\b'
+  adjacent:
+    name: Adjacent
+    tests: [adjacent]
+    operation: regex
+    parameters:
+      field: stdout
+      pattern: '"body_truncated":false.*"json":\{"message":"[^"]+","reservation":\{"date":"2030-05-20","email":"booking@example\.invalid","end_time":"12:00(:00)?","id":[1-9][0-9]*,"name":"Thot Demo","room_id":2,"start_time":"11:00(:00)?","status":"confirmed"\}.*"json_valid":true.*"status":201\b'
+rubrics:
+  frontend:
+    name: Web interface and assets
+    calculation: weighted_sum
+    scale: 10
+    criteria:
+      - {input: home, weight: 3}
+      - {input: index, weight: 1}
+      - {input: styles, weight: 1}
+      - {input: client, weight: 2}
+      - {input: configuration, weight: 3}
+  catalogue:
+    name: Seed data and room lookup
+    calculation: weighted_sum
+    scale: 10
+    criteria:
+      - {input: rooms, weight: 5}
+      - {input: room-detail, weight: 3}
+      - {input: missing-room, weight: 2}
+  booking:
+    name: Creation and readback
+    calculation: weighted_sum
+    scale: 10
+    criteria:
+      - {input: before, weight: 1}
+      - {input: create, weight: 3}
+      - {input: list-bookings, weight: 3}
+      - {input: on-date, weight: 2}
+      - {input: other-date, weight: 1}
+  rules:
+    name: Validation and availability
+    calculation: weighted_sum
+    scale: 10
+    criteria:
+      - {input: overlap, weight: 5}
+      - {input: invalid-interval, weight: 3}
+      - {input: adjacent, weight: 2}
+grades:
+  final:
+    calculation: weighted_avg
+    scale: 10
+    rubrics: [frontend, catalogue, booking, rules]
+    weights: [20, 20, 40, 20]

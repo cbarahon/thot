@@ -1,174 +1,159 @@
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::process::{Command, Stdio};
-use thot_core::native_test::{ModuleError, Observation, TestRequest};
-use thot_test_sdk::{TestContext, parameters, serve};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NmapParameters {
-    host: String,
-    #[serde(default)]
-    ports: Option<String>,
-    #[serde(default)]
-    top_ports: Option<u16>,
-    #[serde(default, rename = "exclude-ports")]
-    exclude_ports: Option<String>,
-}
+//! Standalone, bounded Nmap observation.
+use serde_json::json;
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use thot_test_logic::network::{
+    MAX_NMAP_STREAM_BYTES, NmapOptions, bounded_text, nmap_arguments, parse_open_ports,
+    validate_nmap,
+};
+use thot_test_sdk::standalone;
 
 fn main() -> std::process::ExitCode {
-    serve(run)
-}
-
-fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, ModuleError> {
-    let operation = &request.operation;
-    if operation != "network/nmap" {
-        return Err(ModuleError::InvalidRequest {
-            message: format!("unsupported network operation {operation:?}"),
-        });
-    }
-    let input: NmapParameters = parameters(request)?;
-    validate(&input).map_err(|message| ModuleError::InvalidRequest { message })?;
-    let mut args = vec![
-        "-n".to_owned(),
-        "-Pn".into(),
-        "-sT".into(),
-        "-sV".into(),
-        "--version-all".into(),
-        "--reason".into(),
-        "--max-retries".into(),
-        "1".into(),
-        "-oN".into(),
-        "-".into(),
-    ];
-    if let Some(ports) = &input.ports {
-        args.extend(["-p".into(), ports.clone()]);
-    } else {
-        args.extend([
-            "--top-ports".into(),
-            input.top_ports.unwrap_or(1000).to_string(),
-        ]);
-    }
-    if let Some(excluded) = &input.exclude_ports {
-        args.extend(["--exclude-ports".into(), excluded.clone()]);
-    }
-    args.push(input.host.clone());
-    let output = Command::new("nmap")
-        .args(&args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| ModuleError::Infrastructure {
-            message: if error.kind() == std::io::ErrorKind::NotFound {
-                "network/nmap requires the nmap executable in the guest PATH".into()
-            } else {
-                format!("cannot run guest nmap: {error}")
-            },
-        })?;
-    let stdout = bounded_text(&output.stdout);
-    let stderr = bounded_text(&output.stderr);
-    let truncated = output.stdout.len() > MAX_OUTPUT || output.stderr.len() > MAX_OUTPUT;
-    let exit_code = output.status.code().unwrap_or(1);
-    let observation = json!({
-        "host": input.host,
-        "scan": "tcp_connect_service_detection",
-        "ports_scanned": input.ports.unwrap_or_else(|| format!("top {} TCP ports", input.top_ports.unwrap_or(1000))),
-        "ports_excluded": input.exclude_ports,
-        "open_ports": parse_open_ports(&stdout),
-        "nmap_output": stdout,
-        "output_truncated": truncated,
-    });
-    let structured_stdout =
-        serde_yaml::to_string(&observation).map_err(|error| ModuleError::Infrastructure {
-            message: format!("cannot serialize nmap observation: {error}"),
-        })?;
-    Ok(Observation {
-        exit_code,
-        stdout: structured_stdout,
-        stderr,
-    })
-}
-
-const MAX_OUTPUT: usize = 1024 * 1024;
-
-fn bounded_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_OUTPUT)]).into_owned()
-}
-
-fn validate(input: &NmapParameters) -> Result<(), String> {
-    let host = input.host.as_str();
-    if host.trim().is_empty()
-        || host.starts_with('-')
-        || host.chars().any(|character| {
-            character.is_whitespace()
-                || matches!(character, '/' | ',' | ';' | '\\' | '\0' | '&' | '|')
-        })
-    {
-        return Err("network/nmap host must be one hostname or IP address".into());
-    }
-    if let Some(ports) = &input.ports {
-        validate_ports(ports)?;
-    }
-    if let Some(excluded) = &input.exclude_ports {
-        if excluded.trim().is_empty()
-            || excluded.starts_with('-')
-            || excluded.chars().any(char::is_whitespace)
-        {
-            return Err("network/nmap exclude-ports must be a non-empty Nmap port expression without whitespace".into());
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let result = run(&args);
+    match result {
+        Ok((0, out, err)) => {
+            print!("{out}");
+            eprint!("{err}");
+            std::process::ExitCode::SUCCESS
+        }
+        Ok((code, out, err)) => {
+            print!("{out}");
+            eprint!("{err}");
+            std::process::ExitCode::from(code as u8)
+        }
+        Err((code, kind, message)) => {
+            standalone::diagnostic(kind, message);
+            std::process::ExitCode::from(code)
         }
     }
-    if input.ports.is_some() && input.top_ports.is_some() {
-        return Err("network/nmap accepts ports or top_ports, not both".into());
-    }
-    if input.top_ports == Some(0) {
-        return Err("network/nmap top_ports must be between 1 and 65535".into());
-    }
-    Ok(())
 }
 
-fn validate_ports(spec: &str) -> Result<(), String> {
-    if spec.trim().is_empty() {
-        return Err("network/nmap ports must list one or more TCP ports".into());
-    }
-    for part in spec.split(',') {
-        let invalid = || {
-            format!(
-                "invalid network/nmap ports value {spec:?}; use comma-separated ports and ranges such as 22,80,8000-8100"
+fn run(args: &[String]) -> Result<(i32, String, String), (u8, &'static str, String)> {
+    let options = standalone::named(args, &["host", "ports", "top_ports", "exclude_ports"])
+        .map_err(|e| (2, "invalid_invocation", e))?;
+    let single = |key: &str| -> Result<Option<String>, (u8, &'static str, String)> {
+        match options.get(key).map(Vec::as_slice) {
+            None => Ok(None),
+            Some([v]) => Ok(Some(v.clone())),
+            _ => Err((2, "invalid_invocation", format!("--{key} may appear once"))),
+        }
+    };
+    let host = single("host")?.ok_or((2, "invalid_invocation", "missing --host".into()))?;
+    let ports = single("ports")?;
+    let top_ports = single("top_ports")?
+        .map(|v| {
+            v.parse::<u16>().map_err(|_| {
+                (
+                    2,
+                    "invalid_invocation",
+                    "--top_ports must be an integer".into(),
+                )
+            })
+        })
+        .transpose()?;
+    let exclude_ports = single("exclude_ports")?;
+    let input = NmapOptions {
+        host: host.clone(),
+        ports: ports.clone(),
+        top_ports,
+        exclude_ports: exclude_ports.clone(),
+    };
+    validate_nmap(&input).map_err(|e| (2, "invalid_invocation", e))?;
+    let mut child = Command::new("nmap")
+        .args(nmap_arguments(&input))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            (
+                101,
+                "missing_prerequisite",
+                format!("cannot start nmap: {e}"),
             )
-        };
-        let (start, end) = match part.split_once('-') {
-            Some((start, end)) if !end.contains('-') => (
-                start.parse::<u16>().map_err(|_| invalid())?,
-                end.parse::<u16>().map_err(|_| invalid())?,
-            ),
-            Some(_) => return Err(invalid()),
-            None => {
-                let port = part.parse::<u16>().map_err(|_| invalid())?;
-                (port, port)
-            }
-        };
-        if start == 0 || end == 0 || start > end {
-            return Err(invalid());
+        })?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let out_thread = thread::spawn(move || read_bounded(stdout));
+    let err_thread = thread::spawn(move || read_bounded(stderr));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| (102, "network_unavailable", format!("nmap failed: {e}")))?
+        {
+            break status;
         }
+        if start.elapsed() >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_thread.join();
+            let _ = err_thread.join();
+            return Err((113, "timeout", "Nmap observation timed out".into()));
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    let stdout = out_thread
+        .join()
+        .map_err(|_| (4, "measurement_failed", "nmap output reader failed".into()))?;
+    let stderr = err_thread
+        .join()
+        .map_err(|_| (4, "measurement_failed", "nmap error reader failed".into()))?;
+    let out = bounded_text(&stdout);
+    let err = bounded_text(&stderr);
+    if !status.success() {
+        return Err((
+            102,
+            "network_unavailable",
+            format!(
+                "nmap exited with status {}; {}",
+                status.code().unwrap_or(-1),
+                err.text
+            ),
+        ));
     }
-    Ok(())
+    let ports_scanned = ports.or_else(|| Some(format!("top:{}", top_ports.unwrap_or(1000))));
+    let value = json!({"host":host,"ports":ports_scanned,"exclude_ports":exclude_ports,"open_ports":parse_open_ports(&out.text),"output":out.text,"output_truncated":out.truncated || err.truncated});
+    Ok((0, format!("{}\n", value), String::new()))
 }
 
-fn parse_open_ports(output: &str) -> Vec<Value> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let mut columns = line.split_whitespace();
-            let endpoint = columns.next()?;
-            let (port, protocol) = endpoint.split_once('/')?;
-            let port = port.parse::<u16>().ok()?;
-            let state = columns.next()?;
-            if state != "open" {
-                return None;
+fn read_bounded(mut reader: impl Read) -> Vec<u8> {
+    // Continue draining after the cap so the helper cannot block on a full pipe.
+    let mut captured = Vec::with_capacity(MAX_NMAP_STREAM_BYTES);
+    let mut buffer = [0u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(length) => {
+                let keep = (MAX_NMAP_STREAM_BYTES + 1)
+                    .saturating_sub(captured.len())
+                    .min(length);
+                captured.extend_from_slice(&buffer[..keep]);
             }
-            let service = columns.next().unwrap_or("unknown");
-            let version = columns.collect::<Vec<_>>().join(" ");
-            Some(json!({"port":port,"protocol":protocol,"state":state,"service":service,"version":if version.is_empty() { Value::Null } else { json!(version) }}))
-        })
-        .collect()
+        }
+    }
+    captured
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_options_are_rejected_before_helper_is_spawned() {
+        let args = [
+            "--host".into(),
+            "127.0.0.1".into(),
+            "--ports".into(),
+            "22".into(),
+            "--top_ports".into(),
+            "10".into(),
+        ];
+        let error = run(&args).unwrap_err();
+        assert_eq!(error.0, 2);
+        assert!(error.2.contains("not both"));
+    }
 }

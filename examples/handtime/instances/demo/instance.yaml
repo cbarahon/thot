@@ -1,0 +1,7 @@
+schema_version: thot.instance/v1
+group_id: demo
+students:
+- student_id: synthetic-01
+  name: Synthetic assessment student
+  properties:
+    handtime_url: https://handtime.com

@@ -1,33 +1,7 @@
 {
-  "module_id": "thot.test.ssh",
+  "module_id": "thot-test-ssh",
   "package": "thot-test-ssh",
-  "capabilities": [
-    "network.tcp-connect",
-    "network.ssh-password-auth"
-  ],
-  "operations": {
-    "ssh/get_host_info": null
-  },
-  "parameter_specs": {
-    "ssh/get_host_info": {
-      "host": {
-        "kind": "text",
-        "required": false,
-        "default": "127.0.0.1"
-      },
-      "port": {
-        "kind": "integer",
-        "required": false,
-        "default": 2222
-      },
-      "user": {
-        "kind": "text",
-        "required": true
-      },
-      "pass": {
-        "kind": "text",
-        "required": true
-      }
-    }
-  }
+  "capabilities": ["network.tcp-connect", "security.protected-credential-read"],
+  "operations": {"ssh/get_host_info": null},
+  "standalone": true
 }

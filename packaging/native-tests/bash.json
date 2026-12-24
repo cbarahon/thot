@@ -1,0 +1,9 @@
+{
+  "module_id": "thot-test-bash",
+  "package": "thot-test-bash",
+  "capabilities": [],
+  "operations": {
+    "bash/run": "script"
+  },
+  "standalone": true
+}

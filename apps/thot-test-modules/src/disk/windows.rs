@@ -1,3 +1,6 @@
+//! Windows system and recovery partition inspection helpers for Thot's disk module.
+//! Author: Carlos; creation date unknown; last edited 2026-12-13.
+
 use super::{ImageSource, ReadOnlyFish, encrypted, mount_diagnostic};
 use serde_json::{Map, Value, json};
 use std::{
@@ -8,7 +11,10 @@ use thot_core::native_test::ModuleError;
 
 pub(super) const RECOVERY_TYPE_GUID: &str = "de94bba4-06d1-4d40-a16a-bfd50179d6ac";
 const MAX_HIVE_BYTES: u64 = 256 * 1024 * 1024;
-
+/// Windows system info for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(super) fn windows_system_info(
     image: &ImageSource,
     number: NonZeroU32,
@@ -115,14 +121,22 @@ pub(super) fn windows_system_info(
     observation["current_version"] = json!(registry);
     Ok(observation)
 }
-
+/// File path for Thot native test module behavior.
+///
+/// # Parameters
+/// - `fish`: Value consumed by this function.
+/// - `path`: Value consumed by this function.
 fn file_path(fish: &ReadOnlyFish, path: &str) -> Result<Option<String>, ModuleError> {
     let Some(path) = fish.optional(&["case-sensitive-path", path])? else {
         return Ok(None);
     };
     Ok(fish.exists("is-file", &path)?.then_some(path))
 }
-
+/// Current version for Thot native test module behavior.
+///
+/// # Parameters
+/// - `fish`: Value consumed by this function.
+/// - `path`: Value consumed by this function.
 fn current_version(
     fish: &ReadOnlyFish,
     path: &str,
@@ -171,7 +185,11 @@ fn current_version(
         values,
     ))
 }
-
+/// Handle for Thot native test module behavior.
+///
+/// # Parameters
+/// - `fish`: Value consumed by this function.
+/// - `args`: Value consumed by this function.
 fn handle(fish: &ReadOnlyFish, args: &[&str]) -> Result<Option<String>, ModuleError> {
     Ok(fish
         .optional(args)?

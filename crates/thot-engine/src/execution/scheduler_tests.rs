@@ -1,0 +1,643 @@
+//! Fault injection across the scheduler, wire protocol and local-agent RPC boundary.
+//! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
+use super::*;
+use std::{
+    io::Write,
+    os::unix::net::{UnixListener, UnixStream},
+};
+
+#[test]
+fn directory_delivery_wire_transfers_archive_before_guest_extraction() {
+    let staging =
+        std::env::temp_dir().join(format!("thot-directory-wire-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&staging).unwrap();
+    let archive_path = staging.join("archive.tar");
+    let archive_bytes = b"bounded synthetic archive bytes";
+    fs::write(&archive_path, archive_bytes).unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(archive_bytes));
+
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let expected_hash = sha256.clone();
+    let worker = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        loop {
+            let request: AgentRequest = read_frame(&mut peer).unwrap();
+            match request {
+                AgentRequest::StageFileChunk(chunk) => {
+                    assert_eq!(chunk.file_path, "/work/.thot/inputs/id-tree.tar");
+                    received.extend_from_slice(&chunk.bytes);
+                    write_frame(
+                        &mut peer,
+                        &AgentResponse::StageFileChunkResult(StageFileChunkResult {
+                            task_id: chunk.task_id,
+                            complete: chunk.final_chunk,
+                            sha256: chunk.final_chunk.then_some(chunk.expected_sha256),
+                        }),
+                    )
+                    .unwrap();
+                    if chunk.final_chunk {
+                        break;
+                    }
+                }
+                _ => panic!("expected a directory archive chunk"),
+            }
+        }
+        assert_eq!(received, archive_bytes);
+        assert_eq!(format!("{:x}", Sha256::digest(&received)), expected_hash);
+        match read_frame::<_, AgentRequest>(&mut peer).unwrap() {
+            AgentRequest::ExtractDirectoryInput(request) => {
+                assert_eq!(request.archive_path, "/work/.thot/inputs/id-tree.tar");
+                assert_eq!(request.target_path, "/work/.thot/inputs/id-tree");
+                assert_eq!(request.expected_sha256, expected_hash);
+                assert_eq!(request.max_bytes, 64);
+                assert_eq!(request.max_files, 5);
+                write_frame(
+                    &mut peer,
+                    &AgentResponse::DirectoryInputStaged {
+                        path: request.target_path,
+                        sha256: request.expected_sha256,
+                    },
+                )
+                .unwrap();
+            }
+            _ => panic!("expected a directory extraction request"),
+        }
+    });
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut session = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(socket)),
+        peer: None,
+        fail_unmount: false,
+        fail_close: false,
+        events,
+    };
+    let staged = stage_delivery(
+        &mut session,
+        &serde_json::json!({"path":archive_path,"bytes":archive_bytes.len(),"sha256":sha256}),
+        "tree",
+        Instant::now() + Duration::from_secs(2),
+        2,
+        true,
+        64,
+        5,
+    )
+    .unwrap();
+    assert_eq!(staged, "/work/.thot/inputs/id-tree");
+    unsafe { libc::shutdown(session.socket.as_raw_fd(), libc::SHUT_RDWR) };
+    worker.join().unwrap();
+    fs::remove_dir_all(staging).unwrap();
+}
+struct Provider {
+    root: PathBuf,
+    events: Arc<Mutex<Vec<String>>>,
+}
+struct Session {
+    socket: File,
+    peer: Option<std::thread::JoinHandle<()>>,
+    fail_unmount: bool,
+    fail_close: bool,
+    events: Arc<Mutex<Vec<String>>>,
+}
+impl Guest for Session {
+    fn channel(&mut self) -> &mut File {
+        &mut self.socket
+    }
+    fn capabilities(&self) -> &[PlatformCapability] {
+        &[]
+    }
+    fn negotiate_modules(
+        &mut self,
+        _: ModuleOffer,
+        _: &BTreeMap<String, Vec<u8>>,
+        _: Instant,
+    ) -> Result<()> {
+        panic!("no Bash node is eligible")
+    }
+    /// Acknowledge the verified share receipt in the replacement-session fixture.
+    ///
+    /// - `input`: file identity captured for the delivery under test.
+    /// - `_deadline`: unused because the fixture does no I/O.
+    fn publish_input(&mut self, input: &VerifiedInput, _deadline: Instant) -> Result<GuestInput> {
+        assert_eq!(input.staged_path, Path::new("/staging/attempt-1"));
+        assert_eq!(input.bytes, 42);
+        assert_eq!(input.delivery_id, "ova");
+        self.events.lock().unwrap().push("publish".into());
+        Ok(GuestInput {
+            path: "/verified/mounted.ova".into(),
+            sha256: input.sha256.clone(),
+        })
+    }
+    /// Reject share detach because this scheduler fixture has no share export.
+    ///
+    /// # Parameters
+    /// - `self`: fake session used by the scheduler test.
+    /// - `_deadline`: unused operation deadline.
+    fn detach_inputs(&mut self, _deadline: Instant) -> Result<()> {
+        if self.fail_unmount {
+            return Err("Broken pipe".into());
+        }
+        Ok(())
+    }
+    /// Close the fake session and record whether removal could be verified.
+    ///
+    /// The ownership journal is unused because the fixture has no external guest.
+    fn close(&mut self, _: &mut dyn Ownership) -> Result<()> {
+        unsafe {
+            libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR);
+        }
+        if let Some(peer) = self.peer.take() {
+            peer.join().unwrap();
+        }
+        self.events.lock().unwrap().push("close".into());
+        if self.fail_close {
+            return Err("guest removal unverified".into());
+        }
+        Ok(())
+    }
+}
+impl SandboxProvider for Provider {
+    /// Accept the test fixture's provider configuration without host probing.
+    ///
+    /// # Parameters
+    /// - `self`: fake provider recording scheduler lifecycle events.
+    /// - `_`: unused provider configuration.
+    /// - `_`: unused cache path.
+    fn preflight(&self, _: &ProviderConfiguration, _: &Path) -> Result<()> {
+        Ok(())
+    }
+    /// Record baseline preparation and return the test cache fixture.
+    ///
+    /// # Parameters
+    /// - `self`: fake provider recording scheduler lifecycle events.
+    /// - `_`: unused provider configuration.
+    /// - `_`: unused cache path.
+    /// - `_`: unused preparation context.
+    /// - `_`: unused ownership journal.
+    fn prepare(
+        &self,
+        _: &ProviderConfiguration,
+        _: &Path,
+        _: &PreparationContext,
+        _: &mut dyn Ownership,
+    ) -> Result<Baseline> {
+        self.events.lock().unwrap().push("prepare".into());
+        Ok(Baseline {
+            key: "baseline".into(),
+            disk: self.root.join("disk"),
+            lease: File::open("/dev/null").unwrap(),
+        })
+    }
+    /// Create a socket-backed guest double for the scheduler test.
+    ///
+    /// # Parameters
+    /// - `self`: fake provider recording scheduler lifecycle events.
+    /// - `_`: unused provider configuration.
+    /// - `_`: unused baseline fixture.
+    /// - `request`: student and run identity forwarded to the fake agent.
+    /// - `_`: unused ownership journal.
+    fn create_student(
+        &self,
+        _: &ProviderConfiguration,
+        _: &Baseline,
+        request: &StudentEnvironment,
+        _: &mut dyn Ownership,
+    ) -> Result<Box<dyn Guest>> {
+        self.events.lock().unwrap().push("create".into());
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        let run_id = request.run_id.clone();
+        let student_id = request.student_id.clone();
+        let worker = std::thread::spawn(move || {
+            while let Ok(AgentRequest::AcquireDelivery {
+                task_id,
+                delivery,
+                source,
+            }) = read_frame(&mut peer)
+            {
+                write_frame(
+                    &mut peer,
+                    &AgentResponse::AcquisitionRequested {
+                        task_id,
+                        run_id: run_id.clone(),
+                        student_id: student_id.clone(),
+                        delivery,
+                        source,
+                    },
+                )
+                .unwrap();
+            }
+        });
+        Ok(Box::new(Session {
+            socket: File::from(std::os::fd::OwnedFd::from(socket)),
+            peer: Some(worker),
+            fail_unmount: false,
+            fail_close: false,
+            events: self.events.clone(),
+        }))
+    }
+}
+/// Verify acquisition outcomes retain OS-style codes and failure diagnostics.
+#[test]
+fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
+    let root = std::env::temp_dir().join(format!("thot-scheduler-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let listener = UnixListener::bind(root.join("agent.sock")).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let broker_events = events.clone();
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let committed = attempts.clone();
+    let broker = std::thread::spawn(move || {
+        for _ in 0..11 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let command: Command = serde_json::from_reader(&mut socket).unwrap();
+            let response = match command {
+                Command::Node { progress, .. } => {
+                    assert!(progress.eligible || progress.reason.is_some());
+                    broker_events.lock().unwrap().push("node".into());
+                    serde_json::json!({"acknowledged":true})
+                }
+                Command::Acquire { test, attempt, .. } => {
+                    if test == "acquire" && attempt == 1 {
+                        serde_json::json!({"available":false,"outcome":"platform_error","reason":"Input/output error"})
+                    } else if test == "acquire" {
+                        serde_json::json!({"available":true})
+                    } else {
+                        serde_json::json!({"available":false,"outcome":"missing","reason":"confirmed absence"})
+                    }
+                }
+                Command::Attempt { attempt, .. } => {
+                    committed.lock().unwrap().push((
+                        attempt.test,
+                        attempt.number,
+                        attempt.outcome,
+                        attempt.exit_code,
+                        attempt.stderr,
+                    ));
+                    serde_json::json!({"acknowledged":true})
+                }
+                _ => panic!("unexpected broker command"),
+            };
+            socket
+                .write_all(serde_json::to_string(&response).unwrap().as_bytes())
+                .unwrap();
+        }
+    });
+    let node = |id: &str, requires: Value| serde_json::json!({"id":id,"operation":"delivery/acquire","requires":requires,"parameters":{"delivery":{"delivery_id":"script"}},"settings":{"retries":1,"timeout_seconds":2}});
+    let plan = serde_json::json!({"plan":{"settings":{"platform":{"student_timeout_seconds":20},"runtime":{"transfer_timeout_seconds":10}},"students":[{"student_id":"student","assignments":{"script":{"source":"submissions"}}}],"nodes":[node("acquire",serde_json::json!([])),node("independent",serde_json::json!([])),node("blocked",serde_json::json!([{"test":"independent"}]))]}});
+    let config = ProviderConfiguration {
+        kind: thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+        provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
+            no_kvmapf: true,
+        },
+        image_url: String::new(),
+        image_sha512: String::new(),
+        release: String::new(),
+        cpus: 1,
+        memory_mib: 512,
+        disk_gib: 4,
+        packages: vec![],
+        agent: root.join("agent"),
+        agent_sha256: String::new(),
+        build: String::new(),
+        host_timeout_seconds: 10,
+        preparation_timeout_seconds: 10,
+        guest_boot_timeout_seconds: 10,
+        guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
+        firmware: "bios".into(),
+        input_mode: "transfer".into(),
+        allow_sharing: false,
+        network_mappings: BTreeMap::new(),
+        preparation_scripts: Vec::new(),
+    };
+    let active = Active {
+        version: 1,
+        run: root.clone(),
+        project: root.clone(),
+        run_id: "run_test".into(),
+        pid: 0,
+        start_identity: String::new(),
+        boot_id: String::new(),
+        endpoint: None,
+    };
+    let running = Arc::new(Running {
+        cancel: Default::default(),
+        channel: Default::default(),
+    });
+    let provider = Arc::new(Provider {
+        root: root.clone(),
+        events: events.clone(),
+    });
+    assert!(
+        execute(
+            plan,
+            provider,
+            config,
+            active,
+            root.clone(),
+            root.clone(),
+            running,
+            crate::recovery::History::default(),
+            |_| {}
+        )
+        .unwrap()
+    );
+    broker.join().unwrap();
+    assert_eq!(
+        *attempts.lock().unwrap(),
+        vec![
+            (
+                "acquire".into(),
+                1,
+                "platform_error".into(),
+                Some(1),
+                b"Input/output error".to_vec(),
+            ),
+            ("acquire".into(), 2, "completed".into(), Some(0), vec![]),
+            (
+                "independent".into(),
+                1,
+                "missing".into(),
+                Some(1),
+                b"confirmed absence".to_vec(),
+            ),
+            ("blocked".into(), 1, "blocked".into(), None, vec![],)
+        ]
+    );
+    let events = events.lock().unwrap();
+    assert_eq!(&events[..3], &["node", "prepare", "create"]);
+    assert_eq!(events.iter().filter(|event| *event == "prepare").count(), 1);
+    assert_eq!(events.last().unwrap(), "close");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn timeout_capture_is_retained_with_a_bounded_collection_window() {
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let worker = std::thread::spawn(move || {
+        for stderr in [false, true] {
+            assert!(
+                matches!(read_frame::<_,AgentRequest>(&mut peer).unwrap(),AgentRequest::ReadCapture{stderr:requested,..} if requested==stderr)
+            );
+            write_frame(
+                &mut peer,
+                &AgentResponse::CaptureChunk {
+                    bytes: if stderr { vec![] } else { vec![255] },
+                    complete: true,
+                },
+            )
+            .unwrap();
+        }
+    });
+    let mut guest = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(socket)),
+        peer: Some(worker),
+        fail_unmount: false,
+        fail_close: false,
+        events: Default::default(),
+    };
+    let capture = CaptureReference {
+        id: "opaque".into(),
+        stdout_bytes: 1,
+        stderr_bytes: 0,
+        stdout_sha256: format!("{:x}", Sha256::digest([255])),
+        stderr_sha256: format!("{:x}", Sha256::digest([])),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    let deadline = Instant::now() - Duration::from_millis(10);
+    assert!(pull_capture(&mut guest, &capture, false, deadline).is_err());
+    let collection = collection_deadline(deadline);
+    assert!(collection > Instant::now() && collection <= Instant::now() + Duration::from_secs(2));
+    assert_eq!(
+        pull_capture(&mut guest, &capture, false, collection).unwrap(),
+        [255]
+    );
+    assert!(
+        pull_capture(&mut guest, &capture, true, collection)
+            .unwrap()
+            .is_empty()
+    );
+    guest.peer.take().unwrap().join().unwrap();
+}
+
+/// Reclaim staging after a lost connection only if guest teardown is verified.
+#[test]
+fn failed_detach_does_not_prevent_verified_guest_removal() {
+    let (left, _right) = UnixStream::pair().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut guest = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(left)),
+        peer: None,
+        fail_unmount: true,
+        fail_close: false,
+        events: events.clone(),
+    };
+    let mut journal = AgentOwnership {
+        runtime: PathBuf::from("/unused"),
+        run_id: "run_test".into(),
+    };
+    let result = close_guest_for_release(&mut guest, Instant::now(), &mut journal).unwrap();
+    assert!(result.unwrap().contains("Broken pipe"));
+    assert_eq!(events.lock().unwrap().as_slice(), ["close"]);
+    guest.fail_close = true;
+    let result = close_guest_for_release(&mut guest, Instant::now(), &mut journal).unwrap_err();
+    assert!(result.contains("Broken pipe"));
+    assert!(result.contains("guest removal unverified"));
+}
+
+/// Reuse the host receipt and republish the same file when an import retries in another guest.
+#[test]
+fn shared_delivery_is_republished_for_a_replacement_guest() {
+    let (left, _right) = UnixStream::pair().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut guest = Session {
+        socket: File::from(std::os::fd::OwnedFd::from(left)),
+        peer: None,
+        fail_unmount: false,
+        fail_close: false,
+        events: events.clone(),
+    };
+    let available = BTreeMap::from([(
+        "ova".into(),
+        serde_json::json!({
+            "available":true, "path":"/staging/attempt-1", "bytes":42, "sha256":"receipt-digest",
+            "guest_path":"/retired-guest/ova"
+        }),
+    )]);
+    let bindings = serde_json::json!({"ova":{"file_delivery":"ova"}});
+    let mut transferred = BTreeMap::new();
+    for replace_session in [false, false, true] {
+        if replace_session {
+            transferred.clear();
+        }
+        let parameters = native_parameters(
+            &bindings,
+            &Value::Null,
+            NativeParameterContext {
+                available: &available,
+                transferred: &mut transferred,
+                session: &mut guest,
+                deadline: Instant::now() + Duration::from_secs(2),
+                transfer_timeout: 2,
+                input_mode: "share",
+                max_delivery_bytes: 64 * 1024 * 1024,
+                max_delivery_files: 1024,
+            },
+        )
+        .unwrap();
+        assert_eq!(parameters["ova"], "/verified/mounted.ova");
+    }
+    assert_eq!(events.lock().unwrap().as_slice(), ["publish", "publish"]);
+    assert!(retryable("frame I/O error: failed to fill whole buffer"));
+}
+
+#[test]
+fn standalone_artifact_transfer_rejects_disconnect_and_tampering() {
+    use thot_core::native_test::{OutputFile, OutputManifest, OutputSpec};
+    let artifact = b"a\0\xffb";
+    let size = artifact.len() as u64;
+    let manifest = OutputManifest::from_files(vec![OutputFile {
+        role: "fixture".into(),
+        path: "fixture.bin".into(),
+        size_bytes: size,
+        sha256: format!("{:x}", Sha256::digest(artifact)),
+    }])
+    .unwrap();
+    let specs = [OutputSpec {
+        role: "fixture".into(),
+        path: "fixture.bin".into(),
+        required: true,
+        max_bytes: 1024,
+    }];
+    for (chunks, accepted) in [
+        (vec![artifact[..2].to_vec(), artifact[2..].to_vec()], true),
+        (vec![artifact[..2].to_vec()], false),
+        (vec![b"bad!".to_vec()], false),
+    ] {
+        let (left, mut right) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut offset = 0;
+            for bytes in chunks {
+                let request = read_frame::<_, AgentRequest>(&mut right).unwrap();
+                assert!(matches!(request, AgentRequest::ReadOutput {
+                    offset: received, max_bytes, ..
+                } if received == offset && max_bytes == size));
+                let complete = offset + bytes.len() as u64 == size;
+                let next = offset + bytes.len() as u64;
+                write_frame(
+                    &mut right,
+                    &AgentResponse::OutputChunk {
+                        output_id: "attempt".into(),
+                        path: "fixture.bin".into(),
+                        offset,
+                        complete,
+                        bytes,
+                    },
+                )
+                .unwrap();
+                offset = next;
+            }
+        });
+        let mut guest = Session {
+            socket: File::from(std::os::fd::OwnedFd::from(left)),
+            peer: None,
+            fail_unmount: false,
+            fail_close: false,
+            events: Default::default(),
+        };
+        let result = pull_native_outputs(
+            &mut guest,
+            "attempt",
+            &manifest,
+            &specs,
+            Instant::now() + Duration::from_secs(2),
+            true,
+        );
+        peer.join().unwrap();
+        if accepted {
+            assert_eq!(result.unwrap()[0].bytes, artifact);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn internal_and_external_exit_policies_respect_supervisor_precedence() {
+    let mut result = ExecuteTaskResult {
+        capture: None,
+        task_id: "test".into(),
+        run_id: "run".into(),
+        student_unit_id: "student".into(),
+        exit_code: None,
+        signal: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        diagnostics: String::new(),
+        elapsed_ms: 1,
+        status: ExecutionStatus::Completed,
+        timed_out: false,
+        resource_exceeded: false,
+        platform_error: false,
+        cancelled: false,
+        interrupted: false,
+        truncated: false,
+        output_manifest: None,
+    };
+    for code in 0..=255 {
+        result.exit_code = Some(code);
+        let expected = match code {
+            0 => "completed",
+            6 => "timed_out",
+            1..=10 => "test_error",
+            101..=114 => "platform_error",
+            _ => "contract_error",
+        };
+        assert_eq!(
+            standalone_outcome(&result, true, false).0,
+            expected,
+            "exit {code}"
+        );
+        let (external, hint, reason_code) = standalone_outcome(&result, true, true);
+        assert_eq!(external, "completed");
+        assert_eq!(hint.is_some(), (101..=119).contains(&code));
+        assert_eq!(
+            reason_code,
+            (101..=119)
+                .contains(&code)
+                .then_some(ReasonCode::ExternalStatusReview)
+        );
+        assert_eq!(standalone_outcome(&result, false, false).0, "completed");
+    }
+    result.exit_code = Some(101);
+    result.cancelled = true;
+    assert_eq!(standalone_outcome(&result, true, false).0, "cancelled");
+    result.cancelled = false;
+    result.timed_out = true;
+    assert_eq!(standalone_outcome(&result, true, false).0, "timed_out");
+    result.timed_out = false;
+    result.interrupted = true;
+    assert_eq!(standalone_outcome(&result, true, false).0, "interrupted");
+    assert!(!retryable(
+        "probable infrastructure error (101): interpreter missing"
+    ));
+}
+
+#[test]
+fn retained_input_recheck_rejects_same_length_corruption_before_staging() {
+    let directory = crate::planning::tests::Fixture::new();
+    let path = directory.root.join("retained");
+    fs::write(&path, b"valid").unwrap();
+    let receipt = serde_json::json!({
+        "path":path, "bytes":5, "sha256":format!("{:x}", Sha256::digest(b"valid"))
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    verify_retained_delivery(&receipt, deadline).unwrap();
+    fs::write(&path, b"wrong").unwrap();
+    assert_eq!(
+        verify_retained_delivery(&receipt, deadline).unwrap_err(),
+        "retained delivery digest mismatch"
+    );
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+    assert!(verify_retained_delivery(&receipt, deadline).is_err());
+}

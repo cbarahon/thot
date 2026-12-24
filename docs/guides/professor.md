@@ -1,5 +1,34 @@
 # Professor guide
 
+## Preparing and reviewing a class from CSV
+
+Place `students.csv` in `instances/<instance-id>/`. Include only information you intend to retain in the project and run history. All columns beyond identity become student properties with their original names. For RoomBook use `web_ip` and `api_ip`. For file assessments add local originals under `deliveries/` or configure a Drive source.
+
+```sh
+thot validate --instance IABD2026
+thot instance prepare --instance IABD2026 --dry-run
+thot instance prepare --instance IABD2026
+thot instance show --instance IABD2026
+thot instance review --instance IABD2026
+thot validate --instance IABD2026
+thot run --instance IABD2026
+```
+
+Review missing values and uncertain assignments. Correct the CSV or save exceptions with `instance set` and `instance assign`; these commands persist corrections in `overrides.yaml`. Preparation previews student changes with `--dry-run`, backs up generated output on refresh, and stops when it detects manual edits or stale corrections. A normal new `thot run` automatically prepares a selected or unique CSV-backed instance before freezing its plan. `thot validate` and `thot run --plan` are read-only. Use [plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) for details and current qualification limits.
+
+For RoomBook, review the counts and any repeated write destination before
+launch. A blank API cell leaves the frontend eligible. Missing input reasons
+appear in `thot report --instance IABD2026 --json`. Correct the CSV or save
+a property exception and start a fresh run to collect new evidence. If a
+student disappears from the CSV, automatic launch stops so you can review
+the removal with `--dry-run` and prepare explicitly.
+
+## Current workflows
+
+See the [tests reference](../reference/tests-reference.md) for current operation support. Under the [approved infrastructure codes](../reference/tests-reference.md#reserved-infrastructure-codes), a probable infrastructure warning calls for reviewing stderr and the guest environment before grading. An external program may use a different convention. The new warnings and short flags are pending implementation.
+
+> **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
+
 ## Install
 
 On x86-64 Debian with systemd, hardware virtualization and administrative
@@ -22,6 +51,18 @@ qemu:///system list --all`, network availability and free disk space. The
 installer prints the version, also stored in `/usr/local/share/thot/VERSION`.
 The installer verifies the release archive checksum. It does not install
 VirtualBox or the KVM host dependencies.
+
+## Guest network access
+
+For an assessment that checks a deployed public service, set the platform policy in `definition/assessment.yaml`:
+
+```yaml
+platform:
+  network:
+    student_tests: internet
+```
+
+This requests outbound networking for the outer KVM guest and requires approval when the run starts. The host can disable this capability with `host.allow_internet: false` in `/etc/thot/system.yaml`. Internet mode may reach private and VPN-accessible destinations through the workstation. Built-in HTTP and REST operations restrict requests to public addresses. Network scanning and SSH observation operations continue to use an explicitly configured isolated lab with `student_tests: allow`.
 
 ## Create a project
 
@@ -81,4 +122,4 @@ substantial free disk and memory. The
 
 For a smaller example using instructor shell tests, see
 [the KVM Alpine sample](../../examples/kvm-alpine-poc/README.md). For operation
-parameters and scoring, see [the reference](../reference.md).
+parameters and scoring, see [project guide](creating_project.md).

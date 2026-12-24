@@ -1,0 +1,7 @@
+schema_version: thot.instance/v1
+group_id: qualification
+students:
+  - student_id: synthetic
+    name: Synthetic qualification student
+    properties:
+      handtime_url: https://handtime.com

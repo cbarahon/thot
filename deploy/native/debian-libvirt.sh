@@ -1,4 +1,6 @@
 #!/bin/sh
+# Purpose: Configure Debian guests for isolated nested KVM/libvirt test operations.
+# Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 set -eu
 
 fail() {
@@ -9,6 +11,10 @@ fail() {
 command -v systemctl >/dev/null 2>&1 || fail 'systemd is required in the Debian guest'
 getent group libvirt >/dev/null 2>&1 || groupadd --system libvirt || fail 'cannot create libvirt group'
 getent group kvm >/dev/null 2>&1 || groupadd --system kvm || fail 'cannot create kvm group'
+# Native operations run as UID 1001 and use the group-scoped PolicyKit rule below.
+if id thot-student >/dev/null 2>&1; then
+  usermod -aG libvirt thot-student || fail 'cannot grant the Thot student account nested libvirt access'
+fi
 
 if grep -qw vmx /proc/cpuinfo; then
   kvm_module=kvm_intel
@@ -17,11 +23,14 @@ elif grep -qw svm /proc/cpuinfo; then
 else
   fail 'nested virtualization CPU support is unavailable in Debian'
 fi
-modprobe "$kvm_module" || fail "cannot load $kvm_module"
-test -c /dev/kvm || fail 'nested KVM device is unavailable'
+if [ "${THOT_IMAGE_CUSTOMIZATION:-0}" != 1 ]; then
+  modprobe "$kvm_module" || fail "cannot load $kvm_module"
+  test -c /dev/kvm || fail 'nested KVM device is unavailable'
+fi
 install -d -m 0755 /etc/modules-load.d
 printf '%s\n' "$kvm_module" > /etc/modules-load.d/thot-kvm.conf
 if id libvirt-qemu >/dev/null 2>&1; then
+  usermod -aG libvirt-qemu thot-student || fail 'cannot grant the Thot account access to QEMU-owned capture overlays'
   usermod -aG kvm libvirt-qemu || fail 'cannot grant QEMU access to the KVM device'
 fi
 
@@ -53,6 +62,12 @@ SocketMode=0660
 EOF
 systemctl daemon-reload
 
+if [ "${THOT_IMAGE_CUSTOMIZATION:-0}" = 1 ]; then
+  systemctl enable libvirtd.service || fail 'cannot enable libvirt service'
+  systemctl enable virtlogd.socket || fail 'cannot enable virtlogd socket'
+  exit 0
+fi
+
 systemctl start polkit.service || fail 'cannot start PolicyKit'
 systemctl enable --now virtlogd.socket || fail 'cannot start virtlogd socket'
 if systemctl cat virtlockd.socket >/dev/null 2>&1; then
@@ -65,33 +80,8 @@ systemctl enable --now libvirtd.service || fail 'cannot start libvirtd'
 
 mkdir -p /work
 chmod 0755 /work
-network_xml=/usr/share/libvirt/networks/default.xml
-test -r "$network_xml" || fail 'libvirt default network XML is missing'
-third_octet=124
-while [ "$third_octet" -lt 255 ]; do
-  subnet="192.168.$third_octet.0/24"
-  if ! ip -4 route show exact "$subnet" | grep -q . \
-    && ! ip -4 address show | grep -q "192.168.$third_octet."; then
-    break
-  fi
-  third_octet=$((third_octet + 1))
-done
-[ "$third_octet" -lt 255 ] || fail 'cannot find a non-overlapping subnet for nested libvirt'
-network_prefix="192.168.$third_octet"
-if virsh -c qemu:///system net-info default >/dev/null 2>&1; then
-  if virsh -c qemu:///system net-info default | grep -Eq '^[[:space:]]*Active:[[:space:]]+yes'; then
-    virsh -c qemu:///system net-destroy default || fail 'cannot stop overlapping default network'
-  fi
-  virsh -c qemu:///system net-undefine default || fail 'cannot replace packaged default network'
-fi
-private_network_xml=/run/thot-libvirt-default.xml
-sed "s/192\\.168\\.122/$network_prefix/g" "$network_xml" > "$private_network_xml"
-virsh -c qemu:///system net-define "$private_network_xml" || fail 'cannot define isolated nested libvirt network'
-rm -f "$private_network_xml"
-virsh -c qemu:///system net-autostart default || fail 'cannot enable libvirt default network at boot'
-if ! virsh -c qemu:///system net-info default | grep -Eq '^[[:space:]]*Active:[[:space:]]+yes'; then
-  virsh -c qemu:///system net-start default || fail 'cannot start libvirt default network'
-fi
+# Imported nested student VMs stay disconnected. The outer Debian guest may join
+# an administrator-provisioned isolated lab network for network test operations.
 
 socket=/run/libvirt/libvirt-sock
 test -S "$socket" || fail "libvirt socket is missing at $socket"

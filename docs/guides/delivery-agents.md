@@ -1,5 +1,24 @@
 # Deliverable intake agents
 
+## On-demand roster and inventory
+
+Use `thot validate --instance ID` before preparing a roster. Validation
+reads local inventory without writing or starting OAuth. It identifies
+unverified Drive sources. Run `thot instance prepare --instance ID` to
+list Drive metadata, then `thot instance review --instance ID` to inspect
+assignments. Use `thot instance assign --instance ID --student ID --delivery ROLE --file NAME`
+for a unique local file. For ambiguous files or Drive, specify `--source SOURCE --locator LOCATOR`
+instead of `--file NAME`. Corrections persist in `overrides.yaml`.
+If a configured CSV reference fails, fix the cell or assign the file
+explicitly. A filename match cannot replace an invalid reference.
+
+
+**Implemented intake preparation.** [Instance preparation](../on-demand-architecture-migration/006-instance-flow-plan.md) imports every extra CSV column before matching submissions. URL-only instances skip delivery inventory. For file roles, use local originals, Drive or both. Instance source IDs override project defaults. An explicit CSV reference is checked against the inventory and remains available as a property. `instance assign` saves reviewed corrections for later preparation. Keep downloads deferred until acquisition.
+
+> **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
+
+This guide covers intake in the existing sandbox and daemon workflows. For the target staging and release contract, see [ADR 0011](../decisions/0011-deliverable-lifecycle-as-workflow-tests.md).
+
 Thot reads student work through a read-only delivery agent. The agent separates the location of submissions from evaluation configuration, so the sandbox runner and grading workflow use the same `list` and `get` contract regardless of where files are stored.
 
 ```mermaid
@@ -103,7 +122,7 @@ headless device-code login.
 ```sh
 thot deliveries list ./course-project
 thot deliveries get assignment-17.zip ./course-project --output ./review/assignment-17.zip
-sudo thot sandbox run ./course-project
+(cd ./course-project && thot run)
 ```
 
 `get` refuses to overwrite an existing output. `thot run` processes one student at a time. For a local source it hashes and reads the professor's file directly, without making a host-side payload copy. For Google Drive it downloads only the current student's deliverable into private temporary staging, transfers it to the guest, then deletes that staged download after the student's tests. The original Drive file is never deleted. Results keep the name, size, available timestamps, provider identifiers/revision, and SHA-256, but not the deliverable bytes. The standalone `thot deliveries get` command intentionally writes a copy to the professor's requested output path.
@@ -127,8 +146,7 @@ are normalized to lower-case snake case, so `Website URL` becomes
 `website_url`; values such as `00123` retain their leading zeroes. Duplicate
 headers after normalization are rejected. These values are returned by the
 student API/export and are joined with assignment locators in the Alpine
-student context. JSONPath test binding is implemented in a later migration
-sprint, so this release does not yet pass those properties into test parameters.
+student context. Sandbox projects using `thot.dev/v4` can select these properties in test parameters with `$.student`. See [tests and parameters](creating_project.md#tests-and-parameters).
 
 For Alpine activities, a single reviewed assignment is exposed in the context
 as `student.deliverable`, and multiple assignments as an ordered

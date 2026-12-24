@@ -1,3 +1,6 @@
+//! Cold-start boot capture and bounded framebuffer diagnostics for Thot's libvirt test module.
+//! Author: Carlos; creation date unknown; last edited 2026-12-14.
+
 use super::{
     Failure, Ownership, Result, invalid, load_owned_vm, path_str, quote, read_metadata,
     require_space, safe_name, tool, virsh,
@@ -5,8 +8,10 @@ use super::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    ffi::CString,
     fs,
     io::Read,
+    os::unix::ffi::OsStrExt,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -15,7 +20,6 @@ use std::{
     time::{Duration, Instant},
 };
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
-use thot_test_sdk::TestContext;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,43 +41,76 @@ pub(super) struct BootCaptureParams {
 
 const MAX_DIAGNOSTIC_FRAMES: u32 = 56;
 const DIAGNOSTIC_FRAME_MAX_BYTES: u64 = 512 * 1024;
-
+/// Yes for Thot native test module behavior.
+///
+/// # Parameters
+/// This function takes no explicit parameters.
 fn yes() -> bool {
     true
 }
+/// Default delay for Thot native test module behavior.
+///
+/// # Parameters
+/// This function takes no explicit parameters.
 fn default_delay() -> u64 {
     60_000
 }
+/// Default detection timeout for Thot native test module behavior.
+///
+/// # Parameters
+/// This function takes no explicit parameters.
 fn default_detection_timeout() -> u64 {
     60_000
 }
-
+/// Default capture interval for Thot native test module behavior.
+///
+/// # Parameters
+/// This function takes no explicit parameters.
 fn default_capture_interval() -> u64 {
     400
 }
-
+/// Default diagnostic frame count for Thot native test module behavior.
+///
+/// # Parameters
+/// This function takes no explicit parameters.
 fn default_diagnostic_frame_count() -> u32 {
     16
 }
-
+/// Valid capture interval for Thot native test module behavior.
+///
+/// # Parameters
+/// - `interval_ms`: Value used by this operation.
 fn valid_capture_interval(interval_ms: u64) -> bool {
     (100..=2_000).contains(&interval_ms)
 }
-
+/// Valid diagnostic frame count for Thot native test module behavior.
+///
+/// # Parameters
+/// - `count`: Value used by this operation.
 fn valid_diagnostic_frame_count(count: u32) -> bool {
     count <= MAX_DIAGNOSTIC_FRAMES
 }
-
+/// Valid capture delay for Thot native test module behavior.
+///
+/// # Parameters
+/// - `delay_ms`: Value used by this operation.
 fn valid_capture_delay(delay_ms: u64) -> bool {
     delay_ms <= 150_000
 }
-
+/// Requested keys for Thot native test module behavior.
+///
+/// # Parameters
+/// - `position`: Value used by this operation.
 fn requested_keys(position: u32) -> Vec<&'static str> {
     let mut keys = vec!["KEY_DOWN"; position.saturating_sub(1) as usize];
     keys.push("KEY_ENTER");
     keys
 }
-
+/// Ordinal is visible for Thot native test module behavior.
+///
+/// # Parameters
+/// - `count`: Value used by this operation.
+/// - `position`: Value used by this operation.
 fn ordinal_is_visible(count: usize, position: u32) -> bool {
     position > 0 && count >= position as usize
 }
@@ -129,6 +166,10 @@ struct SerialCapture {
 }
 
 impl SerialCapture {
+    /// Start for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `uuid`: Value used by this operation.
     fn start(uuid: &str) -> Option<Self> {
         let mut child = Command::new("virsh")
             .args(["-c", "qemu:///system", "console", uuid])
@@ -161,7 +202,10 @@ impl SerialCapture {
             text: String::new(),
         })
     }
-
+    /// Sample for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn sample(&mut self) -> bool {
         while let Ok(bytes) = self.output.try_recv() {
             self.text.push_str(&String::from_utf8_lossy(&bytes));
@@ -175,7 +219,10 @@ impl SerialCapture {
         }
         is_menu(&self.text)
     }
-
+    /// Excerpt for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn excerpt(&self) -> String {
         self.text
             .chars()
@@ -186,6 +233,10 @@ impl SerialCapture {
 }
 
 impl Drop for SerialCapture {
+    /// Drop for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn drop(&mut self) {
         let _ = self.child.kill();
         self.input.take();
@@ -195,13 +246,16 @@ impl Drop for SerialCapture {
         }
     }
 }
-
+/// Run for Thot native test module behavior.
+///
+/// # Parameters
+/// This function takes no explicit parameters.
 pub(super) fn run(
     params: BootCaptureParams,
     request: &TestRequest,
-    ctx: &mut TestContext<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> std::result::Result<Observation, ModuleError> {
-    match capture(params, request, ctx) {
+    match capture(params, request, progress) {
         Ok(value) => Ok(Observation {
             exit_code: value.get("exit_code").and_then(Value::as_i64).unwrap_or(0) as i32,
             stdout: {
@@ -225,11 +279,16 @@ pub(super) fn run(
         Err(Failure::Platform(message)) => Err(ModuleError::Infrastructure { message }),
     }
 }
-
+/// Capture for Thot native test module behavior.
+///
+/// # Parameters
+/// - `params`: Value used by this operation.
+/// - `request`: Value used by this operation.
+/// - `ctx`: Value used by this operation.
 fn capture(
     params: BootCaptureParams,
     request: &TestRequest,
-    ctx: &mut TestContext<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<Value> {
     if !safe_name(&params.name)
         || params
@@ -278,13 +337,12 @@ fn capture(
         "preparing boot-capture output directory",
     )?;
     let started = Instant::now();
-    ctx.progress("boot-attempt-prepare")
-        .map_err(|e| Failure::Platform(e.to_string()))?;
+    progress("boot-attempt-prepare")?;
     let attempt = context(
         prepare_attempt(&parent_dir, &parent, &parent_uuid, &parent_xml),
         "creating a disposable boot-capture VM",
     )?;
-    let result = run_attempt(&attempt, &params, &out, started, ctx);
+    let result = run_attempt(&attempt, &params, &out, started, progress);
     let cleanup = cleanup_attempt(&attempt);
     match (result, cleanup) {
         (Ok(mut observation), Ok(cleanup)) => {
@@ -332,7 +390,11 @@ fn context<T>(result: Result<T>, phase: &str) -> Result<T> {
         Failure::Invalid(message) => Failure::Invalid(format!("{phase}: {message}")),
     })
 }
-
+/// Artifact paths for Thot native test module behavior.
+///
+/// # Parameters
+/// - `request`: Value used by this operation.
+/// - `root`: Value used by this operation.
 fn artifact_paths(request: &TestRequest, root: &Option<PathBuf>) -> Vec<Value> {
     request
         .output_specs
@@ -344,7 +406,10 @@ fn artifact_paths(request: &TestRequest, root: &Option<PathBuf>) -> Vec<Value> {
         .map(|spec| json!({"role":spec.role,"path":spec.path}))
         .collect()
 }
-
+/// Attempt resources for Thot native test module behavior.
+///
+/// # Parameters
+/// - `owner`: Value used by this operation.
 fn attempt_resources(owner: &AttemptOwner) -> Value {
     json!({
         "child_domain":owner.domain,
@@ -354,7 +419,10 @@ fn attempt_resources(owner: &AttemptOwner) -> Value {
         "private_firmware_variables":owner.nvram.is_some()
     })
 }
-
+/// Output root for Thot native test module behavior.
+///
+/// # Parameters
+/// - `request`: Value used by this operation.
 fn output_root(request: &TestRequest) -> Result<Option<PathBuf>> {
     if request.schema_version != 2 {
         return Ok(None);
@@ -438,7 +506,13 @@ fn output_root(request: &TestRequest) -> Result<Option<PathBuf>> {
     }
     Ok(Some(canonical))
 }
-
+/// Create an isolated cold-boot attempt with owned overlays and private firmware variables.
+///
+/// # Parameters
+/// - `parent_dir`: directory containing the imported VM's ownership record and disks.
+/// - `parent`: verified ownership record for the imported VM.
+/// - `parent_uuid`: libvirt UUID that identifies the imported parent domain.
+/// - `parent_xml`: validated parent XML used as a template for the transient child.
 fn prepare_attempt(
     parent_dir: &Path,
     parent: &Ownership,
@@ -453,6 +527,18 @@ fn prepare_attempt(
     let attempts = parent_dir.join("attempts");
     fs::create_dir_all(&attempts)
         .map_err(|error| Failure::Platform(format!("creating boot-attempt directory: {error}")))?;
+    for path in [
+        parent_dir.parent().unwrap_or(parent_dir),
+        parent_dir,
+        attempts.as_path(),
+    ] {
+        set_qemu_group_access(path, 0o2710).map_err(|error| {
+            Failure::Platform(format!(
+                "allowing libvirt to traverse {}: {error:?}",
+                path.display()
+            ))
+        })?;
+    }
     if attempts
         .canonicalize()
         .map_err(|error| Failure::Platform(format!("resolving boot-attempt directory: {error}")))?
@@ -463,14 +549,20 @@ fn prepare_attempt(
     let dir = attempts.join(&short);
     fs::create_dir(&dir)
         .map_err(|error| Failure::Platform(format!("creating boot-attempt workspace: {error}")))?;
+    set_qemu_group_access(&dir, 0o2710).map_err(|error| {
+        Failure::Platform(format!(
+            "allowing libvirt to traverse {}: {error:?}",
+            dir.display()
+        ))
+    })?;
     let required_space = parent.disk_paths.iter().try_fold(0_u64, |total, path| {
         context(
-            virtual_disk_size(path),
-            &format!("reading imported disk size for {}", path.display()),
+            allocated_disk_size(path),
+            &format!("reading imported disk allocation for {}", path.display()),
         )
         .map(|size| total.saturating_add(size))
     })?;
-    require_space(&dir, required_space.saturating_add(1024 * 1024 * 1024))?;
+    require_space(&dir, attempt_space_budget(required_space))?;
     let domain = format!("{}-boot-{}", parent.domain, &short[..12]);
     let mut disks = Vec::new();
     for (index, base) in parent.disk_paths.iter().enumerate() {
@@ -495,12 +587,7 @@ fn prepare_attempt(
                 overlay.display()
             ))
         })?;
-        fs::set_permissions(&overlay, fs::Permissions::from_mode(0o600)).map_err(|error| {
-            Failure::Platform(format!(
-                "setting boot-attempt disk overlay permissions {}: {error}",
-                overlay.display()
-            ))
-        })?;
+        set_qemu_group_access(&overlay, 0o660)?;
         disks.push(overlay);
     }
     let nvram = if parent.efi {
@@ -516,12 +603,7 @@ fn prepare_attempt(
                 target.display()
             ))
         })?;
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).map_err(|error| {
-            Failure::Platform(format!(
-                "setting boot-attempt EFI variable permissions {}: {error}",
-                target.display()
-            ))
-        })?;
+        set_qemu_group_access(&target, 0o660)?;
         Some(target)
     } else {
         None
@@ -590,15 +672,55 @@ fn prepare_attempt(
     Ok(Attempt { dir, owner })
 }
 
+/// Grant the QEMU group access to one boot-attempt directory or file.
+///
+/// The Thot account is a member of `libvirt-qemu`; setgid directories preserve
+/// that group for newly created files. QEMU can traverse private directories
+/// and read or write files without making them accessible to other users.
+///
+/// # Parameters
+/// - `path`: owned path whose group and permission mode are being restricted.
+/// - `mode`: Unix mode that grants the QEMU group only the required access.
+fn set_qemu_group_access(path: &Path, mode: u32) -> Result<()> {
+    let group = CString::new("libvirt-qemu").expect("group name has no NUL bytes");
+    let entry = unsafe { libc::getgrnam(group.as_ptr()) };
+    if entry.is_null() {
+        return Err(Failure::Platform("libvirt-qemu group is missing".into()));
+    }
+    let gid = unsafe { (*entry).gr_gid };
+    let encoded = CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| Failure::Platform(format!("encoding attempt file path: {error}")))?;
+    if unsafe { libc::chown(encoded.as_ptr(), libc::geteuid(), gid) } != 0 {
+        return Err(Failure::Platform(format!(
+            "assigning {} to the libvirt-qemu group: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
+        Failure::Platform(format!(
+            "setting QEMU access mode on {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+/// Run attempt for Thot native test module behavior.
+///
+/// # Parameters
+/// - `attempt`: Value used by this operation.
+/// - `params`: Value used by this operation.
+/// - `out`: Value used by this operation.
+/// - `began`: Value used by this operation.
+/// - `ctx`: Value used by this operation.
 fn run_attempt(
     attempt: &Attempt,
     params: &BootCaptureParams,
     out: &Option<PathBuf>,
     began: Instant,
-    ctx: &mut TestContext<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<Value> {
-    ctx.progress("boot-attempt-start")
-        .map_err(|e| Failure::Platform(e.to_string()))?;
+    progress("boot-attempt-start")?;
     let mut last_frame = false;
     let mut capture_diagnostic = None;
     let mut serial = SerialCapture::start(&attempt.owner.uuid);
@@ -738,10 +860,10 @@ fn run_attempt(
             } else {
                 HighlightedRowResult::not_applicable()
             };
-            if highlighted_row.is_first_entry {
-                if let Some(entry) = &highlighted_row.text {
-                    ocr_result.text = merge_highlighted_entry(&ocr_result.text, entry);
-                }
+            if highlighted_row.is_first_entry
+                && let Some(entry) = &highlighted_row.text
+            {
+                ocr_result.text = merge_highlighted_entry(&ocr_result.text, entry);
             }
             let ocr_ms = ocr_started.elapsed().as_millis();
             if let Some(destination) = &destination {
@@ -1029,7 +1151,12 @@ struct PartialObservation<'a> {
     active_elapsed_ms: u128,
     wall_elapsed_ms: u128,
 }
-
+/// Partial observation for Thot native test module behavior.
+///
+/// # Parameters
+/// - `params`: Value used by this operation.
+/// - `began`: Value used by this operation.
+/// - `partial`: Value used by this operation.
 fn partial_observation(
     params: &BootCaptureParams,
     began: Instant,
@@ -1065,16 +1192,21 @@ fn capture_while_paused<T>(
         virsh(&["suspend", uuid], 10)?;
     }
     let result = capture();
-    if !already_paused {
-        if let Err(resume_error) = virsh(&["resume", uuid], 10) {
-            return Err(Failure::Platform(format!(
-                "could not resume VM after paused framebuffer capture: {resume_error:?}"
-            )));
-        }
+    if !already_paused && let Err(resume_error) = virsh(&["resume", uuid], 10) {
+        return Err(Failure::Platform(format!(
+            "could not resume VM after paused framebuffer capture: {resume_error:?}"
+        )));
     }
     Ok((result, pause_started.elapsed().as_millis()))
 }
-
+/// Persist capture trace for Thot native test module behavior.
+///
+/// # Parameters
+/// - `root`: Value used by this operation.
+/// - `params`: Value used by this operation.
+/// - `samples`: Value used by this operation.
+/// - `guest_running_elapsed`: Value used by this operation.
+/// - `wall_elapsed`: Value used by this operation.
 fn persist_capture_trace(
     root: &Path,
     params: &BootCaptureParams,
@@ -1098,7 +1230,11 @@ fn persist_capture_trace(
     fs::write(root.join("capture-diagnostics.json"), encoded)
         .map_err(|error| Failure::Platform(format!("writing capture diagnostic trace: {error}")))
 }
-
+/// Screenshot for Thot native test module behavior.
+///
+/// # Parameters
+/// - `uuid`: Value used by this operation.
+/// - `path`: Value used by this operation.
 fn screenshot(uuid: &str, path: &Path) -> Result<()> {
     let p = path_str(path)?;
     virsh(&["screenshot", uuid, "--file", p], 10)?;
@@ -1108,7 +1244,11 @@ fn screenshot(uuid: &str, path: &Path) -> Result<()> {
     }
     Ok(())
 }
-
+/// Save diagnostic frame for Thot native test module behavior.
+///
+/// # Parameters
+/// - `source`: Value used by this operation.
+/// - `destination`: Value used by this operation.
 fn save_diagnostic_frame(source: &Path, destination: &Path) -> Result<()> {
     use image::{ImageEncoder, imageops::FilterType};
     let image = image::open(source)
@@ -1137,14 +1277,35 @@ fn save_diagnostic_frame(source: &Path, destination: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-fn virtual_disk_size(path: &Path) -> Result<u64> {
+/// Return allocated storage for a qcow2 disk rather than its sparse virtual capacity.
+///
+/// # Parameters
+/// - `path`: imported qcow2 disk whose allocated bytes will be cloned by the attempt overlay.
+fn allocated_disk_size(path: &Path) -> Result<u64> {
     let output = tool("qemu-img", &["info", "--output=json", path_str(path)?], 30)?;
     let info: Value = serde_json::from_str(&output)
         .map_err(|error| invalid(format!("invalid qemu-img info output: {error}")))?;
-    info.get("virtual-size")
+    info.get("actual-size")
         .and_then(Value::as_u64)
-        .ok_or_else(|| invalid("qemu-img info omitted the virtual disk size"))
+        .or_else(|| {
+            fs::metadata(path)
+                .ok()
+                .map(|metadata| metadata.blocks().saturating_mul(512))
+        })
+        .ok_or_else(|| invalid("qemu-img info omitted the allocated disk size"))
+}
+
+/// Add bounded writable headroom for a disposable sparse boot overlay.
+///
+/// Boot capture pauses at the boot menu, so the retry clone needs room for its
+/// actual qcow2 backing allocation and 1 GiB of copy-on-write boot changes.
+/// Reserving its full virtual capacity made sparse multi-disk fixtures fail
+/// even when their measured allocations and expected writes fit comfortably.
+///
+/// # Parameters
+/// - `allocated_bytes`: combined actual allocation of imported qcow2 backings.
+fn attempt_space_budget(allocated_bytes: u64) -> u64 {
+    allocated_bytes.saturating_add(1024 * 1024 * 1024)
 }
 
 struct OcrResult {
@@ -1152,11 +1313,20 @@ struct OcrResult {
     status: &'static str,
     diagnostic: Option<String>,
 }
-
+/// Ocr for Thot native test module behavior.
+///
+/// # Parameters
+/// - `path`: Value used by this operation.
+/// - `languages`: Value used by this operation.
 fn ocr(path: &Path, languages: &[&str]) -> OcrResult {
     ocr_with_page_segmentation(path, languages, "6")
 }
-
+/// Ocr with page segmentation for Thot native test module behavior.
+///
+/// # Parameters
+/// - `path`: Value used by this operation.
+/// - `languages`: Value used by this operation.
+/// - `psm`: Value used by this operation.
 fn ocr_with_page_segmentation(path: &Path, languages: &[&str], psm: &str) -> OcrResult {
     let languages = languages.join("+");
     match Command::new("timeout")
@@ -1208,6 +1378,10 @@ struct HighlightedRowResult {
 }
 
 impl HighlightedRowResult {
+    /// Not applicable for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn not_applicable() -> Self {
         Self {
             status: "not_applicable",
@@ -1217,7 +1391,12 @@ impl HighlightedRowResult {
         }
     }
 }
-
+/// Recognize highlighted row for Thot native test module behavior.
+///
+/// # Parameters
+/// - `frame`: Value used by this operation.
+/// - `output_dir`: Value used by this operation.
+/// - `languages`: Value used by this operation.
 fn recognize_highlighted_row(
     frame: &Path,
     output_dir: &Path,
@@ -1268,7 +1447,10 @@ fn recognize_highlighted_row(
         diagnostic: result.diagnostic,
     }
 }
-
+/// Highlighted row crop for Thot native test module behavior.
+///
+/// # Parameters
+/// - `image`: Value used by this operation.
 fn highlighted_row_crop(image: &image::RgbImage) -> Option<(image::RgbImage, bool)> {
     use image::{Rgb, imageops::FilterType};
 
@@ -1387,7 +1569,7 @@ fn highlighted_row_crop(image: &image::RgbImage) -> Option<(image::RgbImage, boo
         crop_height.saturating_mul(scale),
         FilterType::Lanczos3,
     );
-    let border = (scale * 3) as u32;
+    let border = scale * 3;
     let mut bordered = image::RgbImage::from_pixel(
         enlarged.width().saturating_add(border * 2),
         enlarged.height().saturating_add(border * 2),
@@ -1401,7 +1583,11 @@ fn highlighted_row_crop(image: &image::RgbImage) -> Option<(image::RgbImage, boo
     );
     Some((bordered, first_entry))
 }
-
+/// Merge highlighted entry for Thot native test module behavior.
+///
+/// # Parameters
+/// - `screen_text`: Value used by this operation.
+/// - `highlighted_entry`: Value used by this operation.
 fn merge_highlighted_entry(screen_text: &str, highlighted_entry: &str) -> String {
     let highlighted_entry = highlighted_entry.trim();
     let normalized_entry = normalize_menu_line(highlighted_entry);
@@ -1425,14 +1611,20 @@ fn merge_highlighted_entry(screen_text: &str, highlighted_entry: &str) -> String
     }
     lines.join("\n")
 }
-
+/// Normalize menu line for Thot native test module behavior.
+///
+/// # Parameters
+/// - `line`: Value used by this operation.
 fn normalize_menu_line(line: &str) -> String {
     line.chars()
         .filter(|character| character.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
-
+/// Detect boot system for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value used by this operation.
 fn detect_boot_system(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
     let signals: [(&str, &[&str]); 7] = [
@@ -1469,18 +1661,28 @@ fn detect_boot_system(text: &str) -> Option<&'static str> {
             .then_some(*name)
     })
 }
-
+/// Is menu for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value used by this operation.
 fn is_menu(text: &str) -> bool {
     detect_boot_system(text).is_some()
 }
-
+/// Available ocr languages for Thot native test module behavior.
+///
+/// # Parameters
+/// - `output`: Value used by this operation.
 fn available_ocr_languages(output: &str) -> Vec<&'static str> {
     ["eng", "spa", "cat"]
         .into_iter()
         .filter(|language| output.lines().any(|line| line.trim() == *language))
         .collect()
 }
-
+/// Visible menu entries for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value used by this operation.
+/// - `_system`: Value used by this operation.
 fn visible_menu_entries(text: &str, _system: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -1507,11 +1709,18 @@ fn visible_menu_entries(text: &str, _system: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-
+/// Menu candidate stable for Thot native test module behavior.
+///
+/// # Parameters
+/// - `initial_candidate`: Value used by this operation.
+/// - `recheck_text`: Value used by this operation.
 fn menu_candidate_stable(initial_candidate: bool, recheck_text: Option<&str>) -> bool {
     initial_candidate && recheck_text.is_some_and(is_menu)
 }
-
+/// Visible option count for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value used by this operation.
 fn visible_option_count(text: &str) -> usize {
     text.lines()
         .map(str::trim)
@@ -1533,7 +1742,10 @@ fn visible_option_count(text: &str) -> usize {
         })
         .count()
 }
-
+/// Cleanup attempt for Thot native test module behavior.
+///
+/// # Parameters
+/// - `attempt`: Value used by this operation.
 fn cleanup_attempt(attempt: &Attempt) -> Result<Value> {
     let found = match virsh(&["domuuid", &attempt.owner.domain], 20) {
         Ok(found) => found,
@@ -1560,7 +1772,12 @@ fn cleanup_attempt(attempt: &Attempt) -> Result<Value> {
     fs::remove_dir_all(&attempt.dir)?;
     Ok(json!({"domain_removed":true,"files_removed":true,"stop_method":stop_method}))
 }
-
+/// Validate attempt xml for Thot native test module behavior.
+///
+/// # Parameters
+/// - `xml`: Value used by this operation.
+/// - `owner`: Value used by this operation.
+/// - `dir`: Value used by this operation.
 fn validate_attempt_xml(xml: &str, owner: &AttemptOwner, dir: &Path) -> Result<()> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| invalid(e.to_string()))?;
     let domain_name = doc
@@ -1614,12 +1831,18 @@ fn validate_attempt_xml(xml: &str, owner: &AttemptOwner, dir: &Path) -> Result<(
     }
     Ok(())
 }
-
+/// Uuid is absent for Thot native test module behavior.
+///
+/// # Parameters
+/// - `uuid`: Value used by this operation.
 fn uuid_is_absent(uuid: &str) -> Result<bool> {
     let output = virsh(&["list", "--all", "--uuid"], 20)?;
     Ok(!output.lines().any(|line| line.trim() == uuid))
 }
-
+/// Reap attempts for Thot native test module behavior.
+///
+/// # Parameters
+/// - `parent`: Owned libvirt workspace whose capture attempt directories are inspected and reaped.
 pub(super) fn reap_attempts(parent: &Path) -> Result<()> {
     let root = parent.join("attempts");
     if !root.exists() {
@@ -1688,14 +1911,27 @@ pub(super) fn reap_attempts(parent: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        available_ocr_languages, detect_boot_system, highlighted_row_crop, menu_candidate_stable,
-        merge_highlighted_entry, ordinal_is_visible, requested_keys, select_menu_position,
-        valid_capture_delay, valid_capture_interval, valid_diagnostic_frame_count,
-        visible_menu_entries,
+        attempt_space_budget, available_ocr_languages, detect_boot_system, highlighted_row_crop,
+        menu_candidate_stable, merge_highlighted_entry, ordinal_is_visible, requested_keys,
+        select_menu_position, valid_capture_delay, valid_capture_interval,
+        valid_diagnostic_frame_count, visible_menu_entries,
     };
     use std::{cell::RefCell, time::Instant};
 
+    /// Keep sparse boot retries within allocated backing size plus bounded write headroom.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
     #[test]
+    fn sparse_boot_attempt_budget_uses_allocated_bytes() {
+        assert_eq!(attempt_space_budget(14_910_423_040), 15_984_164_864);
+    }
+
+    #[test]
+    /// Capture delay stays within the attempt budget for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn capture_delay_stays_within_the_attempt_budget() {
         assert!(valid_capture_delay(0));
         assert!(valid_capture_delay(150_000));
@@ -1703,6 +1939,10 @@ mod tests {
     }
 
     #[test]
+    /// Capture interval and diagnostic frame count are bounded for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn capture_interval_and_diagnostic_frame_count_are_bounded() {
         assert!(valid_capture_interval(100));
         assert!(valid_capture_interval(400));
@@ -1715,6 +1955,10 @@ mod tests {
     }
 
     #[test]
+    /// Menu positions produce one based down and enter sequences for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn menu_positions_produce_one_based_down_and_enter_sequences() {
         assert_eq!(requested_keys(1), ["KEY_ENTER"]);
         assert_eq!(requested_keys(2), ["KEY_DOWN", "KEY_ENTER"]);
@@ -1722,12 +1966,20 @@ mod tests {
     }
 
     #[test]
+    /// Menu option count ignores the grub header and help footer for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn menu_option_count_ignores_the_grub_header_and_help_footer() {
         let text = "GNU GRUB version 2.12\nArch Linux\nWindows Boot Manager\nUse the arrow keys to select an entry";
         assert_eq!(visible_menu_entries(text, "grub").len(), 2);
     }
 
     #[test]
+    /// Highlighted grub row is cropped from a bright horizontal bar for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn highlighted_grub_row_is_cropped_from_a_bright_horizontal_bar() {
         let mut frame = image::RgbImage::from_pixel(640, 400, image::Rgb([0, 0, 0]));
         for y in 130..133 {
@@ -1758,6 +2010,10 @@ mod tests {
     }
 
     #[test]
+    /// Highlighted grub row after the first entry is not moved to the top for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn highlighted_grub_row_after_the_first_entry_is_not_moved_to_the_top() {
         let mut frame = image::RgbImage::from_pixel(640, 400, image::Rgb([0, 0, 0]));
         for y in 130..133 {
@@ -1781,6 +2037,10 @@ mod tests {
     }
 
     #[test]
+    /// Highlighted row text is inserted before other grub entries once for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn highlighted_row_text_is_inserted_before_other_grub_entries_once() {
         let text = "GNU GRUB version 2.12\n\nAdvanced options for Arch Linux\nWindows Boot Manager";
         let merged = merge_highlighted_entry(text, "Arch Linux");
@@ -1794,6 +2054,10 @@ mod tests {
     }
 
     #[test]
+    /// Selection uses a fake console and captures highlight before enter for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn selection_uses_a_fake_console_and_captures_highlight_before_enter() {
         let sent = RefCell::new(Vec::new());
         let captured_after = RefCell::new(None);
@@ -1817,6 +2081,10 @@ mod tests {
     }
 
     #[test]
+    /// Unavailable menu ordinal is left unselected for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn unavailable_menu_ordinal_is_left_unselected() {
         assert!(ordinal_is_visible(3, 3));
         assert!(!ordinal_is_visible(2, 3));
@@ -1824,6 +2092,10 @@ mod tests {
     }
 
     #[test]
+    /// Disappeared or unreadable menu candidate is not selectable for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn disappeared_or_unreadable_menu_candidate_is_not_selectable() {
         assert!(menu_candidate_stable(
             true,
@@ -1835,12 +2107,20 @@ mod tests {
     }
 
     #[test]
+    /// Supported ocr languages are selected from installed data for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn supported_ocr_languages_are_selected_from_installed_data() {
         assert_eq!(available_ocr_languages("eng\nspa\nosd\n"), ["eng", "spa"]);
         assert!(available_ocr_languages("osd\n").is_empty());
     }
 
     #[test]
+    /// Detects common bootloaders in english spanish and catalan for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn detects_common_bootloaders_in_english_spanish_and_catalan() {
         assert_eq!(detect_boot_system("GNU GRUB version 2.12"), Some("grub"));
         assert_eq!(detect_boot_system("ISOLINUX 6.04 boot:"), Some("isolinux"));
@@ -1863,6 +2143,10 @@ mod tests {
     }
 
     #[test]
+    /// Extracts visible menu lines for yaml result for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This function takes no explicit parameters.
     fn extracts_visible_menu_lines_for_yaml_result() {
         let entries = visible_menu_entries(
             "GNU GRUB version 2.12\nDebian GNU/Linux\nWindows Boot Manager\nUse the arrow keys to select",

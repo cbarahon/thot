@@ -1,12 +1,21 @@
+//! Native disk inventory and read-only Linux/Windows partition probes for Thot.
+//! Author: Carlos; creation date unknown; last edited by Codex on 2026-12-16.
+
+#[path = "disk/inventory.rs"]
 mod inventory;
+#[path = "disk/ova.rs"]
 mod ova;
+mod ovf_units;
+#[path = "disk/tinycore.rs"]
+mod tinycore;
+mod vmdk;
 #[path = "disk/windows.rs"]
 mod windows;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     io::{Read, Seek, SeekFrom},
     num::NonZeroU32,
@@ -14,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
-use thot_test_sdk::{TestContext, parameters, serve};
+use thot_test_sdk::{TestContext, parameters, serve, standalone};
 
 const FORMATS: &[(&str, &str)] = &[
     ("vdi", "vdi"),
@@ -33,12 +42,27 @@ struct DiskParameters {
     #[serde(default)]
     disk_name: Option<String>,
 }
-
+/// Main for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 fn main() -> std::process::ExitCode {
-    serve(run)
+    if std::env::args_os().nth(1).is_some() {
+        run_cli()
+    } else {
+        serve(run)
+    }
+}
+/// Run for Thot native test module behavior.
+///
+/// # Parameters
+/// - `request`: Value consumed by this function.
+/// - `_`: Value consumed by this function.
+fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, ModuleError> {
+    run_operation(request)
 }
 
-fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, ModuleError> {
+fn run_operation(request: &TestRequest) -> Result<Observation, ModuleError> {
     let operation = &request.operation;
     if operation == "ova/inspect_disks" {
         return inventory::inspect_ova(request);
@@ -58,18 +82,128 @@ fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, Module
     };
     match operation.as_str() {
         "libguestfs/disk_info" => disk_info(&disk, objects),
-        "libguestfs/linux_tinycore_info" => tinycore_info(&disk, objects),
+        "libguestfs/linux_tinycore_info" => tinycore::inspect(&disk, &objects),
         _ => Err(ModuleError::InvalidRequest {
             message: format!("unsupported disk operation {operation:?}"),
         }),
     }
 }
 
+fn run_cli() -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    let mut args = std::env::args().skip(1);
+    let Some(operation) = args.next() else {
+        standalone::diagnostic("invalid_invocation", "missing operation ID");
+        return standalone::invalid_invocation();
+    };
+    let allowed: &[&str] = match operation.as_str() {
+        "ova/inspect_disks" => &["ova", "imported_vm"],
+        "libguestfs/disk_info" | "libguestfs/linux_tinycore_info" => &["disk_path", "disk_name"],
+        "libguestfs/linux_rootfs_info" | "libguestfs/windows_system_info" => &[
+            "disk_path",
+            "disk_name",
+            "ova",
+            "imported_vm",
+            "disk_id",
+            "partition_number",
+        ],
+        _ => {
+            standalone::diagnostic(
+                "invalid_invocation",
+                format!("unsupported operation {operation:?}"),
+            );
+            return standalone::invalid_invocation();
+        }
+    };
+    let raw = match standalone::named(&args.collect::<Vec<_>>(), allowed) {
+        Ok(raw) => raw,
+        Err(message) => {
+            standalone::diagnostic("invalid_invocation", message);
+            return standalone::invalid_invocation();
+        }
+    };
+    if raw.values().any(|values| values.len() != 1) {
+        standalone::diagnostic(
+            "invalid_invocation",
+            "each parameter accepts exactly one value",
+        );
+        return standalone::invalid_invocation();
+    }
+    let mut parameters = Map::new();
+    for (name, values) in raw {
+        let value = values.into_iter().next().expect("cardinality checked");
+        let value = if name == "partition_number" {
+            match value.parse::<u32>() {
+                Ok(number) => json!(number),
+                Err(_) => {
+                    standalone::diagnostic(
+                        "invalid_invocation",
+                        "partition_number must be a positive integer",
+                    );
+                    return standalone::invalid_invocation();
+                }
+            }
+        } else {
+            json!(value)
+        };
+        parameters.insert(name, value);
+    }
+    let request = TestRequest {
+        capture: None,
+        schema_version: 1,
+        key: thot_core::native_test::AttemptKey {
+            run_id: "standalone".into(),
+            unit_id: "standalone".into(),
+            platform_id: "kvm-debian".into(),
+            test_id: "standalone".into(),
+            repetition: 1,
+            attempt: 1,
+        },
+        operation,
+        parameters,
+        prior_results: Vec::new(),
+        output_dir: None,
+        output_specs: Vec::new(),
+    };
+    match run_operation(&request) {
+        Ok(observation) => {
+            print!("{}", observation.stdout);
+            if !observation.stdout.ends_with('\n') && !observation.stdout.is_empty() {
+                println!();
+            }
+            eprint!("{}", observation.stderr);
+            if !observation.stderr.ends_with('\n') && !observation.stderr.is_empty() {
+                eprintln!();
+            }
+            ExitCode::from(u8::try_from(observation.exit_code).unwrap_or(1))
+        }
+        Err(ModuleError::InvalidRequest { message }) => {
+            standalone::diagnostic("invalid_invocation", message);
+            standalone::invalid_invocation()
+        }
+        Err(ModuleError::Infrastructure { message }) => {
+            standalone::diagnostic("measurement_failed", message);
+            ExitCode::from(5)
+        }
+    }
+}
+/// Require inspection tools for Thot native test module behavior.
+///
+/// # Parameters
+/// - `operation`: Value consumed by this function.
+/// - `ova_input`: Value consumed by this function.
 fn require_inspection_tools(operation: &str, ova_input: bool) -> Result<(), ModuleError> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     require_inspection_tools_in_path(operation, ova_input, &path, inspection_platform_name())
 }
-
+/// Require inspection tools in path for Thot native test module behavior.
+///
+/// # Parameters
+/// - `operation`: Value consumed by this function.
+/// - `ova_input`: Value consumed by this function.
+/// - `path`: Value consumed by this function.
+/// - `platform`: Value consumed by this function.
 fn require_inspection_tools_in_path(
     operation: &str,
     ova_input: bool,
@@ -87,13 +221,17 @@ fn require_inspection_tools_in_path(
     }
     Ok(())
 }
-
+/// Required inspection tools for Thot native test module behavior.
+///
+/// # Parameters
+/// - `operation`: Value consumed by this function.
+/// - `ova_input`: Value consumed by this function.
 fn required_inspection_tools(operation: &str, ova_input: bool) -> Vec<&'static str> {
     let mut required = match operation {
         "ova/inspect_disks" => vec!["virt-filesystems", "virt-inspector", "guestfish"],
         "libguestfs/disk_info" => vec!["virt-filesystems"],
-        "libguestfs/linux_rootfs_info" => vec!["virt-filesystems", "virt-inspector"],
         "libguestfs/linux_tinycore_info" => vec!["virt-filesystems", "virt-ls", "guestfish"],
+        "libguestfs/linux_rootfs_info" => vec!["virt-filesystems", "virt-inspector"],
         "libguestfs/windows_system_info" => vec!["guestfish"],
         _ => Vec::new(),
     };
@@ -105,7 +243,11 @@ fn required_inspection_tools(operation: &str, ova_input: bool) -> Vec<&'static s
     }
     required
 }
-
+/// Command available in path for Thot native test module behavior.
+///
+/// # Parameters
+/// - `command`: Value consumed by this function.
+/// - `path`: Value consumed by this function.
 fn command_available_in_path(command: &str, path: &std::ffi::OsStr) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path).any(|directory| {
@@ -114,7 +256,10 @@ fn command_available_in_path(command: &str, path: &std::ffi::OsStr) -> bool {
             .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
     })
 }
-
+/// Inspection platform name for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 fn inspection_platform_name() -> &'static str {
     let Ok(os_release) = fs::read_to_string("/etc/os-release") else {
         return "sandbox";
@@ -132,7 +277,10 @@ struct Disk {
     path: PathBuf,
     format: &'static str,
 }
-
+/// Resolve disk for Thot native test module behavior.
+///
+/// # Parameters
+/// - `parameters`: Value consumed by this function.
 fn resolve_disk(parameters: DiskParameters) -> Result<Disk, ModuleError> {
     let path = parameters.disk_path;
     let Some(root) = [Path::new("/work"), Path::new("/run/thot/inputs")]
@@ -193,7 +341,10 @@ fn resolve_disk(parameters: DiskParameters) -> Result<Disk, ModuleError> {
         format,
     })
 }
-
+/// Image args for Thot native test module behavior.
+///
+/// # Parameters
+/// - `disk`: Value consumed by this function.
 fn image_args(disk: &Disk) -> [String; 3] {
     [
         format!("--format={}", disk.format),
@@ -201,7 +352,10 @@ fn image_args(disk: &Disk) -> [String; 3] {
         disk.path.display().to_string(),
     ]
 }
-
+/// Qemu virtual size for Thot native test module behavior.
+///
+/// # Parameters
+/// - `path`: Value consumed by this function.
 fn qemu_virtual_size(path: &Path) -> Result<u64, ModuleError> {
     let output = std::process::Command::new("qemu-img")
         .args([
@@ -230,14 +384,22 @@ fn qemu_virtual_size(path: &Path) -> Result<u64, ModuleError> {
             message: "qemu-img returned no virtual disk size".into(),
         })
 }
-
+/// Storage inventory for Thot native test module behavior.
+///
+/// # Parameters
+/// - `disk`: Value consumed by this function.
+/// - `deadline`: Value consumed by this function.
 fn storage_inventory(
     disk: &Disk,
     deadline: Instant,
 ) -> Result<Result<Vec<Value>, Observation>, ModuleError> {
     storage_objects(image_args(disk).into_iter(), deadline)
 }
-
+/// Storage objects for Thot native test module behavior.
+///
+/// # Parameters
+/// - `images`: Value consumed by this function.
+/// - `deadline`: Value consumed by this function.
 fn storage_objects(
     images: impl Iterator<Item = String>,
     deadline: Instant,
@@ -282,12 +444,18 @@ enum ImageSource {
 }
 
 impl ImageSource {
+    /// Disk for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn disk(&self) -> &Disk {
         match self {
             Self::Standalone(disk) | Self::Ova { disk, .. } => disk,
         }
     }
-
+    /// Identity for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// This method uses the current instance as its receiver, or accepts no explicit parameters.
     fn identity(&self) -> Value {
         match self {
             Self::Standalone(disk) => {
@@ -315,6 +483,10 @@ enum SystemInput {
 }
 
 impl SystemParameters {
+    /// Input for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `windows`: Value consumed by this function.
     fn input(self, windows: bool) -> Result<SystemInput, ModuleError> {
         match (
             self.disk_path,
@@ -348,7 +520,10 @@ impl SystemParameters {
         }
     }
 }
-
+/// Inspect system for Thot native test module behavior.
+///
+/// # Parameters
+/// - `request`: Value consumed by this function.
 fn inspect_system(request: &TestRequest) -> Result<Observation, ModuleError> {
     let windows = request.operation == "libguestfs/windows_system_info";
     let args: SystemParameters = parameters(request)?;
@@ -439,6 +614,11 @@ struct FishOutput {
 }
 
 impl ReadOnlyFish {
+    /// Open for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `disk`: Value consumed by this function.
+    /// - `deadline`: Value consumed by this function.
     fn open(disk: &Disk, deadline: Instant) -> Result<Self, ModuleError> {
         let seconds = deadline.saturating_duration_since(Instant::now()).as_secs();
         if seconds == 0 {
@@ -482,7 +662,11 @@ impl ReadOnlyFish {
         fish.required(&["run"])?;
         Ok(fish)
     }
-
+    /// Command for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `args`: Value consumed by this function.
+    /// - `optional`: Value consumed by this function.
     fn command(&self, args: &[&str], optional: bool) -> Result<FishOutput, ModuleError> {
         let mut diagnostics = self.diagnostics.as_file();
         diagnostics.set_len(0).map_err(fish_io_error)?;
@@ -518,11 +702,17 @@ impl ReadOnlyFish {
             stderr,
         })
     }
-
+    /// Call for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `args`: Value consumed by this function.
     fn call(&self, args: &[&str]) -> Result<FishOutput, ModuleError> {
         self.command(args, true)
     }
-
+    /// Required for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `args`: Value consumed by this function.
     fn required(&self, args: &[&str]) -> Result<String, ModuleError> {
         let output = self.command(args, false)?;
         if !output.ok {
@@ -530,7 +720,10 @@ impl ReadOnlyFish {
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
-
+    /// Optional for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `args`: Value consumed by this function.
     fn optional(&self, args: &[&str]) -> Result<Option<String>, ModuleError> {
         let output = self.call(args)?;
         Ok(output
@@ -538,7 +731,10 @@ impl ReadOnlyFish {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
             .filter(|text| !text.is_empty()))
     }
-
+    /// File for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `path`: Value consumed by this function.
     fn file(&self, path: &str) -> Result<Option<String>, ModuleError> {
         const MAX_TEXT_BYTES: u64 = 32 * 1024;
         if !self.exists("is-file", path)? {
@@ -552,11 +748,18 @@ impl ReadOnlyFish {
         }
         self.optional(&["cat", path])
     }
-
+    /// Exists for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `kind`: Value consumed by this function.
+    /// - `path`: Value consumed by this function.
     fn exists(&self, kind: &str, path: &str) -> Result<bool, ModuleError> {
         Ok(self.optional(&[kind, path])?.as_deref() == Some("true"))
     }
-
+    /// Selected partition for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `number`: Value consumed by this function.
     fn selected_partition(&self, number: NonZeroU32) -> Result<Value, ModuleError> {
         let devices = self.required(&["list-devices"])?;
         let devices: Vec<_> = devices.lines().collect();
@@ -599,7 +802,10 @@ impl ReadOnlyFish {
             "filesystem_label": self.optional(&["vfs-label", path])?,
         }))
     }
-
+    /// Roots on for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `device`: Value consumed by this function.
     fn roots_on(&self, device: &str) -> Result<(Vec<String>, bool), ModuleError> {
         let output = self.call(&["inspect-os"])?;
         if !output.ok {
@@ -616,11 +822,17 @@ impl ReadOnlyFish {
 }
 
 impl Drop for ReadOnlyFish {
+    /// Drop for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn drop(&mut self) {
         let _ = ova::bounded_output("guestfish", &[&self.remote, "exit"], 5);
     }
 }
-
+/// Inspector device for Thot native test module behavior.
+///
+/// # Parameters
+/// - `root`: Value consumed by this function.
 fn inspector_device(root: &str) -> (&str, Option<&str>) {
     if let Some(device_path) = root.strip_prefix("btrfsvol:")
         && let Some(delimiter) = device_path
@@ -633,11 +845,18 @@ fn inspector_device(root: &str) -> (&str, Option<&str>) {
     }
     (root, None)
 }
-
+/// Fish io error for Thot native test module behavior.
+///
+/// # Parameters
+/// - `error`: Value consumed by this function.
 fn fish_io_error(error: std::io::Error) -> ModuleError {
     fish_error("diagnostics", error.to_string().as_bytes())
 }
-
+/// Fish error for Thot native test module behavior.
+///
+/// # Parameters
+/// - `command`: Value consumed by this function.
+/// - `stderr`: Value consumed by this function.
 fn fish_error(command: &str, stderr: &[u8]) -> ModuleError {
     ModuleError::Infrastructure {
         message: format!(
@@ -649,7 +868,10 @@ fn fish_error(command: &str, stderr: &[u8]) -> ModuleError {
         ),
     }
 }
-
+/// Mount diagnostic for Thot native test module behavior.
+///
+/// # Parameters
+/// - `stderr`: Value consumed by this function.
 fn mount_diagnostic(stderr: &[u8]) -> String {
     let details: String = String::from_utf8_lossy(stderr).chars().take(512).collect();
     format!(
@@ -657,13 +879,21 @@ fn mount_diagnostic(stderr: &[u8]) -> String {
         details.trim()
     )
 }
-
+/// Encrypted for Thot native test module behavior.
+///
+/// # Parameters
+/// - `partition`: Value consumed by this function.
 fn encrypted(partition: &Value) -> bool {
     partition["filesystem_type"]
         .as_str()
         .is_some_and(|kind| kind.eq_ignore_ascii_case("bitlocker") || kind == "crypto_LUKS")
 }
-
+/// Linux partition info for Thot native test module behavior.
+///
+/// # Parameters
+/// - `image`: Value consumed by this function.
+/// - `number`: Value consumed by this function.
+/// - `deadline`: Value consumed by this function.
 fn linux_partition_info(
     image: &ImageSource,
     number: NonZeroU32,
@@ -811,11 +1041,17 @@ fn linux_partition_info(
     observation["root_candidates"] = json!(candidates);
     Ok(observation)
 }
-
+/// Linux mount options for Thot native test module behavior.
+///
+/// # Parameters
+/// - `subvolume_id`: Value consumed by this function.
 fn linux_mount_options(subvolume_id: Option<u64>) -> String {
     subvolume_id.map_or_else(|| "ro".to_owned(), |id| format!("ro,subvolid={id}"))
 }
-
+/// Parse subvolumes for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value consumed by this function.
 fn parse_subvolumes(text: &str) -> Option<Vec<(u64, String)>> {
     let mut volumes = Vec::new();
     let mut id = None;
@@ -835,7 +1071,10 @@ fn parse_subvolumes(text: &str) -> Option<Vec<(u64, String)>> {
     let count = text.lines().filter(|line| line.starts_with('[')).count();
     (volumes.len() == count && (count > 0 || text.trim().is_empty())).then_some(volumes)
 }
-
+/// Parse mountpoints for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value consumed by this function.
 fn parse_mountpoints(text: &str) -> Map<String, Value> {
     text.lines()
         .filter_map(|line| {
@@ -845,7 +1084,10 @@ fn parse_mountpoints(text: &str) -> Map<String, Value> {
         .take(64)
         .collect()
 }
-
+/// Parse os release for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value consumed by this function.
 fn parse_os_release(text: &str) -> Map<String, Value> {
     text.lines()
         .filter_map(|line| {
@@ -863,7 +1105,10 @@ fn parse_os_release(text: &str) -> Map<String, Value> {
         })
         .collect()
 }
-
+/// Parse fstab for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value consumed by this function.
 fn parse_fstab(text: &str) -> Vec<Value> {
     text.lines().filter_map(|line| {
         let mut fields = line.split_whitespace();
@@ -874,7 +1119,11 @@ fn parse_fstab(text: &str) -> Vec<Value> {
         Some(json!({"source": source, "mountpoint": target, "filesystem_type": fs, "options": options}))
     }).take(128).collect()
 }
-
+/// Disk info for Thot native test module behavior.
+///
+/// # Parameters
+/// - `disk`: Value consumed by this function.
+/// - `objects`: Value consumed by this function.
 fn disk_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleError> {
     let usage = run_tool(
         "virt-df",
@@ -899,7 +1148,11 @@ fn disk_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleErro
     });
     Ok(success(observation))
 }
-
+/// Rootfs info for Thot native test module behavior.
+///
+/// # Parameters
+/// - `disk`: Value consumed by this function.
+/// - `objects`: Value consumed by this function.
 fn rootfs_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleError> {
     let args = ["--no-applications".into(), "--no-icon".into()]
         .into_iter()
@@ -974,7 +1227,12 @@ fn rootfs_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleEr
     });
     Ok(success(observation))
 }
-
+/// Guest accounts for Thot native test module behavior.
+///
+/// # Parameters
+/// - `disk`: Value consumed by this function.
+/// - `guest_path`: Value consumed by this function.
+/// - `groups`: Value consumed by this function.
 fn guest_accounts(disk: &Disk, guest_path: &str, groups: bool) -> Vec<Value> {
     let args = image_args(disk)
         .into_iter()
@@ -986,329 +1244,28 @@ fn guest_accounts(disk: &Disk, guest_path: &str, groups: bool) -> Vec<Value> {
         .map(|output| parse_accounts(&String::from_utf8_lossy(&output.stdout), groups))
         .unwrap_or_default()
 }
-
-fn tinycore_info(disk: &Disk, objects: Vec<Value>) -> Result<Observation, ModuleError> {
-    let mut found = Vec::new();
-    for filesystem in objects.iter().filter(|item| item["type"] == "filesystem") {
-        let Some(device) = filesystem["name"].as_str() else {
-            continue;
-        };
-        let args = ["-lR".into(), "--csv".into()]
-            .into_iter()
-            .chain(image_args(disk))
-            .chain(["-m".into(), format!("{device}:/"), "/".into()])
-            .collect::<Vec<_>>();
-        let output = run_tool("virt-ls", &args)?;
-        if !output.status.success() {
-            continue;
-        }
-        for row in parse_csv(&String::from_utf8_lossy(&output.stdout))
-            .map_err(|message| ModuleError::Infrastructure { message })?
-        {
-            if row.len() < 4 || row[0] != "-" || !tinycore_initrd(&row[3]) {
-                continue;
-            }
-            if let Ok(size) = row[2].parse::<u64>() {
-                found.push((device.to_owned(), row[3].clone(), size));
-            }
-        }
-    }
-    if found.is_empty() {
-        return Ok(Observation {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: "no Tiny Core boot initramfs was found on the disk filesystems".into(),
-        });
-    }
-    if found.len() != 1 {
-        return Ok(Observation {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: format!(
-                "multiple possible Tiny Core initramfs files were found ({}); active boot image is ambiguous",
-                found.len()
-            ),
-        });
-    }
-    let (device, guest_path, compressed_size) = found.remove(0);
-    if compressed_size > 64 * 1024 * 1024 {
-        return Ok(Observation {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: "Tiny Core initramfs exceeds the 67108864 byte inspection limit".into(),
-        });
-    }
-    let local_path = PathBuf::from(format!(
-        "/tmp/thot-tinycore-{}-{}.gz",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("worker")
-    ));
-    let args = ["--ro".into()]
-        .into_iter()
-        .chain(image_args(disk))
-        .chain([
-            "-m".into(),
-            format!("{device}:/"),
-            "--".into(),
-            "download".into(),
-            guest_path.clone(),
-            local_path.display().to_string(),
-        ])
-        .collect::<Vec<_>>();
-    let downloaded = run_tool("guestfish", &args)?;
-    if !downloaded.status.success() {
-        return Ok(Observation {
-            exit_code: downloaded.status.code().unwrap_or(1),
-            stdout: String::new(),
-            stderr: String::from_utf8_lossy(&downloaded.stderr).into_owned(),
-        });
-    }
-    let result = inspect_tinycore(&local_path, &guest_path);
-    let _ = fs::remove_file(local_path);
-    let Some(info) = result? else {
-        return Ok(Observation {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: "candidate initramfs did not contain Tiny Core Linux markers".into(),
-        });
-    };
-    let filesystem = objects
-        .iter()
-        .find(|item| item["type"] == "filesystem" && item["name"] == device);
-    let observation = json!({
-        "distribution": "Tiny Core Linux", "version": info.version, "architecture": info.architecture,
-        "disk_path": disk.path, "disk_name": disk.path.file_name().and_then(|name| name.to_str()).unwrap_or_default(), "disk_format": disk.format,
-        "boot_image": {"partition": device, "path": guest_path, "compressed_size_bytes": compressed_size, "uncompressed_cpio_size_bytes": info.expanded_size},
-        "boot_storage_partition": {"device": device, "filesystem_type": filesystem.map(|item| item["filesystem_type"].clone()), "label": filesystem.map(|item| item["label"].clone()), "uuid": filesystem.map(|item| item["uuid"].clone()), "filesystem_size_bytes": filesystem.map(|item| item["size_bytes"].clone())},
-        "users": info.users, "groups": info.groups,
-        "inspection_notes": {"scope": "base Tiny Core initramfs; boot-time overlays and persistent backup data are not merged"}
-    });
-    Ok(success(observation))
-}
-
-fn tinycore_initrd(path: &str) -> bool {
-    let guest_path = Path::new(path);
-    if !guest_path.is_absolute()
-        || !guest_path.components().all(|component| {
-            matches!(
-                component,
-                std::path::Component::RootDir | std::path::Component::Normal(_)
-            )
-        })
-    {
-        return false;
-    }
-    let Some(name) = guest_path.file_name().and_then(|value| value.to_str()) else {
-        return false;
-    };
-    let name = name.to_ascii_lowercase();
-    let Some(stem) = name.strip_suffix(".gz") else {
-        return false;
-    };
-    stem == "rootfs"
-        || ["core", "tinycore", "microcore"]
-            .iter()
-            .any(|prefix| stem.starts_with(prefix))
-}
-
-struct TinyCoreInfo {
-    expanded_size: usize,
-    version: Option<String>,
-    architecture: Option<String>,
-    users: Vec<Value>,
-    groups: Vec<Value>,
-}
-
-fn inspect_tinycore(path: &Path, image_name: &str) -> Result<Option<TinyCoreInfo>, ModuleError> {
-    let compressed = fs::read(path).map_err(|error| ModuleError::Infrastructure {
-        message: format!("cannot read guestfish initramfs output: {error}"),
-    })?;
-    let mut expanded = Vec::new();
-    flate2::read::GzDecoder::new(compressed.as_slice())
-        .take(256 * 1024 * 1024 + 1)
-        .read_to_end(&mut expanded)
-        .map_err(|error| ModuleError::Infrastructure {
-            message: format!("Tiny Core initramfs is not a valid gzip stream: {error}"),
-        })?;
-    if expanded.len() > 256 * 1024 * 1024 {
-        return Err(ModuleError::Infrastructure {
-            message: "decompressed Tiny Core initramfs exceeds the 268435456 byte limit".into(),
-        });
-    }
-    let (files, paths) = parse_newc(&expanded)?;
-    let issue = files
-        .get("etc/issue")
-        .map(|v| String::from_utf8_lossy(v).to_ascii_lowercase())
-        .unwrap_or_default();
-    let release = ["etc/tc-release", "etc/os-release", "etc/version"]
-        .iter()
-        .filter_map(|name| files.get(*name))
-        .map(|v| String::from_utf8_lossy(v).to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let tinycore = paths.contains("etc/init.d/tc-config")
-        && (paths.contains("usr/bin/tce-load")
-            || paths.contains("usr/local/bin/tce-load")
-            || issue.contains("tiny core")
-            || issue.contains("tinycore")
-            || release.contains("tinycore")
-            || release.contains("tiny core"));
-    if !tinycore {
-        return Ok(None);
-    }
-    let text = format!("{issue}\n{release}");
-    let architecture = if ["pure64", "x86_64", "amd64"]
-        .iter()
-        .any(|part| text.contains(part))
-    {
-        Some("x86_64".to_owned())
-    } else if text.contains("aarch64") || text.contains("arm64") {
-        Some("aarch64".to_owned())
-    } else if text.contains("armv7") || text.contains("armhf") {
-        Some("armv7".to_owned())
-    } else if text.contains("i686") || text.contains("x86") {
-        Some("x86".to_owned())
-    } else {
-        None
-    };
-    let version = ["etc/tc-release", "etc/version", "etc/tce-version"]
-        .iter()
-        .find_map(|name| {
-            files
-                .get(*name)
-                .map(|value| String::from_utf8_lossy(value).trim().to_owned())
-                .filter(|value| !value.is_empty())
-        })
-        .or_else(|| {
-            let regex = regex::Regex::new(
-                r"(?i)(?:tiny\s*core|tinycore)[^0-9]{0,24}([0-9]+(?:\.[0-9]+){0,3})",
-            )
-            .ok()?;
-            regex
-                .captures(&text)
-                .and_then(|c| c.get(1))
-                .map(|v| v.as_str().to_owned())
-        })
-        .or_else(|| {
-            let name = Path::new(image_name).file_name()?.to_str()?;
-            let regex = regex::Regex::new(
-                r"(?i)^(?:tinycore|microcore|core)[-_]?([0-9]+(?:\.[0-9]+){0,3})\.gz$",
-            )
-            .ok()?;
-            regex
-                .captures(name)
-                .and_then(|c| c.get(1))
-                .map(|v| v.as_str().to_owned())
-        });
-    Ok(Some(TinyCoreInfo {
-        expanded_size: expanded.len(),
-        version,
-        architecture,
-        users: files
-            .get("etc/passwd")
-            .map(|v| parse_accounts(&String::from_utf8_lossy(v), false))
-            .unwrap_or_default(),
-        groups: files
-            .get("etc/group")
-            .map(|v| parse_accounts(&String::from_utf8_lossy(v), true))
-            .unwrap_or_default(),
-    }))
-}
-
-fn parse_newc(bytes: &[u8]) -> Result<(HashMap<String, Vec<u8>>, HashSet<String>), ModuleError> {
-    let mut offset = 0usize;
-    let mut files = HashMap::new();
-    let mut paths = HashSet::new();
-    let mut count = 0usize;
-    while offset < bytes.len() {
-        let end = offset
-            .checked_add(110)
-            .filter(|end| *end <= bytes.len())
-            .ok_or_else(|| ModuleError::Infrastructure {
-                message: "truncated CPIO header".into(),
-            })?;
-        if &bytes[offset..offset + 6] != b"070701" && &bytes[offset..offset + 6] != b"070702" {
-            return Err(ModuleError::Infrastructure {
-                message: "Tiny Core initramfs is not a supported newc CPIO archive".into(),
-            });
-        }
-        let field = |i: usize| -> Result<u32, ModuleError> {
-            let start = offset + 6 + i * 8;
-            let text = std::str::from_utf8(&bytes[start..start + 8]).map_err(|_| {
-                ModuleError::Infrastructure {
-                    message: "invalid CPIO header".into(),
-                }
-            })?;
-            u32::from_str_radix(text, 16).map_err(|_| ModuleError::Infrastructure {
-                message: "invalid CPIO header".into(),
-            })
-        };
-        let mode = field(1)?;
-        let size = field(6)? as usize;
-        let namesize = field(11)? as usize;
-        let name_end = end
-            .checked_add(namesize)
-            .filter(|v| *v <= bytes.len())
-            .ok_or_else(|| ModuleError::Infrastructure {
-                message: "truncated CPIO filename".into(),
-            })?;
-        if namesize == 0 || bytes[name_end - 1] != 0 {
-            return Err(ModuleError::Infrastructure {
-                message: "invalid CPIO filename".into(),
-            });
-        }
-        let name = std::str::from_utf8(&bytes[end..name_end - 1])
-            .map_err(|_| ModuleError::Infrastructure {
-                message: "CPIO filename is not UTF-8".into(),
-            })?
-            .trim_start_matches("./")
-            .trim_start_matches('/')
-            .to_owned();
-        let data_start = (name_end + 3) & !3;
-        let data_end = data_start
-            .checked_add(size)
-            .filter(|v| *v <= bytes.len())
-            .ok_or_else(|| ModuleError::Infrastructure {
-                message: "truncated CPIO file".into(),
-            })?;
-        if name == "TRAILER!!!" {
-            break;
-        }
-        count += 1;
-        paths.insert(name.clone());
-        if mode & 0o170000 == 0o100000
-            && [
-                "etc/passwd",
-                "etc/group",
-                "etc/issue",
-                "etc/tc-release",
-                "etc/os-release",
-                "etc/version",
-                "etc/tce-version",
-            ]
-            .contains(&name.as_str())
-            && size <= 2 * 1024 * 1024
-        {
-            files.insert(name, bytes[data_start..data_end].to_vec());
-        }
-        offset = (data_end + 3) & !3;
-    }
-    if count == 0 {
-        return Err(ModuleError::Infrastructure {
-            message: "CPIO archive has no entries".into(),
-        });
-    }
-    Ok((files, paths))
-}
-
+/// Parse accounts for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value consumed by this function.
+/// - `groups`: Value consumed by this function.
 fn parse_accounts(text: &str, groups: bool) -> Vec<Value> {
     text.lines().filter_map(|line| { let f=line.split(':').collect::<Vec<_>>(); if groups && f.len()>=4 { Some(json!({"group":f[0],"gid":f[2].parse::<u32>().ok(),"members":f[3].split(',').filter(|v| !v.is_empty()).collect::<Vec<_>>() })) } else if !groups && f.len()>=7 { Some(json!({"username":f[0],"uid":f[2].parse::<u32>().ok(),"gid":f[3].parse::<u32>().ok(),"home":f[5],"shell":f[6]})) } else { None } }).collect()
 }
-
+/// Run tool for Thot native test module behavior.
+///
+/// # Parameters
+/// - `tool`: Value consumed by this function.
+/// - `args`: Value consumed by this function.
 fn run_tool(tool: &str, args: &[String]) -> Result<std::process::Output, ModuleError> {
     run_tool_until(tool, args, Instant::now() + Duration::from_secs(120))
 }
-
+/// Run tool until for Thot native test module behavior.
+///
+/// # Parameters
+/// - `tool`: Value consumed by this function.
+/// - `args`: Value consumed by this function.
+/// - `deadline`: Value consumed by this function.
 fn run_tool_until(
     tool: &str,
     args: &[String],
@@ -1348,7 +1305,10 @@ fn run_tool_until(
     }
     Ok(output)
 }
-
+/// Parse filesystems csv for Thot native test module behavior.
+///
+/// # Parameters
+/// - `output`: Value consumed by this function.
 fn parse_filesystems_csv(output: &str) -> Result<Vec<Value>, String> {
     let rows = parse_csv(output)?;
     let Some(headers) = rows.first() else {
@@ -1403,7 +1363,10 @@ fn parse_filesystems_csv(output: &str) -> Result<Vec<Value>, String> {
         })
         .collect())
 }
-
+/// Parse usage csv for Thot native test module behavior.
+///
+/// # Parameters
+/// - `output`: Value consumed by this function.
 fn parse_usage_csv(output: &str) -> Result<Vec<Value>, String> {
     let rows = parse_csv(output)?;
     let Some(headers) = rows.first() else {
@@ -1447,7 +1410,10 @@ fn parse_usage_csv(output: &str) -> Result<Vec<Value>, String> {
         })
         .collect())
 }
-
+/// Parse csv for Thot native test module behavior.
+///
+/// # Parameters
+/// - `input`: Value consumed by this function.
 fn parse_csv(input: &str) -> Result<Vec<Vec<String>>, String> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
@@ -1481,11 +1447,14 @@ fn parse_csv(input: &str) -> Result<Vec<Vec<String>>, String> {
     }
     Ok(rows)
 }
-
+/// Success for Thot native test module behavior.
+///
+/// # Parameters
+/// - `observation`: Value consumed by this function.
 fn success(observation: Value) -> Observation {
     Observation {
         exit_code: 0,
-        stdout: serde_yaml::to_string(&observation).unwrap_or_default(),
+        stdout: serde_json::to_string(&observation).unwrap_or_default(),
         stderr: String::new(),
     }
 }
@@ -1500,7 +1469,27 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, ModuleError> {
 mod targeted_tests {
     use super::*;
 
+    /// Ensure inventory observations are emitted as complete JSON objects.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
     #[test]
+    fn inventory_observation_stdout_is_json() {
+        let expected = json!({
+            "schema_version": 1,
+            "disks": [{"disk_id": "disk1", "partition_scheme": "gpt"}],
+            "partitions": []
+        });
+        let observation = success(expected.clone());
+        let decoded: Value = serde_json::from_str(&observation.stdout).unwrap();
+
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    /// Enforces partition and input mode requirements for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn enforces_partition_and_input_mode_requirements() {
         let input = |value| serde_json::from_value::<SystemParameters>(value).unwrap();
         assert!(matches!(
@@ -1536,6 +1525,9 @@ mod targeted_tests {
     }
 
     #[test]
+    /// Parses btrfs subvolume ids and paths from the appliance for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn parses_btrfs_subvolume_ids_and_paths_from_the_appliance() {
         let listing = "[0] = {\n  btrfssubvolume_id: 256\n  btrfssubvolume_top_level_id: 5\n  btrfssubvolume_path: @arch\n}\n[1] = {\n  btrfssubvolume_id: 257\n  btrfssubvolume_top_level_id: 256\n  btrfssubvolume_path: @arch/snapshots/old root\n}\n";
         assert_eq!(
@@ -1550,6 +1542,9 @@ mod targeted_tests {
     }
 
     #[test]
+    /// Keeps fstab label and mount options in configuration evidence for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn keeps_fstab_label_and_mount_options_in_configuration_evidence() {
         let entries = parse_fstab(
             "# Example\nUUID=1234 / btrfs defaults,subvol=@ 0 1\nLABEL=DADES /mnt/shared\\040disk ntfs noauto,uid=1000 0 0\n",
@@ -1565,6 +1560,9 @@ mod targeted_tests {
     }
 
     #[test]
+    /// Inspection dependencies follow the operation and input format for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn inspection_dependencies_follow_the_operation_and_input_format() {
         assert_eq!(
             required_inspection_tools("libguestfs/disk_info", false),
@@ -1591,6 +1589,9 @@ mod targeted_tests {
     }
 
     #[test]
+    /// Missing required inspection tool is platform infrastructure for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn missing_required_inspection_tool_is_platform_infrastructure() {
         let error = require_inspection_tools_in_path(
             "libguestfs/disk_info",

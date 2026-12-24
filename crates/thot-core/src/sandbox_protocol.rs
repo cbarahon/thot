@@ -1,3 +1,6 @@
+//! Purpose: Define framed host-to-guest protocol messages for authenticated Thot sessions.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+
 use crate::{native_test::OutputManifest, sandbox_contracts::PlatformCapability};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,11 +20,35 @@ pub enum ExecutionStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentRequest {
+    AcquireDelivery {
+        task_id: String,
+        delivery: String,
+        source: String,
+    },
+    ReadCapture {
+        capture_id: String,
+        stderr: bool,
+        offset: u64,
+    },
+    ReadOutput {
+        output_id: String,
+        path: String,
+        offset: u64,
+        max_bytes: u64,
+    },
     Handshake(HandshakeRequest),
     PrepareExchange(ExchangeDescriptor),
+    PublishInput(PublishInputDescriptor),
+    DetachInputs {
+        run_id: String,
+        student_unit_id: String,
+    },
     StageFileChunk(StageFileChunkRequest),
+    ExtractDirectoryInput(ExtractDirectoryInputRequest),
     OfferModules(ModuleOffer),
-    SealModules { plan_sha256: String },
+    SealModules {
+        plan_sha256: String,
+    },
     InstallPackage(InstallPackageRequest),
     ExecuteTask(ExecuteTaskRequest),
     ExecuteTaskWithProgress(ExecuteTaskRequest),
@@ -31,8 +58,31 @@ pub enum AgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AgentResponse {
+    AcquisitionRequested {
+        task_id: String,
+        run_id: String,
+        student_id: String,
+        delivery: String,
+        source: String,
+    },
+    CaptureChunk {
+        bytes: Vec<u8>,
+        complete: bool,
+    },
+    OutputChunk {
+        output_id: String,
+        path: String,
+        offset: u64,
+        bytes: Vec<u8>,
+        complete: bool,
+    },
     Handshake(HandshakeResponse),
     ExchangeReady(ExchangeReadyResponse),
+    InputMounted(InputMountedResponse),
+    InputsDetached {
+        run_id: String,
+        student_unit_id: String,
+    },
     ModuleNeed {
         plan_sha256: String,
         missing: Vec<String>,
@@ -42,10 +92,16 @@ pub enum AgentResponse {
     },
     InstallPackageResult(InstallPackageResult),
     StageFileChunkResult(StageFileChunkResult),
+    DirectoryInputStaged {
+        path: String,
+        sha256: String,
+    },
     ExecuteTaskResult(ExecuteTaskResult),
     TaskProgress {
         task_id: String,
         elapsed_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     SyncResult(SyncResult),
     AcknowledgeResult(AcknowledgeResult),
@@ -66,6 +122,38 @@ pub struct ExchangeDescriptor {
     pub input_manifest_sha256: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_projections: Vec<InputProjection>,
+}
+
+/// Authenticated request to mount and verify the fixed read-only input export.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PublishInputDescriptor {
+    /// Run identity authenticated by the VSOCK handshake.
+    pub run_id: String,
+    /// Student unit identity authenticated by the VSOCK handshake.
+    pub student_unit_id: String,
+    /// Opaque virtiofs tag configured on the disposable guest.
+    pub tag: String,
+    /// Safe filename inside the fixed guest mount.
+    pub filename: String,
+    /// SHA-256 expected for the published file.
+    pub sha256: String,
+}
+
+/// Guest acknowledgment after a read-only mount and content digest check.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InputMountedResponse {
+    /// Run identity from the request.
+    pub run_id: String,
+    /// Student unit identity from the request.
+    pub student_unit_id: String,
+    /// Verified file digest.
+    pub sha256: String,
+    /// Opaque guest-local path returned to native modules.
+    pub path: PathBuf,
+    /// Confirms guest mount flags forbid writes.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +195,8 @@ pub struct HandshakeResponse {
     pub capabilities: Vec<PlatformCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_network_ready: Option<bool>,
 }
 
 pub const ALPINE_NATIVE_TARGET: &str = "x86_64-unknown-linux-musl";
@@ -143,6 +233,11 @@ pub struct OfferedOperation {
     pub capabilities: Vec<PlatformCapability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output_specs: Vec<crate::native_test::OutputSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<crate::on_demand::standalone::Interface>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub standalone_outputs:
+        std::collections::BTreeMap<String, crate::native_test::StandaloneOutput>,
 }
 
 impl OfferedOperation {
@@ -165,6 +260,15 @@ pub struct StageFileChunkRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractDirectoryInputRequest {
+    pub archive_path: String,
+    pub target_path: String,
+    pub expected_sha256: String,
+    pub max_bytes: u64,
+    pub max_files: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageFileChunkResult {
     pub task_id: String,
     pub complete: bool,
@@ -175,6 +279,23 @@ pub struct StageFileChunkResult {
 pub struct InstallPackageRequest {
     pub task_id: String,
     pub package_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandaloneLaunch {
+    pub timeout_ms: u64,
+    pub interface: crate::on_demand::standalone::Interface,
+    pub operation: String,
+    pub attempt: u32,
+}
+
+pub fn output_attempt_id(run_id: &str, unit_id: &str, test_id: &str, attempt: u32) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{run_id}\0{unit_id}\0{test_id}\0{attempt}"))
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +312,8 @@ pub struct ExecuteTaskRequest {
     pub is_preparation: bool,
     #[serde(default)]
     pub module: Option<ModuleLaunch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone: Option<StandaloneLaunch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,7 +352,19 @@ pub struct InstallPackageResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureReference {
+    pub id: String,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+    pub stdout_sha256: String,
+    pub stderr_sha256: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecuteTaskResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureReference>,
     pub task_id: String,
     pub run_id: String,
     pub student_unit_id: String,
@@ -297,7 +432,7 @@ pub struct ProtocolErrorResponse {
 }
 
 pub const ALPINE_LEGACY_PROTOCOL_VERSION: u32 = 2;
-pub const ALPINE_PROTOCOL_VERSION: u32 = 3;
+pub const ALPINE_PROTOCOL_VERSION: u32 = 4;
 pub const ALPINE_VIRTIOFS_PROTOCOL_VERSION: u32 = 4;
 pub const ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION: u32 = 6;
 pub const MAX_FRAME_BYTES: usize = 1_048_576;

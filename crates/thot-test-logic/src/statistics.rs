@@ -208,6 +208,15 @@ pub fn summarize_results(
             .collect::<Vec<_>>(),
         None => return Err("stats test requires parameter tests".into()),
     };
+    summarize_selected_results(reference, parameters, &selected_tests, prior_results)
+}
+
+pub fn summarize_selected_results(
+    reference: &str,
+    parameters: &BTreeMap<String, String>,
+    selected_tests: &[&str],
+    prior_results: &[Value],
+) -> Result<Value, String> {
     if selected_tests.is_empty() {
         return Err("stats test parameter tests must list at least one test".into());
     }
@@ -327,4 +336,83 @@ fn required_parameter<'a>(
         .map(String::as_str)
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| format!("stats test requires parameter {name:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn params(property: &str, data_type: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("property".into(), property.into()),
+            ("data_type".into(), data_type.into()),
+            ("regex".into(), r"value=(.+)".into()),
+            ("JSONPath".into(), "$.value".into()),
+        ])
+    }
+
+    #[test]
+    fn regex_extract_summarizes_numbers_and_text_from_multiple_sources() {
+        let rows = vec![
+            json!({"test_id":"first","stdout":"value=2"}),
+            json!({"test_id":"second","stdout":"value=4"}),
+        ];
+        let number = summarize_selected_results(
+            "stats/regex_extract",
+            &params("stdout", "number"),
+            &["first", "second"],
+            &rows,
+        )
+        .unwrap();
+        assert_eq!(number["avg"], 3.0);
+        assert_eq!(number["count"], 2);
+        let text = summarize_selected_results(
+            "stats/regex_extract",
+            &params("stdout", "text"),
+            &["first", "second"],
+            &rows,
+        )
+        .unwrap();
+        assert_eq!(text["min"], "2");
+        assert_eq!(text["max"], "4");
+    }
+
+    #[test]
+    fn yaml_extract_supports_date_and_datetime_and_rejects_bad_jsonpath() {
+        let rows = vec![
+            json!({"test_id":"date_01","stdout":"value: \"2026-01-02\"\n"}),
+            json!({"test_id":"date_02","stdout":"value: \"2026-01-03\"\n"}),
+        ];
+        let mut date = params("stdout", "date");
+        date.remove("regex");
+        assert_eq!(
+            summarize_selected_results("stats/yaml_extract", &date, &["date"], &rows).unwrap()["min"],
+            "2026-01-02"
+        );
+        let mut datetime = params("stdout", "datetime");
+        datetime.remove("regex");
+        datetime.insert("JSONPath".into(), "$.value".into());
+        let rows =
+            vec![json!({"test_id":"clock_01","stdout":"{\"value\":\"2026-01-02T10:00:00Z\"}"})];
+        assert_eq!(
+            summarize_selected_results("stats/yaml_extract", &datetime, &["clock"], &rows).unwrap()
+                ["min"],
+            "2026-01-02T10:00:00+00:00"
+        );
+        date.insert("JSONPath".into(), "not a path".into());
+        assert!(summarize_selected_results("stats/yaml_extract", &date, &["date"], &rows).is_err());
+    }
+
+    #[test]
+    fn regex_without_capture_group_is_rejected() {
+        let rows = vec![json!({"test_id":"one","stdout":"value=1"})];
+        let mut input = params("stdout", "number");
+        input.insert("regex".into(), "value=\\d+".into());
+        assert!(
+            summarize_selected_results("stats/regex_extract", &input, &["one"], &rows)
+                .unwrap_err()
+                .contains("capture group")
+        );
+    }
 }

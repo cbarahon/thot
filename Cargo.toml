@@ -1,24 +1,18 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/thot-core",
-  "crates/thot-test-sdk",
+  "crates/thot-core", "crates/thot-provider-alpine", "crates/thot-test-sdk",
+  "crates/thot-provider-kvm", "crates/thot-provider-debian",
+  "crates/thot-engine", "crates/thot-delivery", "apps/thot-cli",
+  "apps/thot-alpine-agent", "apps/thot-test-modules",
+  "crates/thot-reporting",
   "crates/thot-test-logic",
-  "crates/thot-engine",
-  "crates/thot-api",
-  "crates/thot-service",
-  "apps/thotd",
-  "apps/thot-cli",
-  "crates/thot-runner",
-  "crates/thot-delivery",
-  "apps/thot-virtualbox-agent",
-  "apps/thot-alpine-agent",
-  "apps/thot-alpine-poc",
-  "apps/thot-test-modules",
 ]
+exclude = ["retired"]
+
 
 [workspace.package]
-version = "0.1.76"
+version = "0.2.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 
@@ -27,15 +21,9 @@ axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "macros", "migrate"] }
 thiserror = "2"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-futures-util = "0.3"
-ssh2 = "0.9.6"
 serde_yaml = "0.9"
 sha2 = "0.10"
 regex = "1"

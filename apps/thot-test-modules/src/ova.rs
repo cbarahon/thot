@@ -1,3 +1,6 @@
+//! Purpose: Safely inspect and import staged OVA archives for Thot's native test operations.
+//! Author: Carlos; creation date unknown; last edited by Codex on 2026-12-16.
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
@@ -42,11 +45,17 @@ pub(crate) fn scratch_parent() -> PathBuf {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from(SCRATCH_PARENT))
 }
-
+/// Libvirt storage root for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn libvirt_storage_root() -> PathBuf {
     scratch_parent().join("thot-libvirt")
 }
-
+/// Available bytes for Thot native test module behavior.
+///
+/// # Parameters
+/// - `path`: Value consumed by this function.
 fn available_bytes(path: &Path) -> Option<u128> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -64,11 +73,18 @@ pub(crate) enum OvaError {
 }
 
 impl From<io::Error> for OvaError {
+    /// From for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `error`: Value consumed by this function.
     fn from(error: io::Error) -> Self {
         Self::Platform(error.to_string())
     }
 }
-
+/// Invalid for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn invalid(message: impl Into<String>) -> OvaError {
     OvaError::Invalid(message.into())
 }
@@ -85,11 +101,15 @@ pub(crate) struct Descriptor {
     pub(crate) cpu: u32,
     pub(crate) memory: u64,
     pub(crate) efi: bool,
+    pub(crate) nvram: Option<PathBuf>,
     pub(crate) firmware_source: String,
     pub(crate) networks: usize,
     pub(crate) source_ostype: Option<String>,
 }
-
+/// Safe name for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn safe_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 41
@@ -98,7 +118,10 @@ pub(crate) fn safe_name(value: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
 }
-
+/// Relative for Thot native test module behavior.
+///
+/// # Parameters
+/// - `value`: Value consumed by this function.
 fn relative(value: &str) -> Result<PathBuf> {
     if value.contains('\\')
         || value.chars().any(char::is_control)
@@ -110,14 +133,20 @@ fn relative(value: &str) -> Result<PathBuf> {
     }
     Ok(PathBuf::from(value))
 }
-
+/// Require space for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn require_space(path: &Path, required: u64) -> Result<()> {
     let display = path.display();
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| invalid("invalid storage path"))?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error().into());
+        return Err(OvaError::Platform(format!(
+            "check free space at {display}: {}",
+            io::Error::last_os_error()
+        )));
     }
     let stat = unsafe { stat.assume_init() };
     let available = (stat.f_bavail as u128) * (stat.f_frsize as u128);
@@ -128,10 +157,18 @@ pub(crate) fn require_space(path: &Path, required: u64) -> Result<()> {
     }
     Ok(())
 }
-
+/// Archive for Thot native test module behavior.
+///
+/// # Parameters
+/// - `path`: Value consumed by this function.
 fn archive(path: &Path) -> Result<tar::Archive<Box<dyn Read>>> {
     use std::io::BufRead;
-    let mut file = BufReader::new(File::open(path)?);
+    let mut file = BufReader::new(File::open(path).map_err(|error| {
+        OvaError::Platform(format!(
+            "open staged OVA archive {}: {error}",
+            path.display()
+        ))
+    })?);
     let stream: Box<dyn Read> = if file.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
         Box::new(flate2::read::MultiGzDecoder::new(file))
     } else {
@@ -139,7 +176,12 @@ fn archive(path: &Path) -> Result<tar::Archive<Box<dyn Read>>> {
     };
     Ok(tar::Archive::new(stream))
 }
-
+/// Extract for Thot native test module behavior.
+///
+/// # Parameters
+/// - `path`: Value consumed by this function.
+/// - `dest`: Value consumed by this function.
+/// - `archive_size`: Value consumed by this function.
 fn extract(path: &Path, dest: &Path, archive_size: u64) -> Result<HashSet<PathBuf>> {
     let mut seen = HashSet::new();
     let mut total = 0u64;
@@ -166,20 +208,39 @@ fn extract(path: &Path, dest: &Path, archive_size: u64) -> Result<HashSet<PathBu
             .ok_or_else(|| invalid("OVA extraction exceeds size limit"))?;
         require_space(dest, item.size() + archive_size)?;
         let target = dest.join(name);
-        fs::create_dir_all(target.parent().expect("member has parent"))?;
+        fs::create_dir_all(target.parent().expect("member has parent")).map_err(|error| {
+            OvaError::Platform(format!(
+                "create extracted OVA directory {}: {error}",
+                target.display()
+            ))
+        })?;
         let mut output = OpenOptions::new()
             .create_new(true)
             .write(true)
-            .open(&target)?;
+            .open(&target)
+            .map_err(|error| {
+                OvaError::Platform(format!(
+                    "create extracted OVA member {}: {error}",
+                    target.display()
+                ))
+            })?;
         let copied = io::copy(&mut item, &mut output)?;
         if copied != item.size() {
             return Err(invalid("truncated OVA member"));
         }
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o644))?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).map_err(|error| {
+            OvaError::Platform(format!(
+                "set extracted OVA member permissions {}: {error}",
+                target.display()
+            ))
+        })?;
     }
     Ok(seen)
 }
-
+/// Read metadata for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn read_metadata(path: &Path) -> Result<String> {
     let mut text = String::new();
     File::open(path)?
@@ -197,17 +258,43 @@ where
     D::OutputSize: sha2::digest::generic_array::ArrayLength<u8>,
 {
     let mut digest = D::new();
-    io::copy(&mut File::open(path)?, &mut digest)?;
+    io::copy(
+        &mut File::open(path).map_err(|error| {
+            let attributes = fs::metadata(path)
+                .map(|metadata| {
+                    format!(
+                        " (mode {:04o}, uid {}, gid {})",
+                        metadata.permissions().mode() & 0o777,
+                        metadata.uid(),
+                        metadata.gid()
+                    )
+                })
+                .unwrap_or_default();
+            OvaError::Platform(format!(
+                "open OVA member for hashing {}{attributes}: {error}",
+                path.display(),
+            ))
+        })?,
+        &mut digest,
+    )?;
     let bytes = digest.finalize();
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-
+/// Extension for Thot native test module behavior.
+///
+/// # Parameters
+/// - `path`: Value consumed by this function.
+/// - `suffix`: Value consumed by this function.
 fn extension(path: &Path, suffix: &str) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case(suffix))
 }
-
+/// Verify manifest for Thot native test module behavior.
+///
+/// # Parameters
+/// - `root`: Value consumed by this function.
+/// - `members`: Value consumed by this function.
 fn verify_manifest(root: &Path, members: &HashSet<PathBuf>) -> Result<Value> {
     let manifests: Vec<_> = members.iter().filter(|p| extension(p, "mf")).collect();
     let [manifest] = manifests.as_slice() else {
@@ -255,7 +342,10 @@ fn verify_manifest(root: &Path, members: &HashSet<PathBuf>) -> Result<Value> {
     uncovered.sort();
     Ok(json!({"present":true,"verified_entries":entries.len(),"uncovered_members":uncovered}))
 }
-
+/// Parse descriptor for Thot native test module behavior.
+///
+/// # Parameters
+/// - `text`: Value consumed by this function.
 fn parse_descriptor(text: &str) -> Result<Descriptor> {
     let doc = roxmltree::Document::parse(text).map_err(|e| invalid(format!("invalid OVF: {e}")))?;
     let root = doc.root_element();
@@ -296,17 +386,12 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
             .attribute((OVF, "fileRef"))
             .and_then(|id| refs.get(id))
             .ok_or_else(|| invalid("missing OVF disk source"))?;
-        if disk
-            .attribute((OVF, "capacityAllocationUnits"))
-            .is_some_and(|units| !units.eq_ignore_ascii_case("byte"))
-        {
-            return Err(invalid("unsupported OVF disk capacity units"));
-        }
-        let capacity = disk
-            .attribute((OVF, "capacity"))
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|n| (1..=MAX_DISKS).contains(n))
-            .ok_or_else(|| invalid("invalid OVF disk capacity"))?;
+        let capacity = crate::ovf_units::capacity_bytes(
+            disk.attribute((OVF, "capacity")),
+            disk.attribute((OVF, "capacityAllocationUnits")),
+            MAX_DISKS,
+        )
+        .map_err(invalid)?;
         total += capacity;
         if total > MAX_DISKS {
             return Err(invalid("OVA exceeds virtual disk capacity limit"));
@@ -321,6 +406,7 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
         return Err(invalid("OVF must contain one to six SATA disks"));
     }
     let mut order = Vec::new();
+    let mut nvram = None;
     let (mut cpu, mut memory, mut networks) = (1, 1024, 0);
     for item in root.descendants().filter(|n| {
         n.has_tag_name((OVF, "Item"))
@@ -360,6 +446,15 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
                     order.push(id);
                 }
             }
+            Some("32768") => {
+                let path = value("HostResource")
+                    .and_then(|resource| resource.strip_prefix("ovf:/file/"))
+                    .and_then(|id| refs.get(id))
+                    .ok_or_else(|| invalid("OVF NVRAM resource refers to a missing file"))?;
+                if nvram.replace(path.clone()).is_some() {
+                    return Err(invalid("OVF must not declare multiple NVRAM files"));
+                }
+            }
             Some("10") => networks += 1,
             _ => {}
         }
@@ -397,12 +492,16 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
         cpu,
         memory,
         efi,
+        nvram,
         firmware_source,
         networks,
         source_ostype,
     })
 }
-
+/// Bounded output for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn bounded_output(program: &str, args: &[&str], seconds: u32) -> io::Result<Output> {
     // Limit both runtime and the amount of output retained by this adapter.
     let mut child = Command::new("timeout")
@@ -413,6 +512,10 @@ pub(crate) fn bounded_output(program: &str, args: &[&str], seconds: u32) -> io::
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    /// Drain for Thot native test module behavior.
+    ///
+    /// # Parameters
+    /// - `stream`: Value consumed by this function.
     fn drain(mut stream: impl Read) -> io::Result<Vec<u8>> {
         let mut kept = Vec::new();
         (&mut stream).take(1024 * 1024 + 1).read_to_end(&mut kept)?;
@@ -442,7 +545,10 @@ pub(crate) fn bounded_output(program: &str, args: &[&str], seconds: u32) -> io::
         stderr: err,
     })
 }
-
+/// Tool for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn tool(program: &str, args: &[&str], seconds: u32) -> Result<String> {
     let Output {
         status,
@@ -470,7 +576,10 @@ pub(crate) fn tool(program: &str, args: &[&str], seconds: u32) -> Result<String>
     }
     String::from_utf8(out).map_err(|_| invalid("tool output is not UTF-8"))
 }
-
+/// Path str for Thot native test module behavior.
+///
+/// # Parameters
+/// This method uses the current instance as its receiver, or accepts no explicit parameters.
 pub(crate) fn path_str(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| invalid("invalid path encoding"))
@@ -493,25 +602,59 @@ pub(crate) struct ExtractedOva {
     pub(crate) extracted_allocated_bytes: u64,
     pub(crate) manifest: Value,
     pub(crate) disks: Vec<SourceDisk>,
+    pub(crate) nvram: Option<PathBuf>,
 }
-
+/// Open and validate a staged OVA before extracting its bounded contents.
+///
+/// # Parameters
+/// - `staged`: canonical host path to the read-only delivery exposed in the guest.
+/// - `scratch_parent`: directory used for bounded temporary extraction.
 pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<ExtractedOva> {
-    if ![Path::new("/work"), Path::new("/run/thot/inputs")]
-        .iter()
-        .any(|root| staged.starts_with(root))
-        || staged.canonicalize()? != staged
-        || !fs::symlink_metadata(staged)?.is_file()
+    if ![
+        Path::new("/work"),
+        Path::new("/run/thot/inputs"),
+        Path::new("/run/thot-inputs"),
+    ]
+    .iter()
+    .any(|root| staged.starts_with(root))
+        || staged.canonicalize().map_err(|error| {
+            OvaError::Platform(format!(
+                "resolve staged OVA path {}: {error}",
+                staged.display()
+            ))
+        })? != staged
+        || !fs::symlink_metadata(staged)
+            .map_err(|error| {
+                OvaError::Platform(format!(
+                    "inspect staged OVA file {}: {error}",
+                    staged.display()
+                ))
+            })?
+            .is_file()
     {
         return Err(invalid("OVA must be a staged regular file"));
     }
-    let size_bytes = fs::metadata(staged)?.len();
+    let size_bytes = fs::metadata(staged)
+        .map_err(|error| {
+            OvaError::Platform(format!(
+                "read staged OVA metadata {}: {error}",
+                staged.display()
+            ))
+        })?
+        .len();
     if size_bytes == 0 || size_bytes > MAX_ARCHIVE {
         return Err(invalid("OVA size exceeds module limit"));
     }
     let sha256 = digest::<Sha256>(staged)?;
     let scratch = tempfile::Builder::new()
         .prefix("thot-ova-")
-        .tempdir_in(scratch_parent)?;
+        .tempdir_in(scratch_parent)
+        .map_err(|error| {
+            OvaError::Platform(format!(
+                "create OVA extraction scratch under {}: {error}",
+                scratch_parent.display()
+            ))
+        })?;
     let root = scratch.path();
     let members = extract(staged, root, size_bytes)?;
     let extracted_allocated_bytes = members.iter().try_fold(0, |total, member| {
@@ -523,14 +666,28 @@ pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<Extracted
         return Err(invalid("OVA must contain one OVF descriptor"));
     };
     let descriptor = parse_descriptor(&read_metadata(&root.join(member))?)?;
+    let nvram = descriptor
+        .nvram
+        .as_ref()
+        .map(|member| {
+            if !members.contains(member) {
+                return Err(invalid("OVF NVRAM file is missing from OVA"));
+            }
+            let path = root.join(member);
+            if !path.is_file() {
+                return Err(invalid("OVF NVRAM member is not a regular file"));
+            }
+            Ok(path)
+        })
+        .transpose()?;
     let mut disks = Vec::new();
     for disk in &descriptor.disks {
         if !members.contains(&disk.source) {
             return Err(invalid("OVF disk is missing from OVA"));
         }
-        let path = root.join(&disk.source);
+        let mut path = root.join(&disk.source);
         let format = if extension(&path, "vmdk") {
-            validate_vmdk_descriptor(&path)?;
+            path = crate::vmdk::prepare(&path, root)?;
             "vmdk"
         } else if extension(&path, "vdi") {
             "vdi"
@@ -567,60 +724,8 @@ pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<Extracted
         extracted_allocated_bytes,
         manifest,
         disks,
+        nvram,
     })
-}
-
-// Inspect the embedded descriptor before QEMU can resolve any external extents.
-fn validate_vmdk_descriptor(path: &Path) -> Result<()> {
-    use std::io::{Seek, SeekFrom};
-    let mut file = File::open(path)?;
-    let mut header = [0; 44];
-    file.read_exact(&mut header)
-        .map_err(|e| invalid(format!("invalid VMDK header: {e}")))?;
-    let offset = u64::from_le_bytes(header[28..36].try_into().unwrap());
-    let sectors = u64::from_le_bytes(header[36..44].try_into().unwrap());
-    if &header[..4] != b"KDMV" || offset == 0 || !(1..=2048).contains(&sectors) {
-        return Err(invalid("VMDK must have a bounded embedded descriptor"));
-    }
-    let start = offset
-        .checked_mul(512)
-        .ok_or_else(|| invalid("invalid VMDK descriptor offset"))?;
-    file.seek(SeekFrom::Start(start))?;
-    let mut data = vec![0; sectors as usize * 512];
-    file.read_exact(&mut data)
-        .map_err(|e| invalid(format!("invalid VMDK descriptor: {e}")))?;
-    let descriptor = std::str::from_utf8(data.split(|b| *b == 0).next().unwrap())
-        .map_err(|_| invalid("invalid VMDK descriptor encoding"))?;
-    let mut extents = 0;
-    for line in descriptor.lines().map(str::trim) {
-        let key = line
-            .split_once('=')
-            .map(|(key, value)| (key.trim(), value.trim()));
-        if key.is_some_and(|(key, value)| {
-            key.eq_ignore_ascii_case("parentCID") && !value.eq_ignore_ascii_case("ffffffff")
-        }) || key.is_some_and(|(key, _)| key.eq_ignore_ascii_case("parentFileNameHint"))
-        {
-            return Err(invalid("VMDK references a parent image"));
-        }
-        if matches!(
-            line.split_whitespace().next(),
-            Some("RW" | "RDONLY" | "NOACCESS")
-        ) {
-            extents += 1;
-            let fields: Vec<_> = line.split('"').collect();
-            if fields.len() != 3
-                || !fields[2].trim().is_empty()
-                || fields[0].split_whitespace().nth(2) != Some("SPARSE")
-                || path.file_name().and_then(|name| name.to_str()) != Some(fields[1])
-            {
-                return Err(invalid("VMDK references an unsupported or external extent"));
-            }
-        }
-    }
-    if extents != 1 {
-        return Err(invalid("VMDK must contain a single extent"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -628,14 +733,18 @@ mod tests {
     use super::*;
 
     #[test]
+    /// Ovf matches disk ids and hardware order for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn ovf_matches_disk_ids_and_hardware_order() {
         let xml = format!(
             r#"<Envelope xmlns="{OVF}" xmlns:ovf="{OVF}" xmlns:rasd="{RASD}" xmlns:vbox="{VBOX}">
-              <References><File ovf:id="a" ovf:href="a.vmdk"/><File ovf:id="b" ovf:href="b.vdi"/></References>
+              <References><File ovf:id="a" ovf:href="a.vmdk"/><File ovf:id="b" ovf:href="b.vdi"/><File ovf:id="nvram" ovf:href="guest.nvram"/></References>
               <DiskSection><Disk ovf:diskId="a" ovf:fileRef="a" ovf:capacity="512"/>
                            <Disk ovf:diskId="b" ovf:fileRef="b" ovf:capacity="1024"/></DiskSection>
               <VirtualSystem><VirtualHardwareSection>
                 <Item><rasd:ResourceType>17</rasd:ResourceType><rasd:HostResource>ovf:/disk/b</rasd:HostResource></Item>
+                <Item><rasd:ResourceType>32768</rasd:ResourceType><rasd:HostResource>ovf:/file/nvram</rasd:HostResource></Item>
                 <Item><rasd:ResourceType>3</rasd:ResourceType><rasd:VirtualQuantity>4</rasd:VirtualQuantity></Item>
                 <Item><rasd:ResourceType>10</rasd:ResourceType></Item>
               </VirtualHardwareSection></VirtualSystem>
@@ -648,10 +757,15 @@ mod tests {
         assert_eq!(descriptor.cpu, 4);
         assert_eq!(descriptor.networks, 1);
         assert!(descriptor.efi);
+        assert_eq!(descriptor.nvram.as_deref(), Some(Path::new("guest.nvram")));
         assert!(parse_descriptor(&xml.replace("b.vdi", "../b.vdi")).is_err());
+        assert!(parse_descriptor(&xml.replace("ovf:/file/nvram", "ovf:/file/missing")).is_err());
     }
 
     #[test]
+    /// Checks digest entries and rejects duplicate members for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn checks_digest_entries_and_rejects_duplicate_members() {
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("input.ova");
@@ -693,26 +807,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_external_vmdk_extents_and_parents() {
-        let temp = tempfile::tempdir().unwrap();
-        let image = temp.path().join("disk.vmdk");
-        let write = |descriptor: &str| {
-            let mut data = vec![0; 1024];
-            data[..4].copy_from_slice(b"KDMV");
-            data[28..36].copy_from_slice(&1u64.to_le_bytes());
-            data[36..44].copy_from_slice(&1u64.to_le_bytes());
-            data[512..512 + descriptor.len()].copy_from_slice(descriptor.as_bytes());
-            fs::write(&image, data).unwrap();
-        };
-        write("parentCID=ffffffff\nRW 128 SPARSE \"disk.vmdk\"\n");
-        assert!(validate_vmdk_descriptor(&image).is_ok());
-        write("parentCID=ffffffff\nRW 128 SPARSE \"../external.vmdk\"\n");
-        assert!(validate_vmdk_descriptor(&image).is_err());
-        write("parentCID=01234567\nRW 128 SPARSE \"disk.vmdk\"\n");
-        assert!(validate_vmdk_descriptor(&image).is_err());
-    }
-
-    #[test]
+    /// Rejects dtd and non normal archive paths for Thot native test module behavior.
+    ///
+    /// # Parameters
     fn rejects_dtd_and_non_normal_archive_paths() {
         assert!(parse_descriptor("<!DOCTYPE Envelope><Envelope/>").is_err());
         for path in ["../disk", "/disk", "a//b", "./disk", "a\\b", "disk\n"] {

@@ -1,285 +1,328 @@
-use serde::Deserialize;
+//! Host facts over pinned OpenSSH keys and a caller-provisioned known_hosts file.
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use ssh2::{CheckResult, KnownHostFileKind, KnownHostKeyFormat, Session};
 use std::{
-    fs,
     io::Read,
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
-    os::unix::{fs::MetadataExt, fs::PermissionsExt},
-    path::{Path, PathBuf},
-    process::ExitCode,
-    thread::sleep,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    process::{Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
-use thot_core::native_test::{ModuleError, Observation, TestRequest};
-use thot_test_sdk::{TestContext, parameters, serve};
+use thot_test_sdk::standalone;
 
-const MAX_OUTPUT: usize = 1024 * 1024;
-const INFO_COMMAND: &str = "set -e; LC_ALL=C; printf 'hostname: '; hostname; printf 'distribution: '; (. /etc/os-release 2>/dev/null && printf '%s' \"$PRETTY_NAME\") || uname -srmo; printf '\\n'; printf 'kernel: '; uname -r; printf 'memory_bytes: '; awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo; printf 'df_output_begin\\n'; df -B1; printf '\\ndf_output_end\\n'";
+const MAX_BYTES: usize = 1024 * 1024;
+const CREDENTIAL_ROOT: &str = "/etc/thot/credentials";
+const TRUST_ROOT: &str = "/etc/thot/ssh/known_hosts";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SshParameters {
-    #[serde(default = "default_host")]
-    host: String,
-    #[serde(default = "default_port")]
-    port: u16,
-    user: String,
-    pass: String,
-}
-
-fn default_host() -> String {
-    "127.0.0.1".into()
-}
-fn default_port() -> u16 {
-    2222
-}
-
-fn main() -> ExitCode {
-    serve(run)
-}
-
-fn run(request: &TestRequest, _: &mut TestContext) -> Result<Observation, ModuleError> {
-    let operation = &request.operation;
-    if operation != "ssh/get_host_info" {
-        return Err(ModuleError::InvalidRequest {
-            message: format!("unsupported SSH operation {operation:?}"),
-        });
+fn main() -> std::process::ExitCode {
+    match run(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        Ok((code, out, err)) => {
+            print!("{out}");
+            eprint!("{err}");
+            std::process::ExitCode::from(code as u8)
+        }
+        Err((code, kind, message)) => {
+            standalone::diagnostic(kind, message);
+            std::process::ExitCode::from(code)
+        }
     }
-    let input: SshParameters = parameters(request)?;
-    if input.host.trim().is_empty()
-        || input.host.starts_with('-')
-        || input.host.chars().any(|c| c.is_whitespace() || c == '\0')
+}
+
+fn run(args: &[String]) -> Result<(i32, String, String), (u8, &'static str, String)> {
+    let options = standalone::named(
+        args,
+        &["host", "port", "user", "credential_ref", "trust_store_ref"],
+    )
+    .map_err(|e| (2, "invalid_invocation", e))?;
+    let one = |key: &str, required: bool| -> Result<Option<String>, (u8, &'static str, String)> {
+        match options.get(key).map(Vec::as_slice) {
+            None if !required => Ok(None),
+            Some([v]) => Ok(Some(v.clone())),
+            _ => Err((2, "invalid_invocation", format!("expected one --{key}"))),
+        }
+    };
+    let host = one("host", false)?.unwrap_or_else(|| "127.0.0.1".into());
+    let port = one("port", false)?
+        .unwrap_or_else(|| "2222".into())
+        .parse::<u16>()
+        .map_err(|_| (2, "invalid_invocation", "port must be 1..65535".into()))?;
+    let user = one("user", true)?.unwrap();
+    let credential = reference(&one("credential_ref", true)?.unwrap())?;
+    let trust = reference(&one("trust_store_ref", true)?.unwrap())?;
+    validate_host(&host)?;
+    if user.is_empty()
+        || user.len() > 64
+        || !user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
     {
-        return Err(ModuleError::InvalidRequest {
-            message: "SSH host must be one hostname or IP address".into(),
-        });
+        return Err((2, "invalid_invocation", "invalid SSH account".into()));
     }
-    if input.port == 0 {
-        return Err(ModuleError::InvalidRequest {
-            message: "SSH port must be between 1 and 65535".into(),
-        });
+    let key_path = protected_file(CREDENTIAL_ROOT, &credential, true)?;
+    let known_hosts = protected_file(TRUST_ROOT, &trust, false)?;
+    let ssh_host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let target = format!("{user}@{ssh_host}");
+    let remote = "printf 'THOT_HOSTNAME\\n'; hostname; printf '\\nTHOT_OS\\n'; cat /etc/os-release 2>/dev/null | head -n 12; printf '\\nTHOT_KERNEL\\n'; uname -srmo; printf '\\nTHOT_MEMORY\\n'; awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo; printf '\\nTHOT_DISK\\n'; df -P -k /";
+    let mut child = Command::new("ssh")
+        .args([
+            "-T",
+            "-p",
+            &port.to_string(),
+            "-i",
+            key_path.to_str().unwrap(),
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+        ])
+        .arg("-o")
+        .arg(format!("UserKnownHostsFile={}", known_hosts.display()))
+        .arg("-o")
+        .arg("ConnectTimeout=10")
+        .arg("-o")
+        .arg("ConnectionAttempts=1")
+        .arg("--")
+        .arg(target)
+        .arg(remote)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| {
+            (
+                101,
+                "missing_prerequisite",
+                "OpenSSH client is unavailable".into(),
+            )
+        })?;
+    let out_pipe = child.stdout.take().unwrap();
+    let err_pipe = child.stderr.take().unwrap();
+    let out_reader = thread::spawn(move || read_limited(out_pipe));
+    let err_reader = thread::spawn(move || read_limited(err_pipe));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|_| (102, "network_unavailable", "SSH connection failed".into()))?
+        {
+            break status;
+        }
+        if start.elapsed() >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err((113, "timeout", "SSH observation timed out".into()));
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    if stdout.len() > MAX_BYTES {
+        return Err((
+            4,
+            "measurement_failed",
+            "SSH observations exceeded the 1 MiB output limit".into(),
+        ));
     }
-    if input.user.is_empty() {
-        return Err(ModuleError::InvalidRequest {
-            message: "SSH user parameter must not be empty".into(),
-        });
+    if !status.success() {
+        let err = String::from_utf8_lossy(&stderr).to_ascii_lowercase();
+        let (code, message) = if err.contains("host key")
+            || err.contains("host identification")
+            || err.contains("identification has changed")
+            || err.contains("auth")
+            || err.contains("permission denied")
+        {
+            (105, "SSH host-key verification or authentication failed")
+        } else if err.contains("could not resolve hostname") {
+            (103, "SSH hostname could not be resolved")
+        } else if err.contains("connection refused") {
+            (104, "SSH service is unavailable")
+        } else {
+            (102, "SSH network observation failed")
+        };
+        return Err((code, "network_unavailable", message.into()));
     }
-    let known_hosts = known_hosts_path(&request.key.run_id, &request.key.unit_id)?;
-    match collect_host_info(
-        &input.host,
-        input.port,
-        &input.user,
-        &input.pass,
-        &known_hosts,
-    ) {
-        Ok(observation) => Ok(observation),
-        Err(message) => Ok(Observation {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: message,
-        }),
-    }
+    let text = String::from_utf8_lossy(&stdout);
+    let facts = parse_facts(&text).map_err(|e| (4, "measurement_failed", e))?;
+    Ok((
+        0,
+        format!(
+            "{}\n",
+            json!({"host":host,"port":port,"hostname":facts.0,"distribution":facts.1,"kernel":facts.2,"memory_bytes":facts.3,"df_output":facts.4,"output_truncated":stdout.len()>MAX_BYTES || stderr.len()>MAX_BYTES})
+        ),
+        String::new(),
+    ))
 }
 
-fn collect_host_info(
-    host: &str,
-    port: u16,
-    user: &str,
-    password: &str,
-    known_hosts: &Path,
-) -> Result<Observation, String> {
-    let address = (host, port)
-        .to_socket_addrs()
-        .map_err(|error| format!("cannot resolve SSH host: {error}"))?
-        .next()
-        .ok_or_else(|| "SSH host resolved to no addresses".to_owned())?;
-    let session = connect_ssh(address, Duration::from_secs(30))?;
-    verify_host_key(&session, host, port, known_hosts)?;
-    session
-        .userauth_password(user, password)
-        .map_err(|_| "SSH password authentication failed".to_owned())?;
-    if !session.authenticated() {
-        return Err("SSH authentication was rejected".into());
+fn reference(value: &str) -> Result<String, (u8, &'static str, String)> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    {
+        return Err((
+            2,
+            "invalid_invocation",
+            "invalid protected-storage reference".into(),
+        ));
     }
-    let mut channel = session
-        .channel_session()
-        .map_err(|error| format!("cannot open SSH channel: {error}"))?;
-    channel
-        .exec(INFO_COMMAND)
-        .map_err(|error| format!("cannot run host information commands over SSH: {error}"))?;
-    let (stdout, out_truncated) = read_stream_limited(&mut channel)?;
-    let (stderr, err_truncated) = read_stream_limited(channel.stderr())?;
-    channel
-        .wait_close()
-        .map_err(|error| format!("cannot close SSH channel: {error}"))?;
-    let code = channel
-        .exit_status()
-        .map_err(|error| format!("cannot read SSH command status: {error}"))?;
-    if code != 0 {
-        return Ok(Observation {
-            exit_code: code,
-            stdout,
-            stderr,
-        });
-    }
-    let df = stdout
-        .split_once("df_output_begin\n")
-        .and_then(|(_, tail)| {
-            tail.split_once("\ndf_output_end")
-                .map(|(value, _)| value.trim().to_owned())
-        })
-        .unwrap_or_default();
-    let observation = json!({
-        "hostname": stdout.lines().find_map(|line| line.strip_prefix("hostname: ")).unwrap_or("").trim(),
-        "distribution": stdout.lines().find_map(|line| line.strip_prefix("distribution: ")).unwrap_or("").trim(),
-        "kernel": stdout.lines().find_map(|line| line.strip_prefix("kernel: ")).unwrap_or("").trim(),
-        "memory_bytes": stdout.lines().find_map(|line| line.strip_prefix("memory_bytes: ")).and_then(|value| value.trim().parse::<u64>().ok()),
-        "df_output": df,
-        "output_truncated": out_truncated || err_truncated,
-    });
-    let output = serde_yaml::to_string(&observation)
-        .map_err(|error| format!("cannot serialize SSH observation: {error}"))?;
-    session
-        .disconnect(None, "Thot test completed", None)
-        .map_err(|error| format!("cannot close SSH session: {error}"))?;
-    Ok(Observation {
-        exit_code: 0,
-        stdout: output,
-        stderr,
-    })
+    Ok(value.into())
 }
-
-fn connect_ssh(address: SocketAddr, timeout: Duration) -> Result<Session, String> {
-    let deadline = Instant::now() + timeout;
-    let mut last_error = String::from("SSH server did not respond");
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(format!(
-                "SSH server did not become ready within {} seconds: {last_error}",
-                timeout.as_secs()
+fn protected_file(
+    root: &str,
+    name: &str,
+    key: bool,
+) -> Result<std::path::PathBuf, (u8, &'static str, String)> {
+    let root_path = std::path::Path::new(root);
+    for directory in root_path
+        .ancestors()
+        .take_while(|path| *path != std::path::Path::new("/"))
+    {
+        let metadata = std::fs::symlink_metadata(directory).map_err(|_| {
+            (
+                101,
+                "missing_prerequisite",
+                "protected SSH storage directory is unavailable".into(),
+            )
+        })?;
+        if !metadata.is_dir()
+            || metadata.file_type().is_symlink()
+            || metadata.uid() != 0
+            || metadata.mode() & 0o022 != 0
+        {
+            return Err((
+                101,
+                "missing_prerequisite",
+                "protected SSH storage directory permissions are invalid".into(),
             ));
         }
-        let stream =
-            match TcpStream::connect_timeout(&address, remaining.min(Duration::from_secs(2))) {
-                Ok(stream) => stream,
-                Err(error) => {
-                    last_error = format!("TCP connection failed: {error}");
-                    sleep(Duration::from_millis(250).min(remaining));
-                    continue;
-                }
-            };
-        stream
-            .set_read_timeout(Some(remaining))
-            .and_then(|()| stream.set_write_timeout(Some(remaining)))
-            .map_err(|error| format!("cannot configure SSH socket timeouts: {error}"))?;
-        let mut session =
-            Session::new().map_err(|error| format!("cannot create SSH session: {error}"))?;
-        session.set_timeout(remaining.as_millis().min(u32::MAX as u128) as u32);
-        session.set_tcp_stream(stream);
-        match session.handshake() {
-            Ok(()) => return Ok(session),
-            Err(error) if error.code() == ssh2::ErrorCode::Session(-9) => {
-                last_error = format!("SSH handshake timed out: {error}");
-            }
-            Err(error) => return Err(format!("SSH handshake failed: {error}")),
-        }
-        sleep(Duration::from_millis(250).min(deadline.saturating_duration_since(Instant::now())));
     }
+    let path = std::path::Path::new(root).join(name);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(|_| {
+            (
+                101,
+                "missing_prerequisite",
+                "protected SSH credential or trust store is unavailable".into(),
+            )
+        })?;
+    let metadata = file.metadata().map_err(|_| {
+        (
+            101,
+            "missing_prerequisite",
+            "protected SSH storage cannot be inspected".into(),
+        )
+    })?;
+    let credential_gid = unsafe {
+        let name = std::ffi::CString::new("thot-credentials").unwrap();
+        let entry = libc::getgrnam(name.as_ptr());
+        if entry.is_null() {
+            return Err((
+                101,
+                "missing_prerequisite",
+                "protected credential group is unavailable".into(),
+            ));
+        }
+        (*entry).gr_gid
+    };
+    if !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.mode() & 0o022 != 0
+        || metadata.len() > 65536
+        || (key
+            && (metadata.gid() != credential_gid
+                || metadata.mode() & 0o007 != 0
+                || metadata.mode() & 0o020 != 0
+                || metadata.mode() & 0o040 == 0))
+        || (!key && metadata.mode() & 0o222 != 0)
+    {
+        return Err((
+            101,
+            "missing_prerequisite",
+            "protected SSH storage permissions are invalid".into(),
+        ));
+    }
+    Ok(path)
 }
-
-fn known_hosts_path(run_id: &str, unit_id: &str) -> Result<PathBuf, ModuleError> {
-    let digest = Sha256::digest(format!("{run_id}\0{unit_id}").as_bytes());
-    let suffix = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let directory = PathBuf::from(format!("/tmp/thot-ssh-{suffix}"));
-    match fs::symlink_metadata(&directory) {
-        Ok(metadata)
-            if metadata.is_dir()
-                && !metadata.file_type().is_symlink()
-                && metadata.uid() == unsafe { libc::geteuid() } => {}
-        Ok(_) => {
-            return Err(ModuleError::Infrastructure {
-                message: "SSH host-key directory is not a private directory owned by the test user"
-                    .into(),
-            });
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(&directory).map_err(|error| ModuleError::Infrastructure {
-                message: format!("cannot create private SSH host-key directory: {error}"),
-            })?;
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).map_err(
-                |error| ModuleError::Infrastructure {
-                    message: format!("cannot secure SSH host-key directory: {error}"),
-                },
-            )?;
-        }
-        Err(error) => {
-            return Err(ModuleError::Infrastructure {
-                message: format!("cannot inspect SSH host-key directory: {error}"),
-            });
-        }
+fn validate_host(host: &str) -> Result<(), (u8, &'static str, String)> {
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('-')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
+    {
+        return Err((2, "invalid_invocation", "invalid SSH host".into()));
     }
-    Ok(directory.join("known_hosts"))
+    Ok(())
 }
-
-fn verify_host_key(session: &Session, host: &str, port: u16, path: &Path) -> Result<(), String> {
-    let (key, key_type) = session
-        .host_key()
-        .ok_or("SSH server did not provide a host key")?;
-    let mut known = session
-        .known_hosts()
-        .map_err(|error| format!("cannot initialize known-hosts store: {error}"))?;
-    match fs::symlink_metadata(path) {
-        Ok(metadata)
-            if metadata.is_file()
-                && !metadata.file_type().is_symlink()
-                && metadata.uid() == unsafe { libc::geteuid() } =>
-        {
-            known
-                .read_file(path, KnownHostFileKind::OpenSSH)
-                .map_err(|error| format!("cannot read pinned SSH host key: {error}"))?;
-        }
-        Ok(_) => {
-            return Err("SSH host-key pin is not a regular file owned by the test user".into());
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("cannot inspect pinned SSH host key: {error}")),
-    }
-    match known.check_port(host, port, key) {
-        CheckResult::Match => Ok(()),
-        CheckResult::Mismatch => Err("SSH host key changed during this student unit".into()),
-        CheckResult::Failure => Err("SSH host key could not be checked".into()),
-        CheckResult::NotFound => {
-            let entry = format!("[{host}]:{port}");
-            known
-                .add(
-                    &entry,
-                    key,
-                    "Thot unit host-key pin",
-                    KnownHostKeyFormat::from(key_type),
-                )
-                .map_err(|error| format!("cannot pin SSH host key: {error}"))?;
-            known
-                .write_file(path, KnownHostFileKind::OpenSSH)
-                .map_err(|error| format!("cannot persist SSH host-key pin: {error}"))?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .map_err(|error| format!("cannot secure SSH host-key pin: {error}"))
-        }
-    }
-}
-
-fn read_stream_limited(reader: impl Read) -> Result<(String, bool), String> {
+fn read_limited(mut reader: impl Read) -> Vec<u8> {
     let mut bytes = Vec::new();
-    reader
-        .take(MAX_OUTPUT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read SSH output: {error}"))?;
-    let truncated = bytes.len() > MAX_OUTPUT;
-    bytes.truncate(MAX_OUTPUT);
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+    let mut buf = [0; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let keep = (MAX_BYTES + 1).saturating_sub(bytes.len()).min(n);
+                bytes.extend_from_slice(&buf[..keep]);
+            }
+        }
+    }
+    bytes
+}
+fn parse_facts(text: &str) -> Result<(String, String, String, u64, String), String> {
+    fn section<'a>(s: &'a str, name: &str) -> Result<&'a str, String> {
+        let marker = format!("THOT_{name}\n");
+        let rest = s
+            .split_once(&marker)
+            .ok_or_else(|| format!("missing SSH observation field {name}"))?
+            .1;
+        Ok(rest.split("\nTHOT_").next().unwrap_or(rest).trim())
+    }
+    let hostname = section(text, "HOSTNAME")?.to_owned();
+    let os = section(text, "OS")?;
+    let distribution = os
+        .lines()
+        .find(|line| line.starts_with("PRETTY_NAME="))
+        .unwrap_or("PRETTY_NAME=unknown")
+        .trim_start_matches("PRETTY_NAME=")
+        .trim_matches('"')
+        .to_owned();
+    let kernel = section(text, "KERNEL")?.to_owned();
+    let memory = section(text, "MEMORY")?
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .parse()
+        .map_err(|_| "invalid SSH memory observation".to_owned())?;
+    let disk = section(text, "DISK")?.to_owned();
+    Ok((hostname, distribution, kernel, memory, disk))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn references_reject_paths_and_injection() {
+        for s in ["", "../key", "key/name", "-oProxyCommand=x"] {
+            assert!(reference(s).is_err());
+        }
+        assert!(reference("test_key-1").is_ok());
+    }
+    #[test]
+    fn parses_synthetic_fields() {
+        let s = "THOT_HOSTNAME\nlab\nTHOT_OS\nPRETTY_NAME=\"Alpine\"\nTHOT_KERNEL\nLinux 1 x86\nTHOT_MEMORY\n1024\nTHOT_DISK\nFilesystem Size\n";
+        let f = parse_facts(s).unwrap();
+        assert_eq!(f.0, "lab");
+        assert_eq!(f.1, "Alpine");
+        assert_eq!(f.3, 1024);
+    }
 }

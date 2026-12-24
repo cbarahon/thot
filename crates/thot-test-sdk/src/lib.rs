@@ -311,3 +311,5 @@ mod tests {
         assert!(decode_output("").is_err());
     }
 }
+
+pub mod standalone;

@@ -1,0 +1,21 @@
+schema_version: thot.instance/v1
+group_id: demo
+sources:
+  submissions: {kind: local}
+students:
+  - {student_id: "student-01", name: Ada Example}
+  - {student_id: "student-02", name: Ben Example}
+  - {student_id: "student-03", name: Cy Example}
+  - {student_id: "student-04", name: Dee Example}
+  - {student_id: "student-05", name: Eli Example}
+assignments:
+  - student_id: "student-01"
+    resources: {script: {source: submissions, locator: "file:student-01/divide.sh"}}
+  - student_id: "student-02"
+    resources: {script: {source: submissions, locator: "file:student-02/divide.sh"}}
+  - student_id: "student-03"
+    resources: {script: {source: submissions, locator: "file:student-03/divide.sh"}}
+  - student_id: "student-04"
+    resources: {script: {source: submissions, locator: "file:student-04/divide.sh"}}
+  - student_id: "student-05"
+    resources: {script: {source: submissions, locator: "file:student-05/divide.sh"}}

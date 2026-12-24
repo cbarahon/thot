@@ -1,85 +1,13 @@
-# Deploy Thot
+# Deployment
 
-Thot is a Rust workspace with three runtime pieces: `thotd` coordinates project runs, `thot-virtualbox-agent` executes VirtualBox tests as an independent HTTP service, and `thot` is the CLI. The agent connects to the VirtualBox host over SSH and invokes `VBoxManage` there. Built-in VirtualBox tests do not run `VBoxManage` inside the engine; the existing orphan-VM maintenance commands still use the daemon's local VirtualBox settings.
+Use [on-demand installation and operation](ON_DEMAND.md) for the migrated product.
 
-## Build and install
+`install.sh` installs the complete verified release and systemd user unit. `thot run` starts the ordinary account's supervisor on demand. No root daemon, VirtualBox service, legacy configuration, environment override or shared host VM directory is required. Existing data and accounts survive installation and uninstall.
 
-Create a release with `make deploy` after committing and pushing the release version. GitHub Actions publishes the CLI, daemon, VirtualBox agent, static Alpine guest agent, systemd units, and sample configuration. The installer places `thot-alpine-agent` beside `thot` so `thot run` can locate it automatically. Install a release on an x86_64 Linux systemd machine with:
-
-```sh
-sudo bash thot-install.sh
-```
-
-The installer creates the `thotd` service account, installs both services, and places configuration at `/etc/thot/thotd.env` and `/etc/thot/thot-virtualbox-agent.config.yaml`. It does not install VirtualBox on the remote execution host.
-
-Fresh installations enable `thotd.socket` and `thot-virtualbox-agent.socket`. Their loopback listeners start the corresponding service on the first request. Active runs keep the daemon alive. Once requests and work finish, the service exits after an idle minute. For custom bind addresses or ports, change the socket's `ListenStream` and the service's bind configuration together. Existing active or enabled services are retained on upgrade. After their work finishes, follow the installer's printed command to switch to socket activation.
-
-### KVM CLI host
-
-For `thot run`, use a Linux host with hardware virtualization enabled and install the KVM host packages. On Debian 13:
+Build a local release with `packaging/package.sh`, then install it with:
 
 ```sh
-sudo apt update
-sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst libguestfs-tools cloud-image-utils curl
-sudo systemctl enable --now libvirtd
-sudo virsh net-autostart default
-sudo usermod -aG kvm,libvirt,libvirt-qemu "$USER"
-sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-kvm-debian
+sudo bash deploy/install.sh --archive /absolute/path/to/dist/thot-linux-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-The release build packages the static guest agent used by both Alpine and Debian providers. Maintainers building locally before `make deploy` need `musl-tools` and the Rust target `x86_64-unknown-linux-musl`; the GitHub release workflow installs both automatically.
-
-After logging in again to apply group membership, confirm `/dev/kvm` exists and `sudo virsh net-list --all` shows the `default` network active. The `libvirt-qemu` group lets the CLI create linked images that QEMU can open and lets the professor create later overlays from libvirt-owned backing files. Keep the dedicated directory restricted to the professor and QEMU. Preparation uses the default libvirt NAT network to install configured packages in the selected Alpine or Debian guest; student VMs launch without a network device. The Alpine provider persists `no-kvmapf` for its nested-KVM guest; that policy does not apply to Debian or the imported student OS. See the [KVM Alpine runtime policy](../docs/implementation/kvm-alpine-runtime.md). Run the CLI as `thot run PROJECT_DIR`, without `sudo`. The Debian provider uses `/var/lib/libvirt/images/thot-kvm-debian` by default (override with `THOT_KVM_DEBIAN_ROOT`); Alpine keeps `/var/lib/libvirt/images/thot-alpine-poc` (override with `THOT_KVM_ALPINE_ROOT`). Ensure the host has free disk space for the base image, prepared baseline, and per-student overlays. This KVM workflow currently uses the CLI's detached local worker and durable project results; daemon supervision and crash recovery remain incomplete.
-
-The opt-in virtiofs exchange is experimental and disabled by default. It requires `virtiofsd`, libvirt/QEMU support for virtiofs with shared memfd memory, and root privileges in the Alpine runner for per-student quota-limited tmpfs mounts. Configure `runtime.virtiofs_enabled: true` and, optionally, `runtime.virtiofs_output_bytes` and `runtime.virtiofs_output_inodes` in the project configuration. The defaults are 67,108,864 bytes and 1,024 inodes per student unit, with a hard maximum of 2 GiB and 100,000 inodes. Running the current CLI with `sudo` changes its configuration home and storage permissions; provision those paths deliberately. Do not enable this mode on production workloads until the nested-host qualification is complete. With virtiofs enabled, selected test inputs use read-only shared paths and declared outputs can be ingested before task acknowledgement. VSOCK remains the control channel and legacy delivery mode. Keep virtiofs disabled until nested-host qualification passes.
-
-### Google Drive deliverables
-
-The developer registers the Google OAuth Desktop application and bundles its client credentials at build time. A professor configures a Drive folder and consents as their own account. See the [professor instructions](../docs/guides/delivery-agents.md#google-drive-professor-setup)
-and [developer testing and production setup](../docs/guides/google-drive-developer.md).
-The private token cache is outside the project. Initial consent currently uses a
-browser and a localhost callback; headless use requires the documented manual
-cache transfer. Workspace policies can still block institutional accounts.
-
-For daemon runs and assignment API calls, authorize with the CLI using the
-same OAuth client, then securely provision the token cache for the `thotd`
-service account. Set `THOT_GDRIVE_TOKEN_FILE` in `/etc/thot/thotd.env` to
-the private cache path. The service user must own the file (mode `0600`)
-and be able to write its parent directory to refresh the cache. Keep this
-cache outside projects and guest storage. The daemon reports an authorization
-error when it needs fresh consent. Its Drive identity and project filesystem
-access are shared by requests handled by that daemon.
-
-## Configure the VirtualBox agent
-
-Edit `/etc/thot/thot-virtualbox-agent.config.yaml`. Set `ssh.host`, `ssh.user`, `ssh.port`, `ssh.known_hosts`, the remote `ssh.vbox_user_home`, and the exact qualified `ssh.expected_vbox_version`. Configure `allowed_output_roots`, `allowed_delivery_roots`, and `allowed_vm_storage_roots` to contain only approved paths. The sample maps engine paths `/srv/thot-projects`, `/var/lib/thot/artifacts`, and `/var/lib/thot/vms` to `/srv/thot-projects`, `/srv/thot-artifacts`, and `/srv/thot-vms` on the VirtualBox host. Mount or copy the project and retained OVA into those remote paths, and create `/srv/thot-vms` writable by the SSH account. Adjust both roots and mappings when your host uses different mounts. The engine and agent must both access each test output folder so agent evidence is available to the engine.
-
-The agent creates an Ed25519 key pair on first startup and logs its public key. Add that key to the configured host account's `~/.ssh/authorized_keys`; that account must be able to run `VBoxManage` and write only to the dedicated VirtualBox profile and VM storage. Pin the host key in the configured `known_hosts` file. Do not enable password login, forwarding, or an interactive shell for agent use. Restart with `sudo systemctl restart thot-virtualbox-agent` after configuration changes. Check `journalctl -u thot-virtualbox-agent` for SSH, version, and profile readiness errors.
-
-Set `THOT_VBOX_AGENT_URL` in `/etc/thot/thotd.env` to the agent URL. If the service listens beyond loopback, configure a protected `auth_token` in the agent file and set the same `THOT_VBOX_AGENT_TOKEN` for `thotd`. Keep the agent on a trusted network and firewall its HTTP port.
-
-## Project files and run layout
-
-A project is an unpacked directory or supported `.thot.gz`, `.thot.tgz`, or `.thot.zip` archive. Its canonical configuration is `configuration.thot.yaml` (legacy `configuration.yaml` is accepted). Rosters use `students.csv` or `students.yaml`; assignments use `assignments.yaml` or `assignments.json`. Deliverables are selected by `delivery_folder` or a CLI/API override.
-
-Runs are stored under the project directory at `runs/<run-id>/`; archive projects use `/var/lib/thot/artifacts/projects/<project-id>/runs/<run-id>/`. Each run contains `run.yaml`, an immutable `snapshot/project/`, `expedients/<expedient-id>.yaml`, and per-test outputs in `tests/<submission-id>/<test-id>/`. Agents may write only inside their assigned test folder; expedient reports are written by the engine.
-
-```sh
-thot run create /srv/thot-projects/course/project
-thot run status <run-id>
-thot run expedient <expedient-id>
-thot run cleanup <expedient-id>
-thot run delete <run-id>
-```
-
-Deleting a finished run removes its run folder and database records. Project files and original deliveries remain. Test VM integration requires an SSH-accessible VirtualBox host with the pinned version, a dedicated empty profile, approved storage paths, and shared output/delivery access. A local workspace `cargo check --workspace` does not validate that host integration.
-
-### Native Alpine test modules
-
-New Linux releases install the built-in test catalogue and its executable
-packages under `/usr/local/share/thot/modules/<version>/`. The workspace build
-uses the Linux x86-64 musl target for the Alpine agent and test executables. The
-release workflow hashes the executables after building them. For a development
-installation, place the musl binaries in a private directory and generate the
-catalogue with `python3 packaging/native-tests/catalogue.py DIRECTORY VERSION`.
-Set `THOT_NATIVE_MODULE_DIR` to that directory when launching the CLI.
+Keep the generated sibling `SHA256SUMS` with the archive. Stop retired services after finishing old work before installing. Historical deployment files are retained under `retired/deploy/` and are not part of the on-demand release.

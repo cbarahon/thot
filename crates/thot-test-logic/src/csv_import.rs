@@ -1,5 +1,11 @@
 //! Bounded CSV row import shared by data-operation modules.
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::HashMap,
+    fs::{self, OpenOptions},
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 use super::aggregation::ProcessObservation;
 
@@ -28,8 +34,27 @@ pub fn import_process_result(
     if !(canonical.starts_with("/work") || canonical.starts_with("/run/thot/inputs")) {
         return Err("CSV input resolves outside guest input roots".into());
     }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(canonical)
+        .map_err(|error| format!("cannot open CSV input: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("cannot inspect opened CSV input: {error}"))?;
+    if !metadata.is_file() || metadata.len() > MAX_CSV_BYTES {
+        return Err("CSV input must be a bounded regular file".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.by_ref()
+        .take(MAX_CSV_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read CSV input: {error}"))?;
+    if bytes.len() as u64 > MAX_CSV_BYTES {
+        return Err("CSV input exceeds the 16 MiB limit".into());
+    }
     let content =
-        fs::read_to_string(canonical).map_err(|error| format!("cannot read CSV input: {error}"))?;
+        String::from_utf8(bytes).map_err(|error| format!("CSV input is not UTF-8: {error}"))?;
     parse_process_result(&content, external_id, delivery_name)
 }
 
@@ -38,6 +63,9 @@ pub fn parse_process_result(
     external_id: Option<&str>,
     delivery_name: Option<&str>,
 ) -> Result<ProcessObservation, String> {
+    if content.len() as u64 > MAX_CSV_BYTES {
+        return Err("CSV input exceeds the 16 MiB limit".into());
+    }
     if external_id.is_some() == delivery_name.is_some() {
         return Err("import/csv requires exactly one of external_id or delivery_name".into());
     }
@@ -125,6 +153,7 @@ pub fn parse_process_result(
         stderr: stderr_index
             .map(|index| row[index].clone())
             .unwrap_or_default(),
+        source_test_id: Some(identity.to_owned()),
     })
 }
 
@@ -212,6 +241,55 @@ mod tests {
             parse_process_result(content, Some("123"), Some("same"))
                 .unwrap_err()
                 .contains("exactly one")
+        );
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn csv_accepts_exact_sixteen_mib_and_rejects_one_byte_over() {
+        let prefix = "external_id,stdout,exit_code\nx,";
+        let suffix = ",0\n";
+        let payload = "a".repeat(MAX_CSV_BYTES as usize - prefix.len() - suffix.len());
+        let exact = format!("{prefix}{payload}{suffix}");
+        assert_eq!(exact.len() as u64, MAX_CSV_BYTES);
+        assert!(parse_process_result(&exact, Some("x"), None).is_ok());
+        let oversized = format!("{exact} ");
+        assert!(
+            parse_process_result(&oversized, Some("x"), None)
+                .unwrap_err()
+                .contains("16 MiB")
+        );
+    }
+
+    #[test]
+    fn csv_rejects_missing_columns_duplicate_keys_and_imports_exit_101_as_data() {
+        assert!(
+            parse_process_result("external_id,stdout\nx,ok\n", Some("x"), None)
+                .unwrap_err()
+                .contains("exit_code")
+        );
+        assert!(
+            parse_process_result(
+                "external_id,stdout,exit_code\nx,a,0\nx,b,0\n",
+                Some("x"),
+                None
+            )
+            .unwrap_err()
+            .contains("repeats")
+        );
+        assert_eq!(
+            parse_process_result(
+                "external_id,stdout,exit_code\nx,observed,101\n",
+                Some("x"),
+                None
+            )
+            .unwrap()
+            .exit_code,
+            101
         );
     }
 }

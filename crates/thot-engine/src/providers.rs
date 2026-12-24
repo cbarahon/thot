@@ -1,0 +1,207 @@
+//! Purpose: Select qualified sandbox providers from the frozen provider kind.
+//! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
+
+use std::{path::Path, sync::Arc};
+
+use thot_core::sandbox_contracts::{ProviderKind, provider::*};
+
+/// Return the installed implementation for a provider kind.
+///
+/// Providers are returned only after the immutable plan has selected their kind.
+/// A kind without a qualified implementation fails closed before guest allocation.
+///
+/// # Parameters
+/// - `kind`: provider kind selected by the installed profile and frozen plan.
+pub fn provider_for(kind: ProviderKind) -> Result<Arc<dyn SandboxProvider>, String> {
+    match kind {
+        ProviderKind::KvmAlpine => Ok(Arc::new(thot_provider_alpine::AlpineProvider)),
+        ProviderKind::KvmDebian => Ok(Arc::new(thot_provider_debian::DebianProvider)),
+        ProviderKind::Docker => Err("docker provider is not installed and qualified".into()),
+        ProviderKind::Host => Err("host provider is not installed and qualified".into()),
+    }
+}
+
+/// Dispatch lifecycle calls to the selected qualified provider.
+///
+/// The registry itself carries no platform default. Each operation receives the
+/// provider kind from the resolved configuration, so unsupported profiles cannot
+/// silently fall back to Alpine.
+pub struct ProviderRegistry;
+
+impl SandboxProvider for ProviderRegistry {
+    /// Check host readiness using the provider selected by the configuration.
+    ///
+    /// # Parameters
+    /// - `config`: resolved provider configuration.
+    /// - `cache`: shared immutable cache root.
+    fn preflight(&self, config: &ProviderConfiguration, cache: &Path) -> Result<(), String> {
+        config.validate()?;
+        provider_for(config.kind)?.preflight(config, cache)
+    }
+
+    /// Prepare a reusable baseline using the selected provider.
+    ///
+    /// # Parameters
+    /// - `config`: resolved provider configuration.
+    /// - `cache`: shared immutable cache root.
+    /// - `context`: run-scoped runtime and cancellation signal.
+    /// - `ownership`: durable resource journal interface.
+    fn prepare(
+        &self,
+        config: &ProviderConfiguration,
+        cache: &Path,
+        context: &PreparationContext,
+        ownership: &mut dyn Ownership,
+    ) -> Result<Baseline, String> {
+        config.validate()?;
+        provider_for(config.kind)?.prepare(config, cache, context, ownership)
+    }
+
+    /// Reconcile one manifest-owned resource with its creating provider.
+    ///
+    /// # Parameters
+    /// - `config`: frozen provider configuration.
+    /// - `resource`: exact resource identity to reconcile.
+    /// - `run`: owning run directory.
+    /// - `cache`: shared immutable cache root.
+    /// - `ownership`: durable resource journal interface.
+    fn reconcile(
+        &self,
+        config: &ProviderConfiguration,
+        resource: &OwnedResource,
+        run: &Path,
+        cache: &Path,
+        ownership: &mut dyn Ownership,
+    ) -> Result<(), String> {
+        config.validate()?;
+        if resource
+            .provider
+            .is_some_and(|provider| provider != config.kind)
+        {
+            return Err("owned resource provider does not match the frozen configuration".into());
+        }
+        provider_for(config.kind)?.reconcile(config, resource, run, cache, ownership)
+    }
+
+    /// Create a student guest using the selected provider.
+    ///
+    /// # Parameters
+    /// - `config`: resolved provider configuration.
+    /// - `baseline`: verified reusable baseline.
+    /// - `request`: student and run identity, runtime, and cancellation signal.
+    /// - `ownership`: durable resource journal interface.
+    fn create_student(
+        &self,
+        config: &ProviderConfiguration,
+        baseline: &Baseline,
+        request: &StudentEnvironment,
+        ownership: &mut dyn Ownership,
+    ) -> Result<Box<dyn Guest>, String> {
+        config.validate()?;
+        provider_for(config.kind)?.create_student(config, baseline, request, ownership)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a valid provider configuration for registry-boundary tests.
+    fn config(kind: ProviderKind) -> ProviderConfiguration {
+        ProviderConfiguration {
+            kind,
+            provider_settings: match kind {
+                ProviderKind::KvmAlpine => ProviderSettings::Alpine { no_kvmapf: true },
+                ProviderKind::KvmDebian => ProviderSettings::Debian {
+                    nested_libvirt: true,
+                },
+                ProviderKind::Docker | ProviderKind::Host => ProviderSettings::Debian {
+                    nested_libvirt: true,
+                },
+            },
+            image_url: "https://example.invalid/image.qcow2".into(),
+            image_sha512: "a".repeat(128),
+            release: "test".into(),
+            cpus: 2,
+            memory_mib: 2048,
+            disk_gib: 32,
+            packages: vec![],
+            agent: "/tmp/agent".into(),
+            agent_sha256: "b".repeat(64),
+            build: "test".into(),
+            host_timeout_seconds: 30,
+            preparation_timeout_seconds: 30,
+            guest_boot_timeout_seconds: 30,
+            guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
+            firmware: "bios".into(),
+            input_mode: "transfer".into(),
+            allow_sharing: false,
+            network_mappings: Default::default(),
+            preparation_scripts: vec![],
+        }
+    }
+
+    #[test]
+    /// Ensure registered providers are available and unsupported providers still fail closed.
+    fn provider_lookup_rejects_unqualified_provider_kinds() {
+        assert!(provider_for(ProviderKind::KvmAlpine).is_ok());
+        assert!(provider_for(ProviderKind::KvmDebian).is_ok());
+        assert!(provider_for(ProviderKind::Docker).is_err());
+    }
+
+    /// Reject mismatched provider settings before a provider can inspect or allocate host resources.
+    #[test]
+    fn registry_rejects_mismatched_configuration_before_preflight() {
+        let mut configuration = config(ProviderKind::KvmDebian);
+        configuration.provider_settings = ProviderSettings::Alpine { no_kvmapf: true };
+
+        let error = ProviderRegistry
+            .preflight(&configuration, Path::new("/unused"))
+            .unwrap_err();
+
+        assert!(error.contains("provider kind and provider-specific settings do not match"));
+    }
+
+    /// Reject a manifest resource whose recorded provider conflicts with the frozen plan.
+    #[test]
+    fn registry_rejects_cross_provider_resource_reconciliation() {
+        let configuration = config(ProviderKind::KvmDebian);
+        let resource = OwnedResource {
+            run_id: "run".into(),
+            project_id: "project".into(),
+            platform_id: "debian".into(),
+            provider: Some(ProviderKind::KvmAlpine),
+            share_identity: None,
+            student_id: "student".into(),
+            domain: "domain".into(),
+            uuid: "uuid".into(),
+            overlay: "/unused/overlay".into(),
+            baseline: "/unused/baseline".into(),
+            cache_key: "cache".into(),
+            cache_lease: "/unused/lease".into(),
+            seed: "/unused/seed".into(),
+            state: "active".into(),
+        };
+
+        let error = ProviderRegistry
+            .reconcile(
+                &configuration,
+                &resource,
+                Path::new("/unused"),
+                Path::new("/unused"),
+                &mut NoopOwnership,
+            )
+            .unwrap_err();
+
+        assert!(error.contains("owned resource provider does not match"));
+    }
+
+    struct NoopOwnership;
+
+    impl Ownership for NoopOwnership {
+        /// Accept a test ownership update without writing persistent state.
+        fn commit(&mut self, _resource: &OwnedResource) -> Result<(), String> {
+            Ok(())
+        }
+    }
+}

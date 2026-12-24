@@ -1,0 +1,18 @@
+{
+  "module_id": "thot.test.output-fixture",
+  "package": "thot-test-output-fixture",
+  "capabilities": [],
+  "operations": {
+    "test/output_fixture": null
+  },
+  "parameter_specs": {
+    "test/output_fixture": {
+      "size_bytes": {"kind":"integer","cardinality":"one","required":true}
+    }
+  },
+  "output_specs": {
+    "test/output_fixture": [
+      {"role":"fixture","path":"fixture.bin","required":true,"max_bytes":65011712}
+    ]
+  }
+}

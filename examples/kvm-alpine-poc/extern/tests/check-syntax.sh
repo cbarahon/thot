@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
-[ "$#" -eq 1 ] || { echo "usage: check-syntax.sh SCRIPT" >&2; exit 64; }
-exec bash -n "$1"
+if [ "$#" -ne 2 ] || [ "$1" != "--script" ]; then
+  echo "usage: check-syntax.sh --script PATH" >&2
+  exit 2
+fi
+exec bash -n "$2"

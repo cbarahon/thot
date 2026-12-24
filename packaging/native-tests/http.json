@@ -1,0 +1,10 @@
+{
+  "module_id": "thot-test-http",
+  "package": "thot-test-http",
+  "capabilities": ["network.http-request"],
+  "operations": {
+    "http/request": null,
+    "http/collect": null
+  },
+  "standalone": true
+}

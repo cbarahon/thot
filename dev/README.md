@@ -1,8 +1,3 @@
-# Entorno de desarrollo
+# Development tooling
 
-Este directorio contiene herramientas y automatización exclusivas para
-desarrollar, compilar y probar Thot. El código del servicio `thotd` está en
-`apps/thotd`, junto al resto del código de producto.
-
-Los componentes productivos no deben depender de las herramientas de este
-directorio.
+This directory is reserved for tools and automation used to develop, build and test Thot. Product crates and applications live under `crates/` and `apps/`; they must not depend on tooling here. The on-demand release is assembled by `packaging/package.sh` and validated by the root Makefile targets.

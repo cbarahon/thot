@@ -1,4 +1,5 @@
 //! Process ABI shared by native test programs and sandbox agents.
+//! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::Digest;
@@ -24,7 +25,23 @@ pub struct AttemptKey {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CaptureOptions {
+    pub stdout_bytes: usize,
+    pub stderr_bytes: usize,
+    pub timeout_ms: u64,
+    pub directory: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CaptureResult {
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub timed_out: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TestRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureOptions>,
     pub schema_version: u32,
     pub key: AttemptKey,
     pub operation: String,
@@ -71,12 +88,17 @@ impl OutputManifest {
     }
 }
 
+/// Validate output roles, paths, per-file limits, and the total transfer budget.
+///
+/// # Parameters
+/// - `specs`: output declarations frozen into one native operation contract.
 pub fn validate_output_specs(specs: &[OutputSpec]) -> Result<(), &'static str> {
     if specs.is_empty() || specs.len() > 64 {
         return Err("output declarations must contain 1..64 entries");
     }
     let mut roles = std::collections::BTreeSet::new();
     let mut paths = std::collections::BTreeSet::new();
+    let mut total_bytes = 0u64;
     for output in specs {
         if output.role.is_empty()
             || output.role.len() > 128
@@ -87,6 +109,12 @@ pub fn validate_output_specs(specs: &[OutputSpec]) -> Result<(), &'static str> {
             || !paths.insert(&output.path)
         {
             return Err("invalid or duplicate output declaration");
+        }
+        total_bytes = total_bytes
+            .checked_add(output.max_bytes)
+            .ok_or("output transfer budget overflow")?;
+        if total_bytes > 64 * 1024 * 1024 {
+            return Err("aggregate output transfer budget exceeds 64 MiB");
         }
     }
     Ok(())
@@ -117,17 +145,24 @@ impl TestRequest {
                 return Err("invalid ABI v2 output directory or declarations");
             }
         }
+        if let Some(capture) = &self.capture
+            && (self.operation != "bash/run"
+                || capture.stdout_bytes == 0
+                || capture.stderr_bytes == 0
+                || capture.stdout_bytes > 67108864
+                || capture.stderr_bytes > 67108864
+                || capture.timeout_ms == 0)
+        {
+            return Err("invalid binary capture options");
+        }
         let key = &self.key;
-        for value in [
-            &key.run_id,
-            &key.unit_id,
-            &key.platform_id,
-            &key.test_id,
-            &self.operation,
-        ] {
+        for value in [&key.run_id, &key.platform_id, &key.test_id, &self.operation] {
             if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
                 return Err("invalid native test identity");
             }
+        }
+        if key.unit_id.is_empty() || key.unit_id.len() > 256 || key.unit_id.contains('\0') {
+            return Err("invalid student identity");
         }
         if key.repetition == 0 || key.attempt == 0 {
             return Err("native test repetition and attempt must start at one");
@@ -279,4 +314,201 @@ mod tests {
         assert_eq!(observation.exit_code, 0);
         assert_eq!(observation.stdout, "imported");
     }
+
+    /// Validate typed parameters on a native request for a non-Bash operation.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn abi_v1_accepts_non_bash_typed_parameters() {
+        let fixture = r#"{"schema_version":1,"key":{"run_id":"run","unit_id":"unit","platform_id":"debian","test_id":"probe","repetition":1,"attempt":1},"operation":"fixture/probe","parameters":{"partition_number":4,"read_only":true}}"#;
+        let request: TestRequest = serde_json::from_str(fixture).unwrap();
+
+        assert_eq!(request.validate(), Ok(()));
+        assert_eq!(request.parameters["partition_number"], 4);
+        assert_eq!(request.parameters["read_only"], true);
+    }
+
+    /// Ensure operation declarations cannot create an unbounded aggregate transfer.
+    #[test]
+    fn output_declarations_enforce_aggregate_transfer_limit() {
+        let specs = (0..9)
+            .map(|index| OutputSpec {
+                role: format!("output-{index}"),
+                path: format!("output-{index}.bin"),
+                required: false,
+                max_bytes: 8 * 1024 * 1024,
+            })
+            .collect::<Vec<_>>();
+        assert!(validate_output_specs(&specs).is_err());
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StandaloneOutput {
+    pub path: String,
+    #[serde(default)]
+    pub kind: StandaloneOutputKind,
+    #[serde(default = "required_output")]
+    pub required: bool,
+    #[serde(default = "default_output_limit")]
+    pub max_bytes: u64,
+    pub max_files: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StandaloneOutputKind {
+    #[default]
+    File,
+    Directory,
+}
+
+fn required_output() -> bool {
+    true
+}
+
+fn default_output_limit() -> u64 {
+    64 * 1024 * 1024
+}
+
+pub fn validate_standalone_outputs(
+    outputs: &std::collections::BTreeMap<String, StandaloneOutput>,
+) -> crate::on_demand::Result<()> {
+    for (role, output) in outputs {
+        crate::on_demand::validate_id(role, "output role")?;
+        crate::on_demand::validate_local_path(&output.path, role)?;
+        if !(1..=2_147_483_648).contains(&output.max_bytes)
+            || match output.kind {
+                StandaloneOutputKind::File => output.max_files.is_some(),
+                StandaloneOutputKind::Directory => {
+                    !(1..=100_000).contains(&output.max_files.unwrap_or(1024))
+                }
+            }
+            || outputs.iter().any(|(other_role, other)| {
+                other_role != role
+                    && (other.path == output.path
+                        || std::path::Path::new(&other.path).starts_with(&output.path))
+            })
+        {
+            return Err(format!("{role}: invalid artifact declaration"));
+        }
+    }
+    Ok(())
+}
+
+/// Transfer directory outputs as deterministic archives with one manifest entry per role.
+pub fn standalone_transfer_specs(
+    outputs: &std::collections::BTreeMap<String, StandaloneOutput>,
+) -> crate::on_demand::Result<Vec<OutputSpec>> {
+    validate_standalone_outputs(outputs)?;
+    let specs: Vec<_> = outputs
+        .iter()
+        .map(|(role, output)| OutputSpec {
+            role: role.clone(),
+            path: match output.kind {
+                StandaloneOutputKind::File => output.path.clone(),
+                StandaloneOutputKind::Directory => format!("{}.tar", output.path),
+            },
+            required: output.required,
+            max_bytes: output.max_bytes,
+        })
+        .collect();
+    if !specs.is_empty() {
+        validate_output_specs(&specs)?;
+    }
+    for (role, output) in outputs {
+        let archive = format!("{}.tar", output.path);
+        if output.kind == StandaloneOutputKind::Directory
+            && outputs.values().any(|other| {
+                std::path::Path::new(&archive).starts_with(&other.path)
+                    || std::path::Path::new(&other.path).starts_with(&archive)
+            })
+        {
+            return Err(format!(
+                "{role}: directory archive conflicts with a declared path"
+            ));
+        }
+    }
+    Ok(specs)
+}
+
+impl OutputManifest {
+    pub fn from_files(files: Vec<OutputFile>) -> crate::on_demand::Result<Self> {
+        let schema_version = OUTPUT_ABI_VERSION;
+        let payload =
+            serde_json::to_vec(&(schema_version, &files)).map_err(|error| error.to_string())?;
+        let manifest = Self {
+            schema_version,
+            files,
+            sha256: format!("{:x}", sha2::Sha256::digest(payload)),
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+}
+
+pub const CHILD_RESULT_ROLE: &str = "child_result";
+pub const CHILD_RESULT_PATH: &str = "child-result.json";
+pub const CHILD_RESULT_FD: &str = "THOT_CHILD_RESULT_FD";
+pub const CHILD_RESULT_MAX_BYTES: usize = 1024;
+
+/// A finished submitted process, independent of the wrapper's execution status.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChildResult {
+    pub schema_version: u32,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl ChildResult {
+    pub fn decode(bytes: &[u8]) -> crate::on_demand::Result<Self> {
+        if bytes.len() > CHILD_RESULT_MAX_BYTES {
+            return Err("child result exceeds its byte limit".into());
+        }
+        let result: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        if result.schema_version != 1
+            || !matches!(
+                (result.exit_code, result.signal),
+                (Some(0..=255), None) | (None, Some(1..=64))
+            )
+        {
+            return Err("invalid child result version or termination status".into());
+        }
+        Ok(result)
+    }
+}
+
+/// Diagnostic meanings for assigned standalone internal test exit codes.
+pub fn standalone_exit_meaning(code: i32) -> Option<&'static str> {
+    Some(match code {
+        0 => "measurement completed",
+        1 => "measurement failed",
+        2 => "invalid invocation",
+        3 => "input could not be read",
+        4 => "unsupported or malformed input",
+        5 => "required dependency unavailable",
+        6 => "measurement deadline expired",
+        7 => "unexpected internal test error",
+        8 => "insufficient permissions",
+        9 => "insufficient resources",
+        10 => "output generation failed",
+        101 => "required executable, interpreter or library missing",
+        102 => "network unavailable or no route",
+        103 => "DNS resolution failed",
+        104 => "required service unavailable",
+        105 => "authentication or authorization failed",
+        106 => "sandbox permission or isolation restriction",
+        107 => "storage exhausted or quota exceeded",
+        108 => "memory or process capacity exhausted",
+        109 => "required virtualization or hardware feature unavailable",
+        110 => "incompatible runtime, tool version or platform",
+        111 => "verified input missing or corrupted during staging",
+        112 => "infrastructure I/O failure",
+        113 => "required infrastructure operation timed out",
+        114 => "required artifact storage unavailable",
+        _ => return None,
+    })
 }

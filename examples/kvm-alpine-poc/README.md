@@ -29,4 +29,4 @@ thot status
 thot log
 ```
 
-See [configuration.thot.yaml](configuration.thot.yaml), [synthetic roster](students.yaml), [assignments](assignments.yaml), [test expectations](extern/tests/README.md), and the [architecture](../../docs/architecture/overview.md).
+See [configuration.thot.yaml](configuration.thot.yaml), [synthetic roster](students.yaml), [assignments](assignments.yaml), [test expectations](extern/tests/README.md), and the [architecture](../../docs/architecture.md).

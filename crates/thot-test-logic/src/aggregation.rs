@@ -10,6 +10,7 @@ pub struct ProcessObservation {
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
+    pub source_test_id: Option<String>,
 }
 
 pub fn run(
@@ -96,6 +97,7 @@ fn join(
         exit_code,
         stdout,
         stderr,
+        source_test_id: None,
     })
 }
 
@@ -195,6 +197,7 @@ fn observation_from(result: &Value) -> ProcessObservation {
             .unwrap_or(1),
         stdout: result["stdout"].as_str().unwrap_or_default().into(),
         stderr: result["stderr"].as_str().unwrap_or_default().into(),
+        source_test_id: result["test_id"].as_str().map(str::to_owned),
     }
 }
 
@@ -204,6 +207,7 @@ fn failed(message: impl Into<String>) -> ProcessObservation {
         exit_code: 1,
         stdout: String::new(),
         stderr: message,
+        source_test_id: None,
     }
 }
 
@@ -282,5 +286,41 @@ mod tests {
         assert_eq!(result.exit_code, 0);
         assert_eq!(result.stdout, "one\ntwo\n");
         assert_eq!(result.stderr, "note\n");
+    }
+
+    #[test]
+    fn select_supports_scalar_comparisons_and_preserves_imported_exit_101() {
+        let rows = vec![json!({"test_id":"second","exit_code":101,"stdout":"measured"})];
+        for (condition, expected) in [
+            ("==", "101"),
+            ("!=", "0"),
+            (">", "100"),
+            (">=", "101"),
+            ("<", "102"),
+            ("<=", "101"),
+        ] {
+            let parameters = BTreeMap::from([
+                ("tests".into(), json!(["second"])),
+                ("property".into(), json!("exit_code")),
+                ("condition".into(), json!(condition)),
+                ("value".into(), json!(expected.parse::<i32>().unwrap())),
+            ]);
+            let result = run("aggr/select", &parameters, &rows).unwrap();
+            assert_eq!(result.exit_code, 101, "condition {condition}");
+            assert_eq!(result.stdout, "measured");
+        }
+    }
+
+    #[test]
+    fn select_and_join_reject_invalid_regex_and_jsonpath_conditions() {
+        let rows = vec![json!({"test_id":"one","stdout":"value"})];
+        for condition in ["r'['", "json'not-a-path'"] {
+            let parameters = BTreeMap::from([
+                ("tests".into(), json!(["one"])),
+                ("property".into(), json!("stdout")),
+                ("condition".into(), json!(condition)),
+            ]);
+            assert!(run("aggr/select", &parameters, &rows).is_err());
+        }
     }
 }

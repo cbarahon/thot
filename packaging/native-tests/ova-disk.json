@@ -1,0 +1,44 @@
+{
+  "module_id": "thot-test-disk",
+  "package": "thot-test-disk",
+  "capabilities": ["observation.ova-inventory", "observation.read-only-disk-probe"],
+  "operations": {
+    "ova/inspect_disks": null,
+    "libguestfs/disk_info": null,
+    "libguestfs/linux_tinycore_info": null,
+    "libguestfs/linux_rootfs_info": null,
+    "libguestfs/windows_system_info": null
+  },
+  "parameter_specs": {
+    "libguestfs/disk_info": {
+      "disk_path": {"kind": "file", "required": true, "cardinality": "one", "max_bytes": 137438953472},
+      "disk_name": {"kind": "text", "required": false, "cardinality": "one"}
+    },
+    "libguestfs/linux_tinycore_info": {
+      "disk_path": {"kind": "file", "required": true, "cardinality": "one", "max_bytes": 137438953472},
+      "disk_name": {"kind": "text", "required": false, "cardinality": "one"}
+    },
+    "ova/inspect_disks": {
+      "imported_vm": {"kind": "text", "required": true, "cardinality": "one"}
+    },
+    "libguestfs/linux_rootfs_info": {
+      "imported_vm": {"kind": "text", "required": true, "cardinality": "one"},
+      "disk_id": {"kind": "text", "required": true, "cardinality": "one"},
+      "partition_number": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1}
+    },
+    "libguestfs/windows_system_info": {
+      "imported_vm": {"kind": "text", "required": true, "cardinality": "one"},
+      "disk_id": {"kind": "text", "required": true, "cardinality": "one"},
+      "partition_number": {"kind": "integer", "required": true, "cardinality": "one", "minimum": 1}
+    }
+  },
+  "planner_platforms": ["kvm-debian"],
+  "planner_outputs": {
+    "ova/inspect_disks": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libguestfs/disk_info": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libguestfs/linux_tinycore_info": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libguestfs/linux_rootfs_info": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+    "libguestfs/windows_system_info": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"}
+  },
+  "standalone": true
+}

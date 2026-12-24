@@ -1,0 +1,13 @@
+schema_version: thot.platform/v1
+kind: kvm-alpine
+image:
+  distribution: Alpine Linux
+  release: "3.24.1"
+  architecture: x86_64
+  url: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/generic_alpine-3.24.1-x86_64-bios-cloudinit-r0.qcow2
+  sha512: "8d756f6fc7653daa4fb4e2e213d8a66007bcb1e5a846e28891af62c47b90685c694486c2746099ad99e9e8f5278db76b69d11dfe1e9361aa4c8406df16929a9c"
+firmware: bios
+settings:
+  platform:
+    preparation: {packages: [bash]}
+  test: {timeout_seconds: 90}

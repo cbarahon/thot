@@ -1,0 +1,17 @@
+{
+  "module_id": "thot-test-libvirt",
+  "package": "thot-test-libvirt",
+  "capabilities": [
+    "libvirt.ova-import",
+    "libvirt.owned-lifecycle",
+    "libvirt.boot-capture"
+  ],
+  "operations": {
+    "libvirt/import_ova": "ova",
+    "libvirt/boot_capture": null,
+    "libvirt/start_vm": null,
+    "libvirt/stop_vm": null,
+    "libvirt/destroy_vm": null
+  },
+  "standalone": true
+}

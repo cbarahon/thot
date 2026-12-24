@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "responses": [
+    {"request": "GET /api/v1/products?limit=1", "status": 200, "json": {"items": [{"id": "watch-classic", "name": "Classic Watch", "price": "250.00", "currency": "EUR"}], "pagination": {"page": 1, "limit": 1, "total_items": 2}}},
+    {"request": "GET /api/v1/products?limit=1&page=2", "status": 200, "json": {"items": [{"id": "watch-sport", "name": "Sport Watch", "price": "180.00", "currency": "EUR"}], "pagination": {"page": 2, "limit": 1, "total_items": 2}}},
+    {"request": "GET /api/v1/products?q=unmatched", "status": 200, "json": {"items": [], "pagination": {"page": 1, "limit": 2, "total_items": 0}}},
+    {"request": "GET /api/v1/products/watch-classic", "status": 200, "json": {"id": "watch-classic", "name": "Classic Watch", "currency": "EUR"}},
+    {"request": "GET /api/v1/products/missing", "status": 404, "json": {"error": {"code": "not_found"}}},
+    {"request": "GET /api/v1/sessions/current", "status": 401, "json": {"error": {"code": "session_required"}}},
+    {"request": "POST /api/v1/cart/items quantity=0", "status": 422, "json": {"error": {"code": "invalid_quantity"}}},
+    {"request": "GET /fixture/malformed-json", "status": 200, "body": "{invalid json"}
+  ]
+}

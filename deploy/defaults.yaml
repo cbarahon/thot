@@ -1,0 +1,9 @@
+schema_version: thot.defaults/v1
+settings:
+  default_profile: alpine
+  language: en
+  test: {timeout_seconds: 60, retries: 0}
+  delivery: {max_bytes: 134217728, max_files: 10000}
+  platform:
+    resources: {cpus: 1, memory_mib: 512, disk_gib: 8}
+    network: {student_tests: allow}
