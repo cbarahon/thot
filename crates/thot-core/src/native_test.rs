@@ -291,59 +291,6 @@ fn validate_output_manifest(manifest: &OutputManifest) -> Result<(), &'static st
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn abi_v1_request_fixture_validates_and_round_trips() {
-        let fixture = r#"{"schema_version":1,"key":{"run_id":"run-fixture","unit_id":"unit-fixture","platform_id":"alpine","test_id":"ova-import","repetition":1,"attempt":1},"operation":"libvirt/import_ova","parameters":{"ova":"/work/submission.ova"}}"#;
-        let request: TestRequest = serde_json::from_str(fixture).unwrap();
-        request.validate().unwrap();
-        assert!(request.prior_results.is_empty());
-        let encoded = serde_json::to_value(request).unwrap();
-        let expected: Value = serde_json::from_str(fixture).unwrap();
-        assert_eq!(encoded, expected);
-    }
-
-    #[test]
-    fn abi_v1_terminal_event_fixture_decodes() {
-        let output = r#"{"kind":"progress","seq":1,"stage":"import"}
-{"kind":"result","schema_version":1,"observation":{"exit_code":0,"stdout":"imported","stderr":""}}"#;
-        let observation = decode_output(output).unwrap().unwrap();
-        assert_eq!(observation.exit_code, 0);
-        assert_eq!(observation.stdout, "imported");
-    }
-
-    /// Validate typed parameters on a native request for a non-Bash operation.
-    ///
-    /// # Parameters
-    /// This test takes no parameters.
-    #[test]
-    fn abi_v1_accepts_non_bash_typed_parameters() {
-        let fixture = r#"{"schema_version":1,"key":{"run_id":"run","unit_id":"unit","platform_id":"debian","test_id":"probe","repetition":1,"attempt":1},"operation":"fixture/probe","parameters":{"partition_number":4,"read_only":true}}"#;
-        let request: TestRequest = serde_json::from_str(fixture).unwrap();
-
-        assert_eq!(request.validate(), Ok(()));
-        assert_eq!(request.parameters["partition_number"], 4);
-        assert_eq!(request.parameters["read_only"], true);
-    }
-
-    /// Ensure operation declarations cannot create an unbounded aggregate transfer.
-    #[test]
-    fn output_declarations_enforce_aggregate_transfer_limit() {
-        let specs = (0..9)
-            .map(|index| OutputSpec {
-                role: format!("output-{index}"),
-                path: format!("output-{index}.bin"),
-                required: false,
-                max_bytes: 8 * 1024 * 1024,
-            })
-            .collect::<Vec<_>>();
-        assert!(validate_output_specs(&specs).is_err());
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StandaloneOutput {
@@ -511,4 +458,57 @@ pub fn standalone_exit_meaning(code: i32) -> Option<&'static str> {
         114 => "required artifact storage unavailable",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_v1_request_fixture_validates_and_round_trips() {
+        let fixture = r#"{"schema_version":1,"key":{"run_id":"run-fixture","unit_id":"unit-fixture","platform_id":"alpine","test_id":"ova-import","repetition":1,"attempt":1},"operation":"libvirt/import_ova","parameters":{"ova":"/work/submission.ova"}}"#;
+        let request: TestRequest = serde_json::from_str(fixture).unwrap();
+        request.validate().unwrap();
+        assert!(request.prior_results.is_empty());
+        let encoded = serde_json::to_value(request).unwrap();
+        let expected: Value = serde_json::from_str(fixture).unwrap();
+        assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn abi_v1_terminal_event_fixture_decodes() {
+        let output = r#"{"kind":"progress","seq":1,"stage":"import"}
+{"kind":"result","schema_version":1,"observation":{"exit_code":0,"stdout":"imported","stderr":""}}"#;
+        let observation = decode_output(output).unwrap().unwrap();
+        assert_eq!(observation.exit_code, 0);
+        assert_eq!(observation.stdout, "imported");
+    }
+
+    /// Validate typed parameters on a native request for a non-Bash operation.
+    ///
+    /// # Parameters
+    /// This test takes no parameters.
+    #[test]
+    fn abi_v1_accepts_non_bash_typed_parameters() {
+        let fixture = r#"{"schema_version":1,"key":{"run_id":"run","unit_id":"unit","platform_id":"debian","test_id":"probe","repetition":1,"attempt":1},"operation":"fixture/probe","parameters":{"partition_number":4,"read_only":true}}"#;
+        let request: TestRequest = serde_json::from_str(fixture).unwrap();
+
+        assert_eq!(request.validate(), Ok(()));
+        assert_eq!(request.parameters["partition_number"], 4);
+        assert_eq!(request.parameters["read_only"], true);
+    }
+
+    /// Ensure operation declarations cannot create an unbounded aggregate transfer.
+    #[test]
+    fn output_declarations_enforce_aggregate_transfer_limit() {
+        let specs = (0..9)
+            .map(|index| OutputSpec {
+                role: format!("output-{index}"),
+                path: format!("output-{index}.bin"),
+                required: false,
+                max_bytes: 8 * 1024 * 1024,
+            })
+            .collect::<Vec<_>>();
+        assert!(validate_output_specs(&specs).is_err());
+    }
 }

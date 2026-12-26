@@ -461,6 +461,45 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> Result<T, Pro
     Ok(data)
 }
 
+#[derive(Debug)]
+pub enum ProtocolError {
+    InvalidFrameSize,
+    InvalidJson(serde_json::Error),
+    OversizedFrame,
+    UnsupportedVersion(u32),
+    MismatchedIdentity,
+    ReplayedSession,
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for ProtocolError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<serde_json::Error> for ProtocolError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::InvalidJson(error)
+    }
+}
+
+impl std::fmt::Display for ProtocolError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidFrameSize => formatter.write_str("invalid frame size"),
+            Self::InvalidJson(error) => write!(formatter, "invalid JSON: {error}"),
+            Self::OversizedFrame => formatter.write_str("frame exceeds maximum size"),
+            Self::UnsupportedVersion(version) => write!(formatter, "unsupported version {version}"),
+            Self::MismatchedIdentity => formatter.write_str("message identity mismatch"),
+            Self::ReplayedSession => formatter.write_str("replayed session"),
+            Self::Io(error) => write!(formatter, "frame I/O error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,42 +582,3 @@ mod tests {
         assert!(matches!(encoded, ProtocolError::OversizedFrame));
     }
 }
-
-#[derive(Debug)]
-pub enum ProtocolError {
-    InvalidFrameSize,
-    InvalidJson(serde_json::Error),
-    OversizedFrame,
-    UnsupportedVersion(u32),
-    MismatchedIdentity,
-    ReplayedSession,
-    Io(std::io::Error),
-}
-
-impl From<std::io::Error> for ProtocolError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<serde_json::Error> for ProtocolError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::InvalidJson(error)
-    }
-}
-
-impl std::fmt::Display for ProtocolError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidFrameSize => formatter.write_str("invalid frame size"),
-            Self::InvalidJson(error) => write!(formatter, "invalid JSON: {error}"),
-            Self::OversizedFrame => formatter.write_str("frame exceeds maximum size"),
-            Self::UnsupportedVersion(version) => write!(formatter, "unsupported version {version}"),
-            Self::MismatchedIdentity => formatter.write_str("message identity mismatch"),
-            Self::ReplayedSession => formatter.write_str("replayed session"),
-            Self::Io(error) => write!(formatter, "frame I/O error: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for ProtocolError {}
