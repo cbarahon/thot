@@ -232,6 +232,8 @@ Addresses R1 and R8.
 
 Comments:
 
+> **Changed, 2026-12-26 (after closing):** the maintainer replaced C. There are no linked runs: a retry completes the same run with pending tests, new students, new submissions and new tests. See [Sprint 8](v1.0.0-sprint-plan.md#sprint-8-complete-an-existing-run).
+
 #### D3. How should timeouts be graded?
 
 Addresses R2.
@@ -383,6 +385,8 @@ yaml files should not include embedded files, only references to them with its r
   stdout: ana/ping_server/stdout
   stderr: ana/ping_server/stderr
 ```
+
+> **Correction, 2026-12-26 (after closing):** the next sentence is wrong about the PDF. The report already reads the separate `stdout` and `stderr` files, so it does not need to change. The decision is not affected.
 
 One consequence: the PDF report currently takes the output from the YAML file, so it must be changed to read the referenced file. If you open the YAML yourself, you will need to open a second file to see the output.
 
@@ -747,7 +751,7 @@ Comments:
 | ID | Decision | Recommendation | Your decision | Date |
 | --- | --- | --- | --- | --- |
 | D1 | Meaning of a failed run | Separate run state from student problems | Approved | 2026-12-26 |
-| D2 | Rerunning one student | Add `--student`, then linked retries | Approved: B, then C | 2026-12-26 |
+| D2 | Rerunning one student | Add `--student`, then linked retries | Approved: B, then C. C changed after closing: retry inside the same run | 2026-12-26 |
 | D3 | Grading timeouts | Explicit rule per check, pending by default | Infrastructure timeouts stay pending; a test timeout is a normal result for the checks | 2026-12-26 |
 | D4 | Run identity | Identifiers instead of absolute path | Store only relative paths | 2026-12-26 |
 | D5 | Changes that block regrading | Only those affecting evidence | Approved | 2026-12-26 |
