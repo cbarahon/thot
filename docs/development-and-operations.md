@@ -2,7 +2,7 @@
 
 > **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
 
-This guide documents concrete development and operational procedures for the available tools. Its installation commands, schemas, and service setup are implementation-specific and are not the target architecture. For target behavior, see [architecture](architecture.md), [requirements](requirements.md), and [open architecture questions](architecture-questions.md); migration analysis is tracked separately in [migration plan](on-demand-architecture-migration/migration-plan.md).
+This guide documents concrete development and operational procedures for the available tools. Its installation commands, schemas, and service setup are implementation-specific and are not the target architecture. For target behavior, see [architecture](architecture.md), [requirements](requirements.md), and [open architecture questions](architecture-questions.md); migration analysis is tracked separately in [migration plan](migration-plan.md).
 
 ---
 
@@ -16,6 +16,9 @@ Thot uses Rust 2024 conventions and a Cargo workspace (`crates/` and `apps/`):
 - `make test`: Runs workspace unit and integration tests.
 - `make fmt`: Formats all Rust code with `cargo fmt`.
 - `make lint`: Runs Clippy across workspace targets (`-D warnings`).
+- `make check-links`: Reports Markdown links to files that do not exist.
+- `make check`: Runs the formatting, lint, test and link checks. It changes no files.
+- `make hooks`: Enables the Git hooks in `.githooks/`. Run it once in each clone. Formatting is then checked before each commit and `make check` runs before each push.
 - `cargo check --workspace`: Quick local typecheck.
 
 For the KVM guest agent (`thot-alpine-agent`) and native test modules (`thot-test-modules`), build static Linux x86-64 musl binaries:
@@ -87,9 +90,12 @@ Before general distribution, register a production External OAuth app and comple
 On an x86-64 Linux host with systemd:
 
 ```sh
-curl -fLO https://github.com/cbarahon/thot/releases/latest/download/thot-install.sh
-sudo bash thot-install.sh
+version=v0.2.1   # replace with the version you want
+curl -fLO "https://github.com/cbarahon/thot/releases/download/$version/thot-install.sh"
+sudo THOT_VERSION="$version" bash thot-install.sh
 ```
+
+Choose the version on the [releases page](https://github.com/cbarahon/thot/releases). Versions `v0.x` are test releases, which GitHub's `releases/latest` address leaves out. Without `THOT_VERSION`, the installer uses that address and so does not find them.
 
 The installer verifies the release checksum and installs `thot`, `thotd`, `thot-alpine-agent`, `thot-virtualbox-agent`, systemd socket/service units, `/usr/local/share/thot/VERSION`, `/usr/local/share/thot/modules/<version>/`, and sample configs under `/etc/thot/`.
 

@@ -42,9 +42,14 @@ sudo virsh net-start default || true
 sudo virsh net-autostart default
 sudo usermod -aG kvm,libvirt,libvirt-qemu "$USER"
 sudo install -d -o "$USER" -g libvirt-qemu -m 2770 /var/lib/libvirt/images/thot-kvm-debian
-curl -fLO https://github.com/cbarahon/thot/releases/latest/download/thot-install.sh
-sudo bash thot-install.sh
+version=v0.2.1   # replace with the version you want
+curl -fLO "https://github.com/cbarahon/thot/releases/download/$version/thot-install.sh"
+sudo THOT_VERSION="$version" bash thot-install.sh
 ```
+
+Choose the version on the [releases page](https://github.com/cbarahon/thot/releases).
+Versions `v0.x` are test releases. Always give the version when you install one:
+without `THOT_VERSION`, the installer does not find test releases.
 
 Log out and in to apply group membership. Check `/dev/kvm`, `virsh -c
 qemu:///system list --all`, network availability and free disk space. The

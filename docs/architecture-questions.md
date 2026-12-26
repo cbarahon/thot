@@ -1,6 +1,6 @@
 # Future Architecture: Decisions and Remaining Questions
 
-This page records target decisions and unresolved design details, not implementation history. See [Architecture](architecture.md), [Requirements](requirements.md), [Domain Model](domain-model.md), and [Migration Plan](on-demand-architecture-migration/migration-plan.md).
+This page records target decisions and unresolved design details, not implementation history. See [Architecture](architecture.md), [Requirements](requirements.md), [Domain Model](domain-model.md), and [Migration Plan](migration-plan.md).
 
 ## Decided
 

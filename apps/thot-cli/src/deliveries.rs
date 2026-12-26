@@ -205,14 +205,16 @@ fn guess_all_with_installation_and_lock(
     }
     let path = instance_path;
     let instance = match_candidate(
-        &resolved.root,
-        &resolved.group,
         resolved.instance.value,
-        &resolved.assessment.value,
-        roster_path.as_deref(),
-        source_id,
-        student_id,
-        false,
+        &MatchRequest {
+            root: &resolved.root,
+            group: &resolved.group,
+            assessment: &resolved.assessment.value,
+            roster_path: roster_path.as_deref(),
+            source_id,
+            student_id,
+            offline: false,
+        },
     )?;
     let yaml = serde_yaml::to_string(&instance).map_err(|error| error.to_string())?;
     let backup = path.with_file_name(format!(
@@ -244,16 +246,42 @@ fn guess_all_with_installation_and_lock(
     Ok(())
 }
 
+/// Select which submissions to match and where to look for them.
+pub(crate) struct MatchRequest<'a> {
+    /// Project root.
+    pub(crate) root: &'a Path,
+    /// Instance identifier under `instances/`.
+    pub(crate) group: &'a str,
+    /// Assessment definition that declares the logical deliveries.
+    pub(crate) assessment: &'a serde_yaml::Value,
+    /// Student CSV; without it, the instance's own student list is used.
+    pub(crate) roster_path: Option<&'a Path>,
+    /// Only use this source.
+    pub(crate) source_id: Option<&'a str>,
+    /// Only match this student.
+    pub(crate) student_id: Option<&'a str>,
+    /// Skip sources that need network access.
+    pub(crate) offline: bool,
+}
+
+/// Match submissions to students and return the instance with its assignments.
+///
+/// # Parameters
+/// - `instance`: instance document to complete.
+/// - `request`: sources, roster and filters that limit the matching.
 pub(crate) fn match_candidate(
-    root: &Path,
-    group: &str,
     mut instance: serde_yaml::Value,
-    assessment: &serde_yaml::Value,
-    roster_path: Option<&Path>,
-    source_id: Option<&str>,
-    student_id: Option<&str>,
-    offline: bool,
+    request: &MatchRequest<'_>,
 ) -> Result<serde_yaml::Value, String> {
+    let &MatchRequest {
+        root,
+        group,
+        assessment,
+        roster_path,
+        source_id,
+        student_id,
+        offline,
+    } = request;
     let configured = merged_sources(root, group, &instance)?;
     let sources = configured.as_mapping().ok_or_else(|| {
         "no delivery sources found; configure sources in sources.yaml or the group instance"

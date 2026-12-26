@@ -62,9 +62,8 @@ See the [tests reference](docs/reference/tests-reference.md) for packaged operat
 Use a current stable Rust toolchain:
 
 ```sh
-make fmt
-make lint
-make test
+make hooks   # once per clone: check before each commit and push
+make check   # formatting, lint, tests and documentation links
 make build
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl -p thot-alpine-agent -p thot-test-modules
@@ -73,4 +72,4 @@ packaging/package.sh target/release target/x86_64-unknown-linux-musl/release dis
 
 Static guest builds require `musl-tools`. Actual VM integration requires a configured Linux KVM host; unit tests do not establish host compatibility.
 
-The Cargo workspace contains reusable crates under `crates/` and applications under `apps/`. See [architecture](docs/architecture.md), [configuration](docs/configuration.md), [migration plan](docs/on-demand-architecture-migration/migration-plan.md) and [tracking](docs/on-demand-architecture-migration/tracking.md). Independent historical capabilities live under [retired/](retired/README.md), outside the active dependency graph. Daemon, VirtualBox and legacy project commands are retired; legacy-only projects must be migrated to the v1 project layout.
+The Cargo workspace contains reusable crates under `crates/` and applications under `apps/`. See [architecture](docs/architecture.md), [configuration](docs/configuration.md), [migration plan](docs/migration-plan.md) and [tracking](docs/on-demand-architecture-migration/tracking.md). Independent historical capabilities live under [retired/](retired/README.md), outside the active dependency graph. Daemon, VirtualBox and legacy project commands are retired; legacy-only projects must be migrated to the v1 project layout.
