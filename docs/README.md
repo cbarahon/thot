@@ -23,6 +23,7 @@ The [approved instance workflow](on-demand-architecture-migration/006-instance-f
 - [Requirements](requirements.md): functional requirements, quality requirements (on-demand execution, userspace isolation, failure separation, run-context interpretation), constraints, and qualification status.
 - [Domain Model](domain-model.md): the concepts Thot works with (`Project`, `Assessment Definition`, `Assessment Instance`, `Deliveries`, `Assessment Run`, `Student Expedient`, `Checks`, `Marks`, `Rubrics`, `Grades`) and their relationships.
 - [Architecture](architecture.md): main technical document covering the target on-demand system structure, components, interactions, processes, security, and deployment architecture.
+- [Architecture review, December 2026](architecture-review-2026-12.md) (closed): findings on the on-demand implementation, the maintainer's decisions and the plan towards `v1.0.0`.
 - [Architecture questions and risks](architecture-questions.md): unresolved decisions, tensions, and technical risks in the future architecture.
 - [Migration plan](on-demand-architecture-migration/001-bash-hello-world_migration-plan.md) and [component tracker](on-demand-architecture-migration/tracking.md) for Bash division. See [ADR 0015](decisions/0015-instance-deliveries.md) for local delivery ownership.
 - [Development and Operations](development-and-operations.md): how to build, configure, run, maintain, and troubleshoot Thot, including the native test and VM activity references.
