@@ -96,8 +96,7 @@ pub struct ReviewRecord {
 
 /// Read and validate this run's separate evaluation rules and authored labels.
 ///
-/// Legacy runs derive the evaluation snapshot from their combined frozen plan until an
-/// instructor explicitly replaces it through `thot run checks`.
+/// The rules frozen with the run are used until `thot run checks` replaces them.
 ///
 /// # Parameters
 /// - `run`: durable assessment run directory.
@@ -110,10 +109,6 @@ fn evaluation_plan_at_revision(
     run: &Path,
     active: Option<&repository::ActiveEvaluationRevision>,
 ) -> Result<Value> {
-    let frozen: Value = serde_yaml::from_slice(
-        &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
     let snapshot = if let Some(active) = active {
         serde_json::to_value(repository::evaluation_revision_plan(
             run,
@@ -122,21 +117,11 @@ fn evaluation_plan_at_revision(
         .map_err(|error| error.to_string())?
     } else {
         let snapshot_path = run.join("snapshots/evaluation-plan.yaml");
-        if snapshot_path.is_file() {
-            serde_yaml::from_slice::<Value>(
-                &fs::read(&snapshot_path).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?
-        } else {
-            if frozen["schema_version"] == "thot.run-plan/v2" {
-                return Err("separate evaluation plan is missing".into());
-            }
-            serde_json::to_value(
-                crate::planning::evaluation_plan_snapshot(&frozen)
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?
-        }
+        serde_yaml::from_slice::<Value>(
+            &fs::read(&snapshot_path)
+                .map_err(|error| format!("{}: {error}", snapshot_path.display()))?,
+        )
+        .map_err(|error| error.to_string())?
     };
     let payload = serde_json::json!({
         "definition": snapshot["definition"],
@@ -186,11 +171,18 @@ pub fn evaluate_run_fresh(run: &Path) -> Result<Vec<StudentEvaluation>> {
     evaluate_run_mode(run, false, None)
 }
 
+/// Grade the saved results with new rules and the current roster, without saving anything.
+///
+/// # Parameters
+/// - `run`: terminal assessment run directory.
+/// - `evaluation_plan`: new rules.
+/// - `roster`: current students. A student without results is included and stays pending.
 pub(crate) fn evaluate_run_fresh_with_plan(
     run: &Path,
     evaluation_plan: &Value,
+    roster: &[Value],
 ) -> Result<Vec<StudentEvaluation>> {
-    evaluate_run_mode(run, false, Some(evaluation_plan))
+    evaluate_run_mode(run, false, Some((evaluation_plan, roster)))
 }
 
 /// Evaluate each student, optionally preserving resolved values from the same evaluation plan.
@@ -198,15 +190,16 @@ pub(crate) fn evaluate_run_fresh_with_plan(
 /// # Parameters
 /// - `run`: durable assessment run directory.
 /// - `reuse_results`: preserve resolved values when the current evaluation digest is unchanged.
+/// - `replacement`: rules and students of a new regrading, instead of the active ones.
 fn evaluate_run_mode(
     run: &Path,
     reuse_results: bool,
-    evaluation_override: Option<&Value>,
+    replacement: Option<(&Value, &[Value])>,
 ) -> Result<Vec<StudentEvaluation>> {
     let frozen = crate::recovery::frozen(run)?;
     let active = repository::active_evaluation_revision(run)?;
-    let evaluation = match evaluation_override {
-        Some(evaluation) => evaluation.clone(),
+    let evaluation = match replacement {
+        Some((evaluation, _)) => evaluation.clone(),
         None => evaluation_plan_at_revision(run, active.as_ref())?,
     };
     let rules: Evaluation = serde_json::from_value(evaluation["rules"].clone())
@@ -215,9 +208,37 @@ fn evaluate_run_mode(
     let evaluation_digest = evaluation["digest"]
         .as_str()
         .ok_or("evaluation plan digest missing")?;
-    repository::expedients_at_revision(run, active.as_ref())?
+    let mut expedients = repository::expedients_at_revision(run, active.as_ref())?;
+    let roster = match replacement {
+        Some((_, roster)) => {
+            let known: BTreeSet<_> = expedients
+                .iter()
+                .map(|student| student.student_id.clone())
+                .collect();
+            for row in roster {
+                let id = row["student_id"].as_str().ok_or("student ID missing")?;
+                if !known.contains(id) {
+                    expedients.push(Expedient::without_results(id));
+                }
+            }
+            roster.to_vec()
+        }
+        None => match repository::revision_roster(run, active.as_ref())? {
+            Some(roster) => roster,
+            None => serde_json::from_value(frozen["plan"]["students"].clone())
+                .map_err(|error| format!("frozen students: {error}"))?,
+        },
+    };
+    // The active roster decides who is graded and with which properties.
+    expedients
         .iter()
-        .map(|student| {
+        .filter_map(|student| {
+            let row = roster
+                .iter()
+                .find(|row| row["student_id"] == student.student_id)?;
+            Some((student, row))
+        })
+        .map(|(student, row)| {
             evaluate(
                 run,
                 &frozen["plan"],
@@ -225,13 +246,7 @@ fn evaluate_run_mode(
                 evaluation_digest,
                 &rules,
                 student,
-                frozen["plan"]["students"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|row| row["student_id"] == student.student_id)
-                    .map(|row| &row["properties"])
-                    .unwrap_or(&Value::Null),
+                &row["properties"],
                 reuse_results,
             )
         })

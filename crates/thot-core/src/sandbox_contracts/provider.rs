@@ -3,6 +3,7 @@
 //! Provider implementations own disposable resources; the engine owns scheduling and persistence.
 use super::PlatformCapability;
 use super::ProviderKind;
+use crate::on_demand::RelativePath;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -62,7 +63,8 @@ pub struct FrozenPreparationScript {
     pub sha256: String,
     pub timeout_seconds: u32,
     pub bytes: Vec<u8>,
-    pub origin: PathBuf,
+    /// File that asked for the script. See `Installation::saved_origins`.
+    pub origin: RelativePath,
 }
 
 /// Context available while a provider prepares its reusable baseline.
@@ -182,11 +184,15 @@ pub struct OwnedResource {
     pub student_id: String,
     pub domain: String,
     pub uuid: String,
-    pub overlay: PathBuf,
-    pub baseline: PathBuf,
+    /// Disk of the VM, relative to the run.
+    pub overlay: RelativePath,
+    /// Shared base disk, relative to the cache.
+    pub baseline: RelativePath,
     pub cache_key: String,
-    pub cache_lease: PathBuf,
-    pub seed: PathBuf,
+    /// Record that the base disk is in use, relative to the cache.
+    pub cache_lease: RelativePath,
+    /// First-start data of the VM, relative to the run.
+    pub seed: RelativePath,
     pub state: String,
 }
 pub trait Ownership {

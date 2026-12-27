@@ -168,7 +168,7 @@ pub fn history(run: &Path) -> Result<History> {
 /// Return the normalized execution digest for a frozen execution plan.
 ///
 /// # Parameters
-/// - `frozen`: frozen run-plan envelope, including legacy combined plans.
+/// - `frozen`: frozen run-plan envelope.
 pub(crate) fn execution_digest(frozen: &Value) -> Result<String> {
     crate::planning::execution_plan_digest(frozen)
 }
@@ -182,27 +182,20 @@ pub fn frozen(run: &Path) -> Result<Value> {
         &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let split_digest = execution_digest(&value)?;
-    let valid_digest = if value["schema_version"] == "thot.run-plan/v2" {
-        value["digest"].as_str() == Some(&split_digest)
-    } else {
-        let legacy_digest = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&value["plan"]).map_err(|e| e.to_string())?)
-        );
-        value["digest"].as_str() == Some(&legacy_digest)
-    };
-    if !valid_digest
-        || value["plan"]["project_root"].as_str() != repository::read_status(run)?.project.to_str()
-    {
-        return Err("frozen plan identity or digest mismatch; retained evidence preserved".into());
+    thot_core::run_files::require_supported_schema(
+        value["schema_version"].as_str().unwrap_or_default(),
+        thot_core::run_files::RUN_PLAN_SCHEMA,
+        run,
+    )?;
+    if value["digest"].as_str() != Some(&execution_digest(&value)?) {
+        return Err("frozen plan digest mismatch; retained evidence preserved".into());
     }
     Ok(value)
 }
 /// Return the students chosen for a run. Empty means the whole class.
 ///
 /// # Parameters
-/// - `plan`: frozen plan. Plans of earlier versions have no selection.
+/// - `plan`: frozen plan.
 pub(crate) fn selection(plan: &Value) -> Result<Vec<String>> {
     match plan.get("selection") {
         None => Ok(Vec::new()),
@@ -243,7 +236,8 @@ pub fn approved(run: &Path, frozen: &Value) -> Result<()> {
 ///
 /// # Parameters
 /// - `frozen`: validated frozen plan envelope containing binary identities.
-pub fn verify_tools(frozen: &Value) -> Result<()> {
+/// - `catalog`: folder with the installed programs.
+pub fn verify_tools(frozen: &Value, catalog: &Path) -> Result<()> {
     let operations = frozen["plan"]["operations"]
         .as_object()
         .ok_or("operations missing")?;
@@ -262,11 +256,6 @@ pub fn verify_tools(frozen: &Value) -> Result<()> {
             }
         }
     }
-    let root = Path::new(
-        frozen["plan"]["catalog_root"]
-            .as_str()
-            .ok_or("catalog root missing")?,
-    );
     for value in [
         frozen["plan"]["platform"]["engine"].clone(),
         frozen["plan"]["platform"]["provider"].clone(),
@@ -280,7 +269,7 @@ pub fn verify_tools(frozen: &Value) -> Result<()> {
             .map(|o| o["binary"].clone()),
     ) {
         let binary: Binary = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        verify_binary(root, &binary)?;
+        verify_binary(catalog, &binary)?;
     }
     Ok(())
 }
@@ -314,7 +303,10 @@ pub fn reconcile(
 ) -> Result<()> {
     verify_runtime(run)?;
     let frozen = frozen(run)?;
-    let configuration = crate::planning::configuration_from_value(&frozen["plan"])?;
+    let configuration = crate::planning::configuration_from_value(
+        &frozen["plan"],
+        &thot_core::on_demand::Installation::installed().catalog,
+    )?;
     let manifest: Value = serde_yaml::from_slice(
         &fs::read(run.join("runtime/ownership.yaml")).map_err(|e| e.to_string())?,
     )
@@ -455,7 +447,10 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
         .map_err(|_| "an assessment is active; cancel or wait before cleanup")?;
     verify_runtime(run)?;
     let frozen = frozen(run)?;
-    crate::planning::configuration_from_value(&frozen["plan"])?;
+    crate::planning::configuration_from_value(
+        &frozen["plan"],
+        &thot_core::on_demand::Installation::installed().catalog,
+    )?;
     // Keep recovery and cleanup behind the registry so dispatch always follows
     // the provider kind decoded from the digest-verified frozen plan.
     let provider = crate::providers::ProviderRegistry;

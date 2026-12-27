@@ -158,11 +158,11 @@ fn reconcile_rejects_resource_from_provider_outside_verified_plan() {
         "student_id": "student-01",
         "domain": "foreign-domain",
         "uuid": "foreign-uuid",
-        "overlay": "/foreign/overlay.qcow2",
-        "baseline": "/foreign/baseline.qcow2",
+        "overlay": "foreign/overlay.qcow2",
+        "baseline": "foreign/baseline.qcow2",
         "cache_key": "foreign-cache",
-        "cache_lease": "/foreign/lease.json",
-        "seed": "/foreign/seed.iso",
+        "cache_lease": "foreign/lease.json",
+        "seed": "foreign/seed.iso",
         "state": "active"
     });
     let manifest_path = writer.path().join("runtime/ownership.yaml");
@@ -273,7 +273,7 @@ fn frozen_identity_and_exact_approval_are_required() {
     let f = Fixture::new();
     let writer = writer(&f);
     let mut plan = frozen(writer.path()).unwrap();
-    verify_tools(&plan).unwrap();
+    verify_tools(&plan, f.catalog()).unwrap();
     approved(writer.path(), &plan).unwrap();
     plan["plan"]["risks"] = serde_json::json!(["student-network"]);
     assert!(approved(writer.path(), &plan).is_err());

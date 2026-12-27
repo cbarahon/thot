@@ -175,11 +175,11 @@ mod tests {
             student_id: "student".into(),
             domain: "domain".into(),
             uuid: "uuid".into(),
-            overlay: "/unused/overlay".into(),
-            baseline: "/unused/baseline".into(),
+            overlay: "unused/overlay".to_owned().try_into().unwrap(),
+            baseline: "unused/baseline".to_owned().try_into().unwrap(),
             cache_key: "cache".into(),
-            cache_lease: "/unused/lease".into(),
-            seed: "/unused/seed".into(),
+            cache_lease: "unused/lease".to_owned().try_into().unwrap(),
+            seed: "unused/seed".to_owned().try_into().unwrap(),
             state: "active".into(),
         };
 

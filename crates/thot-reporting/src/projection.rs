@@ -49,10 +49,16 @@ impl Run {
             let running = self.status.active() && student.nodes.get(&id).is_some_and(|node|
                 node.started_at.is_some() && attempt.is_none_or(|attempt| node.attempt > attempt.number)
             );
-            if attempt.is_none() && !running {
-                return None;
-            }
             let node = self.node(&id);
+            if attempt.is_none() && !running {
+                // Other students without a result are shown with an empty cell.
+                return student.added_later.then(|| json!({
+                    "test_id": id,
+                    "test_description": node["description"].as_str().or(node["name"].as_str()),
+                    "test_reference": node["operation"],
+                    "status": "not_run",
+                }));
+            }
             Some(json!({
                 "test_id": id,
                 "test_description": node["description"].as_str().or(node["name"].as_str()),

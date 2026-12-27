@@ -136,11 +136,16 @@ pub struct ControlStatus {
 }
 
 impl ControlStatus {
-    pub fn from_status(status: Status) -> Self {
+    /// Describe a saved status to another running process.
+    ///
+    /// # Parameters
+    /// - `status`: state read from the run.
+    /// - `project`: present location of the project.
+    pub fn from_status(status: Status, project: PathBuf) -> Self {
         Self {
             version: 1,
             run_id: status.run_id,
-            project: status.project,
+            project,
             state: status.state,
             progress: status.committed_attempts,
             warnings: vec![],

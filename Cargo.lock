@@ -1707,6 +1707,7 @@ dependencies = [
  "thot-delivery",
  "thot-provider-alpine",
  "thot-provider-debian",
+ "thot-reporting",
  "tokio",
  "uuid",
 ]

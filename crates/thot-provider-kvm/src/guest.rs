@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use thot_core::sandbox_contracts::provider::{
     Baseline, Guest, OwnedResource, Ownership, ProviderConfiguration, StudentEnvironment,
 };
-use thot_core::{sandbox_contracts::PlatformCapability, sandbox_protocol::*};
+use thot_core::{
+    on_demand::RelativePath, sandbox_contracts::PlatformCapability, sandbox_protocol::*,
+};
 
 /// Hash one file in bounded chunks while honoring the share publication deadline.
 ///
@@ -59,8 +61,32 @@ fn set_guest_share_directory_permissions(path: &Path) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())
 }
 
+/// Check that a file used by a VM is the expected file of this run.
+///
+/// The VM of an interrupted run keeps the old paths when its project is moved. They are
+/// accepted only when the old file no longer exists and the rest of the path, which includes
+/// the run and the unique ID of the VM, is the same. If the old file exists, the VM belongs
+/// to another copy of the project.
+///
+/// # Parameters
+/// - `found`: path that libvirt reports.
+/// - `expected`: present path of the file.
+/// - `run`: present folder of the run.
+fn is_run_file(found: &str, expected: &Path, run: &Path) -> bool {
+    let found = Path::new(found);
+    found == expected
+        || fs::symlink_metadata(found)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            && run
+                .parent()
+                .and_then(|runs| expected.strip_prefix(runs).ok())
+                .is_some_and(|saved| found.ends_with(saved))
+}
+
 struct Environment {
     config: ProviderConfiguration,
+    /// Present folder of the run that owns the VM.
+    run: PathBuf,
     resource: OwnedResource,
     stream: Option<File>,
     capabilities: Vec<PlatformCapability>,
@@ -70,6 +96,12 @@ struct Environment {
     closed: bool,
 }
 impl Environment {
+    fn overlay(&self) -> PathBuf {
+        self.resource.overlay.resolve(&self.run)
+    }
+    fn seed(&self) -> PathBuf {
+        self.resource.seed.resolve(&self.run)
+    }
     /// Verify that the libvirt UUID still owns the expected disk and seed paths.
     ///
     /// # Parameters
@@ -94,17 +126,24 @@ impl Environment {
             .find(|node| node.has_tag_name("name"))
             .and_then(|node| node.text())
             == Some(&self.resource.domain);
-        let disk = document.descendants().any(|node| {
-            node.has_tag_name("source") && node.attribute("file") == self.resource.overlay.to_str()
-        });
-        let seed = document.descendants().any(|node| {
-            node.has_tag_name("source") && node.attribute("file") == self.resource.seed.to_str()
-        });
+        let uses = |attribute: &str, expected: &Path| {
+            document.descendants().any(|node| {
+                node.has_tag_name("source")
+                    && node
+                        .attribute(attribute)
+                        .is_some_and(|found| is_run_file(found, expected, &self.run))
+            })
+        };
+        let disk = uses("file", &self.overlay());
+        let seed = uses("file", &self.seed());
         let share = match (&self.share_directory, &self.resource.share_identity) {
             (Some(path), Some(tag)) => document.descendants().any(|node| {
                 node.has_tag_name("filesystem")
                     && node.descendants().any(|child| {
-                        child.has_tag_name("source") && child.attribute("dir") == path.to_str()
+                        child.has_tag_name("source")
+                            && child
+                                .attribute("dir")
+                                .is_some_and(|found| is_run_file(found, path, &self.run))
                     })
                     && node.descendants().any(|child| {
                         child.has_tag_name("target") && child.attribute("dir") == Some(tag)
@@ -388,7 +427,7 @@ impl Guest for Environment {
                     roxmltree::Document::parse(&xml).map_err(|error| error.to_string())?;
                 if document
                     .descendants()
-                    .any(|node| node.attribute("file") == self.resource.overlay.to_str())
+                    .any(|node| node.attribute("file") == self.overlay().to_str())
                 {
                     return Err("overlay is referenced by another guest; files preserved".into());
                 }
@@ -402,11 +441,8 @@ impl Guest for Environment {
                 }
                 sync(share.parent().ok_or("missing share parent")?)?;
             }
-            let directory = self
-                .resource
-                .overlay
-                .parent()
-                .ok_or("missing owned directory")?;
+            let overlay = self.overlay();
+            let directory = overlay.parent().ok_or("missing owned directory")?;
             if directory.file_name().and_then(|name| name.to_str()) != Some(&self.resource.uuid) {
                 return Err("invalid owned guest directory".into());
             }
@@ -528,6 +564,11 @@ pub fn create(
     )?;
     sync(leases.parent().unwrap())?;
     let lease_record = leases.join(format!("{uuid}.json"));
+    let run_root = runtime.parent().ok_or("invalid guest runtime")?;
+    let cache = baseline_directory
+        .ancestors()
+        .nth(2)
+        .ok_or("invalid baseline cache path")?;
     let resource = OwnedResource {
         run_id: request.run_id.clone(),
         project_id: request.project_id.clone(),
@@ -537,11 +578,11 @@ pub fn create(
         student_id: request.student_id.clone(),
         domain: domain.clone(),
         uuid: uuid.clone(),
-        overlay: directory.join("disk.qcow2"),
-        baseline: baseline.disk.clone(),
+        overlay: RelativePath::below(run_root, &directory.join("disk.qcow2"))?,
+        baseline: RelativePath::below(cache, &baseline.disk)?,
         cache_key: baseline.key.clone(),
-        cache_lease: lease_record.clone(),
-        seed: directory.join("seed.iso"),
+        cache_lease: RelativePath::below(cache, &lease_record)?,
+        seed: RelativePath::below(run_root, &directory.join("seed.iso"))?,
         state: "intent".into(),
     };
     ownership.commit(&resource)?;
@@ -551,6 +592,7 @@ pub fn create(
     )?;
     let mut guest = Environment {
         config: config.clone(),
+        run: run_root.to_owned(),
         resource,
         stream: None,
         capabilities: vec![],
@@ -587,7 +629,7 @@ pub fn create(
                 "qcow2",
                 "-b",
                 text(&baseline.disk)?,
-                text(&guest.resource.overlay)?,
+                text(&guest.overlay())?,
             ],
         )?;
         let listener = vsock::vsock_listener(0)?;
@@ -690,11 +732,8 @@ pub fn create(
             .to_string()
             .as_bytes(),
         )?;
-        let mut seed_args = vec![
-            text(&guest.resource.seed)?,
-            text(&user_path)?,
-            text(&meta_path)?,
-        ];
+        let seed_path = guest.seed();
+        let mut seed_args = vec![text(&seed_path)?, text(&user_path)?, text(&meta_path)?];
         if matches!(
             config.guest_network,
             thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
@@ -709,7 +748,7 @@ pub fn create(
             seed_args.extend(["--network-config", text(&network_path)?]);
         }
         run(config, "cloud-localds", &seed_args)?;
-        fs::set_permissions(&guest.resource.seed, fs::Permissions::from_mode(0o600))
+        fs::set_permissions(&seed_path, fs::Permissions::from_mode(0o600))
             .map_err(|error| error.to_string())?;
         fs::remove_file(user_path)
             .and_then(|_| fs::remove_file(meta_path))
@@ -718,8 +757,8 @@ pub fn create(
             fs::remove_file(network_path).map_err(|e| e.to_string())?;
         }
         sync(&directory)?;
-        let disk = format!("{},format=qcow2", guest.resource.overlay.display());
-        let seed = format!("{},device=cdrom", guest.resource.seed.display());
+        let disk = format!("{},format=qcow2", guest.overlay().display());
+        let seed = format!("{},device=cdrom", seed_path.display());
         let memory_backing = "source.type=memfd,access.mode=shared";
         let filesystem = guest.share_directory.as_ref().map(|path| {
             format!(
@@ -874,7 +913,8 @@ pub fn create(
         Ok(()) => Ok(Box::new(guest)),
         Err(error) => {
             let diagnostic = if error.contains("did not connect over VSOCK") {
-                capture_cloud_init_output(&guest.config, &guest.resource).ok()
+                capture_cloud_init_output(&guest.config, &guest.resource.uuid, &guest.overlay())
+                    .ok()
             } else {
                 None
             };
@@ -968,20 +1008,15 @@ fn validate_guest_network_xml(
 ///
 /// # Parameters
 /// - `config`: provider configuration used for bounded libvirt and guestfs commands.
-/// - `resource`: verified owned guest paths used to stop and inspect the failed boot.
+/// - `uuid`: identity of the verified owned guest that did not start.
+/// - `overlay`: its disk, inspected after the guest stops.
 fn capture_cloud_init_output(
     config: &ProviderConfiguration,
-    resource: &OwnedResource,
+    uuid: &str,
+    overlay: &Path,
 ) -> Result<String, String> {
-    run(
-        config,
-        "virsh",
-        &["-c", "qemu:///session", "destroy", &resource.uuid],
-    )?;
-    let overlay = resource
-        .overlay
-        .to_str()
-        .ok_or("guest overlay path is not UTF-8")?;
+    run(config, "virsh", &["-c", "qemu:///session", "destroy", uuid])?;
+    let overlay = text(overlay)?;
     run(
         config,
         "sh",
@@ -1006,6 +1041,9 @@ pub fn reconcile(
     use std::os::unix::fs::MetadataExt;
     let run_root = run_root.canonicalize().map_err(|e| e.to_string())?;
     let cache = cache.canonicalize().map_err(|e| e.to_string())?;
+    // Saved paths are relative, so an interrupted run is recognised after its project moves.
+    let overlay = resource.overlay.resolve(&run_root);
+    let seed = resource.seed.resolve(&run_root);
     let uuid = uuid::Uuid::parse_str(&resource.uuid).map_err(|e| e.to_string())?;
     thot_core::sandbox_contracts::validate_sha256(&resource.cache_key)
         .map_err(|e| e.to_string())?;
@@ -1031,10 +1069,10 @@ pub fn reconcile(
         || uuid.to_string() != resource.uuid
         || resource.domain != format!("thot-{uuid}")
         || run_root.file_name().and_then(|n| n.to_str()) != Some(&resource.run_id)
-        || resource.overlay != directory.join("disk.qcow2")
-        || resource.seed != directory.join("seed.iso")
-        || resource.baseline != baseline
-        || resource.cache_lease != lease
+        || overlay != directory.join("disk.qcow2")
+        || seed != directory.join("seed.iso")
+        || resource.baseline.resolve(&cache) != baseline
+        || resource.cache_lease.resolve(&cache) != lease
         || !["intent", "active", "authenticated", "destroying", "removed"]
             .contains(&resource.state.as_str())
     {
@@ -1065,12 +1103,12 @@ pub fn reconcile(
         }
         Ok(())
     };
-    check(&run_root, &resource.overlay)?;
-    check(&run_root, &resource.seed)?;
+    check(&run_root, &overlay)?;
+    check(&run_root, &seed)?;
     if resource.share_identity.is_some() {
         check(&run_root, &share_directory)?;
     }
-    check(&cache, &resource.baseline)?;
+    check(&cache, &baseline)?;
     check(&cache, &lease)?;
     if lease.exists() {
         let recorded: OwnedResource =
@@ -1101,6 +1139,7 @@ pub fn reconcile(
     file.lock_shared().map_err(|e| e.to_string())?;
     let mut environment = Environment {
         config: config.clone(),
+        run: run_root.clone(),
         resource: resource.clone(),
         stream: None,
         capabilities: vec![],
@@ -1149,19 +1188,14 @@ pub fn reconcile(
     if !environment.lease_record.exists() && environment.verify_domain()? {
         return Err("domain lacks an independent lease identity; resources preserved".into());
     }
-    if resource.overlay.exists() {
+    if overlay.exists() {
         let info = run(
             config,
             "qemu-img",
-            &[
-                "info",
-                "--force-share",
-                "--output=json",
-                text(&resource.overlay)?,
-            ],
+            &["info", "--force-share", "--output=json", text(&overlay)?],
         )?;
         let info: serde_json::Value = serde_json::from_str(&info).map_err(|e| e.to_string())?;
-        if info["full-backing-filename"].as_str() != resource.baseline.to_str() {
+        if info["full-backing-filename"].as_str() != baseline.to_str() {
             return Err("owned overlay backing identity changed; resources preserved".into());
         }
     }
@@ -1268,6 +1302,27 @@ mod recovery_tests {
         fs::remove_dir_all(parent).unwrap();
     }
 
+    /// A VM keeps its old paths after a move. In a copy, the old files still exist.
+    #[test]
+    fn files_of_a_moved_run_are_recognised_but_not_those_of_a_copy() {
+        let root = std::env::temp_dir().join(format!("thot-moved-{}", uuid::Uuid::new_v4()));
+        let disk = "run_test/runtime/overlays/vm/disk.qcow2";
+        let (old, new) = (root.join("old/runs"), root.join("new/runs"));
+        for runs in [&old, &new] {
+            fs::create_dir_all(runs.join(disk).parent().unwrap()).unwrap();
+            fs::write(runs.join(disk), b"disk").unwrap();
+        }
+        let run = new.join("run_test");
+        let owned = |found: &Path| is_run_file(found.to_str().unwrap(), &new.join(disk), &run);
+        assert!(owned(&new.join(disk)));
+        assert!(!owned(&old.join(disk)), "the original still exists");
+        fs::remove_dir_all(root.join("old")).unwrap();
+        assert!(owned(&old.join(disk)));
+        assert!(!owned(&old.join(disk.replace("run_test", "run_other"))));
+        assert!(!owned(&old.join(disk.replace("vm", "other"))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn forged_and_symlinked_resource_paths_are_preserved() {
         let root = std::env::temp_dir().join(format!("thot-reconcile-{}", uuid::Uuid::new_v4()));
@@ -1278,6 +1333,8 @@ mod recovery_tests {
         let id = uuid::Uuid::new_v4().to_string();
         let key = "a".repeat(64);
         let directory = run.join("runtime/overlays").join(&id);
+        let overlays = format!("runtime/overlays/{id}");
+        let saved = |path: String| RelativePath::try_from(path).unwrap();
         let mut resource = OwnedResource {
             run_id: "run_test".into(),
             project_id: "project-test".into(),
@@ -1286,14 +1343,11 @@ mod recovery_tests {
             share_identity: None,
             student_id: "student".into(),
             domain: format!("thot-{id}"),
-            uuid: id,
-            overlay: root.join("foreign"),
-            seed: directory.join("seed.iso"),
-            baseline: cache.join("alpine").join(&key).join("baseline.qcow2"),
-            cache_lease: cache.join("alpine/leases").join(&key).join(format!(
-                "{}.json",
-                directory.file_name().unwrap().to_str().unwrap()
-            )),
+            uuid: id.clone(),
+            overlay: saved("foreign".into()),
+            seed: saved(format!("{overlays}/seed.iso")),
+            baseline: saved(format!("alpine/{key}/baseline.qcow2")),
+            cache_lease: saved(format!("alpine/leases/{key}/{id}.json")),
             cache_key: key,
             state: "active".into(),
         };
@@ -1325,18 +1379,18 @@ mod recovery_tests {
         let mut wrong_provider = resource.clone();
         wrong_provider.provider = Some(thot_core::sandbox_contracts::ProviderKind::KvmDebian);
         assert!(reconcile(&config, &wrong_provider, &run, &cache, &mut NoEffects).is_err());
-        fs::write(&resource.overlay, b"unowned").unwrap();
+        fs::write(run.join("foreign"), b"unowned").unwrap();
         assert!(
             reconcile(&config, &resource, &run, &cache, &mut NoEffects)
                 .unwrap_err()
                 .contains("preserved")
         );
-        assert_eq!(fs::read(&resource.overlay).unwrap(), b"unowned");
+        assert_eq!(fs::read(run.join("foreign")).unwrap(), b"unowned");
         let outside = root.join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("disk.qcow2"), b"foreign disk").unwrap();
         std::os::unix::fs::symlink(&outside, &directory).unwrap();
-        resource.overlay = directory.join("disk.qcow2");
+        resource.overlay = saved(format!("{overlays}/disk.qcow2"));
         assert!(
             reconcile(&config, &resource, &run, &cache, &mut NoEffects)
                 .unwrap_err()

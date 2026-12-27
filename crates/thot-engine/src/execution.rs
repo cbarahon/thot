@@ -63,6 +63,7 @@ pub enum RunOutcome {
 /// - `plan`: immutable frozen plan snapshot.
 /// - `provider`: provider registry used for the selected platform lifecycle.
 /// - `configuration`: resolved provider configuration from the frozen plan.
+/// - `catalog`: folder with the installed programs.
 /// - `active`: run identity and repository paths.
 /// - `runtime`: private host runtime directory.
 /// - `cache`: shared immutable provider cache directory.
@@ -76,6 +77,7 @@ pub fn execute(
     plan: Value,
     provider: Arc<dyn SandboxProvider>,
     configuration: ProviderConfiguration,
+    catalog: PathBuf,
     active: Active,
     runtime: PathBuf,
     cache: PathBuf,
@@ -494,8 +496,7 @@ pub fn execute(
                                         result["guest_path"] =
                                             serde_json::Value::String(guest_path);
                                     }
-                                    observation.stdout = serde_json::to_vec(&result)
-                                        .map_err(|error| error.to_string())?;
+                                    observation.stdout = saved_acquisition(&result, &active.run)?;
                                     observation.exit_code =
                                         Some(if result["available"] == true { 0 } else { 1 });
                                     if result["available"] != true {
@@ -576,12 +577,7 @@ pub fn execute(
                                         .get(delivery)
                                         .ok_or("script has no verified guest handle")?;
                                     let module = &source["operations"]["bash/run"]["binary"];
-                                    let module_path = PathBuf::from(
-                                        source["catalog_root"]
-                                            .as_str()
-                                            .ok_or("installed catalog root missing")?,
-                                    )
-                                    .join(
+                                    let module_path = catalog.join(
                                         module["package"]
                                             .as_str()
                                             .ok_or("module package missing")?,
@@ -594,8 +590,12 @@ pub fn execute(
                                         return Err("native Bash binary digest mismatch".into());
                                     }
                                     if !modules_ready {
-                                        let bundle =
-                                            native_module_offer(source, &active.run_id, id)?;
+                                        let bundle = native_module_offer(
+                                            source,
+                                            &catalog,
+                                            &active.run_id,
+                                            id,
+                                        )?;
                                         session.negotiate_modules(
                                             bundle.offer,
                                             &bundle.blobs,
@@ -742,8 +742,12 @@ pub fn execute(
                                     ) =>
                                 {
                                     if !modules_ready {
-                                        let bundle =
-                                            native_module_offer(source, &active.run_id, id)?;
+                                        let bundle = native_module_offer(
+                                            source,
+                                            &catalog,
+                                            &active.run_id,
+                                            id,
+                                        )?;
                                         session.negotiate_modules(
                                             bundle.offer,
                                             &bundle.blobs,
@@ -1303,6 +1307,20 @@ fn close_guest_for_release(
         .map(|error| format!("guest input detach failed before verified guest removal: {error}")))
 }
 
+/// Write the output of an acquisition with the location of the copy relative to the run.
+///
+/// # Parameters
+/// - `result`: answer of the local agent, with the present location of the copy.
+/// - `run`: run folder that contains the copy.
+fn saved_acquisition(result: &Value, run: &Path) -> Result<Vec<u8>> {
+    let mut saved = result.clone();
+    if let Some(path) = result["path"].as_str() {
+        let path = thot_core::on_demand::RelativePath::below(run, Path::new(path))?;
+        saved["path"] = path.as_str().into();
+    }
+    serde_json::to_vec(&saved).map_err(|error| error.to_string())
+}
+
 /// A byte-verified package set offered to one authenticated guest session.
 struct NativeModuleBundle {
     offer: ModuleOffer,
@@ -1314,14 +1332,15 @@ struct NativeModuleBundle {
 ///
 /// # Parameters
 /// - `plan`: immutable run plan containing nodes and verified catalog operations.
+/// - `catalog`: folder with the installed programs.
 /// - `run_id`: active run identity bound into the guest module offer.
 /// - `unit_id`: student unit identity bound into the guest module offer.
-fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<NativeModuleBundle> {
-    let catalog_root = PathBuf::from(
-        plan["catalog_root"]
-            .as_str()
-            .ok_or("installed catalog root missing")?,
-    );
+fn native_module_offer(
+    plan: &Value,
+    catalog: &Path,
+    run_id: &str,
+    unit_id: &str,
+) -> Result<NativeModuleBundle> {
     let mut blobs = BTreeMap::new();
     let mut by_test = BTreeMap::new();
     for node in plan["nodes"].as_array().ok_or("nodes missing")? {
@@ -1343,7 +1362,7 @@ fn native_module_offer(plan: &Value, run_id: &str, unit_id: &str) -> Result<Nati
             serde_json::from_value(operation["project_executable"].clone())
                 .map_err(|error| error.to_string())?
         } else {
-            let path = catalog_root.join(package);
+            let path = catalog.join(package);
             let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
             if metadata.file_type().is_symlink()
                 || !metadata.is_file()
@@ -2565,7 +2584,6 @@ mod native_dispatch_tests {
         let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
         let binary = |package: &str, bytes: &[u8]| serde_json::json!({"package":package,"build":"0.2.1","sha256":digest(bytes)});
         let plan = serde_json::json!({
-            "catalog_root":directory,
             "operations":{
                 "bash/run":{"implementation":"native","capability":"module.native-args-context/v1","binary":binary("thot-test-bash",bash)},
                 "ova/inspect_disks":{"implementation":"native","capability":"module.native-args-context/v1","binary":binary("thot-test-disk",disk)}
@@ -2577,7 +2595,7 @@ mod native_dispatch_tests {
             ]
         });
 
-        let bundle = native_module_offer(&plan, "run-1", "student-1").unwrap();
+        let bundle = native_module_offer(&plan, &directory, "run-1", "student-1").unwrap();
 
         assert_eq!(bundle.offer.operations.len(), 3);
         assert_eq!(bundle.blobs.len(), 2);
