@@ -22,6 +22,7 @@ Applications live in `apps/`: `thot-cli` (the `thot` command), `thot-alpine-agen
 - `make check-links` reports documentation links to missing files.
 - `make check` runs the formatting, lint, test and link checks without changing files. GitHub Actions runs the same command.
 - `make hooks` enables the Git hooks: formatting is checked before each commit and `make check` runs before each push. Run it once in each clone.
+- `rust-toolchain.toml` fixes the Rust version for every computer and for GitHub Actions. To update it, change the version there and correct anything `make check` reports in the same commit.
 - For a quicker local build, use `cargo check --workspace`.
 
 VirtualBox-related integration behavior requires a suitable Linux host and VirtualBox installation; ordinary unit tests do not establish that VM integration works on a host.

@@ -59,7 +59,7 @@ that follow `thot report`.
 
 See the [tests reference](docs/reference/tests-reference.md) for packaged operations, developer guides and the approved standalone CLI contract. The new interface is pending implementation.
 
-Use a current stable Rust toolchain:
+`rustup` installs the Rust version named in [`rust-toolchain.toml`](rust-toolchain.toml) the first time you build:
 
 ```sh
 make hooks   # once per clone: check before each commit and push

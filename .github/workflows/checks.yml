@@ -17,8 +17,8 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Install the Rust version in rust-toolchain.toml
+        run: rustup toolchain install
 
       - name: Check formatting, lint, tests and links
         run: make check
