@@ -37,13 +37,14 @@ fn run(args: &[String]) -> Result<(), (u8, String)> {
     if script.is_empty() || output.is_empty() {
         return Err(invalid("script and output_dir must be nonempty".into()));
     }
+    // Thot verified and copied the script, so it must be readable.
     if !std::fs::metadata(script)
-        .map_err(|error| (3, error.to_string()))?
+        .map_err(|error| (111, error.to_string()))?
         .is_file()
     {
-        return Err((3, "script is not a regular file".into()));
+        return Err((111, "script is not a regular file".into()));
     }
-    std::fs::File::open(script).map_err(|error| (3, error.to_string()))?;
+    std::fs::File::open(script).map_err(|error| (111, error.to_string()))?;
     if let Some(fd) = std::env::var("THOT_PROGRESS_FD")
         .ok()
         .and_then(|value| value.parse::<i32>().ok())
@@ -59,12 +60,12 @@ fn run(args: &[String]) -> Result<(), (u8, String)> {
                 .parse::<i32>()
                 .ok()
                 .filter(|fd| *fd > 2)
-                .ok_or_else(|| (7, "invalid supervisor result descriptor".into()))?;
+                .ok_or_else(|| (115, "invalid supervisor result descriptor".into()))?;
             // Only this wrapper may access the result socket while the script runs.
             if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0
                 || unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
             {
-                return Err((7, std::io::Error::last_os_error().to_string()));
+                return Err((115, std::io::Error::last_os_error().to_string()));
             }
             Ok(fd)
         })
@@ -74,20 +75,20 @@ fn run(args: &[String]) -> Result<(), (u8, String)> {
         script,
         options.get("args").into_iter().flatten(),
     )?;
-    let bytes = serde_json::to_vec(&result).map_err(|error| (7, error.to_string()))?;
+    let bytes = serde_json::to_vec(&result).map_err(|error| (115, error.to_string()))?;
     if let Some(fd) = result_fd {
         let sent =
             unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL) };
         if sent != bytes.len() as isize {
             return Err((
-                10,
+                114,
                 "could not send the child result to the supervisor".into(),
             ));
         }
     } else {
         standalone::create_output(Path::new(output), CHILD_RESULT_PATH)
             .and_then(|mut file| file.write_all(&bytes))
-            .map_err(|error| (10, error.to_string()))?;
+            .map_err(|error| (114, error.to_string()))?;
     }
     Ok(())
 }
@@ -109,8 +110,9 @@ fn invoke<'a>(
         .map_err(|error| {
             let code = match error.kind() {
                 std::io::ErrorKind::NotFound => 101,
-                std::io::ErrorKind::PermissionDenied => 8,
-                _ => 7,
+                std::io::ErrorKind::PermissionDenied => 106,
+                std::io::ErrorKind::OutOfMemory | std::io::ErrorKind::WouldBlock => 108,
+                _ => 115,
             };
             (code, format!("cannot run Bash: {error}"))
         })?;

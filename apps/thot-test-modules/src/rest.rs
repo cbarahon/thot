@@ -613,18 +613,18 @@ fn lookup_path<'a>(doc: &'a Value, path: &str) -> Option<&'a Value> {
 fn write_artifacts(dir: &std::path::Path, body: &[u8], meta: &[u8]) -> Result<(), Failure> {
     use std::io::Write;
     let b = standalone::create_output(dir, "response.body")
-        .map_err(|e| (10, "output_failure", e.to_string()))?;
+        .map_err(|e| (114, "output_failure", e.to_string()))?;
     if let Err(e) = (&b).write_all(body) {
         drop(b);
         let _ = std::fs::remove_file(dir.join("response.body"));
-        return Err((10, "output_failure", e.to_string()));
+        return Err((114, "output_failure", e.to_string()));
     }
     let m = match standalone::create_output(dir, "response.json") {
         Ok(v) => v,
         Err(e) => {
             drop(b);
             let _ = std::fs::remove_file(dir.join("response.body"));
-            return Err((10, "output_failure", e.to_string()));
+            return Err((114, "output_failure", e.to_string()));
         }
     };
     if let Err(e) = (&m).write_all(meta) {
@@ -632,7 +632,7 @@ fn write_artifacts(dir: &std::path::Path, body: &[u8], meta: &[u8]) -> Result<()
         drop(b);
         let _ = std::fs::remove_file(dir.join("response.body"));
         let _ = std::fs::remove_file(dir.join("response.json"));
-        return Err((10, "output_failure", e.to_string()));
+        return Err((114, "output_failure", e.to_string()));
     }
     Ok(())
 }

@@ -9,6 +9,7 @@ pub fn calculate(
     }
     let value = match calculation {
         "sum" => values.iter().sum(),
+        "min" => values.iter().copied().fold(f64::INFINITY, f64::min),
         "weighted_avg" => {
             let weights = weights.ok_or("weights missing")?;
             if weights.len() != values.len() || weights.iter().any(|w| !w.is_finite() || *w <= 0.) {

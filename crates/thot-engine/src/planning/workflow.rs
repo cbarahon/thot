@@ -61,14 +61,6 @@ struct ResultSelector {
     regex: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<u32>,
-    on_missing: MissingResult,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum MissingResult {
-    Error,
-    Skip,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,10 +231,10 @@ pub(super) fn compile(
         }
         for (name, binding) in &parameters {
             if let Binding::FromResult(selector) = binding
-                && !tested.contains(selector.test.as_str())
+                && !ids.contains(selector.test.as_str())
             {
                 return Err(format!(
-                    "{params_path}.{name}.from_result.test: source {} must be an earlier required test",
+                    "{params_path}.{name}.from_result.test: source {} must be an earlier test",
                     selector.test
                 ));
             }
@@ -681,10 +673,15 @@ fn bind_result(
         ));
     }
     let path = format!("{field}.from_result");
+    if value.get("on_missing").is_some() {
+        return Err(format!(
+            "{path}.on_missing: no longer supported; delete this line. When there is no value, the test runs without this parameter"
+        ));
+    }
     keys(
         value,
         &path,
-        &["test", "field", "jsonpath", "regex", "group", "on_missing"],
+        &["test", "field", "jsonpath", "regex", "group"],
     )?;
     let test = id(&value["test"], &format!("{path}.test"))?.to_owned();
     let field_path = string(&value["field"], &format!("{path}.field"))?;
@@ -726,22 +723,12 @@ fn bind_result(
     if value.get("group").is_some() && regex.is_none() {
         return Err(format!("{path}.group: only valid with regex"));
     }
-    let on_missing = match value
-        .get("on_missing")
-        .map(|value| string(value, &format!("{path}.on_missing")))
-        .transpose()?
-    {
-        None | Some("error") => MissingResult::Error,
-        Some("skip") => MissingResult::Skip,
-        Some(_) => return Err(format!("{path}.on_missing: expected error or skip")),
-    };
     Ok(Binding::FromResult(ResultSelector {
         test,
         field: field_path.into(),
         jsonpath,
         regex,
         group,
-        on_missing,
     }))
 }
 

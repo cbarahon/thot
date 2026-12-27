@@ -11,9 +11,9 @@ Native Debian KVM operation (`thot-test-disk`). Use the [Debian preparation exam
   parameters:
     imported_vm: lab
     disk_id:
-      from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id', on_missing: skip}
+      from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
     partition_number:
-      from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number', on_missing: skip}
+      from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'}
   timeout_seconds: 900
 ```
 
@@ -27,7 +27,7 @@ All three project parameters are required. The example uses [inventory](ova-insp
 | `disk_id` | Exact OVF disk ID in the ownership manifest |
 | `partition_number` | Integer 1–4,294,967,295. Must match a partition among the first 256 entries returned by the appliance. |
 
-Both names must match `^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$`. When selecting both values from an inventory, author selectors that identify the intended disk and partition. Each selected result is passed as CLI text; this test parses and validates the values. `on_missing` defaults to `error`. Use `skip` for optional installations and avoid filters matching multiple rows.
+Both names must match `^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$`. When selecting both values from an inventory, author selectors that identify the intended disk and partition. Each selected result is passed as CLI text; this test parses and validates the values. If no row matches, the test runs without the values and ends with code 2, so a check on its result is not met. The same happens if several rows match.
 
 Provide `virt-filesystems`, `virt-inspector` and `guestfish` and a working libguestfs appliance. The [disk module](../../../apps/thot-test-modules/src/disk.rs) attaches a single image read-only with a 300-second partition probe deadline. A missing disk or partition is an invalid request. Tool or appliance errors can be infrastructure failures.
 

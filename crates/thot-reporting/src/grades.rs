@@ -580,6 +580,10 @@ fn render_student_report(
             display_value(&test["exit_code"]),
             display_value(&test["duration_ms"])
         ));
+        let cut = string_array(&test["output_cut"]);
+        if !cut.is_empty() {
+            pdf.text(&format!("Output cut at its limit: {}", cut.join(", ")));
+        }
         if let Some(code) = test["runner_exit_code"].as_i64() {
             pdf.text(&format!("Runner exit code: {code}"));
         }
@@ -1649,10 +1653,10 @@ fn friendly_test_name(test_id: &str, reference: Option<&str>) -> String {
 fn friendly_status(status: &str) -> &'static str {
     match status {
         "passed" => "Passed",
-        "failed" | "error" | "timed_out" => "Did not pass",
+        "failed" | "error" => "Did not pass",
+        "timed_out" => "Timed out",
         "skipped" | "not_run" => "Not run",
         "running" => "In progress",
-        "review" => "Review advised",
         _ => "No result",
     }
 }

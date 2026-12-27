@@ -410,3 +410,33 @@ fn run_list_shows_selected_students_and_attention() {
     assert!(csv.contains(",Students,Need attention\r\n"), "{csv}");
     assert!(csv.contains(",s01,1\r\n"), "{csv}");
 }
+
+/// A time limit and cut output are results of the test. Reserved codes are not.
+#[test]
+fn time_limits_and_cut_output_are_normal_results() {
+    let fixture = Fixture::new(false);
+    let path = fixture.run().join("id-s01/runtime.yaml");
+    let saved: Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let marker = |changes: Value| {
+        let mut student = saved.clone();
+        let attempt = student["tests"]["inventory"][1].as_object_mut().unwrap();
+        for (key, value) in changes.as_object().unwrap() {
+            attempt.insert(key.clone(), value.clone());
+        }
+        write_yaml(&path, &student);
+        let matrix = fixture.json(&["expedients", "--json"]);
+        matrix["expedient_x_test"]["rows"][0]["values"]["inventory"].clone()
+    };
+    let mut cut = saved["tests"]["inventory"][1]["stdout"].clone();
+    cut["truncated"] = json!(true);
+    let limit = json!({"outcome": "timed_out", "reason_code": "test_timeout", "exit_code": null});
+    assert_eq!(marker(limit), "Timeout");
+    assert_eq!(marker(json!({"stdout": cut})), "Ok (output cut)");
+    let infrastructure =
+        json!({"outcome": "timed_out", "reason_code": "timed_out", "exit_code": null});
+    assert_eq!(marker(infrastructure), "X");
+    assert_eq!(
+        marker(json!({"exit_code": 104, "runner_exit_code": 104})),
+        "X"
+    );
+}

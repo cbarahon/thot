@@ -302,6 +302,54 @@ fn read_expedient_revision(
     Ok(student)
 }
 
+/// Name the output streams that were longer than their limit.
+fn output_cut(attempt: &Attempt) -> Vec<&'static str> {
+    [("stdout", &attempt.stdout), ("stderr", &attempt.stderr)]
+        .into_iter()
+        .filter(|(_, stream)| stream.truncated)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Explain in one line why a test has an unusual result, if it has.
+///
+/// # Parameters
+/// - `attempt`: last attempt of the test.
+/// - `stderr`: its saved error output.
+fn diagnosis(attempt: &Attempt, stderr: &[u8]) -> Option<String> {
+    let mut parts = [("stdout", &attempt.stdout), ("stderr", &attempt.stderr)]
+        .into_iter()
+        .filter(|(_, stream)| stream.truncated)
+        .map(|(name, stream)| format!("{name} was cut at {} bytes", stream.bytes))
+        .collect::<Vec<_>>();
+    if let Some(diagnostic) = &attempt.process_diagnostic {
+        parts.push(diagnostic.clone());
+    } else if attempt.outcome != "completed" || attempt.exit_code.is_some_and(|code| code != 0) {
+        let detail = String::from_utf8_lossy(stderr).trim().to_owned();
+        parts.push(if !detail.is_empty() {
+            detail
+        } else if let Some(code) = attempt
+            .exit_code
+            .filter(|code| *code != 0 && attempt.outcome != "timed_out")
+        {
+            format!("test exited with code {code}")
+        } else {
+            match attempt.outcome.as_str() {
+                "blocked" => "a required test did not pass".to_owned(),
+                "platform_error" | "infrastructure_error" => {
+                    "infrastructure prevented execution".to_owned()
+                }
+                "timed_out" => "test timed out".to_owned(),
+                "cancelled" => "test was cancelled".to_owned(),
+                "interrupted" => "test was interrupted".to_owned(),
+                "missing" => "required submission is missing".to_owned(),
+                outcome => format!("test outcome: {outcome}"),
+            }
+        });
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 /// Produce the ordered instructor-facing expedient value from a complete engine state.
 ///
 /// # Parameters
@@ -352,32 +400,17 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
             Value::from("outcome"),
             Value::from(attempt.outcome.as_str()),
         );
-        let diagnosis = if let Some(diagnostic) = &attempt.process_diagnostic {
-            Value::from(diagnostic.as_str())
-        } else if attempt.outcome != "completed" || attempt.exit_code.is_some_and(|code| code != 0)
-        {
-            let detail = String::from_utf8_lossy(&stderr).trim().to_owned();
-            if !detail.is_empty() {
-                Value::from(detail)
-            } else if let Some(code) = attempt.exit_code.filter(|code| *code != 0) {
-                Value::from(format!("test exited with code {code}"))
-            } else {
-                Value::from(match attempt.outcome.as_str() {
-                    "blocked" => "a required test did not pass".to_owned(),
-                    "platform_error" | "infrastructure_error" => {
-                        "infrastructure prevented execution".to_owned()
-                    }
-                    "timed_out" => "test timed out".to_owned(),
-                    "cancelled" => "test was cancelled".to_owned(),
-                    "interrupted" => "test was interrupted".to_owned(),
-                    "missing" => "required submission is missing".to_owned(),
-                    outcome => format!("test outcome: {outcome}"),
-                })
-            }
-        } else {
-            Value::Null
-        };
-        record.insert(Value::from("diagnosis"), diagnosis);
+        record.insert(
+            Value::from("diagnosis"),
+            diagnosis(attempt, &stderr).map_or(Value::Null, Value::from),
+        );
+        let cut = output_cut(attempt);
+        if !cut.is_empty() {
+            record.insert(
+                Value::from("output_cut"),
+                Value::Sequence(cut.into_iter().map(Value::from).collect()),
+            );
+        }
         record.insert(
             Value::from("exit_code"),
             serde_yaml::to_value(attempt.exit_code).map_err(|error| error.to_string())?,
@@ -2769,6 +2802,7 @@ mod tests {
                 "id",
                 "outcome",
                 "diagnosis",
+                "output_cut",
                 "exit_code",
                 "stdout",
                 "stderr",

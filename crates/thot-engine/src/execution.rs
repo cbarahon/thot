@@ -2,15 +2,17 @@
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
 use crate::{
     control::{self, Active, AgentOwnership, Command},
+    grading::saved_text,
     sandbox_repository::on_demand::{
         ArtifactCommit, AttemptCommit, Expedient, NodeProgress, Stream,
     },
+    sandbox_requirements::infrastructure_outcome,
 };
 use chrono::Utc;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Seek},
     os::fd::AsRawFd,
@@ -25,8 +27,8 @@ use std::{
 use thot_core::run_files::{ReasonCode, legacy_reason_code};
 use thot_core::{
     native_test::{
-        AttemptKey, CHILD_RESULT_ROLE, CaptureOptions, ChildResult, TestRequest,
-        standalone_exit_meaning,
+        AttemptKey, CHILD_RESULT_ROLE, CaptureOptions, ChildResult, RESERVED_EXIT_CODES,
+        TestRequest, standalone_exit_meaning,
     },
     sandbox_contracts::{PlatformCapability, provider::*},
     sandbox_protocol::*,
@@ -136,6 +138,8 @@ pub fn execute(
             });
         let mut guest: Option<Box<dyn Guest>> = None;
         let mut results: BTreeMap<String, bool> = BTreeMap::new();
+        // Tests without a result because of the infrastructure.
+        let mut lost: BTreeSet<String> = BTreeSet::new();
         let mut available = previous
             .map(|student| crate::recovery::retained(&active.run, student))
             .transpose()?
@@ -167,10 +171,17 @@ pub fn execute(
                         })
                         .then(|| format!("reconstructed import identity is unverified: {error}"))
                 });
+                let unverified_import = recovery_blocked.is_some();
                 if let Some(prior) = prior
                     && resume.get(node_index) == Some(&crate::recovery::ResumeStep::Reuse)
                     && recovery_blocked.is_none()
                 {
+                    if crate::grading::reports_infrastructure(prior)
+                        || prior.outcome == "blocked"
+                            && sources(nodes, node).any(|source| lost.contains(source))
+                    {
+                        lost.insert(test.into());
+                    }
                     results.insert(
                         test.into(),
                         prior.signal.is_none()
@@ -220,13 +231,21 @@ pub fn execute(
                         } else {
                             prerequisite_failure(prerequisites, &results, &available)
                         }
+                    })
+                    .or_else(|| {
+                        value_sources(node)
+                            .find(|source| lost.contains(*source))
+                            .map(|source| {
+                                format!(
+                                    "test {source} has no result because of the infrastructure, and this test needs a value from it"
+                                )
+                            })
                     });
                 let blocked = blocked_reason.is_some();
                 let retries = node["settings"]["retries"]
                     .as_u64()
                     .ok_or("retry budget missing")? as u32;
                 let mut success = false;
-                let mut node_deadline = None;
                 let failures = previous
                     .and_then(|s| s.tests.get(test))
                     .map(|attempts| {
@@ -246,12 +265,17 @@ pub fn execute(
                 let retries = retries.saturating_sub(failures);
                 for attempt in start_attempt..=start_attempt + retries {
                     let started_at = Utc::now();
-                    // The time of the test starts when its VM is ready. Until then, only the
-                    // VM start limit applies.
-                    let mut deadline = node_deadline.unwrap_or_else(|| {
-                        Instant::now()
-                            + Duration::from_secs(configuration.guest_boot_timeout_seconds.into())
-                    });
+                    let step_limit = Duration::from_secs(
+                        node["settings"]["timeout_seconds"]
+                            .as_u64()
+                            .ok_or("test timeout missing")?,
+                    );
+                    // Until the VM is ready, only the VM start limit applies. Then `deadline`
+                    // limits each step in turn: the copies, and the test itself.
+                    let mut deadline = Instant::now()
+                        + Duration::from_secs(configuration.guest_boot_timeout_seconds.into());
+                    let mut vm_ready = false;
+                    let mut missing_values = Vec::new();
                     control::durable_rpc(
                         &runtime,
                         &Command::Node {
@@ -286,32 +310,19 @@ pub fn execute(
                                 source["operations"][operation]["implementation"].as_str(),
                                 Some("native" | "external")
                             ) {
-                                match resolve_result_bindings(
+                                let bindings = resolve_result_bindings(
                                     inputs.as_ref().expect("eligible inputs"),
                                     &source["operations"][operation],
                                     &prior_observations,
-                                )? {
-                                    Some(bindings) => Some(bindings),
-                                    None => {
-                                        observation.outcome = Some("skipped".into());
-                                        observation.stderr =
-                                            b"no matching row in the earlier observation".to_vec();
-                                        return Ok(());
-                                    }
-                                }
+                                )?;
+                                missing_values.clone_from(&bindings.missing);
+                                Some(bindings)
                             } else {
                                 None
                             };
-                            if Instant::now() >= deadline {
-                                return Err("node deadline exceeded".into());
-                            }
                             if operation == "delivery/release" {
-                                deadline = *node_deadline.get_or_insert_with(|| {
-                                    Instant::now()
-                                        + Duration::from_secs(
-                                            node["settings"]["timeout_seconds"].as_u64().unwrap(),
-                                        )
-                                });
+                                deadline = Instant::now() + step_limit;
+                                vm_ready = true;
                                 let delivery = node["parameters"]["delivery"]["delivery_id"]
                                     .as_str()
                                     .ok_or("logical delivery missing")?;
@@ -388,12 +399,13 @@ pub fn execute(
                                         .map_err(|error| error.to_string())?,
                                 );
                             }
-                            deadline = *node_deadline.get_or_insert_with(|| {
-                                Instant::now()
-                                    + Duration::from_secs(
-                                        node["settings"]["timeout_seconds"].as_u64().unwrap(),
-                                    )
-                            });
+                            deadline = Instant::now()
+                                + if operation.starts_with("delivery/") {
+                                    step_limit
+                                } else {
+                                    preparation_limit(node, transfer_timeout)
+                                };
+                            vm_ready = true;
                             let session = guest.as_mut().unwrap().as_mut();
                             socket_deadline(session.channel(), remaining(deadline)?)?;
                             match operation {
@@ -604,11 +616,13 @@ pub fn execute(
                                         .as_u64()
                                         .ok_or("stderr limit missing")?
                                         as usize;
+                                    let limits =
+                                        test_limits(step_limit.as_secs(), configuration.cpus);
                                     let request = TestRequest {
                                         capture: Some(CaptureOptions {
                                             stdout_bytes: stdout_limit,
                                             stderr_bytes: stderr_limit,
-                                            timeout_ms: deadline.saturating_duration_since(Instant::now()).as_millis().saturating_sub(100).max(1) as u64,
+                                            timeout_ms: limits.wall.as_millis() as u64,
                                             directory: None,
                                         }),
                                         schema_version: 1,
@@ -631,7 +645,7 @@ pub fn execute(
                                                 .map_err(|error| error.to_string())?,
                                         ],
                                         limits: ExecutionLimits {
-                                            cpu_time_limit: remaining(deadline)? as u64,
+                                            cpu_time_limit: limits.cpu_seconds,
                                             memory_limit: u64::from(configuration.memory_mib)
                                                 * 1024
                                                 * 1024,
@@ -640,7 +654,9 @@ pub fn execute(
                                                 stderr: stderr_limit,
                                             },
                                         },
-                                        timeout: remaining(deadline)?.saturating_add(2),
+                                        // The test program stops the script itself; this
+                                        // later limit applies only if it does not.
+                                        timeout: limits.agent_seconds().saturating_add(2),
                                         stdout_limit,
                                         stderr_limit,
                                         is_preparation: false,
@@ -658,14 +674,9 @@ pub fn execute(
                                         &AgentRequest::ExecuteTaskWithProgress(task),
                                     )
                                     .map_err(|error| error.to_string())?;
-                                    // Execution keeps its original deadline. Allow bounded collection
-                                    // after the module has killed the child and sealed its streams.
-                                    let collection_deadline = collection_deadline(deadline);
+                                    deadline = answer_deadline(&limits);
                                     let result = loop {
-                                        socket_deadline(
-                                            session.channel(),
-                                            remaining(collection_deadline)?,
-                                        )?;
+                                        socket_deadline(session.channel(), remaining(deadline)?)?;
                                         match read_frame::<_, AgentResponse>(session.channel())
                                             .map_err(|error| error.to_string())?
                                         {
@@ -693,6 +704,10 @@ pub fn execute(
                                         }
                                         .into(),
                                     );
+                                    if result.timed_out {
+                                        observation.reason_code = Some(ReasonCode::TestTimeout);
+                                    }
+                                    deadline = output_collection_deadline();
                                     if let Some(capture) = result.capture {
                                         if capture.stdout_bytes > stdout_limit as u64
                                             || capture.stderr_bytes > stderr_limit as u64
@@ -701,18 +716,10 @@ pub fn execute(
                                                 "raw capture exceeds frozen stream limits".into()
                                             );
                                         }
-                                        observation.stdout = pull_capture(
-                                            session,
-                                            &capture,
-                                            false,
-                                            collection_deadline,
-                                        )?;
-                                        observation.stderr = pull_capture(
-                                            session,
-                                            &capture,
-                                            true,
-                                            collection_deadline,
-                                        )?;
+                                        observation.stdout =
+                                            pull_capture(session, &capture, false, deadline)?;
+                                        observation.stderr =
+                                            pull_capture(session, &capture, true, deadline)?;
                                         observation.stdout_truncated = capture.stdout_truncated;
                                         observation.stderr_truncated = capture.stderr_truncated;
                                     } else if !result.platform_error {
@@ -748,10 +755,11 @@ pub fn execute(
                                     let offered = offered_modules
                                         .get(test)
                                         .ok_or("native operation was not frozen in module offer")?;
+                                    let bindings = native_bindings
+                                        .as_ref()
+                                        .ok_or("native parameter bindings missing")?;
                                     let mut parameters = native_parameters(
-                                        native_bindings
-                                            .as_ref()
-                                            .ok_or("native parameter bindings missing")?,
+                                        &bindings.parameters,
                                         &source["operations"][operation],
                                         NativeParameterContext {
                                             available: &available,
@@ -847,6 +855,7 @@ pub fn execute(
                                                 &source["operations"][operation],
                                                 node,
                                                 &parameters,
+                                                &bindings.repeated,
                                                 output_dir.as_deref(),
                                             )?)
                                         };
@@ -874,6 +883,8 @@ pub fn execute(
                                         output_dir,
                                         output_specs: offered.output_specs.clone(),
                                     };
+                                    let limits =
+                                        test_limits(step_limit.as_secs(), configuration.cpus);
                                     let task = ExecuteTaskRequest {
                                         task_id: test.into(),
                                         run_id: active.run_id.clone(),
@@ -887,7 +898,7 @@ pub fn execute(
                                             ],
                                         },
                                         limits: ExecutionLimits {
-                                            cpu_time_limit: remaining(deadline)? as u64,
+                                            cpu_time_limit: limits.cpu_seconds,
                                             memory_limit: u64::from(configuration.memory_mib)
                                                 * 1024
                                                 * 1024,
@@ -896,17 +907,13 @@ pub fn execute(
                                                 stderr: stderr_limit,
                                             },
                                         },
-                                        timeout: remaining(deadline)?.saturating_add(2),
+                                        timeout: limits.agent_seconds(),
                                         stdout_limit,
                                         stderr_limit,
                                         is_preparation: false,
                                         standalone: offered.interface.map(|interface| {
                                             StandaloneLaunch {
-                                                timeout_ms: deadline
-                                                    .saturating_duration_since(Instant::now())
-                                                    .as_millis()
-                                                    .max(1)
-                                                    as u64,
+                                                timeout_ms: limits.wall.as_millis() as u64,
                                                 interface,
                                                 operation: operation.into(),
                                                 attempt,
@@ -925,16 +932,9 @@ pub fn execute(
                                         &AgentRequest::ExecuteTaskWithProgress(task),
                                     )
                                     .map_err(|error| error.to_string())?;
-                                    let result_deadline = if offered.interface.is_some() {
-                                        deadline + Duration::from_secs(3)
-                                    } else {
-                                        deadline
-                                    };
+                                    deadline = answer_deadline(&limits);
                                     let result = loop {
-                                        socket_deadline(
-                                            session.channel(),
-                                            remaining(result_deadline)?,
-                                        )?;
+                                        socket_deadline(session.channel(), remaining(deadline)?)?;
                                         match read_frame::<_, AgentResponse>(session.channel())
                                             .map_err(|error| error.to_string())?
                                         {
@@ -956,14 +956,25 @@ pub fn execute(
                                     {
                                         return Err("native observation identity mismatch".into());
                                     }
+                                    deadline = output_collection_deadline();
                                     observation.exit_code = result.exit_code;
                                     observation.signal =
                                         result.signal.filter(|_| offered.interface.is_some());
-                                    let (outcome, diagnostic, reason_code) = standalone_outcome(
-                                        &result,
-                                        offered.interface.is_some(),
-                                        operation.starts_with("extern/"),
-                                    );
+                                    let (mut outcome, mut diagnostic, mut reason_code) =
+                                        standalone_outcome(&result, offered.interface.is_some());
+                                    if offered.interface.is_some()
+                                        && outcome == "completed"
+                                        && !operation.starts_with("extern/")
+                                        && let Some(code) = result.exit_code
+                                        && code != 0
+                                        && let Some(meaning) = standalone_exit_meaning(code)
+                                    {
+                                        diagnostic = Some(format!("test exit {code}: {meaning}"));
+                                        if code == INTERNAL_TIMEOUT_EXIT_CODE {
+                                            outcome = "timed_out";
+                                            reason_code = Some(ReasonCode::TestTimeout);
+                                        }
+                                    }
                                     observation.outcome = Some(outcome.into());
                                     observation.process_diagnostic = diagnostic;
                                     observation.reason_code = reason_code;
@@ -989,11 +1000,10 @@ pub fn execute(
                                                 "raw capture exceeds frozen stream limits".into()
                                             );
                                         }
-                                        let collection = output_collection_deadline(deadline);
                                         observation.stdout =
-                                            pull_capture(session, &capture, false, collection)?;
+                                            pull_capture(session, &capture, false, deadline)?;
                                         observation.stderr =
-                                            pull_capture(session, &capture, true, collection)?;
+                                            pull_capture(session, &capture, true, deadline)?;
                                         observation.stdout_truncated = capture.stdout_truncated;
                                         observation.stderr_truncated = capture.stderr_truncated;
                                     } else {
@@ -1026,7 +1036,7 @@ pub fn execute(
                                             &output_attempt_id(&active.run_id, id, test, attempt),
                                             manifest,
                                             &specs,
-                                            output_collection_deadline(deadline),
+                                            deadline,
                                             offered.interface.is_some(),
                                         )?;
                                     } else if specs.iter().any(|spec| spec.required)
@@ -1061,7 +1071,11 @@ pub fn execute(
                             Ok(())
                         })();
                         match action {
-                            Ok(()) if !observation.standalone && Instant::now() >= deadline => {
+                            Ok(())
+                                if operation.starts_with("delivery/")
+                                    && Instant::now() >= deadline =>
+                            {
+                                observation.reason_code = Some(ReasonCode::InfrastructureTimeout);
                                 "timed_out".into()
                             }
                             Ok(()) => observation.outcome.clone().unwrap_or("completed".into()),
@@ -1070,11 +1084,13 @@ pub fn execute(
                                 if observation.retryable {
                                     observation.reason_code = Some(ReasonCode::RetryableTransport);
                                 }
-                                // A VM that does not start in time is a platform fault: the
-                                // test has not started yet.
-                                let timed_out = node_deadline
-                                    .is_some_and(|deadline| Instant::now() >= deadline)
+                                let timed_out = vm_ready && Instant::now() >= deadline
                                     || error.starts_with("input transfer deadline exceeded");
+                                // Without the whole answer there is no result to judge.
+                                observation.exit_code = None;
+                                observation.signal = None;
+                                observation.runner_exit_code = None;
+                                observation.runner_signal = None;
                                 if observation.standalone {
                                     observation.artifacts.clear();
                                     observation.process_diagnostic = Some(error);
@@ -1084,7 +1100,8 @@ pub fn execute(
                                 if running.cancel.load(Ordering::SeqCst) {
                                     "cancelled".into()
                                 } else if timed_out {
-                                    observation.reason_code = Some(ReasonCode::TimedOut);
+                                    observation.reason_code =
+                                        Some(ReasonCode::InfrastructureTimeout);
                                     "timed_out".into()
                                 } else {
                                     observation.reason_code =
@@ -1094,6 +1111,11 @@ pub fn execute(
                             }
                         }
                     };
+                    if !missing_values.is_empty() {
+                        let mut notes = std::mem::take(&mut missing_values);
+                        notes.extend(observation.process_diagnostic.take());
+                        observation.process_diagnostic = Some(notes.join("; "));
+                    }
                     let import_rebuild = operation == "libvirt/import_ova"
                         && resume.get(node_index)
                             == Some(&crate::recovery::ResumeStep::RebuildWorkspace)
@@ -1130,17 +1152,16 @@ pub fn execute(
                         "status": outcome,
                         "outcome": outcome,
                         "exit_code": observation.exit_code,
-                        "stdout": std::str::from_utf8(&observation.stdout).ok(),
-                        "stderr": std::str::from_utf8(&observation.stderr).ok(),
+                        "stdout": saved_text(&observation.stdout, observation.stdout_truncated).ok(),
+                        "stderr": saved_text(&observation.stderr, observation.stderr_truncated).ok(),
                         "stdout_truncated": observation.stdout_truncated,
                         "stderr_truncated": observation.stderr_truncated
                     });
                     let reason_code = observation.reason_code.or_else(|| match outcome.as_str() {
                         "missing" | "not_delivered" => Some(ReasonCode::ConfirmedNotDelivered),
-                        "timed_out" => Some(ReasonCode::TimedOut),
+                        "timed_out" => Some(ReasonCode::InfrastructureTimeout),
                         "cancelled" => Some(ReasonCode::Cancelled),
                         "interrupted" => Some(ReasonCode::Interrupted),
-                        "test_error" => Some(ReasonCode::TestFailure),
                         "platform_error" | "contract_error" | "inaccessible" => {
                             Some(ReasonCode::InfrastructureFailure)
                         }
@@ -1149,6 +1170,17 @@ pub fn execute(
                         }
                         _ => None,
                     });
+                    let has_no_result = if outcome == "blocked" {
+                        unverified_import
+                            || sources(nodes, node).any(|source| lost.contains(source))
+                    } else {
+                        infrastructure_outcome(&outcome, reason_code)
+                    };
+                    if has_no_result {
+                        lost.insert(test.into());
+                    } else {
+                        lost.remove(test);
+                    }
                     control::durable_rpc(
                         &runtime,
                         &Command::Attempt {
@@ -1423,7 +1455,7 @@ fn pull_native_outputs(
     manifest
         .validate()
         .map_err(|error| format!("invalid native output manifest: {error}"))?;
-    let mut roles = std::collections::BTreeSet::new();
+    let mut roles = BTreeSet::new();
     let mut artifacts = Vec::new();
     for output in &manifest.files {
         let spec = specs
@@ -1537,12 +1569,11 @@ fn native_parameters(
                 let values = value
                     .as_array()
                     .ok_or_else(|| format!("native text parameter {name} is malformed"))?;
-                if operation["parameters"][name]["cardinality"] == "many" {
-                    Value::Array(values.clone())
-                } else if values.len() == 1 {
+                if operation["parameters"][name]["cardinality"] != "many" && values.len() == 1 {
                     values[0].clone()
                 } else {
-                    return Err(format!("native text parameter {name} is not singular"));
+                    // Several values of a single parameter are passed too: the test decides.
+                    Value::Array(values.clone())
                 }
             }
             "integer" | "boolean" | "scalar" | "json" | "list" => value.clone(),
@@ -1655,8 +1686,12 @@ pub(crate) fn standalone_arguments(
     operation: &Value,
     node: &Value,
     parameters: &serde_json::Map<String, Value>,
+    repeated: &BTreeSet<String>,
     output_dir: Option<&str>,
 ) -> Result<Vec<String>> {
+    let many = |name: &str| {
+        operation["parameters"][name]["cardinality"] == "many" || repeated.contains(name)
+    };
     let interface = serde_json::from_value(operation["interface"].clone())
         .map_err(|error| error.to_string())?;
     let flags: Vec<String> = node
@@ -1695,7 +1730,7 @@ pub(crate) fn standalone_arguments(
                     .map_or_else(|| value.to_string().len(), str::len) as u64
                     > limit
             };
-            let too_large = if spec["cardinality"] == "many" {
+            let too_large = if many(name) {
                 value
                     .as_array()
                     .is_some_and(|values| values.iter().any(exceeds))
@@ -1723,15 +1758,7 @@ pub(crate) fn standalone_arguments(
         &flags,
         parameters
             .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str(),
-                    (
-                        value,
-                        operation["parameters"][name]["cardinality"] == "many",
-                    ),
-                )
-            })
+            .map(|(name, value)| (name.as_str(), (value, many(name))))
             .collect(),
         if artifacts {
             Some(output_dir.ok_or("attempt output directory missing")?)
@@ -1827,6 +1854,7 @@ fn committed_observations(
             continue;
         };
         let stdout = read_verified_stream(run, &attempt.stdout)?;
+        let stderr = read_verified_stream(run, &attempt.stderr)?;
         observations.insert(
             test.clone(),
             serde_json::json!({
@@ -1834,8 +1862,8 @@ fn committed_observations(
                 "status": attempt.outcome,
                 "outcome": attempt.outcome,
                 "exit_code": attempt.exit_code,
-                "stdout": String::from_utf8(stdout).ok(),
-                "stderr": String::from_utf8(read_verified_stream(run, &attempt.stderr)?).ok(),
+                "stdout": saved_text(&stdout, attempt.stdout.truncated).ok(),
+                "stderr": saved_text(&stderr, attempt.stderr.truncated).ok(),
                 "stdout_truncated": attempt.stdout.truncated,
                 "stderr_truncated": attempt.stderr.truncated
             }),
@@ -2091,118 +2119,132 @@ pub fn student_bindings(bindings: &Value, operation: &Value, student: &Value) ->
     Ok(resolved)
 }
 
-/// Resolve deferred scalar parameters from successful, committed earlier observations.
+/// Parameters of a test after adding the values found in earlier tests.
+#[derive(Debug)]
+struct ResolvedBindings {
+    parameters: Value,
+    /// Parameters that accept one value but received several.
+    repeated: BTreeSet<String>,
+    /// One sentence for each parameter without a value.
+    missing: Vec<String>,
+}
+
+/// Longest text that earlier tests can pass to one test. The guest accepts 128 KiB in total.
+const MAX_SELECTED_BYTES: usize = 64 * 1024;
+
+/// Add the values found in earlier tests. How those tests ended does not matter.
+///
+/// All values found are passed. Without a usable value the parameter is left out, and the
+/// test decides what to do.
 ///
 /// # Parameters
 /// - `bindings`: serialized typed bindings from one immutable workflow node.
 /// - `operation`: resolved operation contract containing parameter types and bounds.
-/// - `observations`: verified earlier-node outputs for the same student and run.
-///
-/// # Returns
-/// `None` means an explicitly optional selector had no matching inventory row.
+/// - `observations`: saved results of the earlier tests of the same student.
 fn resolve_result_bindings(
     bindings: &Value,
     operation: &Value,
     observations: &BTreeMap<String, Value>,
-) -> Result<Option<Value>> {
-    let mut resolved = bindings.clone();
-    let source = bindings.as_object().ok_or("node bindings are missing")?;
-    for (name, binding) in source {
+) -> Result<ResolvedBindings> {
+    let mut resolved = ResolvedBindings {
+        parameters: bindings.clone(),
+        repeated: BTreeSet::new(),
+        missing: Vec::new(),
+    };
+    let mut available_bytes = MAX_SELECTED_BYTES;
+    for (name, binding) in bindings.as_object().ok_or("node bindings are missing")? {
         let Some(selector) = result_selector(Some(binding)) else {
             continue;
         };
-        let values = if let Some(pattern) = selector["regex"].as_str() {
-            let text = selector_raw_text(selector, observations)?;
-            let expression = regex::Regex::new(pattern).map_err(|error| error.to_string())?;
-            let group = selector["group"].as_u64().unwrap_or(0) as usize;
-            expression
-                .captures_iter(&text)
-                .map(|captures| {
-                    captures
-                        .get(group)
-                        .map(|value| Value::String(value.as_str().to_owned()))
-                        .ok_or_else(|| format!("result regex capture group {group} did not match"))
-                })
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            let document = selector_document(selector, observations)?;
-            let jsonpath = selector["jsonpath"]
-                .as_str()
-                .ok_or("result JSONPath missing")?;
-            select_values(&document, jsonpath)?
-        };
-        if values.is_empty() && selector["on_missing"] == "skip" {
-            return Ok(None);
-        }
-        if values.is_empty() {
-            return Err(format!(
-                "result selector {} returned no values",
-                selector["test"].as_str().unwrap_or("unknown")
-            ));
-        }
-        let values = values
+        let test = selector["test"]
+            .as_str()
+            .ok_or("result source test missing")?;
+        let spec = &operation["parameters"][name];
+        let limit = spec["max_bytes"].as_u64().unwrap_or(u64::MAX);
+        let found = selected_texts(selector, observations.get(test))?;
+        let bytes: usize = found
             .iter()
-            .map(selector_value_text)
-            .collect::<Result<Vec<_>>>()?;
-        if operation["parameters"][name]["cardinality"] == "many" {
-            resolved[name] = serde_json::json!({"text":values});
-        } else if values.len() == 1 {
-            resolved[name] = serde_json::json!({"text":[values[0]]});
-        } else {
-            return Err(format!(
-                "result selector {} returned {} values; expected exactly one",
-                selector["test"].as_str().unwrap_or("unknown"),
-                values.len()
-            ));
+            .map(|value| value.len() + name.len() + 32)
+            .sum();
+        let unusable = bytes > available_bytes
+            || found
+                .iter()
+                .any(|value| value.contains('\0') || value.len() as u64 > limit);
+        if found.is_empty() || unusable {
+            resolved
+                .parameters
+                .as_object_mut()
+                .expect("parameter mapping")
+                .remove(name);
+            resolved.missing.push(if unusable {
+                format!("the value for {name} found in test {test} cannot be passed")
+            } else {
+                format!("test {test} produced no value for {name}")
+            });
+            continue;
         }
+        available_bytes -= bytes;
+        if found.len() > 1 && spec["cardinality"] != "many" {
+            resolved.repeated.insert(name.clone());
+        }
+        resolved.parameters[name] = serde_json::json!({"text":found});
     }
-    Ok(Some(resolved))
+    Ok(resolved)
 }
 
-fn selector_value_text(value: &Value) -> Result<String> {
-    let text = match value {
-        Value::String(value) => value.clone(),
-        Value::Null => "null".into(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::Array(_) | Value::Object(_) => {
-            serde_json::to_string(value).map_err(|error| error.to_string())?
-        }
-    };
-    if text.contains('\0') || text.len() > 65_536 {
-        return Err("selected result is not valid CLI text".into());
-    }
-    Ok(text)
-}
-
-fn selector_raw_text(selector: &Value, observations: &BTreeMap<String, Value>) -> Result<String> {
-    let test = selector["test"]
-        .as_str()
-        .ok_or("result source test missing")?;
-    let observation = observations
-        .get(test)
-        .ok_or_else(|| format!("result source {test} has no committed observation"))?;
+/// Return the values that one selector finds in the result of an earlier test.
+///
+/// # Parameters
+/// - `selector`: frozen `from_result` mapping.
+/// - `observation`: saved result of the source test, if there is one.
+fn selected_texts(selector: &Value, observation: Option<&Value>) -> Result<Vec<String>> {
     let field = selector["field"].as_str().ok_or("result field missing")?;
-    if observation["outcome"] != "completed"
-        || observation["exit_code"] != 0
-        || (field == "$.stdout" && observation["stdout_truncated"] == true)
-        || (field == "$.stderr" && observation["stderr_truncated"] == true)
-    {
-        return Err(format!(
-            "result source {test} is failed, truncated, or incomplete"
-        ));
-    }
-    let mut value = observation;
-    for component in field
+    let path = field
         .strip_prefix("$.")
-        .ok_or("result field path is invalid")?
-        .split('.')
-    {
-        value = value
-            .get(component)
-            .ok_or_else(|| format!("result source {test} has no field {field}"))?;
+        .ok_or("result field path is invalid")?;
+    let Some(value) = observation
+        .and_then(|observation| {
+            path.split('.')
+                .try_fold(observation, |value, component| value.get(component))
+        })
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(Vec::new());
+    };
+    if let Some(pattern) = selector["regex"].as_str() {
+        let expression = regex::Regex::new(pattern).map_err(|error| error.to_string())?;
+        let group = selector["group"].as_u64().unwrap_or(0) as usize;
+        return Ok(expression
+            .captures_iter(&selector_value_text(value))
+            .filter_map(|captures| Some(captures.get(group)?.as_str().to_owned()))
+            .collect());
     }
-    selector_value_text(value)
+    let parsed;
+    let document = match value.as_str().filter(|_| field == "$.stdout") {
+        None => value,
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(document) => {
+                parsed = document;
+                &parsed
+            }
+            Err(_) => return Ok(Vec::new()),
+        },
+    };
+    let jsonpath = selector["jsonpath"]
+        .as_str()
+        .ok_or("result JSONPath missing")?;
+    Ok(select_values(document, jsonpath)?
+        .iter()
+        .map(selector_value_text)
+        .collect())
+}
+
+/// Write a JSON value as the text of a command argument.
+fn selector_value_text(value: &Value) -> String {
+    match value {
+        Value::String(value) => value.clone(),
+        value => value.to_string(),
+    }
 }
 
 /// Borrow the result selector mapping from a serialized tagged binding.
@@ -2211,47 +2253,6 @@ fn selector_raw_text(selector: &Value, observations: &BTreeMap<String, Value>) -
 /// - `binding`: optional serialized binding value.
 fn result_selector(binding: Option<&Value>) -> Option<&Value> {
     binding?.get("from_result")
-}
-
-/// Load and validate the structured field selected from an earlier observation.
-///
-/// # Parameters
-/// - `selector`: authored result selector containing its source test and field path.
-/// - `observations`: verified earlier-node outputs for the same student and run.
-fn selector_document(selector: &Value, observations: &BTreeMap<String, Value>) -> Result<Value> {
-    let test = selector["test"]
-        .as_str()
-        .ok_or("result source test missing")?;
-    let observation = observations
-        .get(test)
-        .ok_or_else(|| format!("result source {test} has no committed observation"))?;
-    if observation["outcome"] != "completed"
-        || observation["exit_code"] != 0
-        || observation["stdout_truncated"] == true
-    {
-        return Err(format!(
-            "result source {test} is failed, truncated, or incomplete"
-        ));
-    }
-    let field = selector["field"].as_str().ok_or("result field missing")?;
-    let mut value = observation;
-    for component in field
-        .strip_prefix("$.")
-        .ok_or("result field path is invalid")?
-        .split('.')
-    {
-        value = value
-            .get(component)
-            .ok_or_else(|| format!("result source {test} has no field {field}"))?;
-    }
-    if field == "$.stdout" {
-        let output = value
-            .as_str()
-            .ok_or_else(|| format!("result source {test} stdout is not UTF-8 text"))?;
-        return serde_json::from_str(output)
-            .map_err(|_| format!("result source {test} stdout is not valid JSON"));
-    }
-    Ok(value.clone())
 }
 
 /// Parse and apply a supported JSONPath filter to return matching inventory rows.
@@ -2271,9 +2272,9 @@ fn matching_rows<'a>(document: &'a Value, path: &str) -> Result<Vec<&'a Value>> 
         .strip_prefix('.')
         .filter(|property| !property.is_empty())
         .ok_or("malformed result JSONPath property")?;
-    let rows = document[root]
-        .as_array()
-        .ok_or_else(|| format!("result JSONPath root {root} is not an array"))?;
+    let Some(rows) = document[root].as_array() else {
+        return Ok(Vec::new());
+    };
     let mut conditions = Vec::new();
     for condition in filter.split(" && ") {
         let condition = condition.strip_prefix("@.").unwrap_or(condition);
@@ -2349,14 +2350,10 @@ fn select_values(document: &Value, path: &str) -> Result<Vec<Value>> {
         return Ok(value.into_iter().cloned().collect());
     }
     let property = result_property(path)?;
-    matching_rows(document, path)?
+    Ok(matching_rows(document, path)?
         .into_iter()
-        .map(|row| {
-            row.get(&property)
-                .cloned()
-                .ok_or_else(|| format!("inventory row is missing {property}"))
-        })
-        .collect()
+        .filter_map(|row| row.get(&property).cloned())
+        .collect())
 }
 
 /// Return the output property selected by a validated JSONPath expression.
@@ -2401,8 +2398,7 @@ mod native_dispatch_tests {
             serde_json::json!({"from_result":{
                 "test":"inventory",
                 "field":"$.stdout",
-                "jsonpath":format!("$.partitions[?(@.os_hint == \"arch\")].{property}"),
-                "on_missing":"error"
+                "jsonpath":format!("$.partitions[?(@.os_hint == \"arch\")].{property}")
             }})
         };
         let bindings = serde_json::json!({
@@ -2422,7 +2418,7 @@ mod native_dispatch_tests {
 
         let resolved = resolve_result_bindings(&bindings, &operation, &observations)
             .unwrap()
-            .unwrap();
+            .parameters;
 
         assert_eq!(resolved["disk_id"], serde_json::json!({"text":["disk-0"]}));
         assert_eq!(
@@ -2444,10 +2440,12 @@ mod native_dispatch_tests {
                 "outcome":"completed", "exit_code":0, "stdout":"found partition=007 and partition=009", "stdout_truncated":false
             }),
         )]);
+        let several = resolve_result_bindings(&binding, &operation, &observations).unwrap();
         assert_eq!(
-            resolve_result_bindings(&binding, &operation, &observations).unwrap_err(),
-            "result selector probe returned 2 values; expected exactly one"
+            several.parameters["count"],
+            serde_json::json!({"text":["007","009"]})
         );
+        assert!(several.repeated.contains("count"));
         let binding = serde_json::json!({"count":{"from_result":{
             "test":"probe", "field":"$.stdout", "regex":"partition=([0-9]+)", "group":1
         }}});
@@ -2460,7 +2458,7 @@ mod native_dispatch_tests {
         assert_eq!(
             resolve_result_bindings(&binding, &operation, &observations)
                 .unwrap()
-                .unwrap()["count"],
+                .parameters["count"],
             serde_json::json!({"text":["007"]})
         );
     }
@@ -2481,7 +2479,7 @@ mod native_dispatch_tests {
         assert_eq!(
             resolve_result_bindings(&binding, &operation, &observations)
                 .unwrap()
-                .unwrap()["values"],
+                .parameters["values"],
             serde_json::json!({"text":["007", "8"]})
         );
     }
@@ -2489,7 +2487,7 @@ mod native_dispatch_tests {
     #[test]
     fn rest_result_bindings_select_indexed_json_values_and_reject_dot_segments() {
         let binding = serde_json::json!({"result_value":{"from_result":{
-            "test":"catalog","field":"$.stdout","jsonpath":"$.json.items[0].id","on_missing":"error"
+            "test":"catalog","field":"$.stdout","jsonpath":"$.json.items[0].id"
         }}});
         let operation = serde_json::json!({"id":"rest/request_from_result","parameters":{"result_value":{"kind":"text"}}});
         let observations = BTreeMap::from([(
@@ -2500,7 +2498,7 @@ mod native_dispatch_tests {
         )]);
         let resolved = resolve_result_bindings(&binding, &operation, &observations)
             .unwrap()
-            .unwrap();
+            .parameters;
         assert_eq!(
             resolved["result_value"],
             serde_json::json!({"text":["watch-1"]})
@@ -2518,86 +2516,37 @@ mod native_dispatch_tests {
         assert_eq!(
             resolve_result_bindings(&dot_segment, &operation, &dot_observation)
                 .unwrap()
-                .unwrap()["result_value"],
+                .parameters["result_value"],
             serde_json::json!({"text":[".."]})
         );
     }
 
-    /// Distinguish an optional absent OS from ambiguous rows and malformed source output.
-    ///
-    /// # Parameters
-    /// This test takes no parameters.
     #[test]
-    fn optional_result_binding_skips_only_when_no_matching_row_exists() {
-        let binding = |property: &str| {
-            serde_json::json!({"from_result":{
-                "test":"inventory", "field":"$.stdout",
-                "jsonpath":format!("$.partitions[?(@.os_hint == \"alpine\")].{property}"),
-                "on_missing":"skip"
-            }})
-        };
-        let bindings = serde_json::json!({
-            "disk_id":binding("disk_id"),
-            "partition_number":binding("partition_number")
-        });
-        let operation = serde_json::json!({"parameters":{
-            "disk_id":{"kind":"text"},
-            "partition_number":{"kind":"integer","minimum":1,"maximum":128}
-        }});
-        let inventory = |stdout: &str| {
-            serde_json::json!({
-                "outcome":"completed", "exit_code":0, "stdout":stdout, "stdout_truncated":false
-            })
-        };
-        let absent = BTreeMap::from([("inventory".into(), inventory(r#"{"partitions":[]}"#))]);
-        assert!(
-            resolve_result_bindings(&bindings, &operation, &absent)
-                .unwrap()
-                .is_none()
-        );
-
-        let ambiguous = BTreeMap::from([(
-            "inventory".into(),
-            inventory(
-                r#"{"partitions":[{"os_hint":"alpine","disk_id":"disk-0","partition_number":2},{"os_hint":"alpine","disk_id":"disk-1","partition_number":2}]}"#,
+    fn unusable_output_leaves_the_value_out_and_names_its_test() {
+        let bindings = serde_json::json!({"disk_id":{"from_result":{
+            "test":"inventory", "field":"$.stdout",
+            "jsonpath":"$.partitions[?(@.os_hint == \"alpine\")].disk_id"
+        }}});
+        let operation = serde_json::json!({"parameters":{"disk_id":{"kind":"text","max_bytes":8}}});
+        let missing = "test inventory produced no value for disk_id";
+        for (stdout, expected) in [
+            (r#"{"partitions":[]}"#, missing),
+            (r#"{"partitions":3}"#, missing),
+            (r#"{"partitions":[{"os_hint":"alpine"}]}"#, missing),
+            (r#"{"partitions":[{"os_hint":"alp"#, missing),
+            (
+                r#"{"partitions":[{"os_hint":"alpine","disk_id":"longer than allowed"}]}"#,
+                "the value for disk_id found in test inventory cannot be passed",
             ),
-        )]);
-        assert!(
-            resolve_result_bindings(&bindings, &operation, &ambiguous)
-                .unwrap_err()
-                .contains("expected exactly one")
-        );
-
-        let absent_required =
-            BTreeMap::from([("inventory".into(), inventory(r#"{"partitions":[]}"#))]);
-        let mut required = bindings.clone();
-        required["disk_id"]["from_result"]["on_missing"] = Value::String("error".into());
-        required["partition_number"]["from_result"]["on_missing"] = Value::String("error".into());
-        assert!(
-            resolve_result_bindings(&required, &operation, &absent_required)
-                .unwrap_err()
-                .contains("returned no values")
-        );
-
-        let malformed = BTreeMap::from([("inventory".into(), inventory("not json"))]);
-        assert!(
-            resolve_result_bindings(&required, &operation, &malformed)
-                .unwrap_err()
-                .contains("not valid JSON")
-        );
-
-        let truncated = BTreeMap::from([(
-            "inventory".into(),
-            serde_json::json!({
-                "outcome":"completed", "exit_code":0,
-                "stdout":r#"{"partitions":[]}"#, "stdout_truncated":true
-            }),
-        )]);
-        assert!(
-            resolve_result_bindings(&bindings, &operation, &truncated)
-                .unwrap_err()
-                .contains("truncated")
-        );
+        ] {
+            let observations = BTreeMap::from([(
+                "inventory".into(),
+                serde_json::json!({"outcome":"completed","exit_code":4,"stdout":stdout}),
+            )]);
+            let resolved = resolve_result_bindings(&bindings, &operation, &observations).unwrap();
+            assert_eq!(resolved.parameters, serde_json::json!({}));
+            assert_eq!(resolved.missing, [expected], "{stdout}");
+        }
     }
 
     /// Ensure native negotiation deduplicates package bytes but binds each node identity.
@@ -2809,10 +2758,14 @@ fn retryable(error: &str) -> bool {
     retryable_transport_diagnostic(error)
 }
 
+/// Code with which an internal test says that its own time limit expired.
+const INTERNAL_TIMEOUT_EXIT_CODE: i32 = 6;
+
+/// Classify how a test ended. Thot does not judge the result: an ordinary exit code is a
+/// result like any other. Only a reserved code or a crash means that there is no result.
 fn standalone_outcome(
     result: &ExecuteTaskResult,
     standalone: bool,
-    external: bool,
 ) -> (&'static str, Option<String>, Option<ReasonCode>) {
     let diagnostic =
         (standalone && !result.diagnostics.is_empty()).then(|| result.diagnostics.clone());
@@ -2823,7 +2776,11 @@ fn standalone_outcome(
         return ("interrupted", diagnostic, Some(ReasonCode::Interrupted));
     }
     if result.timed_out || result.status == ExecutionStatus::TimedOut {
-        return ("timed_out", diagnostic, Some(ReasonCode::TimedOut));
+        return (
+            "timed_out",
+            standalone.then(|| "test timed out".into()),
+            Some(ReasonCode::TestTimeout),
+        );
     }
     if result.platform_error || result.status != ExecutionStatus::Completed {
         return (
@@ -2835,11 +2792,11 @@ fn standalone_outcome(
     if !standalone {
         return ("completed", diagnostic, None);
     }
-    if result.signal.is_some() {
+    if let Some(signal) = result.signal {
         return (
-            if external { "completed" } else { "test_error" },
-            diagnostic,
-            (!external).then_some(ReasonCode::TestFailure),
+            "platform_error",
+            Some(format!("the test crashed: stopped by signal {signal}")),
+            Some(ReasonCode::InfrastructureFailure),
         );
     }
     let Some(code) = result.exit_code else {
@@ -2849,43 +2806,100 @@ fn standalone_outcome(
             Some(ReasonCode::InfrastructureFailure),
         );
     };
-    if external {
-        let hint = (101..=119).contains(&code).then(|| {
-            format!(
-                "external status {code} matches a reserved infrastructure code and merits review"
-            )
-        });
+    if RESERVED_EXIT_CODES.contains(&code) {
+        let cause = standalone_exit_meaning(code).unwrap_or("reserved code");
         return (
-            "completed",
-            hint.or(diagnostic),
-            (101..=119)
-                .contains(&code)
-                .then_some(ReasonCode::ExternalStatusReview),
-        );
-    }
-    match (code, standalone_exit_meaning(code)) {
-        (0, _) => ("completed", diagnostic, None),
-        (101..=114, Some(cause)) => (
             "platform_error",
             Some(format!("probable infrastructure error ({code}): {cause}")),
             Some(ReasonCode::InfrastructureFailure),
-        ),
-        (6, Some(cause)) => (
-            "timed_out",
-            Some(format!("test exit {code}: {cause}")),
-            Some(ReasonCode::TimedOut),
-        ),
-        (_, Some(cause)) => (
-            "test_error",
-            Some(format!("test exit {code}: {cause}")),
-            Some(ReasonCode::TestFailure),
-        ),
-        _ => (
-            "contract_error",
-            Some(format!("unassigned internal test exit code {code}")),
-            Some(ReasonCode::InfrastructureFailure),
-        ),
+        );
     }
+    ("completed", diagnostic, None)
+}
+
+/// Earlier tests whose values `node` receives with `from_result`.
+pub(crate) fn value_sources(node: &Value) -> impl Iterator<Item = &str> {
+    node["parameters"]
+        .as_object()
+        .into_iter()
+        .flat_map(|parameters| parameters.values())
+        .filter_map(|binding| binding["from_result"]["test"].as_str())
+}
+
+/// Earlier tests named in the `requires` of `node`. A delivery means its download.
+pub(crate) fn required_tests<'a>(
+    nodes: &'a [Value],
+    node: &'a Value,
+) -> impl Iterator<Item = &'a str> {
+    node["requires"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |requirement| {
+            requirement["test"].as_str().or_else(|| {
+                let delivery = requirement["delivery"].as_str()?;
+                nodes.iter().find(|node| {
+                    node["operation"] == "delivery/acquire"
+                        && node["parameters"]["delivery"]["delivery_id"] == delivery
+                })?["id"]
+                    .as_str()
+            })
+        })
+}
+
+/// Every earlier test that can prevent `node` from running.
+fn sources<'a>(nodes: &'a [Value], node: &'a Value) -> impl Iterator<Item = &'a str> {
+    required_tests(nodes, node).chain(value_sources(node))
+}
+
+/// Limits of one attempt of a test.
+struct TestLimits {
+    wall: Duration,
+    cpu_seconds: u64,
+}
+
+impl TestLimits {
+    fn agent_seconds(&self) -> u32 {
+        u32::try_from(self.wall.as_secs()).unwrap_or(u32::MAX)
+    }
+}
+
+/// Full limits for one attempt. Elapsed time always ends first.
+///
+/// # Parameters
+/// - `timeout_seconds`: configured time of the test, in full for each attempt.
+/// - `cpus`: virtual processors, which a program may use at the same time.
+fn test_limits(timeout_seconds: u64, cpus: u32) -> TestLimits {
+    TestLimits {
+        wall: Duration::from_secs(timeout_seconds),
+        cpu_seconds: timeout_seconds
+            .saturating_mul(u64::from(cpus.max(1)))
+            .saturating_add(10),
+    }
+}
+
+/// When to stop waiting for the guest, whose own clock stops the test before.
+///
+/// The margin covers the start of the process and the sealing of its files.
+fn answer_deadline(limits: &TestLimits) -> Instant {
+    Instant::now() + limits.wall + Duration::from_secs(10)
+}
+
+/// Time to copy the test programs and the files of a test, before its own time starts.
+///
+/// # Parameters
+/// - `node`: frozen test, whose delivery parameters may be copied.
+/// - `transfer_timeout`: configured seconds for each file.
+fn preparation_limit(node: &Value, transfer_timeout: u64) -> Duration {
+    let files = node["parameters"]
+        .as_object()
+        .into_iter()
+        .flat_map(|parameters| parameters.values())
+        .filter(|binding| {
+            !binding["file_delivery"].is_null() || !binding["directory_delivery"].is_null()
+        })
+        .count() as u64;
+    Duration::from_secs(120 + files * transfer_timeout)
 }
 
 fn prerequisite_failure(
@@ -2947,6 +2961,7 @@ mod tests {
             &operation,
             &node,
             &parameters,
+            &BTreeSet::new(),
             Some("/run/thot/outputs/attempts/abc"),
         )
         .unwrap();
@@ -2965,6 +2980,7 @@ mod tests {
             &operation,
             &node,
             &parameters,
+            &BTreeSet::new(),
             Some("/run/thot/outputs/attempts/abc"),
         )
         .unwrap();
@@ -3157,17 +3173,10 @@ fn stage_delivery(
 #[cfg(test)]
 mod scheduler_tests;
 
-fn collection_deadline(execution_deadline: Instant) -> Instant {
-    execution_deadline + Duration::from_secs(2)
-}
-
-/// Bound the extra time allowed to retrieve declared output files after module completion.
-///
-/// # Parameters
-/// - `execution_deadline`: operation deadline after which artifact transfer may continue.
-fn output_collection_deadline(execution_deadline: Instant) -> Instant {
+/// Limit the copy of the output and files of a test that has ended.
+fn output_collection_deadline() -> Instant {
     // The catalog caps one attempt's declared transfer at 64 MiB.
-    execution_deadline + Duration::from_secs(120)
+    Instant::now() + Duration::from_secs(120)
 }
 
 #[cfg(test)]

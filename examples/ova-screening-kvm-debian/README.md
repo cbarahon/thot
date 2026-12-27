@@ -52,8 +52,9 @@ and do not modify originals.
 
 The ordered workflow has eleven logical nodes: acquisition; import; inventory;
 Arch root, Windows system, and optional Alpine root probes; three cold boot
-captures; destroy; and release. A valid missing Alpine match skips only the
-Alpine probe. Missing or ambiguous required partition bindings remain pending.
+captures; destroy; and release. If a system is not found, its
+probe runs without the partition and ends with code 2, so the checks that need
+it are not met.
 Independent captures are still attempted when another evidence node fails;
 teardown and provider cleanup remain required.
 
@@ -101,10 +102,9 @@ declared name in an isolated scratch directory. A transient transport error
 during import gets one retry in
 a fresh guest using the same verified staged file. If the guest disconnects
 during release, Thot can reclaim staging after it verifies that the owned
-guest and its shared input are gone. Arch and Windows probes skip when
-successful inventory contains no matching partition. Inventory checks still
-record the missing evidence, and checks depending on an unavailable probe can
-remain pending.
+guest and its shared input are gone. A VM without Arch or Windows
+gets a mark: the inventory checks and the checks of the missing system are not
+met. Results stay pending only after an infrastructure problem.
 
 ## Checking the project
 

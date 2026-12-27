@@ -636,7 +636,7 @@ fn execute<T: HttpTransport>(
             ));
         }
         let output = options.output_dir.as_ref().ok_or((
-            10,
+            114,
             "output_failure",
             "output_dir is unavailable".into(),
         ))?;
@@ -651,7 +651,7 @@ fn execute<T: HttpTransport>(
         }
         let body_path = standalone::create_output(output, "response.body").map_err(|e| {
             (
-                10,
+                114,
                 "output_failure",
                 format!("cannot create response.body: {e}"),
             )
@@ -661,7 +661,7 @@ fn execute<T: HttpTransport>(
             drop(body_path);
             let _ = std::fs::remove_file(output.join("response.body"));
             return Err((
-                10,
+                114,
                 "output_failure",
                 format!("cannot write response.body: {error}"),
             ));
@@ -672,7 +672,7 @@ fn execute<T: HttpTransport>(
                 drop(body_path);
                 let _ = std::fs::remove_file(output.join("response.body"));
                 return Err((
-                    10,
+                    114,
                     "output_failure",
                     format!("cannot create response.json: {error}"),
                 ));
@@ -684,7 +684,7 @@ fn execute<T: HttpTransport>(
             let _ = std::fs::remove_file(output.join("response.json"));
             let _ = std::fs::remove_file(output.join("response.body"));
             return Err((
-                10,
+                114,
                 "output_failure",
                 format!("cannot write response.json: {error}"),
             ));

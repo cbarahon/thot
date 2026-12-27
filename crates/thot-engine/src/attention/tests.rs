@@ -43,6 +43,7 @@ fn failed_check_does_not_need_attention() {
         ("wrong", &[("completed", Some("test_failure"), 1)]),
         ("absent", &[("missing", Some("confirmed_not_delivered"), 1)]),
         ("dependent", &[("blocked", None, 1)]),
+        ("too-slow", &[("timed_out", Some("test_timeout"), 124)]),
         ("unmatched", &[("skipped", None, 0)]),
         (
             "no-address",
@@ -60,6 +61,7 @@ fn failed_check_does_not_need_attention() {
         "wrong",
         "absent",
         "dependent",
+        "too-slow",
         "unmatched",
         "no-address",
         "retried",
@@ -72,6 +74,7 @@ fn infrastructure_faults_and_absent_results_need_attention() {
     let ana = student(&[
         ("vm", &[("platform_error", Some("retryable_transport"), 1)]),
         ("old-record", &[("inaccessible", None, 1)]),
+        // The name used before the two kinds of timeout were separated.
         ("slow", &[("timed_out", Some("timed_out"), 124)]),
     ]);
     let items = needs_attention(&plan(&["vm", "old-record", "slow", "never-run"]), &ana);
@@ -83,7 +86,7 @@ fn infrastructure_faults_and_absent_results_need_attention() {
         [
             ("vm", ReasonCode::RetryableTransport),
             ("old-record", ReasonCode::InfrastructureFailure),
-            ("slow", ReasonCode::TimedOut),
+            ("slow", ReasonCode::InfrastructureTimeout),
             ("never-run", ReasonCode::InfrastructureFailure),
         ]
     );

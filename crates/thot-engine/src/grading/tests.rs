@@ -180,7 +180,13 @@ fn formula_mark_calculates_relative_error_from_test_json() {
         formula: Some("max(0, 1 - abs(actual - required) / required)".into()),
     };
 
-    let result = formula_mark(&run, &student, &serde_json::Value::Null, &rule);
+    let result = formula_mark(
+        &run,
+        &Value::Null,
+        &student,
+        &serde_json::Value::Null,
+        &rule,
+    );
 
     assert_eq!(result.state, State::Resolved);
     assert_eq!(result.value, Some(0.9));
@@ -555,7 +561,7 @@ fn five_reference_rows_grade_10_9_5_8_0_and_commit_once() {
 }
 /// Verify malformed or unavailable selected streams affect only dependent checks.
 #[test]
-fn selected_stream_faults_leave_independent_status_and_other_stream_checks_resolved() {
+fn only_missing_or_altered_evidence_leaves_its_checks_pending() {
     for fault in ["invalid_utf8", "truncated", "missing", "digest", "symlink"] {
         let fixture = Fixture::new();
         let mut writer = writer(&fixture);
@@ -590,9 +596,20 @@ fn selected_stream_faults_leave_independent_status_and_other_stream_checks_resol
         let result = student(writer.path());
         assert_eq!(result.checks["normal-exit"].value, Some(1.), "{fault}");
         assert_eq!(result.checks["zero-text"].value, Some(1.));
-        assert_eq!(result.checks["division"].state, State::Pending);
-        assert!(!result.checks["division"].reasons.is_empty());
-        assert_eq!(result.grades["final"].state, State::Pending);
+        let division = &result.checks["division"];
+        match fault {
+            // The saved part still contains the expected answer.
+            "truncated" => assert_eq!(division.value, Some(1.)),
+            "invalid_utf8" => {
+                assert_eq!(division.value, Some(0.));
+                assert!(division.reasons[0].contains("not valid UTF-8"));
+            }
+            _ => {
+                assert_eq!(division.state, State::Pending);
+                assert!(!division.reasons.is_empty());
+                assert_eq!(result.grades["final"].state, State::Pending);
+            }
+        }
     }
 }
 /// Verify missing submissions and operational failures keep distinct grade states.
@@ -644,9 +661,9 @@ fn missing_work_is_preserved_and_operational_pending_takes_precedence() {
         assert_eq!(result.checks["normal-exit"].state, State::MissingSubmission);
     }
 }
-/// Verify the latest retry is evaluated and a timed-out dependency remains pending.
+/// Verify the latest retry is evaluated and a timeout of an old run remains pending.
 #[test]
-fn latest_retry_is_selected_and_timeout_stays_pending() {
+fn latest_retry_is_selected_and_infrastructure_timeout_stays_pending() {
     let fixture = Fixture::new();
     let mut writer = writer(&fixture);
     commit(
@@ -949,7 +966,7 @@ fn offline_checks_accept_legacy_and_wrapped_bash_and_leave_runner_failures_pendi
 }
 
 #[test]
-fn advisory_external_status_requires_review_only_when_it_would_fail_a_status_check() {
+fn old_external_result_with_a_reserved_code_is_pending_unless_it_is_expected() {
     let fixture = Fixture::new();
     let mut writer = writer(&fixture);
     commit(
@@ -961,42 +978,97 @@ fn advisory_external_status_requires_review_only_when_it_would_fail_a_status_che
         b"4\n",
         b"notice\n",
     );
-    let student = repository::expedients(writer.path())
+    let mut student = repository::expedients(writer.path())
         .unwrap()
         .into_iter()
         .find(|item| item.student_id == "student-01")
         .unwrap();
+    student.tests.get_mut("divide").unwrap()[0].runner_exit_code = Some(101);
     let plan = serde_json::json!({"nodes":[{"id":"divide","operation":"extern/example"}]});
-    let rule = |predicate| Check {
-        name: None,
-        description: None,
-        tests: vec!["divide".into()],
-        predicate,
+    let regex = Predicate::Regex {
+        field: "stdout".into(),
+        pattern: regex::Regex::new("^4").unwrap(),
     };
-    for (equals, expected) in [(0, State::Pending), (101, State::Resolved)] {
-        assert_eq!(
-            check(
-                writer.path(),
-                &plan,
-                &student,
-                &Value::Null,
-                &rule(Predicate::ExitCode { equals }),
-                None
-            )
-            .state,
-            expected
-        );
+    for (predicate, expected) in [
+        (Predicate::ExitCode { equals: 0 }, None),
+        (Predicate::ExitCode { equals: 101 }, Some(1.0)),
+        (regex, None),
+    ] {
+        let rule = Check {
+            name: None,
+            description: None,
+            tests: vec!["divide".into()],
+            predicate,
+        };
+        let result = check(writer.path(), &plan, &student, &Value::Null, &rule, None);
+        assert_eq!(result.value, expected);
     }
-    let stream = check(
-        writer.path(),
-        &plan,
-        &student,
-        &Value::Null,
-        &rule(Predicate::Regex {
-            field: "stdout".into(),
-            pattern: regex::Regex::new("^4").unwrap(),
-        }),
-        None,
+}
+
+#[test]
+fn cut_inside_a_character_keeps_the_text_readable() {
+    let text = "café".as_bytes();
+    let cut = &text[..text.len() - 1];
+    assert_eq!(saved_text(cut, true), Ok("caf"));
+    assert!(saved_text(cut, false).is_err());
+    assert!(saved_text(b"caf\xff\xffe", true).is_err());
+}
+
+#[test]
+fn unreadable_output_gives_zero_in_a_formula_mark() {
+    let number = |bytes: &[u8], cut| observed_number(bytes, cut, "$.n");
+    assert_eq!(number(b"{\"n\":2}", false), Ok(2.0));
+    assert!(number(b"{\"n\":2", true).unwrap_err().contains("was cut"));
+    assert!(number(b"no", false).unwrap_err().contains("not valid JSON"));
+    assert!(number(b"{}", false).is_err());
+
+    let fixture = Fixture::new();
+    let mut writer = writer(&fixture);
+    commit(
+        &mut writer,
+        "student-01",
+        "divide",
+        "completed",
+        Some(0),
+        b"no",
+        b"",
     );
-    assert_eq!(stream.value, Some(1.0));
+    let student = repository::expedients(writer.path()).unwrap().remove(0);
+    let rule: Mark = serde_json::from_value(serde_json::json!({
+        "tests":["divide"], "calculation":"formula", "formula":"n",
+        "values":{"n":{"test":"divide","jsonpath":"$.n"}}
+    }))
+    .unwrap();
+    let mark = formula_mark(writer.path(), &Value::Null, &student, &Value::Null, &rule);
+    assert_eq!((mark.state, mark.value), (State::Resolved, Some(0.0)));
+}
+
+#[test]
+fn minimum_rubric_gives_points_only_when_every_check_is_met() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("definition/assessment.yaml");
+    let mut assessment: serde_yaml::Value =
+        serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assessment["rubrics"]["correctness"] = serde_yaml::from_str(
+        "{calculation: min, scale: 10, criteria: [{input: normal-exit}, {input: division}]}",
+    )
+    .unwrap();
+    fs::write(&path, serde_yaml::to_string(&assessment).unwrap()).unwrap();
+    for (output, expected) in [(b"4\n", 10.), (b"5\n", 0.)] {
+        let mut writer = writer(&fixture);
+        commit(
+            &mut writer,
+            "student-01",
+            "divide",
+            "completed",
+            Some(0),
+            output,
+            b"",
+        );
+        let result = student(writer.path());
+        assert_eq!(result.rubrics["correctness"].value, Some(expected));
+    }
+    assessment["rubrics"]["correctness"]["criteria"][0]["weight"] = 2.into();
+    fs::write(&path, serde_yaml::to_string(&assessment).unwrap()).unwrap();
+    assert!(fixture.compile().unwrap_err().contains("not used with min"));
 }

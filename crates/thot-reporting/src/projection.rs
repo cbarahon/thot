@@ -68,6 +68,7 @@ impl Run {
                     .and_then(|attempt| attempt.reason_code())
                     .and_then(|code| serde_json::to_value(code).ok()),
                 "process_diagnostic": attempt.filter(|_| !running).and_then(|attempt| attempt.process_diagnostic.as_deref()),
+                "output_cut": attempt.filter(|_| !running).map(|attempt| attempt.output_cut()).unwrap_or_default(),
                 "duration_ms": attempt.filter(|_| !running).map(|attempt| attempt.duration_ms()),
             }))
         }).collect()
@@ -286,6 +287,10 @@ fn rule_label(rule: &Value, id: &str) -> Option<String> {
 
 /// Return the recorded infrastructure diagnostic for `result`, when available.
 pub(crate) fn infrastructure_error(result: &Value) -> Option<&str> {
+    // A resolved result was judged, whatever the outcome of its tests.
+    if result["state"] == "resolved" {
+        return None;
+    }
     if array(&result["evidence"])
         .iter()
         .any(|evidence| evidence["reason_code"] == "student_input_unavailable")
@@ -300,19 +305,17 @@ pub(crate) fn infrastructure_error(result: &Value) -> Option<&str> {
     }
     array(&result["evidence"])
         .iter()
-        .any(|entry| {
-            matches!(
-                entry["outcome"].as_str(),
-                Some(
-                    "platform_error"
-                        | "infrastructure_error"
-                        | "interrupted"
-                        | "cancelled"
-                        | "timed_out"
-                        | "inaccessible"
-                        | "invalid_input"
-                )
-            )
+        .any(|entry| match entry["outcome"].as_str() {
+            Some(
+                "platform_error"
+                | "infrastructure_error"
+                | "interrupted"
+                | "cancelled"
+                | "inaccessible"
+                | "invalid_input",
+            ) => true,
+            Some("timed_out") => entry["reason_code"] != "test_timeout",
+            _ => false,
         })
         .then(|| {
             array(&result["reasons"])

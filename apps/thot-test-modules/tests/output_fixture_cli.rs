@@ -63,6 +63,6 @@ fn fixture_handles_missing_output_root_and_closed_progress() {
         });
     }
     let output = command.output().unwrap();
-    assert_eq!(output.status.code(), Some(10));
+    assert_eq!(output.status.code(), Some(114));
     assert!(String::from_utf8_lossy(&output.stderr).contains("output_failure"));
 }

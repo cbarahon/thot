@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[path = "libvirt/boot.rs"]
 mod boot;
+mod exit_codes;
 #[path = "ova.rs"]
 mod ova;
 mod ovf_units;
@@ -407,7 +408,7 @@ fn run_cli() -> ExitCode {
             Ok(specs) => specs,
             Err(message) => {
                 standalone::diagnostic("measurement_failed", message);
-                return ExitCode::from(5);
+                return ExitCode::from(115);
             }
         }
     } else {
@@ -451,8 +452,9 @@ fn run_cli() -> ExitCode {
             standalone::invalid_invocation()
         }
         Err(ModuleError::Infrastructure { message }) => {
+            let code = exit_codes::failure_code(&message);
             standalone::diagnostic("measurement_failed", message);
-            ExitCode::from(5)
+            ExitCode::from(code)
         }
     }
 }
@@ -782,6 +784,9 @@ fn lifecycle(params: Vm, action: &str) -> Result<Value> {
 /// - `name`: Value consumed by this function.
 fn load_owned_vm(name: &str) -> Result<(PathBuf, Ownership, String, String)> {
     let dir = directory(name)?;
+    if !dir.exists() {
+        return Err(invalid(format!("there is no imported VM named {name}")));
+    }
     if dir.canonicalize()? != dir {
         return Err(invalid("unsafe VM workspace"));
     }

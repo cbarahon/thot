@@ -78,7 +78,20 @@ impl From<io::Error> for OvaError {
     /// # Parameters
     /// - `error`: Value consumed by this function.
     fn from(error: io::Error) -> Self {
-        Self::Platform(error.to_string())
+        // Reading a damaged archive fails without an operating system error.
+        let content = error.raw_os_error().is_none()
+            && matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::InvalidData
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::Other
+            );
+        if content {
+            Self::Invalid(error.to_string())
+        } else {
+            Self::Platform(error.to_string())
+        }
     }
 }
 /// Invalid for Thot native test module behavior.
@@ -634,6 +647,11 @@ pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<Extracted
     {
         return Err(invalid("OVA must be a staged regular file"));
     }
+    read_ova(staged, scratch_parent)
+}
+
+/// Validate and extract the content of an OVA.
+fn read_ova(staged: &Path, scratch_parent: &Path) -> Result<ExtractedOva> {
     let size_bytes = fs::metadata(staged)
         .map_err(|error| {
             OvaError::Platform(format!(
@@ -804,6 +822,41 @@ mod tests {
             extract(&archive, &duplicate_target, fs::metadata(&archive).unwrap().len()),
             Err(OvaError::Invalid(message)) if message.contains("duplicate")
         ));
+    }
+
+    /// A damaged delivery is a fault of the submission, never of the environment.
+    #[test]
+    fn malformed_ova_is_judged_by_the_checks() {
+        use std::io::Write;
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(4096);
+        let noise: Vec<u8> = (0..4096u32).map(|n| (n * n % 251) as u8).collect();
+        builder
+            .append_data(&mut header, "sample.ovf", noise.as_slice())
+            .unwrap();
+        let archive = builder.into_inner().unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(&archive).unwrap();
+        let gzip = gzip.finish().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("input.ova");
+        for (case, content) in [
+            ("empty", &[][..]),
+            ("not an archive", &noise),
+            ("truncated", &archive[..2000]),
+            ("truncated gzip", &gzip[..gzip.len() / 2]),
+            ("gzip header only", &gzip[..4]),
+            ("unreadable descriptor", &archive),
+        ] {
+            fs::write(&path, content).unwrap();
+            match read_ova(&path, temp.path()) {
+                Err(OvaError::Invalid(_)) => {}
+                Err(OvaError::Platform(message)) => panic!("{case}: {message}"),
+                Ok(_) => panic!("{case}: accepted"),
+            }
+        }
     }
 
     #[test]
