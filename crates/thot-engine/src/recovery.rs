@@ -199,6 +199,17 @@ pub fn frozen(run: &Path) -> Result<Value> {
     }
     Ok(value)
 }
+/// Return the students chosen for a run. Empty means the whole class.
+///
+/// # Parameters
+/// - `plan`: frozen plan. Plans of earlier versions have no selection.
+pub(crate) fn selection(plan: &Value) -> Result<Vec<String>> {
+    match plan.get("selection") {
+        None => Ok(Vec::new()),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|error| format!("frozen student selection is invalid: {error}")),
+    }
+}
 /// Verify that recorded approval matches the frozen run risks and digest.
 ///
 /// # Parameters

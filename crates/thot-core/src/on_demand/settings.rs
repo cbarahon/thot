@@ -20,7 +20,6 @@ platform:
   resources: {cpus: 1, memory_mib: 512, disk_gib: 8}
   preparation: {timeout_seconds: 900, packages: [], scripts: []}
   network: {template_install: mirrors, preparation: mirrors, student_tests: allow, mappings: {}}
-  student_timeout_seconds: 3600
   input_mode: transfer
   guest_credentials: false
 test: {timeout_seconds: 60, retries: 0, stdout_bytes: 16384, stderr_bytes: 16384}
@@ -91,22 +90,29 @@ pub fn resolve_settings(
             settings.merge(entry.select(key).under_key(key));
         }
     }
-    if let Some(value) = platform.get("student_timeout_seconds") {
-        leaf(
-            value,
-            "platform.student_timeout_seconds",
-            &entry.location("student_timeout_seconds"),
-            &entry,
-        )?;
-        settings.merge(
-            entry
-                .select("student_timeout_seconds")
-                .under_key("student_timeout_seconds")
-                .under_key("platform"),
-        );
-    }
     validate_profile(profile)?;
     Ok(settings)
+}
+
+/// Refuse the total time limit per student, which earlier versions accepted.
+///
+/// # Parameters
+/// - `doc`: a settings layer or the assessment, with the file each value came from.
+pub(super) fn reject_removed_student_timeout(doc: &Document) -> Result<()> {
+    let platform = &doc.value["platforms"][0];
+    for (value, path) in [
+        (&doc.value["settings"]["platform"], "settings.platform"),
+        (platform, "platforms[0]"),
+        (&platform["platform"], "platforms[0].platform"),
+    ] {
+        if value.get("student_timeout_seconds").is_some() {
+            return Err(format!(
+                "{}: this setting was removed because it could cut a test short; delete this line. Each test keeps its own timeout_seconds",
+                doc.location(&format!("{path}.student_timeout_seconds"))
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Validate the closed schema and image identity for an installed platform profile.
@@ -214,7 +220,6 @@ fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
             "resources",
             "preparation",
             "network",
-            "student_timeout_seconds",
             "input_mode",
             "guest_credentials",
         ],

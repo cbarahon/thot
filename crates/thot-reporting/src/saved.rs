@@ -29,6 +29,14 @@ pub(crate) struct Status {
     pub group: Option<String>,
     pub state: String,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub attention: Option<Attention>,
+}
+
+/// Students of a completed run whose results are incomplete.
+#[derive(Deserialize)]
+pub(crate) struct Attention {
+    pub students: usize,
 }
 
 #[derive(Deserialize)]

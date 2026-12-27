@@ -175,6 +175,7 @@ pub fn request(
                 warnings: vec![],
                 error: None,
                 digest: None,
+                attention: None,
             });
         }
         let status: ControlStatus = response.json().map_err(|error| error.to_string())?;
@@ -279,8 +280,9 @@ fn recover(
             .as_u64()
             .unwrap_or(u64::from(supervisor_settings()?.0)) as u32;
         let exhausted = writer.recovery_restart(limit)?;
+        let students = crate::recovery::selection(&frozen["plan"])?;
         return spawn(
-            engine, writer, lock, timeout, runtime, state, None, true, exhausted,
+            engine, writer, lock, timeout, runtime, state, None, students, true, exhausted,
         )
         .map(Some);
     }
@@ -288,6 +290,7 @@ fn recover(
         writer.transition(
             State::Failed,
             Some("engine lost before an approved plan reached running; no work resumed".into()),
+            None,
         )?;
     }
     if outstanding(&metadata.run)? {
@@ -396,9 +399,11 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                 if let Some(child) = &mut current.child {
                     let _ = child.kill();
                 }
-                current
-                    .writer
-                    .transition(State::Failed, Some("engine startup timed out".into()))?;
+                current.writer.transition(
+                    State::Failed,
+                    Some("engine startup timed out".into()),
+                    None,
+                )?;
             }
             let exited = if let Some(child) = &mut current.child {
                 child
@@ -459,7 +464,7 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                             selection.group.as_deref(),
                         )?;
                         if let Err(error) = verify_engine(engine) {
-                            writer.transition(State::Failed, Some(error.clone()))?;
+                            writer.transition(State::Failed, Some(error.clone()), None)?;
                             cleanup(&runtime, &state)?;
                             return Err(format!(
                                 "run {} at {}: {error}",
@@ -475,6 +480,7 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                             &runtime,
                             &state,
                             selection.group,
+                            selection.students,
                             false,
                             false,
                         )?;
@@ -497,9 +503,10 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                             run_id,
                             state,
                             error,
+                            attention,
                         } if run_id == current.metadata.run_id => {
                             if current.writer.status().state != state {
-                                current.writer.transition(state, error)?;
+                                current.writer.transition(state, error, attention)?;
                             }
                         }
                         Command::Freeze { run_id, plan } if run_id == current.metadata.run_id => {
@@ -600,6 +607,7 @@ fn spawn(
     runtime: &Path,
     state: &Path,
     group: Option<String>,
+    students: Vec<String>,
     resume: bool,
     recovery_exhausted: bool,
 ) -> Result<Owned> {
@@ -623,7 +631,11 @@ fn spawn(
     let mut child = match process.spawn() {
         Ok(child) => child,
         Err(error) => {
-            writer.transition(State::Failed, Some(format!("cannot start engine: {error}")))?;
+            writer.transition(
+                State::Failed,
+                Some(format!("cannot start engine: {error}")),
+                None,
+            )?;
             cleanup(runtime, state)?;
             return Err(format!("cannot start engine: {error}"));
         }
@@ -642,6 +654,7 @@ fn spawn(
     let bootstrap = Bootstrap {
         active: metadata.clone(),
         group,
+        students,
         resume,
         recovery_exhausted,
         token,

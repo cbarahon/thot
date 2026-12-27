@@ -2,7 +2,7 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
 use super::*;
-use crate::{planning, sandbox_repository::on_demand::State};
+use crate::{execution::RunOutcome, planning, sandbox_repository::on_demand::State};
 use axum::{
     Json, Router,
     extract::State as AxumState,
@@ -103,6 +103,7 @@ async fn transition(
     server: &Server,
     state: State,
     error: Option<String>,
+    attention: Option<Attention>,
 ) -> Result<()> {
     let run_id = server.status.lock().await.run_id.clone();
     persist(
@@ -111,13 +112,37 @@ async fn transition(
             run_id,
             state: state.clone(),
             error: error.clone(),
+            attention: attention.clone(),
         },
     )
     .await?;
     let mut status = server.status.lock().await;
     status.state = state;
     status.error = error;
+    status.attention = attention;
     Ok(())
+}
+
+/// Choose the final state of a run and what to save with it.
+///
+/// Only an error that stopped the class makes the run fail. Problems of single students are
+/// found in their saved results, so they are the same after an engine restart.
+///
+/// # Parameters
+/// - `result`: how the execution ended.
+/// - `run`: run directory containing the frozen plan and the student results.
+pub(crate) fn final_state(
+    result: Result<RunOutcome>,
+    run: &Path,
+) -> (State, Option<String>, Option<Attention>) {
+    match result {
+        Ok(RunOutcome::Cancelled) => (State::Cancelled, None, None),
+        Ok(RunOutcome::Completed) => match crate::attention::run_attention(run) {
+            Ok(attention) => (State::Completed, None, Some(attention)),
+            Err(error) => (State::Failed, Some(error), None),
+        },
+        Err(error) => (State::Failed, Some(error), None),
+    }
 }
 
 #[tokio::main]
@@ -194,6 +219,7 @@ pub async fn engine_main(
                     &server,
                     State::Failed,
                     Some(format!("recovery refused: {error}")),
+                    None,
                 )
                 .await?;
                 let _ = stop.send(());
@@ -210,21 +236,23 @@ pub async fn engine_main(
         let (_, _, cache) = paths()?;
         (value, configuration, cache)
     } else {
-        transition(&runtime, &server, State::Validating, None).await?;
+        transition(&runtime, &server, State::Validating, None, None).await?;
         let project = bootstrap.active.project.clone();
         let group = bootstrap.group.clone();
+        let students = bootstrap.students.clone();
         let compilation = tokio::task::spawn_blocking(move || {
             planning::prepare_run(
                 &project,
                 true,
                 group.as_deref(),
+                &students,
                 &thot_core::on_demand::Installation::installed(),
             )
         });
         let plan = match compilation.await.map_err(|error| error.to_string())? {
             Ok(plan) => plan,
             Err(error) => {
-                transition(&runtime, &server, State::Failed, Some(error)).await?;
+                transition(&runtime, &server, State::Failed, Some(error), None).await?;
                 let _ = stop.send(());
                 let _ = service.await;
                 return Ok(());
@@ -241,7 +269,7 @@ pub async fn engine_main(
         .await
         .map_err(|error| error.to_string())?;
         if let Err(error) = checked {
-            transition(&runtime, &server, State::Failed, Some(error)).await?;
+            transition(&runtime, &server, State::Failed, Some(error), None).await?;
             let _ = stop.send(());
             let _ = service.await;
             return Ok(());
@@ -263,7 +291,7 @@ pub async fn engine_main(
         }
         let warnings = server.status.lock().await.warnings.clone();
         if !warnings.is_empty() {
-            transition(&runtime, &server, State::AwaitingAuthorization, None).await?;
+            transition(&runtime, &server, State::AwaitingAuthorization, None, None).await?;
             let action = tokio::time::timeout(
                 Duration::from_secs(bootstrap.authorization_timeout_seconds),
                 actions.recv(),
@@ -281,14 +309,14 @@ pub async fn engine_main(
                     )
                     .await?;
                     if !approved {
-                        transition(&runtime, &server, State::Cancelled, None).await?;
+                        transition(&runtime, &server, State::Cancelled, None, None).await?;
                         let _ = stop.send(());
                         let _ = service.await;
                         return Ok(());
                     }
                 }
                 Ok(Some(_)) => {
-                    transition(&runtime, &server, State::Cancelled, None).await?;
+                    transition(&runtime, &server, State::Cancelled, None, None).await?;
                     let _ = stop.send(());
                     let _ = service.await;
                     return Ok(());
@@ -299,6 +327,7 @@ pub async fn engine_main(
                         &server,
                         State::Failed,
                         Some("authorization timed out".into()),
+                        None,
                     )
                     .await?;
                     let _ = stop.send(());
@@ -310,9 +339,9 @@ pub async fn engine_main(
         (value, configuration, cache)
     };
     if !bootstrap.resume && actions.try_recv().is_ok() {
-        transition(&runtime, &server, State::Cancelled, None).await?;
+        transition(&runtime, &server, State::Cancelled, None, None).await?;
     } else {
-        transition(&runtime, &server, State::Running, None).await?;
+        transition(&runtime, &server, State::Running, None, None).await?;
         let running = Arc::new(crate::execution::Running {
             cancel: Default::default(),
             channel: Arc::new(std::sync::Mutex::new(None)),
@@ -362,7 +391,7 @@ pub async fn engine_main(
                     updates.status.blocking_lock().progress = progress;
                 },
             );
-            if matches!(result, Ok(false)) {
+            if matches!(result, Ok(RunOutcome::Cancelled)) {
                 durable_rpc(
                     &runtime,
                     &Command::Unfinished {
@@ -381,20 +410,18 @@ pub async fn engine_main(
                     },
                 )?;
             }
-            result
+            Ok(final_state(result, &run))
         });
-        let result = loop {
+        let result: Result<_> = loop {
             tokio::select! {
                 result=&mut work=>break result.map_err(|error|error.to_string())?,
                 action=actions.recv()=>{if action.is_some(){running.cancel();}}
             }
         };
         let (runtime, _, _) = paths()?;
-        match result {
-            Ok(true) => transition(&runtime, &server, State::Completed, None).await?,
-            Ok(false) => transition(&runtime, &server, State::Cancelled, None).await?,
-            Err(error) => transition(&runtime, &server, State::Failed, Some(error)).await?,
-        }
+        let (state, error, attention) =
+            result.unwrap_or_else(|error| (State::Failed, Some(error), None));
+        transition(&runtime, &server, state, error, attention).await?;
     }
     let _ = stop.send(());
     let _ = service.await;
@@ -425,6 +452,7 @@ mod tests {
                     warnings: vec!["student-network".into()],
                     error: None,
                     digest: Some("digest".into()),
+                    attention: None,
                 }),
                 commands,
             }),
@@ -529,6 +557,7 @@ mod tests {
                 run_id: "run_test".into(),
                 state: State::Completed,
                 error: None,
+                attention: None,
             },
         )
         .await

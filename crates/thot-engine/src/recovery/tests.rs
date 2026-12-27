@@ -134,13 +134,13 @@ fn resume_reuses_import_when_no_dependent_work_remains() {
 /// - `f`: plan fixture that owns the temporary run directory.
 fn writer(f: &Fixture) -> RunWriter {
     let mut writer = repository::test_reserve(&f.root).unwrap();
-    writer.transition(State::Validating, None).unwrap();
+    writer.transition(State::Validating, None, None).unwrap();
     writer
         .freeze_value(
             serde_yaml::to_value(serde_json::to_value(f.compile().unwrap()).unwrap()).unwrap(),
         )
         .unwrap();
-    writer.transition(State::Running, None).unwrap();
+    writer.transition(State::Running, None, None).unwrap();
     writer
 }
 
@@ -374,4 +374,27 @@ fn symlinked_runtime_is_rejected_before_loading_a_manifest() {
     std::os::unix::fs::symlink(&foreign, run.join("runtime")).unwrap();
     assert!(verify_runtime(&run).unwrap_err().contains("preserved"));
     assert_eq!(fs::read(foreign.join("sentinel")).unwrap(), b"unowned");
+}
+
+#[test]
+fn restarted_engine_keeps_the_student_selection() {
+    let f = Fixture::new();
+    let chosen = vec!["student-02".to_owned()];
+    let mut writer = repository::test_reserve(&f.root).unwrap();
+    writer.transition(State::Validating, None, None).unwrap();
+    let plan = serde_json::to_value(f.compile_for(&chosen).unwrap()).unwrap();
+    writer
+        .freeze_value(serde_yaml::to_value(plan).unwrap())
+        .unwrap();
+    writer.transition(State::Running, None, None).unwrap();
+    let run = writer.path().to_owned();
+    drop(writer);
+
+    // A restarted engine reads only what was saved.
+    let plan = frozen(&run).unwrap();
+    assert_eq!(selection(&plan["plan"]).unwrap(), chosen);
+    assert_eq!(plan["plan"]["students"].as_array().unwrap().len(), 1);
+    let students = history(&run).unwrap().students;
+    assert_eq!(students.into_keys().collect::<Vec<_>>(), chosen);
+    assert!(selection(&serde_json::json!({})).unwrap().is_empty());
 }

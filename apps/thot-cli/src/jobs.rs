@@ -5,13 +5,58 @@ use std::{
     fs,
     io::{IsTerminal, Write},
     path::Path,
+    process::ExitCode,
+    time::Duration,
 };
 use thot_engine::{
+    attention::Attention,
     control::{self, Active, Launch},
     sandbox_repository::on_demand::{self as repository, State},
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 mod authorization;
+
+/// Exit code of a completed run in which some students need attention.
+const NEEDS_ATTENTION: u8 = 3;
+
+/// Report the end of a run and choose the exit code of the command.
+///
+/// - `status`: saved status of a run that has ended.
+fn finished(status: &repository::Status) -> ExitCode {
+    if status.state != State::Completed {
+        return ExitCode::FAILURE;
+    }
+    match &status.attention {
+        Some(attention) if attention.students > 0 => ExitCode::from(NEEDS_ATTENTION),
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+/// Show which students need attention, when there are any.
+fn print_attention(attention: Option<&Attention>) {
+    if let Some(attention) = attention.filter(|attention| attention.students > 0) {
+        eprintln!("{attention}");
+    }
+}
+
+/// Write a duration as hours, minutes and seconds, such as `1 h 5 min`.
+fn readable(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let parts = [
+        (seconds / 3600, "h"),
+        (seconds / 60 % 60, "min"),
+        (seconds % 60, "s"),
+    ]
+    .into_iter()
+    .filter(|(amount, _)| *amount > 0)
+    .map(|(amount, unit)| format!("{amount} {unit}"))
+    .collect::<Vec<_>>();
+    if parts.is_empty() {
+        "0 s".into()
+    } else {
+        parts.join(" ")
+    }
+}
 
 /// Keep the terminal informed while a synchronous preparation step is running.
 fn with_progress<T>(message: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -38,8 +83,7 @@ fn with_progress<T>(message: &str, operation: impl FnOnce() -> Result<T>) -> Res
 /// - `args`: optional project path and group selector.
 /// - `show_effective`: print the compiled plan when true, otherwise print a summary.
 pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
-    let (project, group, _) = selection(args, false)?;
-    let plan = offline_plan(project, group)?;
+    let plan = offline_plan(&selection(args, false)?)?;
     if show_effective {
         print!("{}", serde_yaml::to_string(&plan)?);
     } else {
@@ -58,24 +102,41 @@ pub fn validate_project(args: &[String], show_effective: bool) -> Result<()> {
     Ok(())
 }
 
-/// Parse project, group, and optional planning flags from command arguments.
+/// What the professor chose to validate, plan or run.
+#[derive(Debug, Default, PartialEq)]
+struct RunSelection<'a> {
+    project: Option<&'a Path>,
+    instance: Option<&'a str>,
+    /// Student IDs. Empty means the whole class.
+    students: Vec<String>,
+    plan: bool,
+}
+
+/// Parse project, instance, students and planning flags from command arguments.
 ///
 /// # Parameters
 /// - `args`: CLI argument slice to parse.
-/// - `allow_plan`: permit one `--plan` flag when true.
-fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option<&str>, bool)> {
+/// - `allow_plan`: accept the arguments of `thot run`: `--plan` and `--student`.
+fn selection(args: &[String], allow_plan: bool) -> Result<RunSelection<'_>> {
     let mut args = args.iter();
-    let (mut project, mut group, mut plan) = (None, None, false);
+    let mut selected = RunSelection::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--project" if project.is_none() => {
-                project = Some(Path::new(args.next().ok_or("--project needs a directory")?));
+            "--project" if selected.project.is_none() => {
+                selected.project =
+                    Some(Path::new(args.next().ok_or("--project needs a directory")?));
             }
-            "--group" | "--instance" if group.is_none() => {
-                group = Some(args.next().ok_or("--instance needs an ID")?.as_str());
+            "--group" | "--instance" if selected.instance.is_none() => {
+                selected.instance = Some(args.next().ok_or("--instance needs an ID")?.as_str());
             }
-            "--plan" if allow_plan && !plan => plan = true,
-            path if !path.starts_with('-') && project.is_none() => project = Some(Path::new(path)),
+            "--student" if allow_plan => {
+                let id = args.next().ok_or("--student needs a student ID")?;
+                selected.students.push(id.clone());
+            }
+            "--plan" if allow_plan && !selected.plan => selected.plan = true,
+            path if !path.starts_with('-') && selected.project.is_none() => {
+                selected.project = Some(Path::new(path));
+            }
             _ => {
                 return Err(
                     format!("unsupported or repeated run selection argument {arg:?}").into(),
@@ -83,7 +144,7 @@ fn selection(args: &[String], allow_plan: bool) -> Result<(Option<&Path>, Option
             }
         }
     }
-    Ok((project, group, plan))
+    Ok(selected)
 }
 
 /// Request cancellation from the selected run's active local engine.
@@ -141,20 +202,24 @@ pub fn inspect(project: &Path, id: Option<&str>, _verbose: bool, _follow: bool) 
         return Ok(());
     }
     print!("{}", serde_yaml::to_string(&status)?);
+    print_attention(status.attention.as_ref());
     Ok(())
 }
 /// Poll and print a selected run until its durable state becomes terminal.
 ///
+/// The exit code tells how the run ended: 0 completed, 1 failed or cancelled, 3 completed
+/// with students who need attention.
+///
 /// # Parameters
 /// - `project`: selected v1 project root.
 /// - `id`: optional run ID, defaulting to the selected run.
-pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
+pub fn watch(project: &Path, id: Option<&str>) -> Result<ExitCode> {
     let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
     loop {
         let status = repository::read_status(&path)?;
         inspect(project, Some(&status.run_id), false, false)?;
         if status.state.terminal() {
-            return Ok(());
+            return Ok(finished(&status));
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
@@ -162,13 +227,16 @@ pub fn watch(project: &Path, id: Option<&str>) -> Result<()> {
 /// Plan a selected v1 project, verify host authorization, and launch its detached engine.
 ///
 /// # Parameters
-/// - `args`: arguments following `thot run`, including optional project, group, and plan flag.
-pub fn run(args: &[String]) -> Result<()> {
+/// - `args`: arguments following `thot run`, including optional project, instance, students
+///   and plan flag.
+pub fn run(args: &[String]) -> Result<ExitCode> {
     if args.first().is_some_and(|arg| arg == "checks") {
-        return reevaluate_checks(&args[1..]);
+        reevaluate_checks(&args[1..])?;
+        return Ok(ExitCode::SUCCESS);
     }
     if args.first().is_some_and(|arg| arg == "cancel") {
-        return request_cancel(Path::new("."), args.get(1).map(String::as_str));
+        request_cancel(Path::new("."), args.get(1).map(String::as_str))?;
+        return Ok(ExitCode::SUCCESS);
     }
     if args == ["list"] {
         let root = thot_core::on_demand::discover(Path::new("."), false)?;
@@ -180,23 +248,30 @@ pub fn run(args: &[String]) -> Result<()> {
                 inspect(&root, Some(id), false, false)?;
             }
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
-    let (project, group, show_plan) = selection(args, true)?;
+    let selected = selection(args, true)?;
+    let project = selected.project;
     let install = thot_core::on_demand::Installation::installed();
     let start = project.unwrap_or(Path::new("."));
-    if show_plan {
-        let plan = offline_plan(project, group)?;
+    if selected.plan {
+        let plan = offline_plan(&selected)?;
         print!("{}", serde_yaml::to_string(&plan)?);
-        return Ok(());
+        eprintln!(
+            "Longest possible time per student: {} ({} selected), plus the time to save results and remove the VM.",
+            readable(plan.longest_student_time()),
+            plan.student_count(),
+        );
+        return Ok(ExitCode::SUCCESS);
     }
     eprintln!("Welcome to Thot.");
-    let group = prepare_csv_instance(start, project.is_some(), group)?;
+    let group = prepare_csv_instance(start, project.is_some(), selected.instance)?;
     let plan = with_progress("planning the assessment", || {
         Ok(thot_engine::planning::prepare_run(
             start,
             project.is_some(),
             group.as_deref(),
+            &selected.students,
             &install,
         )?)
     })?;
@@ -216,6 +291,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let active = control::launch(Launch {
         project: root,
         group,
+        students: selected.students,
     })?;
     println!("Run {}\n{}", active.run_id, active.run.display());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -232,7 +308,8 @@ pub fn run(args: &[String]) -> Result<()> {
         let persisted = repository::read_status(&active.run)?;
         if persisted.state.terminal() {
             if persisted.state == State::Completed {
-                return Ok(());
+                print_attention(persisted.attention.as_ref());
+                return Ok(finished(&persisted));
             }
             if local_refusal && persisted.state == State::Cancelled {
                 return Err("run cancelled after local authorization refusal".into());
@@ -253,7 +330,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     engine_confirmed = true;
                     last_status_error = None;
                     if status.state == State::Running {
-                        return Ok(());
+                        return Ok(ExitCode::SUCCESS);
                     }
                     if status.state == State::AwaitingAuthorization && !submitted {
                         let pending =
@@ -399,13 +476,10 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn offline_plan(
-    project: Option<&Path>,
-    group: Option<&str>,
-) -> Result<thot_engine::planning::CompiledPlan> {
-    let start = project.unwrap_or(Path::new("."));
-    let root = thot_core::on_demand::discover(start, project.is_some())?;
-    let id = thot_core::on_demand::select_instance(&root, start, group)?;
+fn offline_plan(selected: &RunSelection) -> Result<thot_engine::planning::CompiledPlan> {
+    let start = selected.project.unwrap_or(Path::new("."));
+    let root = thot_core::on_demand::discover(start, selected.project.is_some())?;
+    let id = thot_core::on_demand::select_instance(&root, start, selected.instance)?;
     let candidate = thot_core::on_demand::roster::resolve_roster_csv(&root, &id, false)?
         .is_some()
         .then(|| crate::instance::candidate(&root, &id, crate::instance::Mode::Validate))
@@ -414,6 +488,7 @@ fn offline_plan(
         &root,
         true,
         Some(&id),
+        &selected.students,
         &thot_core::on_demand::Installation::installed(),
         candidate,
     )?)
@@ -475,5 +550,58 @@ mod instance_preparation_tests {
         assert!(!root.join("instances/cohort/instance.yaml").exists());
         assert!(!root.join("instances/other/instance.yaml").exists());
         let _ = fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod run_selection_tests {
+    use super::*;
+
+    fn args(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn students_can_be_repeated_and_belong_only_to_run() {
+        let line = args("course --instance demo --student ana --student bo --plan");
+        assert_eq!(
+            selection(&line, true).unwrap(),
+            RunSelection {
+                project: Some(Path::new("course")),
+                instance: Some("demo"),
+                students: vec!["ana".into(), "bo".into()],
+                plan: true,
+            }
+        );
+        assert!(selection(&line, false).is_err());
+        let error = selection(&args("--student"), true).unwrap_err();
+        assert_eq!(error.to_string(), "--student needs a student ID");
+    }
+
+    #[test]
+    fn exit_code_tells_how_the_run_ended() {
+        let status = |state: &str, attention: Option<usize>| -> repository::Status {
+            serde_json::from_value(serde_json::json!({
+                "schema_version":"thot.status/v1", "run_id":"run-1", "project":"/project",
+                "group":null, "state":state, "updated_at":"2026-12-27T10:00:00Z",
+                "committed_attempts":0, "error":null,
+                "attention":attention.map(|students| serde_json::json!({
+                    "students":students, "items":[]
+                }))
+            }))
+            .unwrap()
+        };
+        assert_eq!(finished(&status("completed", None)), ExitCode::SUCCESS);
+        assert_eq!(finished(&status("completed", Some(0))), ExitCode::SUCCESS);
+        assert_eq!(finished(&status("completed", Some(1))), ExitCode::from(3));
+        assert_eq!(finished(&status("failed", None)), ExitCode::FAILURE);
+        assert_eq!(finished(&status("cancelled", None)), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn durations_are_readable() {
+        assert_eq!(readable(Duration::from_secs(3900)), "1 h 5 min");
+        assert_eq!(readable(Duration::from_secs(61)), "1 min 1 s");
+        assert_eq!(readable(Duration::ZERO), "0 s");
     }
 }

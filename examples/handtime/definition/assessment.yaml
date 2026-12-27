@@ -15,7 +15,6 @@ platforms:
       disk_gib: 12
     network:
       student_tests: internet
-  student_timeout_seconds: 600
   test:
     timeout_seconds: 10
     stdout_bytes: 131072

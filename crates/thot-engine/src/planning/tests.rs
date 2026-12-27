@@ -158,8 +158,13 @@ impl Fixture {
         ]}).to_string()).unwrap();
         Self { root, install }
     }
+    /// Compile the plan of a run limited to `students`.
+    pub(crate) fn compile_for(&self, students: &[String]) -> Result<CompiledPlan> {
+        compile(&self.root, true, None, students, &self.install)
+    }
+
     pub(crate) fn compile(&self) -> Result<CompiledPlan> {
-        compile(&self.root, true, None, &self.install)
+        compile(&self.root, true, None, &[], &self.install)
     }
 
     pub(crate) fn configure_standalone_bash(&self) {
@@ -434,7 +439,7 @@ impl Drop for Fixture {
 fn offline_and_startup_freeze_identical_plans_without_input_digests() {
     let fixture = Fixture::new();
     let offline = fixture.compile().unwrap();
-    let startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
+    let startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
     assert_eq!(offline.digest(), startup.digest());
     assert_eq!(offline.node_count(), 5);
     assert_eq!(offline.student_count(), 5);
@@ -451,7 +456,7 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     fixture.configure_ova_example();
 
     let offline = fixture.compile().unwrap();
-    let startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
+    let startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
 
     assert_eq!(offline.digest(), startup.digest());
     assert_eq!(offline.node_count(), 13);
@@ -550,7 +555,7 @@ fn catalog_selects_only_implementations_declared_for_the_provider() {
 fn platform_resolution_produces_provider_specific_startup_plans() {
     let fixture = Fixture::new();
     let alpine_validation = fixture.compile().unwrap();
-    let alpine_startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
+    let alpine_startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
     assert_eq!(alpine_validation.digest(), alpine_startup.digest());
     assert_eq!(
         alpine_validation.provider_configuration().unwrap().kind,
@@ -559,7 +564,7 @@ fn platform_resolution_produces_provider_specific_startup_plans() {
 
     fixture.configure_debian_fixture();
     let debian_validation = fixture.compile().unwrap();
-    let debian_startup = prepare_run(&fixture.root, true, None, &fixture.install).unwrap();
+    let debian_startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
     assert_eq!(debian_validation.digest(), debian_startup.digest());
     assert_eq!(
         debian_validation.provider_configuration().unwrap().kind,
@@ -682,7 +687,7 @@ fn discovery_group_selection_and_composition_reject_ambiguity() {
     let fixture = Fixture::new();
     let nested = fixture.root.join("definition");
     assert_eq!(
-        compile(&nested, false, None, &fixture.install)
+        compile(&nested, false, None, &[], &fixture.install)
             .unwrap()
             .digest(),
         fixture.compile().unwrap().digest()
@@ -694,10 +699,10 @@ fn discovery_group_selection_and_composition_reject_ambiguity() {
     )
     .unwrap();
     assert!(fixture.compile().unwrap_err().contains("--group"));
-    assert!(compile(&fixture.root, true, Some("demo"), &fixture.install).is_ok());
+    assert!(compile(&fixture.root, true, Some("demo"), &[], &fixture.install).is_ok());
     fs::write(nested.join("project.yaml"), "schema_version: wrong").unwrap();
     assert!(
-        compile(&nested, false, Some("demo"), &fixture.install)
+        compile(&nested, false, Some("demo"), &[], &fixture.install)
             .unwrap_err()
             .contains("schema_version")
     );
@@ -1345,4 +1350,116 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
         })
         .collect::<Vec<_>>();
     assert_eq!(counts, vec![16; plan["students"].as_array().unwrap().len()]);
+}
+
+#[test]
+fn removed_student_timeout_is_rejected_with_its_location() {
+    let line = "student_timeout_seconds: 600";
+    for (from, to, location) in [
+        (
+            "    profile: alpine",
+            format!("    profile: alpine\n    {line}"),
+            "definition/assessment.yaml: platforms[0].student_timeout_seconds",
+        ),
+        (
+            "      network: {student_tests: deny}",
+            format!("      network: {{student_tests: deny}}\n      {line}"),
+            "definition/assessment.yaml: platforms[0].platform.student_timeout_seconds",
+        ),
+        (
+            "deliveries:",
+            format!("settings: {{platform: {{{line}}}}}\ndeliveries:"),
+            "definition/assessment.yaml: settings.platform.student_timeout_seconds",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.replace("definition/assessment.yaml", from, &to);
+        let error = fixture.compile().unwrap_err();
+        assert!(error.contains(location), "{error}");
+        assert!(error.contains("delete this line"), "{error}");
+    }
+}
+
+#[test]
+fn longest_time_includes_vm_start_and_retries() {
+    let fixture = Fixture::new();
+    let boot = 180;
+    // Five tests with the 90 seconds of the Alpine profile, without retries.
+    assert_eq!(
+        fixture.compile().unwrap().longest_student_time(),
+        Duration::from_secs(5 * (boot + 90))
+    );
+    fixture.replace(
+        "definition/assessment.yaml",
+        "      - id: divide\n",
+        "      - id: divide\n        retries: 2\n        timeout_seconds: 100\n",
+    );
+    assert_eq!(
+        fixture.compile().unwrap().longest_student_time(),
+        Duration::from_secs(4 * (boot + 90) + 3 * boot + 100)
+    );
+}
+
+#[test]
+fn selected_students_are_frozen_in_roster_order() {
+    let fixture = Fixture::new();
+    let select = |ids: &[&str]| {
+        let ids = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        prepare_run(&fixture.root, true, None, &ids, &fixture.install)
+    };
+    let plan = select(&["student-04", "student-02"]).unwrap();
+    assert_eq!(plan.plan.selection, ["student-02", "student-04"]);
+    assert_eq!(plan.student_count(), 2);
+    assert_eq!(
+        plan.digest(),
+        select(&["student-02", "student-04"]).unwrap().digest()
+    );
+    assert_ne!(plan.digest(), fixture.compile().unwrap().digest());
+    assert!(
+        serde_json::to_value(fixture.compile().unwrap()).unwrap()["plan"]
+            .get("selection")
+            .is_none()
+    );
+    assert!(
+        select(&["student-02", "student-02"])
+            .unwrap_err()
+            .contains("more than once")
+    );
+}
+
+#[test]
+fn unknown_student_is_rejected_before_a_run_is_created() {
+    let fixture = Fixture::new();
+    let error = prepare_run(
+        &fixture.root,
+        true,
+        None,
+        &["student-99".to_owned()],
+        &fixture.install,
+    )
+    .unwrap_err();
+    assert_eq!(error, "student \"student-99\" is not in the roster");
+    assert!(!fixture.root.join("runs").exists());
+}
+
+#[test]
+fn reevaluation_keeps_the_student_selection() {
+    let fixture = Fixture::new();
+    let frozen = serde_json::to_value(
+        prepare_run(
+            &fixture.root,
+            true,
+            None,
+            &["student-03".to_owned()],
+            &fixture.install,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let candidate =
+        prepare_reevaluation(&fixture.root, true, None, &fixture.install, &frozen).unwrap();
+    assert_eq!(
+        reevaluation_compatibility_digest(&serde_json::to_value(candidate).unwrap()).unwrap(),
+        reevaluation_compatibility_digest(&frozen).unwrap()
+    );
 }

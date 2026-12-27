@@ -1,5 +1,6 @@
 //! On-demand planning, execution, evidence, evaluation and supervision.
 //! Author: Carlos; created 2026-10-22; last edited 2026-12-13.
+pub mod attention;
 pub mod control;
 pub mod execution;
 mod formula;

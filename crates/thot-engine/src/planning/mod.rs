@@ -11,6 +11,7 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -81,6 +82,29 @@ impl CompiledPlan {
     pub fn student_count(&self) -> usize {
         self.plan.students.len()
     }
+    /// Return the longest time that one student can take, for `thot run --plan`.
+    ///
+    /// Every attempt may have to start the VM again, and each start has its own limit. The
+    /// time of a test starts when the VM is ready and is shared by its retries. The seconds
+    /// needed to save results and remove the VM are not included.
+    pub fn longest_student_time(&self) -> Duration {
+        let seconds = |value: &Value| value.as_u64().unwrap_or_default();
+        let boot = seconds(&self.plan.settings["runtime"]["guest_boot_timeout_seconds"]);
+        Duration::from_secs(
+            self.plan
+                .nodes
+                .iter()
+                .map(|node| {
+                    let starts = if node.operation == "delivery/release" {
+                        0
+                    } else {
+                        seconds(&node.settings["retries"]) + 1
+                    };
+                    boot * starts + seconds(&node.settings["timeout_seconds"])
+                })
+                .sum(),
+        )
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -94,6 +118,9 @@ struct Plan {
     project_name: String,
     assessment_name: String,
     group: String,
+    /// Students chosen for this run, in roster order. Absent for the whole class.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    selection: Vec<String>,
     platform_id: String,
     profile_id: String,
     profile: Value,
@@ -124,26 +151,35 @@ pub fn validate_candidate(directory: &Path, instance: &Value, assessment: &Value
 /// - `path`: project directory or a path below it.
 /// - `explicit`: whether `path` was explicitly selected by the caller.
 /// - `group`: optional group ID when the project has multiple groups.
+/// - `students`: IDs of the students to run; empty means the whole class.
 /// - `install`: locations of installed defaults, profiles, native assets, and catalogs.
 pub fn compile(
     path: &Path,
     explicit: bool,
     group: Option<&str>,
+    students: &[String],
     install: &Installation,
 ) -> Result<CompiledPlan> {
-    compile_candidate(path, explicit, group, install, None)
+    compile_candidate(path, explicit, group, students, install, None)
 }
 
 pub fn compile_candidate(
     path: &Path,
     explicit: bool,
     group: Option<&str>,
+    students: &[String],
     install: &Installation,
     candidate: Option<serde_yaml::Value>,
 ) -> Result<CompiledPlan> {
     let source = on_demand::resolve_candidate(path, explicit, group, install, candidate)?;
     let catalog = InstallationCatalog::load(&install.catalog)?;
-    compile_resolved(source, &catalog, &install.catalog, &install.native)
+    compile_resolved(
+        source,
+        students,
+        &catalog,
+        &install.catalog,
+        &install.native,
+    )
 }
 
 /// Compile and validate a run before allocation, authorization, or provisioning.
@@ -152,14 +188,16 @@ pub fn compile_candidate(
 /// - `path`: project directory or a path below it.
 /// - `explicit`: whether `path` was explicitly selected by the caller.
 /// - `group`: optional group ID when the project has multiple groups.
+/// - `students`: IDs of the students to run; empty means the whole class.
 /// - `install`: locations of installed defaults, profiles, native assets, and catalogs.
 pub fn prepare_run(
     path: &Path,
     explicit: bool,
     group: Option<&str>,
+    students: &[String],
     install: &Installation,
 ) -> Result<CompiledPlan> {
-    compile(path, explicit, group, install)
+    compile(path, explicit, group, students, install)
 }
 
 /// Compile the current evaluation definition against a terminal run's frozen contracts.
@@ -198,6 +236,7 @@ pub fn prepare_reevaluation(
             .map_err(|error| format!("saved run operation contracts are invalid: {error}"))?;
     let deliveries = inputs::deliveries(&source.assessment.value)?;
     let (students, sources) = inputs::students(&source, &deliveries)?;
+    let students = inputs::select_students(students, &crate::recovery::selection(frozen_plan)?)?;
     let nodes = workflow::compile(
         &source.assessment,
         &source.settings,
@@ -242,11 +281,13 @@ pub fn prepare_reevaluation(
 ///
 /// # Parameters
 /// - `source`: project documents and effective settings with provenance.
+/// - `wanted`: IDs of the students to run; empty means the whole class.
 /// - `catalog`: validated installed platform and operation catalog.
 /// - `catalog_directory`: directory containing catalog-verified binaries.
 /// - `native_directory`: installed built-in preparation asset directory.
 fn compile_resolved(
     mut source: on_demand::ResolvedProject,
+    wanted: &[String],
     catalog: &InstallationCatalog,
     catalog_directory: &Path,
     native_directory: &Path,
@@ -269,6 +310,15 @@ fn compile_resolved(
     })?;
     let deliveries = inputs::deliveries(&source.assessment.value)?;
     let (students, sources) = inputs::students(&source, &deliveries)?;
+    let students = inputs::select_students(students, wanted)?;
+    let selection = if wanted.is_empty() {
+        Vec::new()
+    } else {
+        students
+            .iter()
+            .map(|student| student.id().to_owned())
+            .collect()
+    };
 
     let mut operations_for_provider: BTreeMap<_, _> = catalog
         .operations
@@ -358,6 +408,7 @@ fn compile_resolved(
         project_name,
         assessment_name,
         group: source.group,
+        selection,
         platform_id: platform_id.to_owned(),
         profile_id: source.profile_id,
         profile: source.profile.value,

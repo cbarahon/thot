@@ -46,6 +46,14 @@ impl Running {
         }
     }
 }
+/// How a run ended when the class could be processed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// Every student was visited. Some may still need attention.
+    Completed,
+    /// The professor stopped the run.
+    Cancelled,
+}
 #[allow(clippy::too_many_arguments)] // Immutable worker inputs cross the async/blocking boundary together.
 /// Execute a frozen run using its selected provider and previously committed history.
 ///
@@ -59,6 +67,9 @@ impl Running {
 /// - `running`: cancellation and execution state shared with the supervisor.
 /// - `history`: previously committed student and test results for recovery.
 /// - `progress`: callback invoked after each committed unit of work.
+///
+/// An error means that the class could not be processed. A problem that affects one
+/// student is saved in that student's results and the run continues.
 pub fn execute(
     plan: Value,
     provider: Arc<dyn SandboxProvider>,
@@ -69,25 +80,47 @@ pub fn execute(
     running: Arc<Running>,
     history: crate::recovery::History,
     progress: impl Fn(usize),
-) -> Result<bool> {
+) -> Result<RunOutcome> {
     let source = &plan["plan"];
     crate::planning::require_dispatchable_interfaces(source)?;
     let transfer_timeout = source["settings"]["runtime"]["transfer_timeout_seconds"]
         .as_u64()
         .ok_or("transfer timeout missing")?;
-    let mut baseline = None;
     let mut completed = history.committed;
-    let mut infrastructure = Vec::new();
     let mut ownership = AgentOwnership {
         runtime: runtime.clone(),
         run_id: active.run_id.clone(),
+    };
+    if running.cancel.load(Ordering::SeqCst) {
+        return Ok(RunOutcome::Cancelled);
+    }
+    // Prepared before the first student, so that no test pays for this time.
+    let baseline = if needs_guest(source, &history)? {
+        let prepared = provider.prepare(
+            &configuration,
+            &cache,
+            &PreparationContext {
+                run_id: active.run_id.clone(),
+                project_id: source["project_id"].as_str().unwrap_or_default().into(),
+                platform_id: source["platform_id"].as_str().unwrap_or_default().into(),
+                run_runtime: active.run.join("runtime"),
+                cancel: running.cancel.clone(),
+            },
+            &mut ownership,
+        );
+        if running.cancel.load(Ordering::SeqCst) {
+            return Ok(RunOutcome::Cancelled);
+        }
+        Some(prepared.map_err(|error| format!("cannot prepare the platform: {error}"))?)
+    } else {
+        None
     };
     for student in source["students"]
         .as_array()
         .ok_or("frozen students missing")?
     {
         if running.cancel.load(Ordering::SeqCst) {
-            return Ok(false);
+            return Ok(RunOutcome::Cancelled);
         }
         let id = student["student_id"].as_str().ok_or("student ID missing")?;
         let previous = history.students.get(id);
@@ -101,17 +134,6 @@ pub fn execute(
                     source["nodes"].as_array().map_or(0, Vec::len)
                 ]
             });
-        let elapsed = previous
-            .and_then(|student| student.tests.values().flatten().map(|a| a.started_at).min())
-            .map(|start| Utc::now().signed_duration_since(start).num_seconds().max(0) as u64)
-            .unwrap_or(0);
-        let student_deadline = Instant::now()
-            + Duration::from_secs(
-                source["settings"]["platform"]["student_timeout_seconds"]
-                    .as_u64()
-                    .ok_or("student timeout missing")?
-                    .saturating_sub(elapsed),
-            );
         let mut guest: Option<Box<dyn Guest>> = None;
         let mut results: BTreeMap<String, bool> = BTreeMap::new();
         let mut available = previous
@@ -157,20 +179,6 @@ pub fn execute(
                                 prior.exit_code,
                             ),
                     );
-                    if matches!(
-                        prior.outcome.as_str(),
-                        "platform_error"
-                            | "test_error"
-                            | "contract_error"
-                            | "timed_out"
-                            | "inaccessible"
-                            | "invalid_input"
-                    ) && prior.reason_code.or_else(|| {
-                        legacy_reason_code(&prior.outcome, prior.process_diagnostic.as_deref())
-                    }) != Some(ReasonCode::StudentInputUnavailable)
-                    {
-                        infrastructure.push(format!("{id}/{test}: {}", prior.outcome));
-                    }
                     continue;
                 }
                 let start_attempt = prior.map(|a| a.number + 1).unwrap_or(1);
@@ -238,7 +246,12 @@ pub fn execute(
                 let retries = retries.saturating_sub(failures);
                 for attempt in start_attempt..=start_attempt + retries {
                     let started_at = Utc::now();
-                    let mut deadline = node_deadline.unwrap_or(student_deadline);
+                    // The time of the test starts when its VM is ready. Until then, only the
+                    // VM start limit applies.
+                    let mut deadline = node_deadline.unwrap_or_else(|| {
+                        Instant::now()
+                            + Duration::from_secs(configuration.guest_boot_timeout_seconds.into())
+                    });
                     control::durable_rpc(
                         &runtime,
                         &Command::Node {
@@ -294,11 +307,10 @@ pub fn execute(
                             }
                             if operation == "delivery/release" {
                                 deadline = *node_deadline.get_or_insert_with(|| {
-                                    (Instant::now()
+                                    Instant::now()
                                         + Duration::from_secs(
                                             node["settings"]["timeout_seconds"].as_u64().unwrap(),
-                                        ))
-                                    .min(student_deadline)
+                                        )
                                 });
                                 let delivery = node["parameters"]["delivery"]["delivery_id"]
                                     .as_str()
@@ -337,32 +349,6 @@ pub fn execute(
                                 available.remove(delivery);
                                 return Ok(());
                             }
-                            if baseline.is_none() {
-                                let mut config = configuration.clone();
-                                config.preparation_timeout_seconds = config
-                                    .preparation_timeout_seconds
-                                    .min(remaining(student_deadline)?);
-                                baseline = Some(
-                                    provider.prepare(
-                                        &config,
-                                        &cache,
-                                        &PreparationContext {
-                                            run_id: active.run_id.clone(),
-                                            project_id: source["project_id"]
-                                                .as_str()
-                                                .unwrap_or_default()
-                                                .into(),
-                                            platform_id: source["platform_id"]
-                                                .as_str()
-                                                .unwrap_or_default()
-                                                .into(),
-                                            run_runtime: active.run.join("runtime"),
-                                            cancel: running.cancel.clone(),
-                                        },
-                                        &mut ownership,
-                                    )?,
-                                );
-                            }
                             if running.cancel.load(Ordering::SeqCst) {
                                 return Err("cancelled".into());
                             }
@@ -373,7 +359,9 @@ pub fn execute(
                                 guest = Some(
                                     provider.create_student(
                                         &config,
-                                        baseline.as_ref().unwrap(),
+                                        baseline
+                                            .as_ref()
+                                            .ok_or("platform baseline was not prepared")?,
                                         &StudentEnvironment {
                                             cancel: running.cancel.clone(),
                                             run_id: active.run_id.clone(),
@@ -401,11 +389,10 @@ pub fn execute(
                                 );
                             }
                             deadline = *node_deadline.get_or_insert_with(|| {
-                                (Instant::now()
+                                Instant::now()
                                     + Duration::from_secs(
                                         node["settings"]["timeout_seconds"].as_u64().unwrap(),
-                                    ))
-                                .min(student_deadline)
+                                    )
                             });
                             let session = guest.as_mut().unwrap().as_mut();
                             socket_deadline(session.channel(), remaining(deadline)?)?;
@@ -1083,7 +1070,10 @@ pub fn execute(
                                 if observation.retryable {
                                     observation.reason_code = Some(ReasonCode::RetryableTransport);
                                 }
-                                let timed_out = Instant::now() >= deadline
+                                // A VM that does not start in time is a platform fault: the
+                                // test has not started yet.
+                                let timed_out = node_deadline
+                                    .is_some_and(|deadline| Instant::now() >= deadline)
                                     || error.starts_with("input transfer deadline exceeded");
                                 if observation.standalone {
                                     observation.artifacts.clear();
@@ -1203,18 +1193,6 @@ pub fn execute(
                     completed += 1;
                     progress(completed);
                     if !retry {
-                        if matches!(
-                            outcome.as_str(),
-                            "platform_error"
-                                | "test_error"
-                                | "contract_error"
-                                | "inaccessible"
-                                | "invalid_input"
-                                | "timed_out"
-                        ) && inputs.is_ok()
-                        {
-                            infrastructure.push(format!("{id}/{test}: {outcome}"));
-                        }
                         break;
                     }
                 }
@@ -1229,12 +1207,40 @@ pub fn execute(
         student_result?;
     }
     if running.cancel.load(Ordering::SeqCst) {
-        return Ok(false);
+        return Ok(RunOutcome::Cancelled);
     }
-    if !infrastructure.is_empty() {
-        return Err(infrastructure.join("\n"));
+    Ok(RunOutcome::Completed)
+}
+
+/// Tell whether any remaining test needs a guest. When none does, nothing is prepared.
+///
+/// # Parameters
+/// - `plan`: frozen plan containing the ordered nodes and the students of this run.
+/// - `history`: results already saved, for a resumed run.
+fn needs_guest(plan: &Value, history: &crate::recovery::History) -> Result<bool> {
+    let nodes = plan["nodes"].as_array().ok_or("nodes missing")?;
+    let uses_guest = |node: &Value| node["operation"] != "delivery/release";
+    for student in plan["students"]
+        .as_array()
+        .ok_or("frozen students missing")?
+    {
+        let id = student["student_id"].as_str().ok_or("student ID missing")?;
+        let Some(previous) = history.students.get(id) else {
+            if nodes.iter().any(uses_guest) {
+                return Ok(true);
+            }
+            continue;
+        };
+        let steps = crate::recovery::resume_steps(plan, previous)?;
+        if nodes
+            .iter()
+            .zip(steps)
+            .any(|(node, step)| uses_guest(node) && step != crate::recovery::ResumeStep::Reuse)
+        {
+            return Ok(true);
+        }
     }
-    Ok(true)
+    Ok(false)
 }
 
 fn scope_idempotency_key(key: &str, project: &str, student: &str, platform: &str) -> String {

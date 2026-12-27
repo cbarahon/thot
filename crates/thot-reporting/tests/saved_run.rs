@@ -365,3 +365,48 @@ fn missing_input_is_visible_without_revealing_unused_properties() {
     );
     assert!(!matrix.to_string().contains("private-value"));
 }
+
+/// Verify that the run list shows the chosen students and how many need attention.
+#[test]
+fn run_list_shows_selected_students_and_attention() {
+    let fixture = Fixture::new(false);
+    let run = fixture.json(&["runs", "--json"])["runs"][0].clone();
+    assert_eq!(run["selected_students"], Value::Null);
+    assert_eq!(run["students_needing_attention"], Value::Null);
+
+    let plan_path = fixture.run().join("snapshots/effective-plan.yaml");
+    let mut plan: Value = serde_yaml::from_slice(&fs::read(&plan_path).unwrap()).unwrap();
+    plan["plan"]["selection"] = json!(["s01"]);
+    let digest = execution_plan_digest(&plan).unwrap();
+    plan["digest"] = json!(digest);
+    write_yaml(&plan_path, &plan);
+    let runtime = fixture.run().join("id-s01/runtime.yaml");
+    let mut student: Value = serde_yaml::from_slice(&fs::read(&runtime).unwrap()).unwrap();
+    student["evaluation"]["execution_plan_digest"] = json!(digest);
+    write_yaml(&runtime, &student);
+    let status_path = fixture.run().join("status.yaml");
+    let mut status: Value = serde_yaml::from_slice(&fs::read(&status_path).unwrap()).unwrap();
+    status["attention"] = json!({"students": 1, "items": [
+        {"student_id": "s01", "test": "inventory", "reason_code": "infrastructure_failure"}
+    ]});
+    write_yaml(&status_path, &status);
+
+    let run = fixture.json(&["runs", "--json"])["runs"][0].clone();
+    assert_eq!(run["selected_students"], json!(["s01"]));
+    assert_eq!(run["students_needing_attention"], 1);
+    // Only the selected student is counted.
+    assert_eq!(run["tests_finished"], 1);
+    assert_eq!(run["tests_pending"], 0);
+    let table = fixture.report(&["runs"]);
+    assert!(table.status.success());
+    let table = String::from_utf8(table.stdout).unwrap();
+    for line in [
+        "only these students were selected: s01",
+        "1 student needs attention",
+    ] {
+        assert!(table.contains(&format!("{RUN_ID}: {line}")), "{table}");
+    }
+    let csv = String::from_utf8(fixture.report(&["runs", "--csv"]).stdout).unwrap();
+    assert!(csv.contains(",Students,Need attention\r\n"), "{csv}");
+    assert!(csv.contains(",s01,1\r\n"), "{csv}");
+}

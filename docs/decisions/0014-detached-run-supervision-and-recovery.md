@@ -20,6 +20,12 @@ Assessments may last hours or days and should continue after the launching CLI/W
 8. At completion, the engine sends a durable completion notification and exits after agent acknowledgment. The agent disables its boot-time activation and exits successfully; configure the unit to restart after failures within a configurable budget of five automatic restart attempts by default, so completed work is not restarted while a crashed agent can recover.
 9. Local components authenticate at the OS user boundary: restrict REST to loopback and use a per-run random bearer token in a mode-`0600` runtime file. The Web backend keeps the token server-side. No custom identity protocol is required.
 
+10. A run is `failed` only when the class could not be processed: invalid plan, failed platform preparation, authorization timeout, or an engine that cannot recover. If a problem affects single students, the run is `completed` and its status lists them under `attention`. A failed check or a missing submission does not count.
+11. Attention is calculated from the saved results when the run completes, so it does not depend on engine restarts.
+12. The platform is prepared before the first student and its time is not taken from any test. There is no total time limit per student; time while the engine is stopped does not count against a resumed student.
+13. A run can be limited to some students with `--student`. The selection is part of the frozen plan, so a restarted engine keeps it.
+14. `thot run` and `thot status --watch` exit with 0 (completed), 1 (error, failed or cancelled) or 3 (completed, with students who need attention). `thot run` returns 0 when it detaches from a running assessment.
+
 ## Consequences
 
 - **Positive**: UI and terminal lifetime are decoupled from runs; user-scoped supervision supports detached work and optional reboot recovery; engine remains the run controller.

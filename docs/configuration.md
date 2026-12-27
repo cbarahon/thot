@@ -502,7 +502,6 @@ These are the complete children of `settings.platform` and `platforms[].platform
 | `network.student_tests` | O `allow` | `deny` disables guest networking. `allow` attaches an explicitly named isolated network when a network operation requires it. `internet` requests unprivileged userspace networking for the outer KVM guest, including Bash and external tests. Internet requests require `host.allow_internet: true`, reject named network defaults, and require per-run approval |
 | `network.mappings` | O `{}` | Map logical OVA network labels to provider-approved sandbox network IDs. Reject unknown destinations |
 | `network.default` | O disconnected | Selects the isolated sandbox network used by `allow` and OVA fallback mappings. `internet` requires this to be absent or `disconnected` |
-| `student_timeout_seconds` | O 3600 | Duration per student on this platform, including retries |
 | `input_mode` | O `transfer` | `transfer` requires a transfer node for each acquired guest input. `share` exposes verified staging read-only, subject to host and provider support |
 | `guest_credentials` | O false | Boolean; requires system host authorization for `ssh/get_host_info` protected key references |
 

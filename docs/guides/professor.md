@@ -112,6 +112,47 @@ thot report
 are stored in the project's `results` directory. A missing submission or an
 infrastructure failure needs review; it is not automatically a student zero.
 
+### Run only some students
+
+```sh
+thot run --student ana
+thot run --student ana --student bo
+```
+
+Use the IDs of the roster. An unknown or repeated ID is refused before a run is
+created. The new run contains only these students, and `thot run checks` keeps
+the same selection.
+
+`thot run --plan` runs nothing. It prints the plan and the longest possible time
+per student, counting the VM start, the tests and their retries. There is no
+total time limit per student: each test has its own `timeout_seconds`. If a
+project still has `student_timeout_seconds`, Thot shows where it is; delete that
+line.
+
+### How a run ends
+
+| State | Meaning | Exit code |
+| --- | --- | --- |
+| `completed` | Every student was processed | 0 |
+| `completed`, with attention | Some results are missing because of a technical problem | 3 |
+| `failed` | The class could not be processed, for example because the project is not valid or the VM image could not be prepared | 1 |
+| `cancelled` | You stopped the run or refused its authorization | 1 |
+
+For example, if Ana's VM does not start, the other students are still assessed
+and the run ends as `completed` with this message:
+
+```text
+1 student needs attention: ana
+```
+
+A wrong answer or a missing submission does not need attention. `thot status`
+lists the affected tests under `attention`, with the reason.
+
+`thot run` returns 0 as soon as the run continues in the background. A script
+that needs the final result should use the exit code of `thot status --watch`.
+
+### Files and disk space
+
 The optional `runtime.virtiofs_enabled: true` transport uses a normal writable
 host directory and does not require root. Thot checks declared and collected
 outputs against the configured byte and file-count limits, but these checks
