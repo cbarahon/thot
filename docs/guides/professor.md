@@ -25,7 +25,7 @@ the removal with `--dry-run` and prepare explicitly.
 
 ## Current workflows
 
-See the [tests reference](../reference/tests-reference.md) for current operation support. Under the [approved infrastructure codes](../reference/tests-reference.md#reserved-infrastructure-codes), a probable infrastructure warning calls for reviewing stderr and the guest environment before grading. An external program may use a different convention. The new warnings and short flags are pending implementation.
+See the [tests reference](../reference/tests-reference.md) for current operation support. Under the [approved infrastructure codes](../reference/tests-reference.md#reserved-infrastructure-codes), a probable infrastructure warning calls for reviewing stderr and the guest environment before grading. The same codes apply to external programs.
 
 > **On-demand v1.** Keep originals in `instances/<group-id>/deliveries/`. Assign nested paths such as `file:student-01/divide.sh` in the instance and use only logical delivery IDs in the assessment. Staging and evidence belong to the run. See the [v1 source rules](../configuration.md#instance-data-and-source-identities). The released workflows below use their existing intake rules.
 
@@ -150,6 +150,22 @@ lists the affected tests under `attention`, with the reason.
 
 `thot run` returns 0 as soon as the run continues in the background. A script
 that needs the final result should use the exit code of `thot status --watch`.
+
+### What gives a mark and what stays pending
+
+A student's failure gives a mark. For example, if Ana's program does not compile,
+the checks of the test that runs it are not met. A result stays pending only
+after a technical problem, such as a VM that disconnects. The
+[full table](../configuration.md#checks-and-marks) lists every case.
+
+To give a point only for a correct answer in less than 3 seconds, set
+`timeout_seconds: 3` in the test and combine two checks, exit code 0 and the
+expected output, in a rubric with `calculation: min`. See the
+[complete example](../configuration.md#time-limits-and-cut-output). Two
+recommendations:
+
+- Compile in a separate test, so that compilation does not count.
+- Try a reference solution first, because speed depends on the computer.
 
 ### Files and disk space
 

@@ -8,6 +8,8 @@ use thot_test_logic::{aggregation, csv_import, statistics};
 use thot_test_sdk::standalone;
 
 const MAX_RESULTS_BYTES: u64 = 16 * 1024 * 1024;
+/// Starts a message about the results file, which Thot writes for this test.
+const STAGED_INPUT: &str = "results file from Thot: ";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -32,6 +34,9 @@ fn main() -> ExitCode {
             if let Some(message) = error.strip_prefix("invalid invocation: ") {
                 standalone::diagnostic("invalid_invocation", message);
                 standalone::invalid_invocation()
+            } else if let Some(message) = error.strip_prefix(STAGED_INPUT) {
+                standalone::diagnostic("results_unavailable", message);
+                ExitCode::from(111)
             } else {
                 standalone::diagnostic("measurement_failed", error);
                 ExitCode::from(4)
@@ -78,10 +83,10 @@ fn run(operation: &str, args: &[String]) -> Result<(i32, String, String), String
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
-        .map_err(|error| format!("cannot open results file: {error}"))?;
+        .map_err(|error| format!("{STAGED_INPUT}cannot open it: {error}"))?;
     let metadata = file
         .metadata()
-        .map_err(|error| format!("cannot inspect results file: {error}"))?;
+        .map_err(|error| format!("{STAGED_INPUT}cannot inspect it: {error}"))?;
     if !metadata.is_file() || metadata.len() > MAX_RESULTS_BYTES {
         return Err("results_file must be a regular file no larger than 16 MiB".into());
     }
@@ -89,14 +94,14 @@ fn run(operation: &str, args: &[String]) -> Result<(i32, String, String), String
     file.by_ref()
         .take(MAX_RESULTS_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read results file: {error}"))?;
+        .map_err(|error| format!("{STAGED_INPUT}cannot read it: {error}"))?;
     if bytes.len() as u64 > MAX_RESULTS_BYTES {
         return Err("results_file exceeds 16 MiB".into());
     }
     let fixture: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("invalid results fixture: {error}"))?;
+        .map_err(|error| format!("{STAGED_INPUT}invalid content: {error}"))?;
     if fixture["schema_version"] != 1 || !fixture["observations"].is_array() {
-        return Err("unsupported results fixture schema".into());
+        return Err(format!("{STAGED_INPUT}unsupported format"));
     }
     let rows = fixture["observations"].as_array().unwrap();
     for row in rows {

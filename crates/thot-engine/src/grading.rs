@@ -4,6 +4,7 @@
 use crate::{
     planning::evaluation::{Check, Evaluation, Mark, Predicate},
     sandbox_repository::on_demand::{self as repository, Attempt, Expedient, Stream},
+    sandbox_requirements::infrastructure_outcome,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use std::{
     fs,
     path::Path,
 };
+use thot_core::{native_test::RESERVED_EXIT_CODES, run_files::legacy_reason_code};
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,7 +286,7 @@ fn evaluate(
     let mut rubrics = BTreeMap::new();
     let mut marks = BTreeMap::new();
     for (id, rule) in &rules.marks {
-        let result = formula_mark(run, student, student_properties, rule);
+        let result = formula_mark(run, plan, student, student_properties, rule);
         marks.insert(id.clone(), result);
     }
     for (id, rule) in &rules.rubrics {
@@ -321,6 +323,7 @@ fn evaluate(
                 "weighted_avg" => {
                     crate::rubrics::calculate(&values, "weighted_avg", Some(&weights))? * rule.scale
                 }
+                "min" => crate::rubrics::calculate(&values, "min", None)? * rule.scale,
                 _ => return Err("unsupported frozen rubric calculation".into()),
             };
             numeric(&mut result, Ok(value));
@@ -398,9 +401,18 @@ fn evaluate(
 }
 
 /// Evaluate one formula mark from numeric constants and numeric fields in test JSON stdout.
-fn formula_mark(run: &Path, student: &Expedient, properties: &Value, rule: &Mark) -> ValueResult {
+///
+/// Output that cannot be read gives 0. The mark is pending only without a usable result.
+fn formula_mark(
+    run: &Path,
+    plan: &Value,
+    student: &Expedient,
+    properties: &Value,
+    rule: &Mark,
+) -> ValueResult {
     let mut values = BTreeMap::new();
     let mut evidence = Vec::new();
+    let mut unreadable = Vec::new();
     for (name, binding) in &rule.values {
         let value = if let Some(literal) = binding.literal {
             Ok(literal)
@@ -413,27 +425,34 @@ fn formula_mark(run: &Path, student: &Expedient, properties: &Value, rule: &Mark
                 .ok_or_else(|| format!("missing or invalid student input {key:?} for numeric mark"))
         } else {
             let test = binding.test.as_deref().unwrap_or_default();
+            let cause = blocking_cause(plan, student, test, &mut BTreeSet::new());
             match latest(student, test) {
-                None => Err(format!("{test}: committed observation missing")),
-                Some(attempt) if attempt.outcome != "completed" => {
-                    Err(format!("{test}: test outcome was {}", attempt.outcome))
+                Some(attempt) if has_result(attempt) => {
+                    evidence.push(reference(test, attempt, Some(attempt.stdout.clone())));
+                    match repository::read_stream(run, &attempt.stdout) {
+                        Err(error) => Err(format!("{test}: stdout evidence: {error}")),
+                        Ok(bytes) => {
+                            match observed_number(
+                                &bytes,
+                                attempt.stdout.truncated,
+                                binding.jsonpath.as_deref().unwrap_or_default(),
+                            ) {
+                                Ok(number) => Ok(number),
+                                Err(reason) => {
+                                    unreadable.push(format!("{test}: {reason}"));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                 }
-                Some(attempt) if attempt.stdout.truncated => {
-                    Err(format!("{test}: stdout truncated"))
-                }
-                Some(attempt) => match repository::read_stream(run, &attempt.stdout) {
-                    Err(error) => Err(format!("{test}: stdout evidence: {error}")),
-                    Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                        Err(error) => Err(format!("{test}: stdout is not valid JSON: {error}")),
-                        Ok(document) => numeric_json_path(
-                            &document,
-                            binding.jsonpath.as_deref().unwrap_or_default(),
-                        )
-                        .ok_or_else(|| format!("{test}: JSONPath did not select a number"))
-                        .inspect(|_| {
-                            evidence.push(reference(test, attempt, Some(attempt.stdout.clone())))
-                        }),
-                    },
+                _ => match cause {
+                    Some((Cause::TestResult, reason)) => {
+                        unreadable.push(reason);
+                        continue;
+                    }
+                    Some((_, reason)) => Err(reason),
+                    None => Err(format!("{test}: no result")),
                 },
             }
         };
@@ -450,6 +469,12 @@ fn formula_mark(run: &Path, student: &Expedient, properties: &Value, rule: &Mark
             Err(reason) => return ValueResult::unresolved(State::Pending, reason),
         }
     }
+    if !unreadable.is_empty() {
+        let mut result = not_met(unreadable.join("; "));
+        result.scale = Some(1.0);
+        result.evidence = evidence;
+        return result;
+    }
     let mut result = match rule.formula.as_deref() {
         Some(formula) => match crate::formula::evaluate(formula, &values) {
             Ok(value) if (0.0..=1.0).contains(&value) => ValueResult::resolved(value),
@@ -461,6 +486,41 @@ fn formula_mark(run: &Path, student: &Expedient, properties: &Value, rule: &Mark
     result.scale = Some(1.0);
     result.evidence = evidence;
     result
+}
+
+/// Read one number from saved JSON output.
+fn observed_number(bytes: &[u8], cut: bool, path: &str) -> Result<f64> {
+    let document = saved_json(bytes, cut).map_err(|error| format!("stdout {error}"))?;
+    numeric_json_path(&document, path).ok_or_else(|| "JSONPath did not select a number".into())
+}
+
+/// Read saved output as text.
+///
+/// A cut may fall inside the last character. That incomplete character is dropped.
+///
+/// # Parameters
+/// - `bytes`: saved part of the output.
+/// - `cut`: whether the output was longer than its limit.
+pub(crate) fn saved_text(bytes: &[u8], cut: bool) -> Result<&str> {
+    std::str::from_utf8(bytes).or_else(|error| {
+        // `error_len` is empty only when the text ends in the middle of a character.
+        if cut && error.error_len().is_none() {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|error| error.to_string())
+        } else {
+            Err("is not valid UTF-8".into())
+        }
+    })
+}
+
+/// Read saved output as JSON, and say when the reason may be that it was cut.
+fn saved_json(bytes: &[u8], cut: bool) -> Result<Value> {
+    serde_json::from_str(saved_text(bytes, cut)?).map_err(|_| {
+        if cut {
+            "was cut, and the saved part is not valid JSON".into()
+        } else {
+            "is not valid JSON".into()
+        }
+    })
 }
 
 fn student_scalar_matches(actual: &Value, expected: &Value) -> Option<bool> {
@@ -531,6 +591,12 @@ fn combine(inputs: &[&ValueResult]) -> ValueResult {
     result.reasons.dedup();
     result
 }
+/// A resolved result of zero, with the reason for the professor.
+fn not_met(reason: impl Into<String>) -> ValueResult {
+    let mut result = ValueResult::resolved(0.0);
+    result.reasons.push(reason.into());
+    result
+}
 fn latest<'a>(student: &'a Expedient, test: &str) -> Option<&'a Attempt> {
     student.tests.get(test)?.iter().max_by_key(|a| a.number)
 }
@@ -540,10 +606,7 @@ fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence 
         attempt: attempt.number,
         outcome: attempt.outcome.clone(),
         reason_code: attempt.reason_code.or_else(|| {
-            thot_core::run_files::legacy_reason_code(
-                &attempt.outcome,
-                attempt.process_diagnostic.as_deref(),
-            )
+            legacy_reason_code(&attempt.outcome, attempt.process_diagnostic.as_deref())
         }),
         exit_code: attempt.exit_code,
         runner_exit_code: attempt.runner_exit_code,
@@ -598,163 +661,149 @@ fn check(
                     format!("{test}: committed observation missing"),
                 );
             };
-            let mut result = if attempt.outcome != "completed" {
-                causes(plan, student, test, &mut BTreeSet::new())
+            let mut result = if expects_code(&rule.predicate, properties, attempt) {
+                ValueResult::resolved(1.0)
+            } else if has_result(attempt) {
+                judge(run, test, attempt, properties, &rule.predicate)
             } else {
-                match &rule.predicate {
-                    Predicate::StudentExitCode {
-                        student_property: key,
-                    } => match (
-                        properties[key].as_str().and_then(|v| v.parse::<u8>().ok()),
-                        attempt.exit_code,
-                    ) {
-                        (Some(expected), Some(code)) if (0..=255).contains(&code) => {
-                            ValueResult::resolved(f64::from(i32::from(expected) == code))
-                        }
-                        _ => ValueResult::unresolved(
-                            State::Pending,
-                            format!("missing or invalid student input for exit code {key:?}"),
-                        ),
-                    },
-                    Predicate::ExitCode { equals } => match attempt.exit_code {
-                        Some(code)
-                            if code != i32::from(*equals)
-                                && (101..=119).contains(&code)
-                                && plan["nodes"].as_array().into_iter().flatten().any(|node| {
-                                    node["id"] == *test
-                                        && node["operation"].as_str().is_some_and(|operation| {
-                                            operation.starts_with("extern/")
-                                        })
-                                }) =>
-                        {
-                            ValueResult::unresolved(
-                                State::Pending,
-                                format!(
-                                    "{test}, attempt {}: external exit {code} merits review",
-                                    attempt.number
-                                ),
-                            )
-                        }
-                        Some(code) if (0..=255).contains(&code) => {
-                            ValueResult::resolved(f64::from(code == i32::from(*equals)))
-                        }
-                        _ => ValueResult::unresolved(
-                            State::Pending,
-                            format!("{test}: exit status missing or invalid"),
-                        ),
-                    },
-                    Predicate::Regex { field, pattern } => {
-                        let stream = if field == "stdout" {
-                            &attempt.stdout
-                        } else {
-                            &attempt.stderr
-                        };
-                        if stream.truncated {
-                            ValueResult::unresolved(
-                                State::Pending,
-                                format!("{test}: {field} truncated"),
-                            )
-                        } else {
-                            match repository::read_stream(run, stream) {
-                                Err(error) => ValueResult::unresolved(
-                                    State::Pending,
-                                    format!("{test}: {field} evidence: {error}"),
-                                ),
-                                Ok(bytes) => match std::str::from_utf8(&bytes) {
-                                    Err(_) => ValueResult::unresolved(
-                                        State::Pending,
-                                        format!("{test}: {field} is not valid UTF-8"),
-                                    ),
-                                    Ok(text) => {
-                                        ValueResult::resolved(f64::from(pattern.is_match(text)))
-                                    }
-                                },
-                            }
-                        }
-                    }
-                    Predicate::JsonPath { field, path, .. } => {
-                        let stream = if field == "stdout" {
-                            &attempt.stdout
-                        } else {
-                            &attempt.stderr
-                        };
-                        if stream.truncated {
-                            ValueResult::unresolved(
-                                State::Pending,
-                                format!("{test}: {field} truncated"),
-                            )
-                        } else {
-                            match repository::read_stream(run, stream) {
-                                Err(error) => ValueResult::unresolved(
-                                    State::Pending,
-                                    format!("{test}: {field} evidence: {error}"),
-                                ),
-                                Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                                    Err(_) => ValueResult::unresolved(
-                                        State::Pending,
-                                        format!("{test}: {field} is not valid JSON"),
-                                    ),
-                                    Ok(document) => {
-                                        if let Predicate::JsonPath {
-                                            student_property: Some(key),
-                                            ..
-                                        } = &rule.predicate
-                                        {
-                                            let observed = simple_json_value(&document, path);
-                                            let expected = properties.get(key);
-                                            match (observed, expected) {
-                                                (Some(actual), Some(expected)) => {
-                                                    match student_scalar_matches(actual,expected){
-Some(matches)=>ValueResult::resolved(f64::from(matches)),
-None=>ValueResult::unresolved(State::Pending,format!("invalid student input {key:?} for comparison")),
-}
-                                                }
-                                                (_, None) => ValueResult::unresolved(
-                                                    State::Pending,
-                                                    format!("missing student input {key:?}"),
-                                                ),
-                                                (None, _) => ValueResult::unresolved(
-                                                    State::Pending,
-                                                    format!("{test}: JSONPath selected no value"),
-                                                ),
-                                            }
-                                        } else {
-                                            match jsonpath_matches(&document, path) {
-                                                Ok(matched) => {
-                                                    ValueResult::resolved(f64::from(matched))
-                                                }
-                                                Err(error) => ValueResult::unresolved(
-                                                    State::Pending,
-                                                    format!("{test}: {field} JSONPath: {error}"),
-                                                ),
-                                            }
-                                        }
-                                    }
-                                },
-                            }
-                        }
-                    }
-                    Predicate::Review { .. } => unreachable!("review handled before test lookup"),
-                }
+                causes(plan, student, test, &mut BTreeSet::new())
             };
-            let stream = match &rule.predicate {
-                Predicate::Regex { field, .. } => Some(if field == "stdout" {
-                    attempt.stdout.clone()
-                } else {
-                    attempt.stderr.clone()
-                }),
-                Predicate::JsonPath { field, .. } => Some(if field == "stdout" {
-                    attempt.stdout.clone()
-                } else {
-                    attempt.stderr.clone()
-                }),
+            let evidence = match &rule.predicate {
+                Predicate::Regex { field, .. }
+                | Predicate::JsonPath { field, .. }
+                | Predicate::OutputCut { field, .. } => Some(stream(attempt, field).clone()),
                 _ => None,
             };
-            result.evidence.push(reference(test, attempt, stream));
+            result.evidence.push(reference(test, attempt, evidence));
             result
         })
         .collect::<Vec<_>>();
     combine(&values.iter().collect::<Vec<_>>())
+}
+
+fn stream<'a>(attempt: &'a Attempt, field: &str) -> &'a Stream {
+    if field == "stdout" {
+        &attempt.stdout
+    } else {
+        &attempt.stderr
+    }
+}
+
+/// Return the exit code that a check compares.
+///
+/// Old records save 124 for a program stopped at its time limit, which never returned a code.
+fn observed_exit_code(attempt: &Attempt) -> Option<i32> {
+    attempt
+        .exit_code
+        .filter(|code| attempt.outcome != "timed_out" || *code != 124)
+}
+
+/// Tell whether the check asks for exactly the reserved code with which the test ended.
+/// Then that code is the expected result, not an infrastructure problem.
+fn expects_code(predicate: &Predicate, properties: &Value, attempt: &Attempt) -> bool {
+    let expected = match predicate {
+        Predicate::ExitCode { equals } => Some(i32::from(*equals)),
+        Predicate::StudentExitCode { student_property } => properties[student_property]
+            .as_str()
+            .and_then(|value| value.parse::<u8>().ok())
+            .map(i32::from),
+        _ => None,
+    };
+    expected.is_some_and(|code| {
+        RESERVED_EXIT_CODES.contains(&code)
+            && attempt.exit_code == Some(code)
+            && attempt.runner_exit_code == Some(code)
+    })
+}
+
+/// Judge one test that has a result.
+///
+/// # Parameters
+/// - `run`: private run directory holding the saved output.
+/// - `test`: name of the test, for the reasons.
+/// - `attempt`: last attempt of the test.
+/// - `properties`: frozen properties of the student.
+/// - `predicate`: condition of the check.
+fn judge(
+    run: &Path,
+    test: &str,
+    attempt: &Attempt,
+    properties: &Value,
+    predicate: &Predicate,
+) -> ValueResult {
+    let pending = |reason: String| ValueResult::unresolved(State::Pending, reason);
+    let met = |met: bool| ValueResult::resolved(f64::from(met));
+    let code_is = |expected: i32| match observed_exit_code(attempt) {
+        Some(code) => met(code == expected),
+        None if attempt.outcome == "timed_out" => {
+            not_met(format!("{test}: stopped at its time limit"))
+        }
+        None if attempt.signal.is_some() => {
+            not_met(format!("{test}: the program was stopped by a signal"))
+        }
+        None => pending(format!("{test}: exit status missing or invalid")),
+    };
+    match predicate {
+        Predicate::StudentExitCode {
+            student_property: key,
+        } => match properties[key].as_str().and_then(|v| v.parse::<u8>().ok()) {
+            Some(expected) => code_is(i32::from(expected)),
+            None => pending(format!(
+                "missing or invalid student input for exit code {key:?}"
+            )),
+        },
+        Predicate::ExitCode { equals } => code_is(i32::from(*equals)),
+        Predicate::TimedOut { equals } => met((attempt.outcome == "timed_out") == *equals),
+        Predicate::OutputCut { field, equals } => met(stream(attempt, field).truncated == *equals),
+        Predicate::Regex { field, pattern } => {
+            let stream = stream(attempt, field);
+            match repository::read_stream(run, stream) {
+                Err(error) => pending(format!("{test}: {field} evidence: {error}")),
+                Ok(bytes) => match saved_text(&bytes, stream.truncated) {
+                    Err(error) => not_met(format!("{test}: {field} {error}")),
+                    Ok(text) => met(pattern.is_match(text)),
+                },
+            }
+        }
+        Predicate::JsonPath {
+            field,
+            path,
+            student_property,
+        } => {
+            let expected = match student_property {
+                None => None,
+                Some(key) => match properties.get(key) {
+                    Some(expected) => Some((key, expected)),
+                    None => return pending(format!("missing student input {key:?}")),
+                },
+            };
+            let stream = stream(attempt, field);
+            let bytes = match repository::read_stream(run, stream) {
+                Err(error) => return pending(format!("{test}: {field} evidence: {error}")),
+                Ok(bytes) => bytes,
+            };
+            let document = match saved_json(&bytes, stream.truncated) {
+                Err(error) => return not_met(format!("{test}: {field} {error}")),
+                Ok(document) => document,
+            };
+            let Some((key, expected)) = expected else {
+                return match jsonpath_matches(&document, path) {
+                    Ok(matched) => met(matched),
+                    Err(error) => not_met(format!("{test}: {field} JSONPath: {error}")),
+                };
+            };
+            match simple_json_value(&document, path) {
+                None | Some(Value::Null | Value::Array(_) | Value::Object(_)) => {
+                    not_met(format!("{test}: JSONPath selected no value to compare"))
+                }
+                Some(actual) => match student_scalar_matches(actual, expected) {
+                    Some(matches) => met(matches),
+                    None => pending(format!("invalid student input {key:?} for comparison")),
+                },
+            }
+        }
+        Predicate::Review { .. } => unreachable!("review handled before test lookup"),
+    }
 }
 
 /// Evaluate a JSONPath filter expression as a Boolean check.
@@ -821,83 +870,143 @@ fn jsonpath_matches(document: &Value, path: &str) -> Result<bool> {
     Ok(false)
 }
 
-fn causes(
+/// Why a test did not run or has no result. Later values take priority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    /// A required test ended with a failure of the student.
+    TestResult,
+    MissingSubmission,
+    /// The result may still be repaired, so the check stays pending.
+    Infrastructure,
+}
+
+/// Tell whether the infrastructure prevented this result.
+///
+/// Uses how the test itself ended, never the code of a program that the test executed.
+pub(crate) fn reports_infrastructure(attempt: &Attempt) -> bool {
+    let ended = matches!(attempt.outcome.as_str(), "completed" | "test_error");
+    ended
+        && (attempt.runner_signal.is_some()
+            || attempt
+                .runner_exit_code
+                .is_some_and(|code| RESERVED_EXIT_CODES.contains(&code)))
+        || infrastructure_outcome(
+            &attempt.outcome,
+            attempt.reason_code.or_else(|| {
+                legacy_reason_code(&attempt.outcome, attempt.process_diagnostic.as_deref())
+            }),
+        )
+}
+
+/// Tell whether the test produced a result that checks can judge.
+fn has_result(attempt: &Attempt) -> bool {
+    matches!(
+        attempt.outcome.as_str(),
+        "completed" | "test_error" | "timed_out"
+    ) && !reports_infrastructure(attempt)
+}
+
+/// Follow dependencies until the result that stopped the test is found.
+///
+/// Return nothing when the test ended successfully. If there are several causes, return the
+/// one with the highest priority.
+///
+/// # Parameters
+/// - `plan`: frozen plan containing the ordered tests.
+/// - `student`: saved results of the student.
+/// - `test`: test whose missing success must be explained.
+/// - `seen`: tests already being followed, to detect a cycle.
+fn blocking_cause(
     plan: &Value,
     student: &Expedient,
     test: &str,
     seen: &mut BTreeSet<String>,
-) -> ValueResult {
+) -> Option<(Cause, String)> {
+    let infrastructure = |reason: String| Some((Cause::Infrastructure, reason));
     if !seen.insert(test.into()) {
-        return ValueResult::unresolved(
-            State::Pending,
-            format!("{test}: invalid frozen dependency cycle"),
-        );
+        return infrastructure(format!("{test}: invalid frozen dependency cycle"));
     }
-    let result = match latest(student, test) {
-        Some(attempt) if attempt.outcome == "missing" => ValueResult::unresolved(
-            State::MissingSubmission,
+    let nodes = plan["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+    let node = nodes.iter().find(|node| node["id"] == test);
+    let cause = match latest(student, test) {
+        None => infrastructure(format!("{test}: committed observation missing")),
+        Some(attempt) if attempt.outcome == "missing" => Some((
+            Cause::MissingSubmission,
             format!("{test}: confirmed missing submission"),
-        ),
+        )),
         Some(attempt) if attempt.outcome == "blocked" => {
-            let node = plan["nodes"]
-                .as_array()
-                .and_then(|nodes| nodes.iter().find(|node| node["id"] == test));
-            let mut inputs = Vec::new();
+            let mut cause: Option<(Cause, String)> = None;
+            let mut consider = |found: Option<(Cause, String)>| {
+                if let Some(found) = found
+                    && cause.as_ref().is_none_or(|(cause, _)| found.0 > *cause)
+                {
+                    cause = Some(found);
+                }
+            };
             if let Some(node) = node {
-                for requirement in node["requires"].as_array().into_iter().flatten() {
-                    let dependency = requirement["test"].as_str().or_else(|| {
-                        let delivery = requirement["delivery"].as_str()?;
-                        plan["nodes"].as_array()?.iter().find(|n| {
-                            n["operation"] == "delivery/acquire"
-                                && n["parameters"]["delivery"]["delivery_id"] == delivery
-                        })?["id"]
-                            .as_str()
-                    });
-                    if let Some(dependency) = dependency
-                        && !latest(student, dependency).is_some_and(|a| a.outcome == "completed")
-                    {
-                        inputs.push(causes(plan, student, dependency, seen));
-                    }
+                for dependency in crate::execution::required_tests(nodes, node) {
+                    consider(blocking_cause(plan, student, dependency, seen));
+                }
+                // A source of values blocks a test only when the infrastructure lost it.
+                for source in crate::execution::value_sources(node) {
+                    consider(
+                        blocking_cause(plan, student, source, seen)
+                            .filter(|(cause, _)| *cause == Cause::Infrastructure),
+                    );
                 }
             }
-            if inputs.is_empty() {
-                ValueResult::unresolved(
-                    State::Pending,
-                    format!("{test}: blocked prerequisite unavailable"),
+            cause.or_else(|| infrastructure(format!("{test}: blocked prerequisite unavailable")))
+        }
+        Some(attempt) if has_result(attempt) => {
+            let ending = match observed_exit_code(attempt) {
+                _ if attempt.outcome == "timed_out" => Some("reached its time limit".to_owned()),
+                Some(0) => None,
+                Some(code) => Some(format!("ended with code {code}")),
+                None => attempt
+                    .signal
+                    .map(|signal| format!("was stopped by signal {signal}")),
+            };
+            ending.map(|ending| {
+                (
+                    Cause::TestResult,
+                    format!("not run, because required test {test} {ending}"),
                 )
-            } else {
-                combine(&inputs.iter().collect::<Vec<_>>())
-            }
+            })
         }
         Some(attempt) => {
-            let acquisition_reason = plan["nodes"]
-                .as_array()
-                .and_then(|nodes| {
-                    nodes
-                        .iter()
-                        .find(|node| node["id"] == test && node["operation"] == "delivery/acquire")
-                })
+            let acquisition_reason = node
+                .filter(|node| node["operation"] == "delivery/acquire")
                 .and_then(|node| node["parameters"]["delivery"]["delivery_id"].as_str())
                 .and_then(|delivery| student.availability.get(delivery))
                 .and_then(|availability| availability.reason.as_deref());
             let reason = acquisition_reason
                 .or(attempt.process_diagnostic.as_deref())
                 .unwrap_or(&attempt.outcome);
-            ValueResult::unresolved(
-                State::Pending,
-                format!(
-                    "{test}, attempt {}: {reason} (see {})",
-                    attempt.number, attempt.stderr.path
-                ),
-            )
+            infrastructure(format!(
+                "{test}, attempt {}: {reason} (see {})",
+                attempt.number, attempt.stderr.path
+            ))
         }
-        None => ValueResult::unresolved(
-            State::Pending,
-            format!("{test}: committed observation missing"),
-        ),
     };
     seen.remove(test);
-    result
+    cause
+}
+
+/// Give the result of a check on a test that has no result of its own.
+fn causes(
+    plan: &Value,
+    student: &Expedient,
+    test: &str,
+    seen: &mut BTreeSet<String>,
+) -> ValueResult {
+    match blocking_cause(plan, student, test, seen) {
+        Some((Cause::TestResult, reason)) => not_met(reason),
+        Some((Cause::MissingSubmission, reason)) => {
+            ValueResult::unresolved(State::MissingSubmission, reason)
+        }
+        Some((Cause::Infrastructure, reason)) => ValueResult::unresolved(State::Pending, reason),
+        None => ValueResult::unresolved(State::Pending, format!("{test}: no result")),
+    }
 }
 
 #[cfg(test)]

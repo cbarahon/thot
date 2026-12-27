@@ -97,12 +97,16 @@ fn run(args: &[String]) -> Result<(i32, String, String), (u8, &'static str, Stri
         }
         thread::sleep(Duration::from_millis(25));
     };
-    let stdout = out_thread
-        .join()
-        .map_err(|_| (4, "measurement_failed", "nmap output reader failed".into()))?;
+    let stdout = out_thread.join().map_err(|_| {
+        (
+            115,
+            "measurement_failed",
+            "nmap output reader failed".into(),
+        )
+    })?;
     let stderr = err_thread
         .join()
-        .map_err(|_| (4, "measurement_failed", "nmap error reader failed".into()))?;
+        .map_err(|_| (115, "measurement_failed", "nmap error reader failed".into()))?;
     let out = bounded_text(&stdout);
     let err = bounded_text(&stderr);
     if !status.success() {

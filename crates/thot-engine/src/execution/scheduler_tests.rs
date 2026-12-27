@@ -1,6 +1,7 @@
 //! Fault injection across the scheduler, wire protocol and local-agent RPC boundary.
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
 use super::*;
+mod results;
 use std::{
     io::Write,
     os::unix::net::{UnixListener, UnixStream},
@@ -67,6 +68,7 @@ fn directory_delivery_wire_transfers_archive_before_guest_extraction() {
     let mut session = Session {
         socket: File::from(std::os::fd::OwnedFd::from(socket)),
         peer: None,
+        copy_delay: None,
         fail_unmount: false,
         fail_close: false,
         events,
@@ -94,9 +96,17 @@ struct Provider {
     unavailable: Option<&'static str>,
     prepare_error: Option<&'static str>,
     prepare_delay: Duration,
+    /// Time that every VM needs to start.
+    boot_delay: Duration,
+    /// Time needed to copy the test programs.
+    copy_delay: Duration,
+    /// How the guest answers when it is asked to run a test.
+    answer: Option<results::Answers>,
     events: Arc<Mutex<Vec<String>>>,
 }
 struct Session {
+    /// Time needed to copy the test programs, if this guest can run them.
+    copy_delay: Option<Duration>,
     socket: File,
     peer: Option<std::thread::JoinHandle<()>>,
     fail_unmount: bool,
@@ -116,7 +126,8 @@ impl Guest for Session {
         _: &BTreeMap<String, Vec<u8>>,
         _: Instant,
     ) -> Result<()> {
-        panic!("no Bash node is eligible")
+        std::thread::sleep(self.copy_delay.expect("no Bash node is eligible"));
+        Ok(())
     }
     /// Acknowledge the verified share receipt in the replacement-session fixture.
     ///
@@ -215,16 +226,28 @@ impl SandboxProvider for Provider {
         if self.unavailable == Some(request.student_id.as_str()) {
             return Err("the VM did not start".into());
         }
+        std::thread::sleep(self.boot_delay);
         let (socket, mut peer) = UnixStream::pair().unwrap();
         let run_id = request.run_id.clone();
         let student_id = request.student_id.clone();
+        let answer = self.answer.clone();
         let worker = std::thread::spawn(move || {
-            while let Ok(AgentRequest::AcquireDelivery {
-                task_id,
-                delivery,
-                source,
-            }) = read_frame(&mut peer)
-            {
+            let mut output = Default::default();
+            while let Ok(request) = read_frame(&mut peer) {
+                let AgentRequest::AcquireDelivery {
+                    task_id,
+                    delivery,
+                    source,
+                } = request
+                else {
+                    let answer = answer.as_ref().expect("this guest runs no test");
+                    match results::respond(request, answer, &mut output) {
+                        Some(response) => write_frame(&mut peer, &response).unwrap(),
+                        // The VM stops.
+                        None => return,
+                    }
+                    continue;
+                };
                 write_frame(
                     &mut peer,
                     &AgentResponse::AcquisitionRequested {
@@ -241,6 +264,7 @@ impl SandboxProvider for Provider {
         Ok(Box::new(Session {
             socket: File::from(std::os::fd::OwnedFd::from(socket)),
             peer: Some(worker),
+            copy_delay: self.answer.is_some().then_some(self.copy_delay),
             fail_unmount: false,
             fail_close: false,
             events: self.events.clone(),
@@ -409,6 +433,7 @@ fn timeout_capture_is_retained_with_a_bounded_collection_window() {
     let mut guest = Session {
         socket: File::from(std::os::fd::OwnedFd::from(socket)),
         peer: Some(worker),
+        copy_delay: None,
         fail_unmount: false,
         fail_close: false,
         events: Default::default(),
@@ -424,8 +449,7 @@ fn timeout_capture_is_retained_with_a_bounded_collection_window() {
     };
     let deadline = Instant::now() - Duration::from_millis(10);
     assert!(pull_capture(&mut guest, &capture, false, deadline).is_err());
-    let collection = collection_deadline(deadline);
-    assert!(collection > Instant::now() && collection <= Instant::now() + Duration::from_secs(2));
+    let collection = output_collection_deadline();
     assert_eq!(
         pull_capture(&mut guest, &capture, false, collection).unwrap(),
         [255]
@@ -446,6 +470,7 @@ fn failed_detach_does_not_prevent_verified_guest_removal() {
     let mut guest = Session {
         socket: File::from(std::os::fd::OwnedFd::from(left)),
         peer: None,
+        copy_delay: None,
         fail_unmount: true,
         fail_close: false,
         events: events.clone(),
@@ -471,6 +496,7 @@ fn shared_delivery_is_republished_for_a_replacement_guest() {
     let mut guest = Session {
         socket: File::from(std::os::fd::OwnedFd::from(left)),
         peer: None,
+        copy_delay: None,
         fail_unmount: false,
         fail_close: false,
         events: events.clone(),
@@ -559,6 +585,7 @@ fn standalone_artifact_transfer_rejects_disconnect_and_tampering() {
         let mut guest = Session {
             socket: File::from(std::os::fd::OwnedFd::from(left)),
             peer: None,
+            copy_delay: None,
             fail_unmount: false,
             fail_close: false,
             events: Default::default(),
@@ -581,7 +608,7 @@ fn standalone_artifact_transfer_rejects_disconnect_and_tampering() {
 }
 
 #[test]
-fn internal_and_external_exit_policies_respect_supervisor_precedence() {
+fn only_reserved_codes_and_crashes_mean_that_there_is_no_result() {
     let mut result = ExecuteTaskResult {
         capture: None,
         task_id: "test".into(),
@@ -602,40 +629,37 @@ fn internal_and_external_exit_policies_respect_supervisor_precedence() {
         truncated: false,
         output_manifest: None,
     };
+    let outcome = |result: &ExecuteTaskResult| {
+        let (outcome, _, reason) = standalone_outcome(result, true);
+        (outcome, reason)
+    };
+    let no_result = ("platform_error", Some(ReasonCode::InfrastructureFailure));
     for code in 0..=255 {
         result.exit_code = Some(code);
-        let expected = match code {
-            0 => "completed",
-            6 => "timed_out",
-            1..=10 => "test_error",
-            101..=114 => "platform_error",
-            _ => "contract_error",
+        let expected = if (101..=119).contains(&code) {
+            no_result
+        } else {
+            ("completed", None)
         };
-        assert_eq!(
-            standalone_outcome(&result, true, false).0,
-            expected,
-            "exit {code}"
-        );
-        let (external, hint, reason_code) = standalone_outcome(&result, true, true);
-        assert_eq!(external, "completed");
-        assert_eq!(hint.is_some(), (101..=119).contains(&code));
-        assert_eq!(
-            reason_code,
-            (101..=119)
-                .contains(&code)
-                .then_some(ReasonCode::ExternalStatusReview)
-        );
-        assert_eq!(standalone_outcome(&result, false, false).0, "completed");
+        assert_eq!(outcome(&result), expected, "exit {code}");
+        assert_eq!(standalone_outcome(&result, false).0, "completed");
     }
+    result.exit_code = None;
+    result.signal = Some(libc::SIGSEGV);
+    assert_eq!(outcome(&result), no_result);
+    result.signal = None;
     result.exit_code = Some(101);
     result.cancelled = true;
-    assert_eq!(standalone_outcome(&result, true, false).0, "cancelled");
+    assert_eq!(outcome(&result).0, "cancelled");
     result.cancelled = false;
     result.timed_out = true;
-    assert_eq!(standalone_outcome(&result, true, false).0, "timed_out");
+    assert_eq!(
+        outcome(&result),
+        ("timed_out", Some(ReasonCode::TestTimeout))
+    );
     result.timed_out = false;
     result.interrupted = true;
-    assert_eq!(standalone_outcome(&result, true, false).0, "interrupted");
+    assert_eq!(outcome(&result).0, "interrupted");
     assert!(!retryable(
         "probable infrastructure error (101): interpreter missing"
     ));
@@ -671,20 +695,30 @@ struct Class {
 impl Class {
     /// Freeze a run of five students with the given tests, one second each.
     fn new(tests: &[&str]) -> Self {
-        use crate::sandbox_repository::on_demand::{State, test_reserve};
         let fixture = crate::planning::tests::Fixture::new();
-        let mut plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+        let plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
         let mut node = plan["plan"]["nodes"][0].clone();
         assert_eq!(node["operation"], "delivery/acquire");
         node["settings"]["timeout_seconds"] = 1.into();
-        plan["plan"]["nodes"] = tests
+        let nodes = tests
             .iter()
             .map(|test| {
                 node["id"] = (*test).into();
                 node.clone()
             })
             .collect();
-        plan["plan"]["evaluation"] = serde_json::json!({"checks":{},"rubrics":{},"grades":{}});
+        Self::with(fixture, plan, nodes, serde_json::json!({}))
+    }
+    /// Freeze a run with the given tests and checks.
+    fn with(
+        fixture: crate::planning::tests::Fixture,
+        mut plan: Value,
+        nodes: Vec<Value>,
+        checks: Value,
+    ) -> Self {
+        use crate::sandbox_repository::on_demand::{State, test_reserve};
+        plan["plan"]["nodes"] = nodes.into();
+        plan["plan"]["evaluation"] = serde_json::json!({"checks":checks,"rubrics":{},"grades":{}});
         plan["digest"] = crate::planning::execution_plan_digest(&plan)
             .unwrap()
             .into();

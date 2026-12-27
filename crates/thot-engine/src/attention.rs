@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thot_core::run_files::{ReasonCode, legacy_reason_code};
 
-use crate::{recovery, sandbox_repository::on_demand::Expedient};
+use crate::{grading::reports_infrastructure, recovery, sandbox_repository::on_demand::Expedient};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -66,8 +66,9 @@ impl std::fmt::Display for Attention {
 
 /// List the tests of one student whose result is missing or pending.
 ///
-/// Only the last attempt of each test counts. A failed check, a missing submission and a
-/// test blocked by an earlier one do not count: the earlier test is listed when it is at fault.
+/// Only the last attempt of each test counts. A failed check, a test that used all its time,
+/// a missing submission and a test blocked by an earlier one do not count: the earlier test
+/// is listed when it is at fault.
 ///
 /// # Parameters
 /// - `plan`: frozen plan containing the ordered `nodes`.
@@ -85,15 +86,20 @@ pub(crate) fn needs_attention(plan: &Value, student: &Expedient) -> Vec<Attentio
                     let reason = attempt.reason_code.or_else(|| {
                         legacy_reason_code(&attempt.outcome, attempt.process_diagnostic.as_deref())
                     });
-                    match attempt.outcome.as_str() {
-                        "completed" | "missing" | "not_delivered" | "skipped" | "blocked" => {
-                            return None;
-                        }
-                        "invalid_input" if reason == Some(ReasonCode::StudentInputUnavailable) => {
-                            return None;
-                        }
-                        _ => reason.unwrap_or(ReasonCode::InfrastructureFailure),
+                    if !reports_infrastructure(attempt)
+                        || attempt.outcome == "invalid_input"
+                            && reason == Some(ReasonCode::StudentInputUnavailable)
+                    {
+                        return None;
                     }
+                    reason
+                        .filter(|reason| {
+                            !matches!(
+                                reason,
+                                ReasonCode::TestFailure | ReasonCode::ExternalStatusReview
+                            )
+                        })
+                        .unwrap_or(ReasonCode::InfrastructureFailure)
                 }
             };
             Some(AttentionItem {

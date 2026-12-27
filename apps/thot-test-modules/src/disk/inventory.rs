@@ -111,6 +111,9 @@ pub(super) fn imported_disks(name: &str) -> Result<(Vec<PathBuf>, Vec<String>), 
         });
     }
     let root = super::ova::libvirt_storage_root().join(name);
+    if !root.exists() {
+        return Err(unreadable(format!("there is no imported VM named {name}")));
+    }
     let canonical_root = root
         .canonicalize()
         .map_err(|e| ModuleError::Infrastructure {
@@ -176,11 +179,8 @@ fn collect_inventory(
             })
         })
         .collect();
-    let objects = storage_objects(images.iter().cloned(), deadline)?.map_err(|obs| {
-        ModuleError::Infrastructure {
-            message: format!("virt-filesystems failed: {}", obs.stderr),
-        }
-    })?;
+    let objects = storage_objects(images.iter().cloned(), deadline)?
+        .map_err(|obs| unreadable(format!("virt-filesystems failed: {}", obs.stderr)))?;
     let mut limitations = Vec::new();
     let inspector_args = ["--no-applications".into(), "--no-icon".into()]
         .into_iter()
@@ -271,9 +271,10 @@ fn collect_inventory(
     args.extend(commands.args);
     let output = run_tool_until("guestfish", &args, deadline)?;
     if !output.status.success() {
-        return Err(ModuleError::Infrastructure {
-            message: format!("guestfish inventory failed: {}", diagnostic(&output.stderr)),
-        });
+        return Err(unreadable(format!(
+            "guestfish inventory failed: {}",
+            diagnostic(&output.stderr)
+        )));
     }
     let mut fields = output.stdout.split(|byte| *byte == b'\x1e').skip(1);
     let mut rows = Vec::new();

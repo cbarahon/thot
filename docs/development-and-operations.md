@@ -216,7 +216,6 @@ Each authoring test defines `id`, `test` (native operation or `extern/<path>`), 
       field: "$.stdout"          # stdout, stderr, or exit_code
       jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'
       # or regex: 'partition=([0-9]+)', group: 1
-      on_missing: skip           # optional: skip consumer when valid query yields 0 matches
   ```
 - **Delivery filtering**: `deliverable_filter: '(?i).*\.pdf'` matches filenames by regex and expands `'{deliverables}'` in legacy `argv` form. Tests matching no files record **Not delivered** and skip VM creation if no other test needs staging.
 

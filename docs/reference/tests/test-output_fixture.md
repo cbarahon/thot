@@ -19,4 +19,4 @@ thot-test-output-fixture --size_bytes 4096 --output_dir "$out"
 sha256sum "$out/fixture.bin"
 ```
 
-The program exits 0 after writing the file and reports the byte count on stdout. Invalid options, missing values or out-of-range sizes exit 2. A missing output directory, an existing `fixture.bin` or a failed write exits 10. Diagnostics use one YAML document on stderr. The program can send best-effort progress through the optional descriptor and runs with ordinary closed stdin.
+The program exits 0 after writing the file and reports the byte count on stdout. Invalid options, missing values or out-of-range sizes exit 2. A missing output directory, an existing `fixture.bin` or a failed write exits 114. Diagnostics use one YAML document on stderr. The program can send best-effort progress through the optional descriptor and runs with ordinary closed stdin.

@@ -79,9 +79,9 @@ platforms:
         parameters:
           imported_vm: student-multiboot
           disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id', on_missing: skip}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].disk_id'}
           partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number', on_missing: skip}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "arch")].partition_number'}
         timeout_seconds: 900
       - id: windows-system
         test: libguestfs/windows_system_info
@@ -89,9 +89,9 @@ platforms:
         parameters:
           imported_vm: student-multiboot
           disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id', on_missing: skip}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].disk_id'}
           partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number', on_missing: skip}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "windows" && @.role_hint == "installed_system")].partition_number'}
         timeout_seconds: 900
       - id: alpine-root
         test: libguestfs/linux_rootfs_info
@@ -99,9 +99,9 @@ platforms:
         parameters:
           imported_vm: student-multiboot
           disk_id:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id', on_missing: skip}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].disk_id'}
           partition_number:
-            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number', on_missing: skip}
+            from_result: {test: inventory, field: "$.stdout", jsonpath: '$.partitions[?(@.os_hint == "alpine")].partition_number'}
         timeout_seconds: 900
       - id: start-baseline
         test: libvirt/start_vm

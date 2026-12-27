@@ -42,6 +42,7 @@ A list containing the latest recorded attempt for each test that has an attempt.
 - `description`: the configured description, when present.
 - `outcome`: execution outcome, such as `completed`, `timed_out`, `cancelled`, or an infrastructure-related outcome.
 - `diagnosis`: explanatory text when execution failed or returned a non-zero exit code; otherwise null. For `blocked`, this identifies the required test or delivery that did not pass or become available.
+- `output_cut`: which outputs were longer than their limit, as a list with `stdout`, `stderr` or both. Only the first part was saved. The field is absent when nothing was cut. `diagnosis` says the same for people, for example `stdout was cut at 16384 bytes; test timed out`.
 - `exit_code`: process exit code, or null when a standalone process did not exit normally.
 - `signal`: terminating signal number when the observed process was killed by a signal.
 - `runner_exit_code` and `runner_signal`: standalone runner termination, when available. Bash checks and the compatibility `exit_code` field use the submitted process status.

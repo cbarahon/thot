@@ -1,6 +1,7 @@
 //! Native disk inventory and read-only Linux/Windows partition probes for Thot.
 //! Author: Carlos; creation date unknown; last edited by Codex on 2026-12-16.
 
+mod exit_codes;
 #[path = "disk/inventory.rs"]
 mod inventory;
 #[path = "disk/ova.rs"]
@@ -183,8 +184,9 @@ fn run_cli() -> std::process::ExitCode {
             standalone::invalid_invocation()
         }
         Err(ModuleError::Infrastructure { message }) => {
+            let code = exit_codes::failure_code(&message);
             standalone::diagnostic("measurement_failed", message);
-            ExitCode::from(5)
+            ExitCode::from(code)
         }
     }
 }
@@ -659,8 +661,17 @@ impl ReadOnlyFish {
             deadline,
             diagnostics,
         };
-        fish.required(&["run"])?;
-        Ok(fish)
+        match fish.command(&["run"], false)? {
+            output if output.ok => Ok(fish),
+            output => Err(if images_are_readable(&image_args(disk)) {
+                fish_error("run", &output.stderr)
+            } else {
+                unreadable(format!(
+                    "guestfish run failed: {}",
+                    tool_text(&output.stderr)
+                ))
+            }),
+        }
     }
     /// Command for Thot native test module behavior.
     ///
@@ -716,7 +727,11 @@ impl ReadOnlyFish {
     fn required(&self, args: &[&str]) -> Result<String, ModuleError> {
         let output = self.command(args, false)?;
         if !output.ok {
-            return Err(fish_error(args[0], &output.stderr));
+            return Err(unreadable(format!(
+                "guestfish {} failed: {}",
+                args[0],
+                tool_text(&output.stderr)
+            )));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -859,14 +874,38 @@ fn fish_io_error(error: std::io::Error) -> ModuleError {
 /// - `stderr`: Value consumed by this function.
 fn fish_error(command: &str, stderr: &[u8]) -> ModuleError {
     ModuleError::Infrastructure {
-        message: format!(
-            "guestfish {command} failed: {}",
-            String::from_utf8_lossy(stderr)
-                .chars()
-                .take(1024)
-                .collect::<String>()
-        ),
+        message: format!("guestfish {command} failed: {}", tool_text(stderr)),
     }
+}
+
+/// Keep the start of the error text of a tool.
+fn tool_text(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr).chars().take(1024).collect()
+}
+
+/// Failure caused by the content of the submission, not by the environment.
+fn unreadable(message: impl std::fmt::Display) -> ModuleError {
+    ModuleError::Infrastructure {
+        message: format!("{}{message}", exit_codes::UNREADABLE),
+    }
+}
+
+/// Tell whether every disk image in the arguments of a libguestfs tool can be opened.
+///
+/// When the tool cannot start, this separates a damaged image from a guest without enough
+/// resources. Without an answer, the student is not blamed.
+fn images_are_readable(args: &[String]) -> bool {
+    let formats = args
+        .iter()
+        .filter_map(|argument| argument.strip_prefix("--format="));
+    let paths = args
+        .windows(2)
+        .filter(|pair| pair[0] == "-a")
+        .map(|pair| pair[1].as_str());
+    formats.zip(paths).all(|(format, path)| {
+        ova::bounded_output("qemu-img", &["info", "-f", format, path], 30)
+            .map_or(true, |output| output.status.code() != Some(1))
+    })
 }
 /// Mount diagnostic for Thot native test module behavior.
 ///
@@ -1301,6 +1340,15 @@ fn run_tool_until(
                 .chars()
                 .take(4000)
                 .collect::<String>()
+        )));
+    }
+    if !output.status.success()
+        && String::from_utf8_lossy(&output.stderr).contains("guestfs_launch")
+        && images_are_readable(args)
+    {
+        return Err(infrastructure(format!(
+            "{tool} could not start its inspection appliance: {}",
+            tool_text(&output.stderr)
         )));
     }
     Ok(output)

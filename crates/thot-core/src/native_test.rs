@@ -428,7 +428,12 @@ impl ChildResult {
     }
 }
 
-/// Diagnostic meanings for assigned standalone internal test exit codes.
+/// Codes with which a test says that the infrastructure prevented its measurement.
+pub const RESERVED_EXIT_CODES: std::ops::RangeInclusive<i32> = 101..=119;
+
+/// Diagnostic meanings of the assigned exit codes.
+///
+/// Codes 1–10 apply only to internal tests. Codes from 101 apply to every test.
 pub fn standalone_exit_meaning(code: i32) -> Option<&'static str> {
     Some(match code {
         0 => "measurement completed",
@@ -438,7 +443,6 @@ pub fn standalone_exit_meaning(code: i32) -> Option<&'static str> {
         4 => "unsupported or malformed input",
         5 => "required dependency unavailable",
         6 => "measurement deadline expired",
-        7 => "unexpected internal test error",
         8 => "insufficient permissions",
         9 => "insufficient resources",
         10 => "output generation failed",
@@ -456,6 +460,7 @@ pub fn standalone_exit_meaning(code: i32) -> Option<&'static str> {
         112 => "infrastructure I/O failure",
         113 => "required infrastructure operation timed out",
         114 => "required artifact storage unavailable",
+        115 => "the test itself failed unexpectedly",
         _ => return None,
     })
 }

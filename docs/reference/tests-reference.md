@@ -102,7 +102,12 @@ A check can then decide whether zero matches is acceptable. For a recoverable li
 
 ### Exit codes
 
-**Mandatory for internal tests and recommended for external tests.** These codes describe the test process. A successful measurement returns 0 even when it discovers an unexpected result. Checks decide academic correctness. For example, a format validator that can establish that a document is malformed returns 0 with that finding. A probe that needs to parse the document and cannot proceed returns 4.
+These codes describe the test process and have the same effect for internal and external tests:
+
+- **Ordinary codes (0–100 and 120–255)** are results. Checks judge them, so an error caused by the submission can cost points.
+- **Reserved codes (101–119)** say that the environment prevented the measurement. The results stay pending and the student needs attention.
+
+The table below is mandatory for internal tests and recommended for external ones. A test must use a reserved code when the environment is the cause; otherwise the student is blamed. A successful measurement returns 0 even when it discovers an unexpected result, because checks decide academic correctness. For example, a format validator that can establish that a document is malformed returns 0 with that finding. A probe that needs to parse the document and cannot proceed returns 4.
 
 | Exit | Meaning |
 | ---: | --- |
@@ -111,16 +116,13 @@ A check can then decide whether zero matches is acceptable. For a recoverable li
 | 2 | Invalid invocation, missing required argument or invalid parameter value |
 | 3 | Supplied input cannot be read |
 | 4 | Unsupported or malformed input prevents measurement |
-| 5 | Required dependency unavailable, cause unspecified |
-| 6 | Test's own measurement deadline expired |
-| 7 | Unexpected internal test error |
-| 8 | Insufficient permissions, cause unspecified |
-| 9 | Insufficient resources, cause unspecified |
-| 10 | Output generation failed |
+| 6 | The measurement reached the test's own deadline, for example an HTTP request. For internal tests, Thot records it as `timed_out` |
+
+Internal tests no longer use 5, 7, 8, 9 and 10, because they did not say who was responsible. Use instead 101 for a missing dependency, 106 for permissions, 107 or 108 for resources, 114 for output that cannot be stored and 115 for an unexpected error of the test.
 
 ### Reserved infrastructure codes
 
-Reserve **101–119** for infrastructure. Use a specific code below when a known environment problem prevents the measurement. Keep the general codes above for failures without that diagnosis. For example, use 5 for an unresolved dependency failure and 101 when a required guest executable is missing. A network probe that successfully observes an unreachable target reports the finding with 0. HTTP and REST endpoint request deadlines are observations with `status: "timeout"` and exit 0. Code 113 remains for infrastructure operations and supervisor deadlines. Use 102 if missing guest networking prevents a different measurement.
+Use a specific code below when a known environment problem prevents the measurement. A network probe that successfully observes an unreachable target reports the finding with 0. An HTTP or REST endpoint that does not answer in time ends with code 6. Code 113 remains for infrastructure operations. Use 102 if missing guest networking prevents a different measurement.
 
 | Exit | Probable infrastructure problem | Suggested first check |
 | ---: | --- | --- |
@@ -138,13 +140,18 @@ Reserve **101–119** for infrastructure. Use a specific code below when a known
 | 112 | Infrastructure I/O failure | Filesystem, device and share health |
 | 113 | Required infrastructure operation timed out | Service health and operation deadline |
 | 114 | Required artifact storage unavailable | Attempt output mount and writability |
-| 115–119 | Reserved for future assignments | Leave unused |
+| 115 | The test itself failed unexpectedly | Report the defect with the diagnosis and stderr |
+| 116–119 | Reserved for future assignments | Leave unused |
 
-Internal tests must use assigned codes only. Unassigned internal values are contract violations and leave dependent grades pending. Preserve raw statuses from external programs. Do not infer infrastructure failure merely because a value is above 100. Record signal termination, launch failures and supervisor timeouts separately, without inventing a process exit code.
+Internal tests must use assigned codes only. External programs must avoid 101–119 unless they mean an infrastructure problem.
 
-When a workflow test is blocked, its diagnosis names the required earlier test that did not complete successfully or the required delivery that is unavailable. A blocked node was not launched. It is not itself an infrastructure failure.
+A test stopped by a signal has crashed and is treated as code 115. Thot records launch failures and time limits separately, without inventing an exit code.
 
-For a reserved diagnostic, show the instructor **probable infrastructure error**, the original exit code, its meaning, the affected test and attempt, and available stderr. Keep dependent grades pending for internal infrastructure failures. External programs may assign different meanings. Flag a matching external status for review and preserve its evidence. An exit-code check that would fail solely on that number stays pending. Independent stream checks can still resolve. Confirmed agent failures take precedence. Apply the configured retry policy only to failures independently classified as retryable.
+These rules apply to the test, not to a program that the test runs. `bash/run` ends with 0 and reports the code or signal of the submitted program as an observation, so a student's program can return 101 and be judged normally.
+
+When a workflow test is blocked, its diagnosis names the required earlier test that did not complete successfully or the required delivery that is unavailable. A blocked test was not launched. Its checks are not met if a result of the student blocked it, and pending if the infrastructure did.
+
+For a reserved code, the instructor sees **probable infrastructure error**, the original exit code, its meaning, the affected test and attempt, and available stderr. All checks on that test stay pending, except an `exit_code` check that expects exactly that number.
 
 ### Reliability and repeatability
 
@@ -167,17 +174,17 @@ Place the YAML list items from these pages under `platforms[].tests` in `definit
 
 ## Shared node settings
 
-Supply `id`, `test` and a `parameters` map. Standalone contracts can declare allowed short switches. Select them in order using the node’s optional `flags` list. Unknown parameters fail planning. Optional `name` and `description` describe the node. In `requires`, list distinct earlier test IDs on the same platform or availability gates such as `{delivery: ova}`. A result source must also appear as a required test. Optional `filter_grep` takes a Rust regex and `filter_jsonpath` must begin with `$.`. Keep the original streams for diagnosis.
+Supply `id`, `test` and a `parameters` map. Standalone contracts can declare allowed short switches. Select them in order using the node’s optional `flags` list. Unknown parameters fail planning. Optional `name` and `description` describe the node. In `requires`, list distinct earlier test IDs on the same platform or availability gates such as `{delivery: ova}`. A result source must appear earlier in the list; add it to `requires` only if the test needs it to succeed. Optional `filter_grep` takes a Rust regex and `filter_jsonpath` must begin with `$.`. Keep the original streams for diagnosis.
 
 Override these integers directly on the node or set inherited values under `test` at platform level. Values below are [built-in fallbacks](../../crates/thot-core/src/on_demand/settings.rs) before profile and project overrides. All ranges are inclusive.
 
 | Setting | Fallback | Range and meaning |
 | --- | ---: | --- |
-| `timeout_seconds` | 60 | 1–86,400 seconds per attempt, also bounded by remaining student time |
+| `timeout_seconds` | 60 | 1–86,400 seconds that the test may run on each attempt. See [time limits](../configuration.md#time-limits-and-cut-output) |
 | `retries` | 0 | 0–10 additional attempts for retryable failures |
 | `stdout_bytes` | 16,384 | 1–67,108,864 bytes of standard output |
 | `stderr_bytes` | 16,384 | 1–67,108,864 bytes of standard error |
 
 Text literals accept strings, booleans and finite numbers converted to text, up to 65,536 UTF-8 bytes each with no NUL. Quote numbers to preserve leading zeroes. Wrap text starting with `$.student` in `{literal: ...}` to pass it literally. Use actual integers and booleans for typed parameters.
 
-Native results include `exit_code`, `stdout` and `stderr`. Check timeout and truncation flags before parsing. Increase stream limits for large inventories. Invalid requests and infrastructure failures can prevent an observation entirely. See the [student expedient reference](student-expedient-reference.md) for persisted evidence. Run `thot validate` before dispatch and `thot report test_stats` after execution.
+Native results include `exit_code`, `stdout` and `stderr`. Thot marks tests that reached their time limit and output that was cut. Increase stream limits for large inventories. Invalid requests and infrastructure failures can prevent an observation entirely. See the [student expedient reference](student-expedient-reference.md) for persisted evidence. Run `thot validate` before dispatch and `thot report test_stats` after execution.

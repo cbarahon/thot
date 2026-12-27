@@ -868,6 +868,7 @@ checks:
         operation,
         node,
         parameters.as_object().unwrap(),
+        &Default::default(),
         Some("/run/thot/outputs/attempts/run-student-01-count-lines-1"),
     )
     .unwrap();
@@ -1032,6 +1033,7 @@ checks:
             .as_object()
             .unwrap()
             .clone(),
+        &Default::default(),
         None,
     )
     .unwrap();
@@ -1145,19 +1147,21 @@ fn standalone_catalog_resolves_schema_fixtures_before_building_nodes() {
     let assessment = fixture.root.join("definition/assessment.yaml");
     let source = fs::read_to_string(&assessment)
         .unwrap()
-        .replace("network: {student_tests: deny}", "network: {student_tests: allow, default: lab}")
         .replace(
-        "checks:\n",
-        r#"      - id: dependent
+            "network: {student_tests: deny}",
+            "network: {student_tests: allow, default: lab}",
+        )
+        .replace(
+            "checks:\n",
+            r#"      - id: dependent
         test: rest/request_from_result
-        requires: [divide]
         parameters:
           base_url: "http://example.invalid"
           path: /items
-          result_value: {from_result: {test: divide, field: "$.stdout", jsonpath: "$.id", on_missing: skip}}
+          result_value: {from_result: {test: divide, field: "$.stdout", jsonpath: "$.id"}}
 checks:
 "#,
-    );
+        );
     fs::write(&assessment, &source).unwrap();
     let compiled = fixture.compile().unwrap();
     let plan = serde_json::to_value(compiled).unwrap();
@@ -1166,9 +1170,22 @@ checks:
         "single_v1"
     );
     assert_eq!(
-        plan["plan"]["nodes"][5]["parameters"]["result_value"]["from_result"]["on_missing"],
-        "skip"
+        plan["plan"]["nodes"][5]["parameters"]["result_value"]["from_result"]["test"],
+        "divide"
     );
+    for (from, to, expected) in [
+        ("$.id\"}}", "$.id\", on_missing: skip}}", "delete this line"),
+        (
+            "{test: divide,",
+            "{test: dependent,",
+            "must be an earlier test",
+        ),
+    ] {
+        fs::write(&assessment, source.replace(from, to)).unwrap();
+        let error = fixture.compile().unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    fs::write(&assessment, &source).unwrap();
     assert_eq!(
         plan["plan"]["nodes"][5]["parameters"]["method"],
         json!({"text":["GET"]})
@@ -1182,6 +1199,7 @@ checks:
         &json!(boot),
         &json!({}),
         parameters.as_object().unwrap(),
+        &Default::default(),
         Some("/work/output"),
     )
     .unwrap();
@@ -1196,18 +1214,6 @@ checks:
             "--output_dir",
             "/work/output"
         ]
-    );
-
-    fs::write(
-        &assessment,
-        source.replace("requires: [divide]", "requires: []"),
-    )
-    .unwrap();
-    assert!(
-        fixture
-            .compile()
-            .unwrap_err()
-            .contains("earlier required test")
     );
 }
 
@@ -1396,7 +1402,7 @@ fn longest_time_includes_vm_start_and_retries() {
     );
     assert_eq!(
         fixture.compile().unwrap().longest_student_time(),
-        Duration::from_secs(4 * (boot + 90) + 3 * boot + 100)
+        Duration::from_secs(4 * (boot + 90) + 3 * (boot + 100))
     );
 }
 

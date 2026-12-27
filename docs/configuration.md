@@ -442,7 +442,7 @@ All roots except profiles accept the full `settings` mapping. Profiles accept on
 | `runtime.host_command_timeout_seconds` | O 300 | Duration for a host provider command |
 | `runtime.agent_idle_seconds` | O 120 | Duration without a heartbeat before treating the guest agent as unreachable |
 | `runtime.guest_boot_timeout_seconds` | O 180 | Duration to obtain an authenticated guest connection |
-| `runtime.transfer_timeout_seconds` | O 3600 | Duration per input or artifact transfer, in addition to the enclosing node deadline |
+| `runtime.transfer_timeout_seconds` | O 3600 | Duration per input or artifact transfer. It is not part of the time of a test: files are copied before its clock starts. Reaching it is an infrastructure problem |
 | `delivery.max_bytes` | O 134217728 | 1–68719476736 bytes per delivery, sum regular files for a directory |
 | `delivery.max_files` | O 10000 | 1–100000 regular files per delivery, reject symlinks and special files |
 
@@ -588,11 +588,39 @@ For example, given an executable declaring `h`, `c` and an integer `min_lines`, 
 | `tests[].flags` | O `[]` | Executable tests only. Ordered list of distinct declared ASCII letters, case-sensitive. `[h, c]` emits `-h -c`. No dashes, bundles or attached values. |
 | `tests[].requires` | O `[]` | List of prerequisites, all must hold |
 | `tests[].filter_jsonpath`, `tests[].filter_grep` | O each absent | Structured extraction then text filtering. Each accepts one expression, an ordered list or a label-to-expression map |
-| `timeout_seconds` | O 60 | Duration per attempt, including acquisition or transfer when used |
+| `timeout_seconds` | O 60 | Maximum time that the test itself may run on each attempt. See [time limits](#time-limits-and-cut-output). For `delivery/acquire` and `delivery/transfer`, it limits that step |
 | `retries` | O 0 | 0–10 additional attempts for retryable operational failures. Keep attempt history |
-| `stdout_bytes`, `stderr_bytes` | O each 16384 | 1–67108864 bytes per captured stream. Flag truncation separately for each |
+| `stdout_bytes`, `stderr_bytes` | O each 16384 | 1–67108864 bytes per captured stream. The first part is saved and the rest is discarded; the program continues. Reported separately for each |
 
-The four timeout, retry and stream-limit properties are legal in `settings.test`, `platforms[].test` and directly on each test. A catalog operation may supply its own timeout and retry fallback before configuration layers are applied. A configured release-wide value therefore overrides that fallback. Capture bounded raw streams separately. Derived filters operate on captured data and produce YAML views. A failed filter records a processing diagnostic. Preserve original evidence and leave dependent results pending when required information was lost to truncation.
+The four timeout, retry and stream-limit properties are legal in `settings.test`, `platforms[].test` and directly on each test. A catalog operation may supply its own timeout and retry fallback before configuration layers are applied. A configured release-wide value therefore overrides that fallback. Capture bounded raw streams separately. Derived filters operate on captured data and produce YAML views. A failed filter records a processing diagnostic. Preserve original evidence.
+
+#### Time limits and cut output
+
+`timeout_seconds` has two uses: to assess speed, and to protect the run from programs that never end. The second needs no configuration, because the default is 60 seconds. For the first, for example "calculate the result in less than 3 seconds":
+
+```yaml
+# In platforms[0].tests; the other fields of the test are unchanged
+- id: calculate
+  test: bash/run
+  timeout_seconds: 3
+
+# In checks
+finished-in-time:
+  tests: [calculate]
+  operation: exit_code
+  parameters: {equals: 0}
+correct-result:
+  tests: [calculate]
+  operation: regex
+  parameters: {field: stdout, pattern: '^42\s*$'}
+```
+
+Both checks are needed, because a program can print the right result and then keep running. To give points only when both are met, put them in a rubric with `calculation: min`.
+
+- The clock starts when the test process starts. Starting the VM and copying files do not count.
+- Every attempt gets the full time. A test that reaches its time limit is not retried.
+- Only elapsed time counts, also for programs that use several cores. A higher limit on processor time, `timeout_seconds` × virtual processors plus a margin, protects the computer.
+- Output longer than `stdout_bytes` or `stderr_bytes` is cut, and checks use the saved part. The student file reports it in `diagnosis` and [`output_cut`](reference/student-expedient-reference.md). Cut JSON normally cannot be read, so a check that needs it is not met: raise the limit and run the test again.
 
 **Prerequisites.** Each entry is one of the following forms. Reject forward references, cycles and cross-platform test references. The initial implementation can support one platform and reject additional entries with a clear diagnostic.
 
@@ -621,13 +649,26 @@ A supplied scalar is literal except a whole string beginning with `$.student`, w
 | `literal` | R in literal form | Scalar escaped from selector processing, for example `{literal: "$.student.name"}` |
 | `delivery` | R in delivery form | Logical delivery ID for a staged file or directory of matching kind |
 | `artifact.test`, `artifact.output` | R both in artifact form | Earlier producer ID and declared output ID. Use the same student and platform, or an explicitly published read-only shared artifact |
-| `from_result.test` | R in result form | Earlier test ID on the same platform for this student |
+| `from_result.test` | R in result form | Earlier test ID on the same platform for this student. It does not have to be in `requires`, and its exit code does not matter |
 | `from_result.field` | R | `$.stdout`, `$.stderr` or `$.exit_code` |
 | `from_result.jsonpath`, `from_result.regex` | C exactly one | JSONPath on structured content or regex on the selected observation field's text. Convert exit status to decimal text for regex |
 | `from_result.group` | O 0 with regex only | Nonnegative capture index, 0 means the whole match. Validate index at compile time |
-| `from_result.on_missing` | O `error` | `error` or `skip` for a valid expression with zero matches |
 
-Student-property selectors and result JSONPath and regex bindings are available on standalone test parameters. A probe can set `on_missing: skip` to skip when a successfully recorded observation has no matching value. Malformed expressions and ambiguous singular selections remain errors. The test receives selected values as CLI text and owns semantic parsing. File and directory parameters can receive selected text when the professor chooses that binding; delivery and artifact bindings remain available for Thot-staged inputs. Artifact binding support and cross-platform publication remain separate capabilities.
+Student-property selectors and result JSONPath and regex bindings are available on standalone test parameters. Malformed expressions are rejected before the run. The test receives selected values as CLI text and owns semantic parsing. File and directory parameters can receive selected text when the professor chooses that binding; delivery and artifact bindings remain available for Thot-staged inputs. Artifact binding support and cross-platform publication remain separate capabilities.
+
+A test always runs, whatever the number of values found:
+
+| Values found | What the test receives | Typical result of an internal test |
+| --- | --- | --- |
+| None | The command without that option | Code 2, missing argument; a check for code 0 is not met |
+| One | `--disk_id disk-0` | Runs normally |
+| Several | `--disk_id` once for each value | Code 2, if it accepts only one |
+
+The diagnosis names the missing value and the test that should have produced it. An external test may choose to continue without the value.
+
+There is one exception. If the earlier test has no result because of the infrastructure, for example because the VM was lost or it ended with a [reserved code](reference/tests-reference.md#reserved-infrastructure-codes), the later test does not run and its checks stay pending.
+
+`from_result` only passes a value. To run a test only if an earlier one ended with code 0, use `requires`. The `on_missing` setting of older versions no longer exists: delete that line.
 
 ### Checks and marks
 
@@ -636,7 +677,7 @@ Evaluation reads persisted observations and, under ADR 0017, the frozen student 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
 | `checks.<id>.tests` | R | Unique test ID list. Empty only for instructor review or independent CSV import |
-| `checks.<id>.operation` | O `exit_code` | `exit_code`, `regex`, `jsonpath`, `review`, `import/csv` or a compatible installed check |
+| `checks.<id>.operation` | O `exit_code` | `exit_code`, `regex`, `jsonpath`, `timed_out`, `output_cut`, `review` or `import/csv` |
 | `checks.<id>.parameters` | O `{}` | Operation-specific map below. Required children depend on operation |
 | `checks.<id>.decode` | O `none` | `none` or `stdout`. JSONPath checks require `stdout` and parse the test's complete stdout as JSON |
 | `checks.<id>.match` | O `all` | `all`, `any`, `one`, `none` or `majority` across selected tests. Strict majority exceeds half |
@@ -646,17 +687,37 @@ Evaluation reads persisted observations and, under ADR 0017, the frozen student 
 | `marks.<id>.formula` | R | Safe arithmetic expression over declared variable names. Supports decimal constants, parentheses, `+ - * /`, unary signs, `abs(x)`, `min(x, y, ...)`, and `max(x, y, ...)`; executable code is never evaluated |
 | `applicable_if`, `round_digits` | Deferred; rejected | These fields are reserved for later work and are rejected during planning |
 
-Marks can combine test observations with student operands under ADR 0017. For example, `values: {actual: {test: disk-probe, jsonpath: $.disk.bytes}, required: 100}` can be paired with `formula: max(0, 1 - abs(actual - required) / required)` to score relative size error. All mark values must resolve to `0..=1`; unresolved tests, invalid JSON, missing numeric paths, and invalid arithmetic yield pending results. `applicable_if` and `round_digits` are specified for later work and are rejected during planning today.
+Marks can combine test observations with student operands under ADR 0017. For example, `values: {actual: {test: disk-probe, jsonpath: $.disk.bytes}, required: 100}` can be paired with `formula: max(0, 1 - abs(actual - required) / required)` to score relative size error. All mark values must resolve to `0..=1`; a test without a result because of the infrastructure leaves the mark pending. Output that cannot be read, including invalid JSON or a missing numeric path, gives 0. Invalid arithmetic, such as a zero divisor, or a result out of range stays pending. `applicable_if` and `round_digits` are specified for later work and are rejected during planning today.
 
 | Check operation | Complete built-in parameter contract |
 | --- | --- |
-| `exit_code` | Optional integer `equals`, default 0, range 0–255. Compare with the observed exit status, preserving submitted child statuses. Infrastructure failures leave dependent results pending |
+| `exit_code` | Optional integer `equals`, default 0, range 0–255. Compare with the observed exit status; for `bash/run`, that of the submitted program. Not met if the test reached its time limit or the program was stopped by a signal |
+| `timed_out` | Required Boolean `equals`. Compare with whether the test reached its own time limit. For example, a server that must keep running passes with `{equals: true}` |
+| `output_cut` | Required Boolean `equals`. Optional `field`, `stdout` (default) or `stderr`. Compare with whether that output was cut at its limit. Use `{field: stdout, equals: false}` to require complete output |
 | `regex` | Required string `pattern`, compiled regex. Optional `field` defaults to `stdout`, also accepts `stderr`. Pass on a match |
-| `jsonpath` | In the baseline form, required string `predicate`, supported JSONPath filter against complete JSON stdout. Pass when at least one array row matches. Filters support `&&`, scalar `==`/`!=`, and numeric `>`, `>=`, `<`, `<=`; for example `$.partitions[?(@.size_bytes >= 104857600 && @.size_bytes <= 524288000)]` |
+| `jsonpath` | In the baseline form, required string `predicate`, supported JSONPath filter against JSON stdout. Not met if stdout is not valid JSON. Pass when at least one array row matches. Filters support `&&`, scalar `==`/`!=`, and numeric `>`, `>=`, `<`, `<=`; for example `$.partitions[?(@.size_bytes >= 104857600 && @.size_bytes <= 524288000)]` |
 | `review` | Optional label `prompt`, default check ID. Await a durable instructor verdict; use `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]` after the run becomes terminal |
 | `import/csv` | Required `file` under `definition/` and `column` header. Optional `key` defaults to `student_id`, also accepts `external_id` from student properties. Require one matching row with 0 or 1 |
 
-A zero divisor, out-of-range mark, missing review or unresolved required observation yields pending with a diagnostic. Check failure on complete evidence can yield zero. Infrastructure failures propagate pending to dependent results. Missing submission, timeout and operational failure remain distinct. JSONPath checks parse the raw complete stdout stream as JSON; they do not depend on a human-readable report or a separate observation wrapper.
+Thot saves what tests produce and does not judge it; checks do. A failure of the student gives a mark. A result stays pending only when the infrastructure prevented the test from running or finishing, or when the test says so with a reserved code.
+
+| Situation | Check result |
+| --- | --- |
+| Test reached its own time limit | Judged using the output saved until then |
+| Same, and the check expects exit code 0 | Not met |
+| Output was cut at its limit | Judged using the saved part |
+| VM start, transfer or download reached a time limit | Pending |
+| Test did not answer and the guest was lost | Pending |
+| Required test did not end with code 0, or reached its time limit | Not met |
+| Required test could not finish because of the infrastructure | Pending |
+| Output is not valid JSON or text | Not met |
+| Test ends with codes 1–100, or 120–255 | Judged by the check, as any other result |
+| Test ends with a reserved code, 101–119, or is stopped by a signal | Pending, and the student needs attention |
+| Same, but the check expects exactly that code | Met |
+| The program run by `bash/run` ends with any code or is stopped by a signal | Judged by the check |
+| Missing submission | Pending; see `not_delivered_mark` |
+
+The rules are the same for internal and external tests. If a test was blocked for several reasons, a problem of the infrastructure takes priority. A zero divisor, an out-of-range mark or a missing review also yields pending.
 
 For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rubrics, and grades from the current assessment rules and committed test evidence. It updates that existing run and does not execute workflow tests or create another run. Existing instructor review decisions are retained, and a reviewed check's definition cannot be changed by reevaluation. Without an ID, the project-selected run is used. The project definition, selected instance and roster, effective settings sources, and any local delivery directories used to validate current assignments must remain available. Installed provider binaries and test executables are not required.
 
@@ -666,10 +727,10 @@ For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rub
 | --- | --- | --- |
 | `rubrics.<id>.criteria` | R | Nonempty list of distinct criterion inputs |
 | `criteria[].input` | R | Check or mark ID |
-| `criteria[].weight` | O 1 | Finite positive relative weight for `weighted_avg` or points for `weighted_sum`. Omit for unweighted calculations |
+| `criteria[].weight` | O 1 | Finite positive relative weight for `weighted_avg` or points for `weighted_sum`. Omit it with `min` |
 | `grades.<id>.rubrics` | R | Nonempty unique rubric ID list, one grade per overall score or learning outcome |
 | `grades.<id>.weights` | O all 1 | Positive finite numbers aligned with rubrics for weighted calculations only |
-| `calculation` | O `weighted_avg` | On rubrics or grades, `avg`, `weighted_avg`, `weighted_sum`, `sum`, `min`, `max`, `median`, `p1`–`p99` or compatible installed calculation |
+| `calculation` | O `weighted_avg` | On rubrics, `weighted_avg`, `weighted_sum` or `min`. On grades, only `weighted_avg` |
 | `scale` | O 10 | Positive finite maximum score per rubric or grade |
 | `applicable_if`, `round_digits` | Deferred; rejected | Reserved for later work and rejected during planning |
 | `grades.<id>.not_delivered_mark` | O null | Null holds the grade for review. A number from 0 through the grade scale explicitly assigns that score for confirmed missing required work on which this grade depends |
@@ -678,7 +739,7 @@ For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rub
 
 Report command formats are selected separately by CLI flags. The migrated CLI currently emits terminal, CSV, YAML and JSON matrices/statistics, student and instructor PDFs, and Moodle CSV. Those command outputs do not make the corresponding `reports.formats` or `reports.view` YAML settings available. HTML output is not currently implemented.
 
-For grades, divide each rubric score by its scale first. For averages, extrema, median and percentiles multiply the normalized result by the destination scale. Weighted averages divide by the sum of included weights. Median averages the middle pair for even counts. Percentiles use linear interpolation at index `(n−1) × p/100` in ascending order. Sums add normalized inputs as points, multiplying by weights for weighted sums. Validate that maximum possible points fit the scale. With no applicable inputs the result is inapplicable. Propagate operational pending before applying missing-work policy. Do not silently clamp or round.
+For grades, divide each rubric score by its scale first. Weighted averages divide by the sum of included weights and multiply by the destination scale. `min` multiplies the lowest input by the scale, so one criterion not met gives 0. Weighted sums add the inputs multiplied by their weights, as points. Validate that maximum possible points fit the scale. With no applicable inputs the result is inapplicable. Propagate operational pending before applying missing-work policy. Do not silently clamp or round.
 
 In the example, `count-lines` returning the text `3` yields check 1, mark 1, rubric 10 and final grade 10. A measured count of 2 yields 0. Confirmed absence leaves the grade unset with a missing-submission reason. A failed transfer also leaves it unset with an infrastructure reason. A projection does not authenticate the reader. Keep signed full-evidence archives for instructors and exclude credentials, disposable runtime and staged copies.
 

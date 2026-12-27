@@ -761,7 +761,7 @@ async fn execute_standalone(
         command,
         stdout_limit,
         stderr_limit,
-        started + Duration::from_millis(launch.timeout_ms),
+        Duration::from_millis(launch.timeout_ms),
     );
     tokio::pin!(execution);
     let mut message = [0; 1024];
@@ -903,11 +903,19 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// Run one test and keep the first part of its output.
+///
+/// # Parameters
+/// - `command`: prepared process.
+/// - `stdout_limit`, `stderr_limit`: bytes to keep. The rest is read and discarded.
+/// - `limit`: time that the process may run, counted from its start.
+///
+/// The status is empty when the process reached `limit`. Its output is kept in every case.
 async fn supervise(
     mut command: Command,
     stdout_limit: usize,
     stderr_limit: usize,
-    deadline: Instant,
+    limit: Duration,
 ) -> io::Result<(Option<std::process::ExitStatus>, Captured, Captured)> {
     command
         .stdin(Stdio::null())
@@ -915,6 +923,7 @@ async fn supervise(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn()?;
+    let deadline = Instant::now() + limit;
     let group = ProcessGroup(
         child
             .id()
@@ -1750,7 +1759,7 @@ mod tests {
         "#,
         ]);
         let started = Instant::now();
-        let (status, out, err) = supervise(command, 7, 9, started + Duration::from_secs(3))
+        let (status, out, err) = supervise(command, 7, 9, Duration::from_secs(3))
             .await
             .unwrap();
         assert_eq!(status.unwrap().code(), Some(7));
@@ -1764,10 +1773,9 @@ mod tests {
         command
             .process_group(0)
             .args(["-c", "printf started; sleep 30"]);
-        let (status, out, _) =
-            supervise(command, 32, 32, Instant::now() + Duration::from_millis(150))
-                .await
-                .unwrap();
+        let (status, out, _) = supervise(command, 32, 32, Duration::from_millis(150))
+            .await
+            .unwrap();
         assert!(status.is_none());
         assert_eq!(out.bytes, b"started");
     }
@@ -1776,7 +1784,7 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         let mut command = Command::new("/bin/sh");
         command.process_group(0).args(["-c", "kill -TERM $$"]);
-        let (status, _, _) = supervise(command, 16, 16, Instant::now() + Duration::from_secs(2))
+        let (status, _, _) = supervise(command, 16, 16, Duration::from_secs(2))
             .await
             .unwrap();
         let status = status.unwrap();
@@ -1796,12 +1804,7 @@ mod tests {
             pid_path.display()
         ));
         command.as_std_mut().process_group(0);
-        let task = tokio::spawn(supervise(
-            command,
-            1024,
-            1024,
-            Instant::now() + Duration::from_secs(30),
-        ));
+        let task = tokio::spawn(supervise(command, 1024, 1024, Duration::from_secs(30)));
         tokio::time::timeout(Duration::from_secs(2), async {
             while !pid_path.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;

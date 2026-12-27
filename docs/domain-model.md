@@ -86,7 +86,7 @@ The domain model explicitly distinguishes **project-specific runtime artifacts**
 - **Parameter Specification & Binding (`thot.dev/v4`)**:
   - `ParameterSpec`: `kind` (`any`, `text`, `url`, `account`, `file`, `directory`, `query`, `integer`, `boolean`), `cardinality` (`one`/`many`), `required`, `default`, `max_bytes`.
   - **Student Selectors (`$.student...`)**: JSONPath resolved against joined student/assignment context (escaped via `{literal: ...}`; `query` parameters stay literal). Zero matches omit the parameter; scalar multi-matches hold the test pending.
-  - **Deferred Result Binding (`from_result`)**: Binds value parameters from `stdout`, `stderr`, or `exit_code` of an earlier same-platform test via `jsonpath` or `regex` (`group`), with `on_missing: skip` for optional consumers. Shared folders are the only current cross-platform file-sharing mechanism; record provenance for shared files.
+  - **Deferred Result Binding (`from_result`)**: Binds value parameters from `stdout`, `stderr`, or `exit_code` of an earlier same-platform test via `jsonpath` or `regex` (`group`). If no value is found, the test runs without that parameter. Shared folders are the only current cross-platform file-sharing mechanism; record provenance for shared files.
 
 ## 3. Assessment Hierarchy
 
@@ -144,7 +144,7 @@ flowchart TD
 - **Test States**: `passed` / `completed`, `failed`, `skipped` (with recorded reason), `not_delivered`, `timed_out`, `error`, `cancelled`, `infrastructure_pending`.
 - **Deliverable Availability States**: `expected_not_acquired`, `available`, `missing_submission`, `acquisition_failed`, `released`, `cleanup_failed`.
 
-> **Core Invariant**: An unsatisfied prerequisite due to a missing student submission is distinct from an infrastructure or acquisition failure, and neither may automatically produce a `0` mark.
+> **Core Invariant**: An unsatisfied prerequisite due to a missing student submission is distinct from an infrastructure or acquisition failure, and neither may automatically produce a `0` mark. A prerequisite not met because of the student's own work, such as a program that does not compile, does: the checks of the blocked test are not met.
 # Student expedient and runtime evidence
 
 The instructor-facing `<student-id>.yaml` is a compact, stable summary in this order: student information; deliveries; tests; checks; marks; rubrics; grades. It does not duplicate project prerequisites, workflow node scheduling state, delivery availability state, attempt numbering, or evaluation data on tests. Acquisition tests are the source of truth for whether a delivery source was available; their exit code is zero on successful acquisition and nonzero on an unavailable or failed source, with the reason in stderr or diagnosis.

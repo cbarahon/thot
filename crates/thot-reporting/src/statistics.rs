@@ -179,7 +179,6 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
     let mut observed_signals = 0;
     let mut unavailable = 0;
     let mut runner_errors = 0;
-    let mut review_hints = 0;
     let mut durations = Vec::new();
     for expedient in expedients {
         let result = expedient.report["test_results"]
@@ -192,9 +191,9 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
             .unwrap_or("not_run");
         match status {
             "passed" => passed += 1,
-            "failed" => failed += 1,
+            "failed" | "timed_out" => failed += 1,
             "input_unavailable" | "not_delivered" => unavailable += 1,
-            "error" | "timed_out" | "cancelled" => errors += 1,
+            "error" | "cancelled" => errors += 1,
             "skipped" => skipped += 1,
             "running" => running += 1,
             _ => pending += 1,
@@ -202,7 +201,6 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
         if let Some(result) = result {
             observed_signals += usize::from(status == "failed" && result["signal"].is_i64());
             runner_errors += usize::from(status == "error" && result["runner_exit_code"].is_i64());
-            review_hints += usize::from(result["reason_code"] == "external_status_review");
         }
         if let Some(duration) = result.and_then(|row| row["duration_ms"].as_u64()) {
             durations.push(duration as f64);
@@ -249,7 +247,6 @@ fn test_statistic(name: &str, run: &Run, expedients: &[ExpedientData]) -> Value 
         "inputs_unavailable": unavailable,
         "runner_errors": runner_errors,
         "observed_signals": observed_signals,
-        "review_hints": review_hints,
         "skipped": skipped,
         "pending": pending,
         "running": running,
@@ -421,10 +418,14 @@ fn test_matrix(names: &[String], expedients: &[ExpedientData]) -> Value {
                             .unwrap_or(reason);
                         return (name.clone(), json!(diagnostic));
                     }
-                    let value = row
+                    let mut value = row
                         .and_then(|row| row["status"].as_str())
                         .map(test_matrix_marker)
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .to_owned();
+                    if row.is_some_and(|row| !crate::saved::array(&row["output_cut"]).is_empty()) {
+                        value.push_str(" (output cut)");
+                    }
                     (name.clone(), json!(value))
                 })
                 .collect::<serde_json::Map<_, _>>();
@@ -527,7 +528,8 @@ fn test_matrix_marker(status: &str) -> &'static str {
     match status {
         "passed" => "Ok",
         "not_delivered" => "Missing",
-        "failed" | "error" | "timed_out" | "cancelled" => "X",
+        "timed_out" => "Timeout",
+        "failed" | "error" | "cancelled" => "X",
         "running" => "R",
         _ => "",
     }

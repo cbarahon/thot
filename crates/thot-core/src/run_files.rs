@@ -14,10 +14,16 @@ pub enum ReasonCode {
     StudentInputUnavailable,
     RetryableTransport,
     ConfirmedNotDelivered,
+    /// Only in old records: an external test ended with a reserved code.
     ExternalStatusReview,
     TestFailure,
     InfrastructureFailure,
-    TimedOut,
+    /// The test itself used all its time. This is a result, judged by the checks.
+    TestTimeout,
+    /// A VM start, a copy or an answer took too long. The result stays pending.
+    /// Records written before the two kinds were separated say `timed_out`.
+    #[serde(alias = "timed_out")]
+    InfrastructureTimeout,
     Cancelled,
     Interrupted,
 }
@@ -29,7 +35,7 @@ pub enum ReasonCode {
 pub fn legacy_reason_code(outcome: &str, diagnostic: Option<&str>) -> Option<ReasonCode> {
     match outcome {
         "missing" | "not_delivered" => Some(ReasonCode::ConfirmedNotDelivered),
-        "timed_out" => Some(ReasonCode::TimedOut),
+        "timed_out" => Some(ReasonCode::InfrastructureTimeout),
         "cancelled" => Some(ReasonCode::Cancelled),
         "interrupted" => Some(ReasonCode::Interrupted),
         "invalid_input" if diagnostic.is_some_and(|message| message.contains("student input")) => {

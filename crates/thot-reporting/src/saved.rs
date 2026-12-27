@@ -13,6 +13,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use thot_core::native_test::RESERVED_EXIT_CODES;
 use thot_core::run_files::{
     ReasonCode, decode_id, encode_id, evaluation_plan_snapshot, execution_plan_digest,
     legacy_reason_code, student_expedient_filename, valid_run_id,
@@ -116,6 +117,8 @@ pub(crate) struct Stream {
     pub path: String,
     bytes: u64,
     sha256: String,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -395,10 +398,19 @@ impl Attempt {
     }
 
     /// Translate the operational outcome and process code into a legacy report status.
+    ///
+    /// `error` means that the infrastructure prevented the result. Everything else, including
+    /// a test that used all its time, is a normal result.
     pub(crate) fn status(&self) -> &str {
         let reason_code = self.reason_code();
+        // The test itself crashed or ended with a reserved code, in records of any version.
+        let unusable = self.runner_signal.is_some()
+            || self
+                .runner_exit_code
+                .is_some_and(|code| RESERVED_EXIT_CODES.contains(&code));
         match self.outcome.as_str() {
-            "completed" if reason_code == Some(ReasonCode::ExternalStatusReview) => "review",
+            "completed" | "test_error" if unusable => "error",
+            "test_error" => "failed",
             "completed" if self.signal.is_none() && self.exit_code.unwrap_or(0) == 0 => "passed",
             "completed" => "failed",
             "missing" | "not_delivered" => "not_delivered",
@@ -406,10 +418,19 @@ impl Attempt {
                 "input_unavailable"
             }
             "skipped" => "skipped",
-            "timed_out" => "timed_out",
+            "timed_out" if reason_code == Some(ReasonCode::TestTimeout) => "timed_out",
             "cancelled" => "cancelled",
             _ => "error",
         }
+    }
+
+    /// Name the output streams that were longer than their limit.
+    pub(crate) fn output_cut(&self) -> Vec<&'static str> {
+        [("stdout", &self.stdout), ("stderr", &self.stderr)]
+            .into_iter()
+            .filter(|(_, stream)| stream.truncated)
+            .map(|(name, _)| name)
+            .collect()
     }
 
     /// Return the recorded duration in milliseconds for this attempt.

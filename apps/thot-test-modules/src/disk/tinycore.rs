@@ -167,8 +167,10 @@ fn inspect_bytes(compressed: &[u8], image_name: &str) -> Result<Option<TinyCoreI
     flate2::read::GzDecoder::new(compressed)
         .take(MAX_EXPANDED + 1)
         .read_to_end(&mut expanded)
-        .map_err(|error| ModuleError::Infrastructure {
-            message: format!("Tiny Core initramfs is not a valid gzip stream: {error}"),
+        .map_err(|error| {
+            unreadable(format!(
+                "Tiny Core initramfs is not a valid gzip stream: {error}"
+            ))
         })?;
     if expanded.len() as u64 > MAX_EXPANDED {
         return Err(cpio_error(
@@ -346,9 +348,7 @@ fn parse_newc(bytes: &[u8]) -> Result<ParsedCpio, ModuleError> {
 }
 
 fn cpio_error(message: &str) -> ModuleError {
-    ModuleError::Infrastructure {
-        message: message.into(),
-    }
+    unreadable(message)
 }
 
 fn finding(message: impl Into<String>) -> Observation {

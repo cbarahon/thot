@@ -5,8 +5,9 @@ use std::{collections::BTreeMap, path::Path, process::ExitCode};
 pub fn invalid_invocation() -> ExitCode {
     ExitCode::from(2)
 }
+/// The declared output files cannot be stored: a problem of the environment.
 pub fn output_failure() -> ExitCode {
-    ExitCode::from(10)
+    ExitCode::from(114)
 }
 
 /// Parse a dedicated executable's named options, preserving repeated values.

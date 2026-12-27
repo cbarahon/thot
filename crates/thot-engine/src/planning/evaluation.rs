@@ -83,6 +83,15 @@ pub(crate) enum Predicate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         student_property: Option<String>,
     },
+    /// Whether the test reached its own time limit.
+    TimedOut {
+        equals: bool,
+    },
+    /// Whether `field` was longer than its limit, so that only the first part was saved.
+    OutputCut {
+        field: String,
+        equals: bool,
+    },
     Review {
         prompt: String,
     },
@@ -229,20 +238,26 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             }
             "regex" => {
                 keys(&parameters, &field, &["field", "pattern"])?;
-                let stream = parameters
-                    .get("field")
-                    .map(|value| string(value, &format!("{field}.field")))
-                    .transpose()?
-                    .unwrap_or("stdout");
-                if !matches!(stream, "stdout" | "stderr") {
-                    return Err(format!("{field}.field: expected stdout or stderr"));
-                }
+                let stream = output_field(&parameters, &field)?;
                 let regex = string(&parameters["pattern"], &format!("{field}.pattern"))?;
                 let pattern =
                     Regex::new(regex).map_err(|error| format!("{field}.pattern: {error}"))?;
                 Predicate::Regex {
                     field: stream.to_owned(),
                     pattern,
+                }
+            }
+            "timed_out" => {
+                keys(&parameters, &field, &["equals"])?;
+                Predicate::TimedOut {
+                    equals: boolean(&parameters, "equals", &field)?,
+                }
+            }
+            "output_cut" => {
+                keys(&parameters, &field, &["field", "equals"])?;
+                Predicate::OutputCut {
+                    field: output_field(&parameters, &field)?.to_owned(),
+                    equals: boolean(&parameters, "equals", &field)?,
                 }
             }
             "jsonpath" => {
@@ -449,9 +464,9 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
         )?;
         reject_extras(value, &path)?;
         let calculation = value["calculation"].as_str().unwrap_or("weighted_avg");
-        if !matches!(calculation, "weighted_avg" | "weighted_sum") {
+        if !matches!(calculation, "weighted_avg" | "weighted_sum" | "min") {
             return Err(format!(
-                "{path}.calculation: expected weighted_avg or weighted_sum for rubrics"
+                "{path}.calculation: expected weighted_avg, weighted_sum or min for rubrics"
             ));
         }
         let scale = positive(value.get("scale"), 10.0, &format!("{path}.scale"))?;
@@ -468,6 +483,11 @@ pub(super) fn compile(assessment: &Value, nodes: &[Node]) -> Result<Evaluation> 
             if (!checks.contains_key(input) && !marks.contains_key(input)) || !seen.insert(input) {
                 return Err(format!(
                     "{field}.input: unknown or duplicate check {input:?}"
+                ));
+            }
+            if calculation == "min" && criterion.get("weight").is_some() {
+                return Err(format!(
+                    "{field}.weight: not used with min; delete this line"
                 ));
             }
             let weight = positive(criterion.get("weight"), 1.0, &format!("{field}.weight"))?;
@@ -614,6 +634,26 @@ fn operation(value: &Value, key: &str, expected: &str, path: &str) -> Result<()>
         return Err(format!("{path}.{key}: only {expected} is supported"));
     }
     Ok(())
+}
+
+/// Read which output stream a check uses. The default is `stdout`.
+fn output_field<'a>(parameters: &'a Value, path: &str) -> Result<&'a str> {
+    let stream = parameters
+        .get("field")
+        .map(|value| string(value, &format!("{path}.field")))
+        .transpose()?
+        .unwrap_or("stdout");
+    if !matches!(stream, "stdout" | "stderr") {
+        return Err(format!("{path}.field: expected stdout or stderr"));
+    }
+    Ok(stream)
+}
+
+/// Read a required true or false value.
+fn boolean(value: &Value, key: &str, path: &str) -> Result<bool> {
+    value[key]
+        .as_bool()
+        .ok_or_else(|| format!("{path}.{key}: expected true or false"))
 }
 
 fn positive(value: Option<&Value>, default: f64, field: &str) -> Result<f64> {

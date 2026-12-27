@@ -84,9 +84,8 @@ impl CompiledPlan {
     }
     /// Return the longest time that one student can take, for `thot run --plan`.
     ///
-    /// Every attempt may have to start the VM again, and each start has its own limit. The
-    /// time of a test starts when the VM is ready and is shared by its retries. The seconds
-    /// needed to save results and remove the VM are not included.
+    /// Every attempt may have to start the VM again, and has the full time of the test. The
+    /// seconds needed to copy files, save results and remove the VM are not included.
     pub fn longest_student_time(&self) -> Duration {
         let seconds = |value: &Value| value.as_u64().unwrap_or_default();
         let boot = seconds(&self.plan.settings["runtime"]["guest_boot_timeout_seconds"]);
@@ -95,12 +94,13 @@ impl CompiledPlan {
                 .nodes
                 .iter()
                 .map(|node| {
-                    let starts = if node.operation == "delivery/release" {
+                    let boot = if node.operation == "delivery/release" {
                         0
                     } else {
-                        seconds(&node.settings["retries"]) + 1
+                        boot
                     };
-                    boot * starts + seconds(&node.settings["timeout_seconds"])
+                    let attempts = seconds(&node.settings["retries"]) + 1;
+                    attempts * (boot + seconds(&node.settings["timeout_seconds"]))
                 })
                 .sum(),
         )
