@@ -621,7 +621,7 @@ fn percentile(values: &[f64], percentile: f64) -> Option<f64> {
 
 /// Return the percentage that `part` represents out of `total`.
 fn percentage(part: usize, total: usize) -> Option<f64> {
-    (total > 0).then(|| part as f64 * 100.0 / total as f64)
+    (total > 0).then_some(part as f64 * 100.0 / total as f64)
 }
 
 /// Index the test statuses of a delivery `report` by test ID.

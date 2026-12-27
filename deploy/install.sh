@@ -32,7 +32,9 @@ if [[ ${1:-} == --archive ]]; then
 else
  [[ $# == 0 ]] || fail "usage: $0 [--archive RELEASE_ARCHIVE | --uninstall]"
  version=${THOT_VERSION:-latest}
- if [[ $version == latest ]]; then release_url=https://github.com/cbarahon/thot/releases/latest/download
+ if [[ $version == latest ]]; then
+  release_url=https://github.com/cbarahon/thot/releases/latest/download
+  echo "thot installer: 'latest' leaves out test releases (v0.x). To install one: sudo THOT_VERSION=vX.Y.Z bash $0" >&2
  else [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid THOT_VERSION"; release_url="https://github.com/cbarahon/thot/releases/download/$version"; fi
  curl --fail --location --silent --show-error --retry 3 "$release_url/$asset" -o "$stage_dir/$asset"
  curl --fail --location --silent --show-error --retry 3 "$release_url/SHA256SUMS" -o "$stage_dir/SHA256SUMS"

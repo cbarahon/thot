@@ -1,0 +1,6 @@
+# Rust version used on every computer and on GitHub. A new version can add lint
+# rules: change it here, run "make check" and commit both together.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

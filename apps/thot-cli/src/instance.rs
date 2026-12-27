@@ -736,14 +736,16 @@ pub fn candidate(root: &Path, id: &str, mode: Mode) -> Result<Value, Box<dyn std
         .is_some_and(|m| !m.is_empty())
     {
         candidate = crate::deliveries::match_candidate(
-            root,
-            id,
             candidate,
-            &assessment,
-            Some(&roster),
-            None,
-            None,
-            !publish,
+            &crate::deliveries::MatchRequest {
+                root,
+                group: id,
+                assessment: &assessment,
+                roster_path: Some(&roster),
+                source_id: None,
+                student_id: None,
+                offline: !publish,
+            },
         )?;
     }
     let overrides = directory.join("overrides.yaml");

@@ -13,14 +13,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
   build-and-release:
+    needs: checks
     runs-on: ubuntu-22.04
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
+      - name: Install the Rust version in rust-toolchain.toml
+        run: rustup toolchain install
 
       - name: Install Alpine guest-agent target
         run: |
@@ -42,12 +48,6 @@ jobs:
             exit 1
           fi
 
-      - name: Validate migrated workspace
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-
       - name: Build release binaries
         run: |
           cargo build --release --locked -p thot-engine -p thot-cli
@@ -60,8 +60,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # v0.x versions are test releases; GitHub leaves them out of "latest".
+          case "${GITHUB_REF_NAME}" in
+            v0.*) kind=--prerelease ;;
+            *) kind=--latest ;;
+          esac
           gh release create "${GITHUB_REF_NAME}" \
             dist/thot-linux-x86_64-unknown-linux-gnu.tar.gz \
             dist/thot-install.sh \
             dist/SHA256SUMS \
-            --verify-tag --generate-notes --latest
+            --verify-tag --generate-notes "${kind}"

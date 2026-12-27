@@ -92,7 +92,7 @@ Advanced platform settings include:
 | `tests` | Ordered test list, described below. |
 | `evaluation` | Checks and grading, described below. |
 
-For supported values and platform constraints, consult [sandbox defaults](../../deploy/sandbox-defaults.yaml) and provider-specific runtime notes such as the [KVM-Alpine policy](../../deploy/README.md). Generated names and derived limits are visible in the effective configuration.
+For supported values and platform constraints, consult [release defaults](../../deploy/defaults.yaml) and provider-specific runtime notes such as the [KVM-Alpine policy](../../deploy/README.md). Generated names and derived limits are visible in the effective configuration.
 
 ### Tests and parameters
 

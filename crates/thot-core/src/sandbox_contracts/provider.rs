@@ -47,31 +47,6 @@ pub enum GuestNetwork {
     Isolated { name: String },
 }
 
-#[cfg(test)]
-mod guest_network_tests {
-    use super::GuestNetwork;
-
-    #[test]
-    fn guest_network_has_stable_round_trip_serialization() {
-        for (network, expected) in [
-            (GuestNetwork::Disabled, r#"{"mode":"disabled"}"#),
-            (GuestNetwork::UserNat, r#"{"mode":"user_nat"}"#),
-            (
-                GuestNetwork::Isolated { name: "lab".into() },
-                r#"{"mode":"isolated","name":"lab"}"#,
-            ),
-        ] {
-            let value = serde_json::to_string(&network).unwrap();
-            assert_eq!(value, expected);
-            assert_eq!(
-                serde_json::from_str::<GuestNetwork>(&value).unwrap(),
-                network
-            );
-        }
-        assert!(serde_json::from_str::<GuestNetwork>(r#"{"mode":"unknown"}"#).is_err());
-    }
-}
-
 /// Provider-specific controls kept separate from configuration shared by the engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "kebab-case")]
@@ -327,4 +302,29 @@ pub trait SandboxProvider: Send + Sync {
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,
     ) -> Result<Box<dyn Guest>, String>;
+}
+
+#[cfg(test)]
+mod guest_network_tests {
+    use super::GuestNetwork;
+
+    #[test]
+    fn guest_network_has_stable_round_trip_serialization() {
+        for (network, expected) in [
+            (GuestNetwork::Disabled, r#"{"mode":"disabled"}"#),
+            (GuestNetwork::UserNat, r#"{"mode":"user_nat"}"#),
+            (
+                GuestNetwork::Isolated { name: "lab".into() },
+                r#"{"mode":"isolated","name":"lab"}"#,
+            ),
+        ] {
+            let value = serde_json::to_string(&network).unwrap();
+            assert_eq!(value, expected);
+            assert_eq!(
+                serde_json::from_str::<GuestNetwork>(&value).unwrap(),
+                network
+            );
+        }
+        assert!(serde_json::from_str::<GuestNetwork>(r#"{"mode":"unknown"}"#).is_err());
+    }
 }

@@ -1,6 +1,6 @@
 # Thot Architecture
 
-This document describes Thot's target on-demand architecture. Migration is in progress; the [Migration Plan](on-demand-architecture-migration/migration-plan.md) records implementation gaps and current qualification status. The architecture keeps the project directory authoritative and treats execution environments as disposable resources.
+This document describes Thot's target on-demand architecture. Migration is in progress; the [Migration Plan](migration-plan.md) records implementation gaps and current qualification status. The architecture keeps the project directory authoritative and treats execution environments as disposable resources.
 
 ## 1. Design principles
 
@@ -84,7 +84,7 @@ Sprint 7 adds the libvirt module's cold-boot capture implementation and SDK-decl
 
 Sprint 8 recovery now plans a replay of a committed `libvirt/import_ova` node when an unfinished node depends on it, because a resumed engine creates a fresh guest and the imported workspace is guest-local. Other committed observations remain reusable. This does not yet verify the imported disk identity before dependent bindings, reconstruct package state, or qualify crash recovery for import/probe/capture/release; Sprint 8 recovery remains partial. Distribution still contains only the existing Alpine and Bash modules, and OVA native dispatch is unavailable. See the [Sprint 8 record](on-demand-architecture-migration/002-ova-screening-kvm-debian_plan.md#case-2-history).
 
-Current code includes `thot-cli`, `thot-engine`, `thot-delivery`, KVM platform code, `thotd`, and the VirtualBox agent. These are not all equivalent target components: notably, legacy daemon/VirtualBox paths retain their existing trust and deployment constraints. See [Migration Plan](on-demand-architecture-migration/migration-plan.md).
+Current code includes `thot-cli`, `thot-engine`, `thot-delivery`, KVM platform code, `thotd`, and the VirtualBox agent. These are not all equivalent target components: notably, legacy daemon/VirtualBox paths retain their existing trust and deployment constraints. See [Migration Plan](migration-plan.md).
 
 ### Tests and modules
 

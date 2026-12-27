@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stop a commit while the Rust code is not formatted. Enable with "make hooks".
+if ! cargo fmt --all -- --check; then
+    echo "Commit stopped: run 'make fmt' and add the changes." >&2
+    exit 1
+fi

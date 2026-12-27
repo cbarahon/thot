@@ -14,7 +14,7 @@ Qualified guest agent SHA-256 was `0e95043a0b2874423fc9606d3a251bdf85990b5472172
 
 ## Actual guest checks
 
-The [qualification harness](../../crates/thot-provider-alpine/examples/qualify.rs) used the provider interface and real KVM guests. Its ownership journal captured intent, active UUIDs, authentication, destruction and verified removal. Each student received a new linked overlay and seed. Host XML checks confirmed zero NICs. The VSOCK peer CID matched the owned domain, and authentication checked nonce, run, student, target and capabilities.
+The [qualification harness](../../retired/crates/thot-provider-alpine/examples/qualify.rs) used the provider interface and real KVM guests. Its ownership journal captured intent, active UUIDs, authentication, destruction and verified removal. Each student received a new linked overlay and seed. Host XML checks confirmed zero NICs. The VSOCK peer CID matched the owned domain, and authentication checked nonce, run, student, target and capabilities.
 
 | Qualification run | Evidence |
 | --- | --- |

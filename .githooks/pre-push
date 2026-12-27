@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stop a push while any check fails. Enable with "make hooks".
+# Git may point these variables at this repository; the checks also use others.
+unset $(git rev-parse --local-env-vars)
+if ! make check; then
+    echo "Push stopped: correct the errors above." >&2
+    exit 1
+fi

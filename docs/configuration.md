@@ -194,7 +194,7 @@ output after checking its state and preserving overrides.
 
 Roster CSV headers may identify student ID, name, and email using common English, Spanish, or Catalan labels. If the CSV omits a dedicated full-name field, given name and surname columns are combined. Keep the CSV as the only authored roster source; do not copy roster data into a second hand-maintained file.
 
-Use these examples together. The release image identity is taken from the repository's [sandbox defaults](../deploy/sandbox-defaults.yaml). The example assumes a release providing the proposed delivery operations and an instructor-supplied executable that prints the file's line count as text. No real student data or credentials are required.
+Use these examples together. The release image identity is taken from the repository's [Alpine platform definition](../deploy/platforms/alpine.yaml). The example assumes a release providing the proposed delivery operations and an instructor-supplied executable that prints the file's line count as text. No real student data or credentials are required.
 
 ### Release defaults
 

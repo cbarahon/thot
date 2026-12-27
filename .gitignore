@@ -9,3 +9,4 @@
 .DS_Store
 *.vdi
 examples/handtime/students.csv
+__pycache__/
