@@ -127,19 +127,15 @@ pub fn resolve_candidate(
     let [platform] = platforms else {
         return Err("platforms: expected exactly one platform".into());
     };
+    let layers = [&defaults, &system, &user, &project, &instance, &assessment];
+    for layer in layers {
+        settings::reject_removed_student_timeout(layer)?;
+    }
     keys(
         platform,
         "platforms[0]",
-        &[
-            "id",
-            "profile",
-            "platform",
-            "student_timeout_seconds",
-            "test",
-            "tests",
-        ],
+        &["id", "profile", "platform", "test", "tests"],
     )?;
-    let layers = [&defaults, &system, &user, &project, &instance, &assessment];
     let profile_id = if let Some(profile) = platform.get("profile") {
         string(profile, "platforms[0].profile")?
     } else {

@@ -87,8 +87,13 @@ fn directory_delivery_wire_transfers_archive_before_guest_extraction() {
     worker.join().unwrap();
     fs::remove_dir_all(staging).unwrap();
 }
+#[derive(Default)]
 struct Provider {
     root: PathBuf,
+    /// Student whose guest never starts.
+    unavailable: Option<&'static str>,
+    prepare_error: Option<&'static str>,
+    prepare_delay: Duration,
     events: Arc<Mutex<Vec<String>>>,
 }
 struct Session {
@@ -181,6 +186,10 @@ impl SandboxProvider for Provider {
         _: &mut dyn Ownership,
     ) -> Result<Baseline> {
         self.events.lock().unwrap().push("prepare".into());
+        std::thread::sleep(self.prepare_delay);
+        if let Some(error) = self.prepare_error {
+            return Err(error.into());
+        }
         Ok(Baseline {
             key: "baseline".into(),
             disk: self.root.join("disk"),
@@ -203,6 +212,9 @@ impl SandboxProvider for Provider {
         _: &mut dyn Ownership,
     ) -> Result<Box<dyn Guest>> {
         self.events.lock().unwrap().push("create".into());
+        if self.unavailable == Some(request.student_id.as_str()) {
+            return Err("the VM did not start".into());
+        }
         let (socket, mut peer) = UnixStream::pair().unwrap();
         let run_id = request.run_id.clone();
         let student_id = request.student_id.clone();
@@ -233,6 +245,47 @@ impl SandboxProvider for Provider {
             fail_close: false,
             events: self.events.clone(),
         }))
+    }
+}
+/// Describe a small Alpine platform for the fake provider.
+fn configuration(root: &Path) -> ProviderConfiguration {
+    ProviderConfiguration {
+        kind: thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+        provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
+            no_kvmapf: true,
+        },
+        image_url: String::new(),
+        image_sha512: String::new(),
+        release: String::new(),
+        cpus: 1,
+        memory_mib: 512,
+        disk_gib: 4,
+        packages: vec![],
+        agent: root.join("agent"),
+        agent_sha256: String::new(),
+        build: String::new(),
+        host_timeout_seconds: 10,
+        preparation_timeout_seconds: 10,
+        guest_boot_timeout_seconds: 10,
+        guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
+        firmware: "bios".into(),
+        input_mode: "transfer".into(),
+        allow_sharing: false,
+        network_mappings: BTreeMap::new(),
+        preparation_scripts: Vec::new(),
+    }
+}
+/// Describe the engine that owns `run`.
+fn active(run: &Path, run_id: &str) -> Active {
+    Active {
+        version: 1,
+        run: run.to_owned(),
+        project: run.to_owned(),
+        run_id: run_id.into(),
+        pid: 0,
+        start_identity: String::new(),
+        boot_id: String::new(),
+        endpoint: None,
     }
 }
 /// Verify acquisition outcomes retain OS-style codes and failure diagnostics.
@@ -282,42 +335,9 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
         }
     });
     let node = |id: &str, requires: Value| serde_json::json!({"id":id,"operation":"delivery/acquire","requires":requires,"parameters":{"delivery":{"delivery_id":"script"}},"settings":{"retries":1,"timeout_seconds":2}});
-    let plan = serde_json::json!({"plan":{"settings":{"platform":{"student_timeout_seconds":20},"runtime":{"transfer_timeout_seconds":10}},"students":[{"student_id":"student","assignments":{"script":{"source":"submissions"}}}],"nodes":[node("acquire",serde_json::json!([])),node("independent",serde_json::json!([])),node("blocked",serde_json::json!([{"test":"independent"}]))]}});
-    let config = ProviderConfiguration {
-        kind: thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
-        provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
-            no_kvmapf: true,
-        },
-        image_url: String::new(),
-        image_sha512: String::new(),
-        release: String::new(),
-        cpus: 1,
-        memory_mib: 512,
-        disk_gib: 4,
-        packages: vec![],
-        agent: root.join("agent"),
-        agent_sha256: String::new(),
-        build: String::new(),
-        host_timeout_seconds: 10,
-        preparation_timeout_seconds: 10,
-        guest_boot_timeout_seconds: 10,
-        guest_network: thot_core::sandbox_contracts::provider::GuestNetwork::Disabled,
-        firmware: "bios".into(),
-        input_mode: "transfer".into(),
-        allow_sharing: false,
-        network_mappings: BTreeMap::new(),
-        preparation_scripts: Vec::new(),
-    };
-    let active = Active {
-        version: 1,
-        run: root.clone(),
-        project: root.clone(),
-        run_id: "run_test".into(),
-        pid: 0,
-        start_identity: String::new(),
-        boot_id: String::new(),
-        endpoint: None,
-    };
+    let plan = serde_json::json!({"plan":{"settings":{"runtime":{"transfer_timeout_seconds":10}},"students":[{"student_id":"student","assignments":{"script":{"source":"submissions"}}}],"nodes":[node("acquire",serde_json::json!([])),node("independent",serde_json::json!([])),node("blocked",serde_json::json!([{"test":"independent"}]))]}});
+    let config = configuration(&root);
+    let active = active(&root, "run_test");
     let running = Arc::new(Running {
         cancel: Default::default(),
         channel: Default::default(),
@@ -325,21 +345,20 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
     let provider = Arc::new(Provider {
         root: root.clone(),
         events: events.clone(),
+        ..Provider::default()
     });
-    assert!(
-        execute(
-            plan,
-            provider,
-            config,
-            active,
-            root.clone(),
-            root.clone(),
-            running,
-            crate::recovery::History::default(),
-            |_| {}
-        )
-        .unwrap()
+    let outcome = execute(
+        plan,
+        provider,
+        config,
+        active,
+        root.clone(),
+        root.clone(),
+        running,
+        crate::recovery::History::default(),
+        |_| {},
     );
+    assert_eq!(outcome, Ok(RunOutcome::Completed));
     broker.join().unwrap();
     assert_eq!(
         *attempts.lock().unwrap(),
@@ -363,7 +382,7 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
         ]
     );
     let events = events.lock().unwrap();
-    assert_eq!(&events[..3], &["node", "prepare", "create"]);
+    assert_eq!(&events[..3], &["prepare", "node", "create"]);
     assert_eq!(events.iter().filter(|event| *event == "prepare").count(), 1);
     assert_eq!(events.last().unwrap(), "close");
     fs::remove_dir_all(root).unwrap();
@@ -640,4 +659,254 @@ fn retained_input_recheck_rejects_same_length_corruption_before_staging() {
     fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink("/dev/null", &path).unwrap();
     assert!(verify_retained_delivery(&receipt, deadline).is_err());
+}
+
+/// A class saved in a real run directory, whose tests only acquire the submission.
+struct Class {
+    fixture: crate::planning::tests::Fixture,
+    writer: Option<crate::sandbox_repository::on_demand::RunWriter>,
+    plan: Value,
+    events: Arc<Mutex<Vec<String>>>,
+}
+impl Class {
+    /// Freeze a run of five students with the given tests, one second each.
+    fn new(tests: &[&str]) -> Self {
+        use crate::sandbox_repository::on_demand::{State, test_reserve};
+        let fixture = crate::planning::tests::Fixture::new();
+        let mut plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
+        let mut node = plan["plan"]["nodes"][0].clone();
+        assert_eq!(node["operation"], "delivery/acquire");
+        node["settings"]["timeout_seconds"] = 1.into();
+        plan["plan"]["nodes"] = tests
+            .iter()
+            .map(|test| {
+                node["id"] = (*test).into();
+                node.clone()
+            })
+            .collect();
+        plan["plan"]["evaluation"] = serde_json::json!({"checks":{},"rubrics":{},"grades":{}});
+        plan["digest"] = crate::planning::execution_plan_digest(&plan)
+            .unwrap()
+            .into();
+        let mut writer = test_reserve(&fixture.root).unwrap();
+        writer.transition(State::Validating, None, None).unwrap();
+        writer
+            .freeze_value(serde_yaml::to_value(&plan).unwrap())
+            .unwrap();
+        writer.transition(State::Running, None, None).unwrap();
+        Self {
+            fixture,
+            writer: Some(writer),
+            plan,
+            events: Default::default(),
+        }
+    }
+    fn run(&self) -> PathBuf {
+        self.writer.as_ref().unwrap().path().to_owned()
+    }
+    /// Execute what is pending, saving each result as the local agent does.
+    fn execute(&mut self, provider: Provider) -> Result<RunOutcome> {
+        let runtime = self.fixture.root.clone();
+        let run = self.run();
+        let socket = runtime.join("agent.sock");
+        let _ = fs::remove_file(&socket);
+        let listener = UnixListener::bind(socket).unwrap();
+        let mut writer = self.writer.take().unwrap();
+        let run_id = writer.status().run_id.clone();
+        let agent = std::thread::spawn(move || {
+            loop {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut response = serde_json::json!({"acknowledged":true});
+                let mut finished = false;
+                match serde_json::from_reader(&mut socket).unwrap() {
+                    Command::Node {
+                        student,
+                        test,
+                        progress,
+                        ..
+                    } => {
+                        writer.node(&student, &test, progress).unwrap();
+                    }
+                    Command::Acquire { .. } => response = serde_json::json!({"available":true}),
+                    Command::Attempt { attempt, .. } => {
+                        writer.commit_attempt(attempt).unwrap();
+                    }
+                    Command::Ready { .. } => finished = true,
+                    _ => panic!("unexpected agent command"),
+                }
+                serde_json::to_writer(socket, &response).unwrap();
+                if finished {
+                    return writer;
+                }
+            }
+        });
+        let result = execute(
+            self.plan.clone(),
+            Arc::new(Provider {
+                root: runtime.clone(),
+                events: self.events.clone(),
+                ..provider
+            }),
+            configuration(&runtime),
+            active(&run, &run_id),
+            runtime.clone(),
+            runtime.clone(),
+            Arc::new(Running {
+                cancel: Default::default(),
+                channel: Default::default(),
+            }),
+            crate::recovery::history(&run).unwrap(),
+            |_| {},
+        );
+        control::rpc(
+            &runtime,
+            &Command::Ready {
+                run_id,
+                endpoint: String::new(),
+            },
+        )
+        .unwrap();
+        self.writer = Some(agent.join().unwrap());
+        result
+    }
+    /// Return the outcome of each saved attempt, by student and test.
+    fn outcomes(&self) -> Vec<(String, String, String)> {
+        crate::sandbox_repository::on_demand::expedients(&self.run())
+            .unwrap()
+            .into_iter()
+            .flat_map(|student| {
+                student.tests.into_iter().flat_map(move |(test, attempts)| {
+                    let id = student.student_id.clone();
+                    attempts
+                        .into_iter()
+                        .map(move |attempt| (id.clone(), test.clone(), attempt.outcome))
+                })
+            })
+            .collect()
+    }
+    fn count(&self, event: &str) -> usize {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|saved| *saved == event)
+            .count()
+    }
+}
+
+#[test]
+fn one_unavailable_guest_completes_the_run_with_one_student_needing_attention() {
+    use crate::sandbox_repository::on_demand::State;
+    let mut class = Class::new(&["acquire"]);
+    let result = class.execute(Provider {
+        unavailable: Some("student-02"),
+        ..Provider::default()
+    });
+    assert_eq!(result, Ok(RunOutcome::Completed));
+
+    let (state, error, attention) = control::final_state(result, &class.run());
+    assert_eq!((state, error), (State::Completed, None));
+    let attention = attention.unwrap();
+    assert_eq!(
+        attention.to_string(),
+        "1 student needs attention: student-02"
+    );
+    assert_eq!(attention.items.len(), 1);
+    assert_eq!(attention.items[0].test, "acquire");
+    assert_eq!(
+        attention.items[0].reason_code,
+        ReasonCode::InfrastructureFailure
+    );
+    let outcomes = class.outcomes();
+    assert_eq!(outcomes.len(), 5);
+    assert_eq!(outcomes.iter().filter(|o| o.2 == "completed").count(), 4);
+
+    let writer = class.writer.as_mut().unwrap();
+    writer
+        .transition(State::Completed, None, Some(attention.clone()))
+        .unwrap();
+    let saved = crate::sandbox_repository::on_demand::read_status(writer.path()).unwrap();
+    assert_eq!(saved.attention, Some(attention));
+}
+
+#[test]
+fn baseline_failure_fails_the_run_without_student_results() {
+    use crate::sandbox_repository::on_demand::State;
+    let mut class = Class::new(&["acquire"]);
+    let result = class.execute(Provider {
+        prepare_error: Some("mirror unavailable"),
+        ..Provider::default()
+    });
+    let (state, error, attention) = control::final_state(result, &class.run());
+    assert_eq!(state, State::Failed);
+    assert_eq!(
+        error.unwrap(),
+        "cannot prepare the platform: mirror unavailable"
+    );
+    assert_eq!(attention, None);
+    assert!(class.outcomes().is_empty());
+    assert_eq!(class.count("create"), 0);
+}
+
+#[test]
+fn baseline_time_is_not_charged_to_the_first_student() {
+    let mut class = Class::new(&["acquire"]);
+    let result = class.execute(Provider {
+        // Longer than the one second allowed for the test.
+        prepare_delay: Duration::from_millis(1200),
+        ..Provider::default()
+    });
+    assert_eq!(result, Ok(RunOutcome::Completed));
+    assert!(class.outcomes().iter().all(|o| o.2 == "completed"));
+    assert_eq!(class.events.lock().unwrap()[0], "prepare");
+}
+
+#[test]
+fn resumed_student_can_finish_after_a_long_interruption() {
+    let mut class = Class::new(&["acquire", "acquire-again"]);
+    let started_at = Utc::now() - chrono::Duration::days(7);
+    let attempt = serde_json::json!({
+        "student":"student-01", "test":"acquire", "number":1, "prerequisites":[],
+        "started_at":started_at, "finished_at":started_at, "outcome":"completed",
+        "exit_code":0, "stdout":[], "stderr":[], "stdout_truncated":false,
+        "stderr_truncated":false, "artifacts":[], "evaluation":null,
+        "standalone":false, "signal":null, "process_diagnostic":null,
+        "runner_exit_code":null, "runner_signal":null, "child_result":null,
+        "reason_code":null
+    });
+    let writer = class.writer.as_mut().unwrap();
+    writer
+        .commit_attempt(serde_json::from_value(attempt).unwrap())
+        .unwrap();
+
+    assert_eq!(
+        class.execute(Provider::default()),
+        Ok(RunOutcome::Completed)
+    );
+    let outcomes = class.outcomes();
+    assert_eq!(outcomes.len(), 10, "the finished test is not repeated");
+    assert!(outcomes.iter().all(|outcome| outcome.2 == "completed"));
+}
+
+#[test]
+fn attention_is_the_same_after_recovery() {
+    let mut class = Class::new(&["acquire"]);
+    let result = class.execute(Provider {
+        unavailable: Some("student-02"),
+        ..Provider::default()
+    });
+    let before = control::final_state(result, &class.run()).2.unwrap();
+    assert_eq!(before.students, 1);
+
+    // A second engine finds every result saved, so it neither prepares nor starts a guest.
+    let result = class.execute(Provider {
+        prepare_error: Some("nothing should be prepared"),
+        ..Provider::default()
+    });
+    assert_eq!(result, Ok(RunOutcome::Completed));
+    assert_eq!(class.count("prepare"), 1);
+    assert_eq!(
+        control::final_state(result, &class.run()).2.unwrap(),
+        before
+    );
 }

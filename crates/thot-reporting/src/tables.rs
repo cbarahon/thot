@@ -185,6 +185,21 @@ fn print_table(report: Report, response: &Value) -> Result<(), Box<dyn Error>> {
 
     if matches!(report, Report::Runs) {
         for run in response["runs"].as_array().into_iter().flatten() {
+            let id = string_or_empty(&run["run_id"]);
+            if run["selected_students"].is_array() {
+                let selected = selected_students(&run["selected_students"]);
+                writeln!(
+                    output,
+                    "{id}: only these students were selected: {selected}"
+                )?;
+            }
+            match run["students_needing_attention"].as_u64() {
+                None | Some(0) => {}
+                Some(1) => writeln!(output, "{id}: 1 student needs attention")?,
+                Some(count) => writeln!(output, "{id}: {count} students need attention")?,
+            }
+        }
+        for run in response["runs"].as_array().into_iter().flatten() {
             let deliveries = run["deliveries"].as_array().filter(|rows| !rows.is_empty());
             let Some(deliveries) = deliveries else {
                 continue;
@@ -497,6 +512,8 @@ fn compact_table_rows(report: Report, rows: &mut [Vec<String>]) {
     match report {
         Report::Runs => {
             for row in rows {
+                // The students are described below the table, which is already wide.
+                row.truncate(10);
                 for index in [2, 3] {
                     if let Some(value) = row.get_mut(index) {
                         *value = compact_timestamp(value);
@@ -599,6 +616,18 @@ fn two_line_header_width(header: &str) -> usize {
     width
 }
 
+/// Write the students chosen for a run, or `all` for the whole class.
+fn selected_students(selection: &Value) -> String {
+    match selection.as_array() {
+        None => "all".into(),
+        Some(ids) => ids
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 /// Extract ordered headers and cells for `report` from its `response`.
 fn tabular_data(report: Report, response: &Value) -> (Vec<String>, Vec<Vec<String>>) {
     match report {
@@ -614,6 +643,8 @@ fn tabular_data(report: Report, response: &Value) -> (Vec<String>, Vec<Vec<Strin
                 "Tests finished",
                 "Finished OK",
                 "Finished errors",
+                "Students",
+                "Need attention",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -634,6 +665,8 @@ fn tabular_data(report: Report, response: &Value) -> (Vec<String>, Vec<Vec<Strin
                         string_or_empty(&run["tests_finished"]),
                         string_or_empty(&run["tests_finished_without_errors"]),
                         string_or_empty(&run["tests_finished_with_errors"]),
+                        selected_students(&run["selected_students"]),
+                        string_or_empty(&run["students_needing_attention"]),
                     ]
                 })
                 .collect();

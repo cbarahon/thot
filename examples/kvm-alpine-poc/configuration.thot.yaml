@@ -49,7 +49,6 @@ sandbox_platforms:
       memory_mib: 512
       disk_gib: 2
       preparation_timeout_seconds: 180
-      student_timeout_seconds: 30
       stdout_bytes: 4096
       stderr_bytes: 4096
     network:

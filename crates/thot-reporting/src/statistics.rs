@@ -78,6 +78,11 @@ pub(crate) fn runs(runs: impl Iterator<Item = crate::Result<Run>>) -> crate::Res
             "run_id": run_id,
             "project_id": project_id,
             "status": status,
+            // Null means the whole class.
+            "selected_students": run.plan["selection"],
+            // Null means unknown: the run has not completed or is from an earlier version.
+            "students_needing_attention":
+                run.status.attention.as_ref().map(|attention| attention.students),
             "started_at": started_at,
             "finished_at": visible_finished_at,
             "duration_ms": duration_ms,

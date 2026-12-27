@@ -52,7 +52,6 @@ platforms:
             timeout_seconds: 600
       network: {student_tests: deny}
       input_mode: share
-    student_timeout_seconds: 18000
     test: {timeout_seconds: 900, stdout_bytes: 1048576, stderr_bytes: 65536}
     tests:
       - id: acquire-ova

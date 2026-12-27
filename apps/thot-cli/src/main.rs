@@ -5,19 +5,20 @@ mod deliveries;
 mod instance;
 mod jobs;
 mod review;
-use std::{error::Error, path::Path};
+use std::{error::Error, path::Path, process::ExitCode};
 /// Dispatch one command in the independent on-demand CLI.
 ///
 /// # Parameters
 /// This entry point reads command-line arguments from the process environment.
-fn main() {
-    if let Err(error) = run() {
+fn main() -> ExitCode {
+    run().unwrap_or_else(|error| {
         eprintln!("Error: {error}");
-        std::process::exit(1);
-    }
+        ExitCode::FAILURE
+    })
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
+/// Run the command and return its exit code. An error always gives 1.
+fn run() -> Result<ExitCode, Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let cwd = Path::new(".");
     match args.as_slice() {
@@ -28,7 +29,7 @@ fn run() -> Result<(), Box<dyn Error>> {
    let engine=std::env::current_exe()?.parent().ok_or("executable directory missing")?.join("thot-engine");
    thot_engine::control::agent_main(&engine)?;
   },
-  [command,args @ ..] if command=="run"=>jobs::run(args).map_err(|error|std::io::Error::other(error.to_string()))?,
+  [command,args @ ..] if command=="run"=>return jobs::run(args).map_err(|error|std::io::Error::other(error.to_string()).into()),
   [command,args @ ..] if command=="validate"=>jobs::validate_project(args,false)?,
   [command,show,effective,args @ ..] if command=="config" && show=="show" && effective=="--effective"=>jobs::validate_project(args,true)?,
   [command,args @ ..] if command=="report"=>thot_reporting::handle(cwd,args)?,
@@ -44,7 +45,8 @@ fn run() -> Result<(), Box<dyn Error>> {
   [command,args @ ..] if command=="status" || command=="log"=>{
    let watch=args.iter().any(|a|a=="--watch");let ids=args.iter().filter(|a|a.as_str()!="--watch").collect::<Vec<_>>();
    if ids.len()>1 || ids.first().is_some_and(|s|s.starts_with('-')) {return Err("usage: thot status [RUN_ID] [--watch]".into());}
-   let id=ids.first().map(|s|s.as_str());if watch {jobs::watch(cwd,id)?;} else {jobs::inspect(cwd,id,false,false)?;}
+   let id=ids.first().map(|s|s.as_str());if watch {return jobs::watch(cwd,id);}
+   jobs::inspect(cwd,id,false,false)?;
   },
   [command,args @ ..] if command=="cancel" && args.len()<=1=>jobs::request_cancel(cwd,args.first().map(String::as_str))?,
   [command,choice] if command=="authorize" && (choice=="--approve" || choice=="--refuse")=>jobs::authorize(choice=="--approve")?,
@@ -56,7 +58,7 @@ fn run() -> Result<(), Box<dyn Error>> {
   },
   _=>return Err("unsupported command; use thot --help. Legacy daemon and VirtualBox commands are retired".into()),
  };
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 /// Print supported commands and their project-layout guidance.
 ///
@@ -64,6 +66,6 @@ fn run() -> Result<(), Box<dyn Error>> {
 /// This function does not accept parameters.
 fn help() {
     println!(
-        "Thot on-demand\n\n  thot instance list [PROJECT]\n  thot instance prepare [PROJECT] [--instance ID] [--dry-run]\n  thot instance show [PROJECT] --instance ID\n  thot instance review [PROJECT] --instance ID\n  thot instance set [--project PATH] --instance ID --student ID --property KEY --value VALUE\n  thot instance assign [--project PATH] --instance ID --student ID --delivery ID (--file NAME | --source ID --locator LOCATOR) [--name NAME]\n  thot validate [PROJECT] [--instance ID] [--group ID]\n  thot run [PROJECT] [--instance ID] [--group ID] [--plan]\n  thot run checks [RUN_ID]\n  thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]\n  thot deliveries list [PROJECT] [INSTANCE] SOURCE\n  thot deliveries get [PROJECT] [INSTANCE] SOURCE FILE_ID DESTINATION [NAME]\n  thot assignments import PROJECT INSTANCE STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [expedients] [RUN_ID] [--instance ID] [--csv|--yaml|--json]\n  thot report --help\n  thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--instance ID] [--group ID]\n\nWhen `thot run` needs risk authorization, answer `Approve this run? [y/n]` in the launching terminal. Use `y`/`yes` to approve or `n`/`no` to refuse. With redirected input, use `thot authorize --approve|--refuse` from the project directory.\n\n`thot run checks` refreshes an existing terminal run from saved evidence without rerunning tests.\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
+        "Thot on-demand\n\n  thot instance list [PROJECT]\n  thot instance prepare [PROJECT] [--instance ID] [--dry-run]\n  thot instance show [PROJECT] --instance ID\n  thot instance review [PROJECT] --instance ID\n  thot instance set [--project PATH] --instance ID --student ID --property KEY --value VALUE\n  thot instance assign [--project PATH] --instance ID --student ID --delivery ID (--file NAME | --source ID --locator LOCATOR) [--name NAME]\n  thot validate [PROJECT] [--instance ID] [--group ID]\n  thot run [PROJECT] [--instance ID] [--group ID] [--student ID]... [--plan]\n  thot run checks [RUN_ID]\n  thot deliveries guess [--project PATH] [--group ID] [--source ID] [--student ID]\n  thot deliveries list [PROJECT] [INSTANCE] SOURCE\n  thot deliveries get [PROJECT] [INSTANCE] SOURCE FILE_ID DESTINATION [NAME]\n  thot assignments import PROJECT INSTANCE STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]\n  thot status [RUN_ID] [--watch]\n  thot cancel [RUN_ID]\n  thot authorize --approve|--refuse\n  thot report [expedients] [RUN_ID] [--instance ID] [--csv|--yaml|--json]\n  thot report --help\n  thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]\n  thot cleanup [RUN_ID]\n  thot config show --effective [PROJECT] [--instance ID] [--group ID]\n\nWhen `thot run` needs risk authorization, answer `Approve this run? [y/n]` in the launching terminal. Use `y`/`yes` to approve or `n`/`no` to refuse. With redirected input, use `thot authorize --approve|--refuse` from the project directory.\n\n`--student` runs only that student; repeat it for more. Without it, the whole class runs.\nExit codes of `thot run` and `thot status --watch`: 0 completed; 1 error, failed or cancelled; 3 completed, but some students need attention. `thot run` returns 0 when the run continues in the background.\n\n`thot run checks` refreshes an existing terminal run from saved evidence without rerunning tests.\nRun and recovery use one user agent and engine. Inspection reads stored files.\nUse the migrated project.yaml / definition/ / instances/ layout."
     );
 }

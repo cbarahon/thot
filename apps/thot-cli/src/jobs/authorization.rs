@@ -186,6 +186,7 @@ mod tests {
             warnings: vec!["student-internet".into(), "unknown-risk".into()],
             error: None,
             digest: Some("digest-1".into()),
+            attention: None,
         }
     }
 

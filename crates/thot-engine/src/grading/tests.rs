@@ -195,12 +195,12 @@ fn formula_mark_calculates_relative_error_from_test_json() {
 /// - `fixture`: temporary project used to compile and reserve the test run.
 fn writer(fixture: &Fixture) -> RunWriter {
     let mut writer = repository::test_reserve(&fixture.root).unwrap();
-    writer.transition(RunState::Validating, None).unwrap();
+    writer.transition(RunState::Validating, None, None).unwrap();
     let plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
     writer
         .freeze_value(serde_yaml::to_value(plan).unwrap())
         .unwrap();
-    writer.transition(RunState::Running, None).unwrap();
+    writer.transition(RunState::Running, None, None).unwrap();
     writer
 }
 
@@ -210,7 +210,7 @@ fn writer(fixture: &Fixture) -> RunWriter {
 /// - `fixture`: temporary project used to compile a valid frozen run plan.
 fn review_writer(fixture: &Fixture) -> RunWriter {
     let mut writer = repository::test_reserve(&fixture.root).unwrap();
-    writer.transition(RunState::Validating, None).unwrap();
+    writer.transition(RunState::Validating, None, None).unwrap();
     let mut plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
     plan["plan"]["evaluation"] = serde_json::json!({
         "checks": {"private-review": {
@@ -223,7 +223,7 @@ fn review_writer(fixture: &Fixture) -> RunWriter {
     writer
         .freeze_value(serde_yaml::to_value(plan).unwrap())
         .unwrap();
-    writer.transition(RunState::Running, None).unwrap();
+    writer.transition(RunState::Running, None, None).unwrap();
     writer
 }
 
@@ -235,7 +235,7 @@ fn review_decisions_are_durable_immutable_and_recompute_pending_grades() {
     let initial = evaluate_run(writer.path()).unwrap().remove(0);
     assert_eq!(initial.checks["private-review"].state, State::Pending);
     writer.commit_evaluation(initial).unwrap();
-    writer.transition(RunState::Completed, None).unwrap();
+    writer.transition(RunState::Completed, None, None).unwrap();
 
     let decision = ReviewRecord {
         decision: true,
@@ -281,7 +281,7 @@ fn terminal_run_publishes_a_complete_evaluation_revision() {
         b"4\n",
         b"",
     );
-    writer.transition(RunState::Completed, None).unwrap();
+    writer.transition(RunState::Completed, None, None).unwrap();
 
     let previous = evaluate_run_fresh(writer.path()).unwrap().remove(0);
     assert_eq!(previous.checks["division"].value, Some(1.0));
@@ -540,7 +540,7 @@ fn five_reference_rows_grade_10_9_5_8_0_and_commit_once() {
                 .contains("already committed")
         );
     }
-    writer.transition(RunState::Completed, None).unwrap();
+    writer.transition(RunState::Completed, None, None).unwrap();
     let summary: serde_yaml::Value =
         serde_yaml::from_slice(&fs::read(writer.path().join("student-01.yaml")).unwrap()).unwrap();
     assert_eq!(summary["evaluation"]["checks"][0]["id"], "normal-exit");
@@ -800,7 +800,7 @@ fn offline_checks_accept_legacy_and_wrapped_bash_and_leave_runner_failures_pendi
     let fixture = Fixture::new();
     let mut legacy = writer(&fixture);
     reference_student(&mut legacy, "student-01");
-    legacy.transition(RunState::Completed, None).unwrap();
+    legacy.transition(RunState::Completed, None, None).unwrap();
 
     fixture.configure_standalone_bash();
     legacy.reevaluate(&fixture.compile().unwrap()).unwrap();
@@ -860,7 +860,9 @@ fn offline_checks_accept_legacy_and_wrapped_bash_and_leave_runner_failures_pendi
             })
             .unwrap();
     }
-    standalone.transition(RunState::Completed, None).unwrap();
+    standalone
+        .transition(RunState::Completed, None, None)
+        .unwrap();
     standalone.reevaluate(&fixture.compile().unwrap()).unwrap();
     let fresh = evaluate_run_fresh(standalone.path()).unwrap();
     let graded = fresh

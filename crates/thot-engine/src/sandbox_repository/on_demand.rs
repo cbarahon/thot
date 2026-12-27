@@ -1,7 +1,7 @@
 //! Durable run storage and ordered student-facing expedient summaries for on-demand runs.
 //! Acknowledgments are returned only after evidence, references and status are synced.
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
-use crate::planning::CompiledPlan;
+use crate::{attention::Attention, planning::CompiledPlan};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -65,6 +65,9 @@ pub struct Status {
     pub updated_at: DateTime<Utc>,
     pub committed_attempts: usize,
     pub error: Option<String>,
+    /// Students whose results are incomplete. Set only when the run is completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -691,6 +694,7 @@ impl RunWriter {
             updated_at: now,
             committed_attempts: 0,
             error: None,
+            attention: None,
         };
         let mut writer = Self {
             path,
@@ -728,7 +732,18 @@ impl RunWriter {
         &self.status
     }
 
-    pub fn transition(&mut self, state: State, error: Option<String>) -> Result<Acknowledgment> {
+    /// Save the next state of the run.
+    ///
+    /// # Parameters
+    /// - `state`: next state; an invalid order is rejected.
+    /// - `error`: why the class could not be processed, for a failed run.
+    /// - `attention`: students whose results are incomplete, for a completed run.
+    pub fn transition(
+        &mut self,
+        state: State,
+        error: Option<String>,
+        attention: Option<Attention>,
+    ) -> Result<Acknowledgment> {
         let allowed = matches!(
             (&self.status.state, &state),
             (
@@ -751,6 +766,7 @@ impl RunWriter {
         let mut next = self.status.clone();
         next.state = state;
         next.error = error;
+        next.attention = attention;
         next.updated_at = Utc::now();
         self.yaml("status.yaml", &next)?;
         self.status = next;
@@ -2501,7 +2517,7 @@ mod tests {
         }
     }
     fn running(writer: &mut RunWriter) {
-        writer.transition(State::Validating, None).unwrap();
+        writer.transition(State::Validating, None, None).unwrap();
         writer
             .yaml(
                 "snapshots/effective-plan.yaml",
@@ -2527,7 +2543,7 @@ mod tests {
                 },
             )
             .unwrap();
-        writer.transition(State::Running, None).unwrap();
+        writer.transition(State::Running, None, None).unwrap();
     }
     #[test]
     fn attempts_update_the_plain_summary_and_count_each_student_once() {
@@ -2806,7 +2822,7 @@ mod tests {
     fn declared_artifacts_are_durable_and_undeclared_outputs_are_rejected() {
         let fixture = Fixture::new();
         let mut writer = fixture.writer();
-        writer.transition(State::Validating, None).unwrap();
+        writer.transition(State::Validating, None, None).unwrap();
         writer
             .freeze_value(
                 serde_yaml::to_value(serde_json::json!({
@@ -2823,7 +2839,7 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        writer.transition(State::Running, None).unwrap();
+        writer.transition(State::Running, None, None).unwrap();
         let mut attempt = commit();
         attempt.test = "capture".into();
         attempt.artifacts = vec![ArtifactCommit {

@@ -196,7 +196,7 @@ A sandbox project directory contains `configuration.thot.yaml`, a roster (`stude
 - **`resources`**: Shorthand `{cpus, memory_mib, disk_gib}` (do not duplicate with `lifecycle.template_vm`).
 - **`preparation`**: Shorthand `{timeout_seconds, packages: [...], scripts: [{path, sha256, timeout_seconds}]}`.
 - **`lifecycle`**: Fine-grained overrides for `template_name`, `template_image` (`distribution`, `release`, `architecture`, `image_url`, `sha512`), `template_vm` (`vcpu`, `memory_mib`, `disk_gib`, `firmware`), `template_packages`, `agent`, `project_clone`, `preparation`, and `student_clone`.
-- **`limits`**: `vcpu`, `memory_mib`, `disk_gib`, `preparation_timeout_seconds`, `student_timeout_seconds`, `stdout_bytes`, `stderr_bytes`.
+- **`limits`**: `vcpu`, `memory_mib`, `disk_gib`, `preparation_timeout_seconds`, `stdout_bytes`, `stderr_bytes`.
 - **`network`**: Per-phase policies for `template_install`, `preparation`, and `student_tests`.
 - **`inputs`**, **`extern`**: Input staging mappings (`role`, `path`/`path_template`, `copy_to`, `read_only`) and external test `parameter_specs`/`output_specs`.
 - **`tests`** and **`evaluation`**: Ordered test definitions and scoring rules.

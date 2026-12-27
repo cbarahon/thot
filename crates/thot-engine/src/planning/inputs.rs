@@ -1,7 +1,11 @@
 //! Purpose: Validate logical deliveries, typed sources, roster rows, and frozen assignments.
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
 
-use std::{collections::BTreeMap, io::ErrorKind, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
+    path::Path,
+};
 
 use serde::Serialize;
 use serde_yaml::{Mapping, Value};
@@ -36,6 +40,12 @@ pub(super) struct Student {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     properties: BTreeMap<String, String>,
     assignments: BTreeMap<String, Assignment>,
+}
+
+impl Student {
+    pub(super) fn id(&self) -> &str {
+        &self.student_id
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -92,6 +102,30 @@ pub(super) fn students(
         &project.root.join("instances").join(&project.group),
         deliveries,
     )
+}
+
+/// Keep only the wanted students, in roster order.
+///
+/// # Parameters
+/// - `students`: whole roster.
+/// - `wanted`: student IDs; empty means the whole class. Unknown and repeated IDs are refused.
+pub(super) fn select_students(
+    mut students: Vec<Student>,
+    wanted: &[String],
+) -> Result<Vec<Student>> {
+    let mut ids = BTreeSet::new();
+    for id in wanted {
+        if !students.iter().any(|student| student.id() == id) {
+            return Err(format!("student {id:?} is not in the roster"));
+        }
+        if !ids.insert(id.as_str()) {
+            return Err(format!("student {id:?} was selected more than once"));
+        }
+    }
+    if !ids.is_empty() {
+        students.retain(|student| ids.contains(student.id()));
+    }
+    Ok(students)
 }
 
 pub(super) fn read_students(

@@ -85,7 +85,7 @@ Advanced platform settings include:
 | `lifecycle.project_clone` | `name`, `linked`, `source_snapshot`: prepared project clone. |
 | `lifecycle.preparation` | Preparation timeout, packages and scripts described above. |
 | `lifecycle.student_clone` | `name_prefix`, `linked`, `reset_from`, `cleanup`: per-student clone and cleanup policy. |
-| `limits` | `vcpu`, `memory_mib`, `disk_gib`, `preparation_timeout_seconds`, `student_timeout_seconds`, `stdout_bytes`, `stderr_bytes`: resource, time and output bounds. |
+| `limits` | `vcpu`, `memory_mib`, `disk_gib`, `preparation_timeout_seconds`, `stdout_bytes`, `stderr_bytes`: resource, time and output bounds. |
 | `network` | `template_install`, `preparation`, `student_tests`: network policies for each phase. |
 | `inputs` | List of input mappings: `role`, optional `path_template` or `path`, `copy_to`, and `read_only`. |
 | `extern` | Declarations for external operations, including `parameter_specs` and `output_specs`. See [module developer guide](module-developer.md). |

@@ -5,8 +5,13 @@ mod agent;
 mod engine;
 pub use agent::{agent_main, launch, paths, request, supervisor_settings};
 pub use engine::engine_main;
+#[cfg(test)]
+pub(crate) use engine::final_state;
 
-use crate::sandbox_repository::on_demand::{State, Status};
+use crate::{
+    attention::Attention,
+    sandbox_repository::on_demand::{State, Status},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -25,6 +30,9 @@ pub type Result<T> = std::result::Result<T, String>;
 pub struct Launch {
     pub project: PathBuf,
     pub group: Option<String>,
+    /// Students to run. Empty means the whole class.
+    #[serde(default)]
+    pub students: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +95,8 @@ pub enum Command {
         run_id: String,
         state: State,
         error: Option<String>,
+        #[serde(default)]
+        attention: Option<Attention>,
     },
     Freeze {
         run_id: String,
@@ -121,6 +131,8 @@ pub struct ControlStatus {
     pub warnings: Vec<String>,
     pub error: Option<String>,
     pub digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
 }
 
 impl ControlStatus {
@@ -134,6 +146,7 @@ impl ControlStatus {
             warnings: vec![],
             error: status.error,
             digest: None,
+            attention: status.attention,
         }
     }
 }
@@ -146,6 +159,9 @@ pub struct Bootstrap {
     pub recovery_exhausted: bool,
     pub active: Active,
     pub group: Option<String>,
+    /// Students to run. Empty means the whole class.
+    #[serde(default)]
+    pub students: Vec<String>,
     pub token: String,
     pub authorization_timeout_seconds: u64,
 }
@@ -284,6 +300,7 @@ mod tests {
             run_id: "run_test".into(),
             state: crate::sandbox_repository::on_demand::State::Running,
             error: None,
+            attention: None,
         };
         assert_eq!(
             durable_rpc(&directory, &command).unwrap()["acknowledged"],
@@ -300,6 +317,7 @@ mod tests {
         let command = Command::Launch(Launch {
             project: "/project".into(),
             group: None,
+            students: vec![],
         });
         assert!(
             rpc(&directory, &command)
