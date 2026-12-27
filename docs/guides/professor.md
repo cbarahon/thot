@@ -123,6 +123,23 @@ Use the IDs of the roster. An unknown or repeated ID is refused before a run is
 created. The new run contains only these students, and `thot run checks` keeps
 the same selection.
 
+### Correct a mistake after a run
+
+A finished run can be graded again without running the tests. Correct the
+project, for example a check or a student's email, and use:
+
+```sh
+thot run checks
+thot report grades --all
+```
+
+Thot lists the changes it accepts. If a change makes the saved results invalid,
+such as different test parameters, it lists every reason and changes nothing.
+[See what is accepted](../configuration.md#regrade-a-saved-run).
+
+You can move or copy the project when no run is active. Its finished runs keep
+working in the new folder.
+
 `thot run --plan` runs nothing. It prints the plan and the longest possible time
 per student, counting the VM start, the tests and their retries. There is no
 total time limit per student: each test has its own `timeout_seconds`. If a

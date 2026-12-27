@@ -1,0 +1,130 @@
+//! Clean an interrupted run after its project was moved, with substitutes for the host tools.
+//!
+//! This file has only one test because it changes the program search path of its process.
+
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::Path,
+};
+
+use thot_core::{
+    on_demand::RelativePath,
+    sandbox_contracts::{
+        ProviderKind,
+        provider::{
+            GuestNetwork, OwnedResource, Ownership, ProviderConfiguration, ProviderSettings,
+        },
+    },
+};
+
+#[derive(Default)]
+struct Journal(Vec<String>);
+
+impl Ownership for Journal {
+    fn commit(&mut self, resource: &OwnedResource) -> Result<(), String> {
+        self.0.push(resource.state.clone());
+        Ok(())
+    }
+}
+
+fn program(folder: &Path, name: &str, script: &str) {
+    let path = folder.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn cleanup_after_a_move_removes_only_owned_resources() {
+    let root = std::env::temp_dir().join(format!("thot-moved-run-{}", uuid::Uuid::new_v4()));
+    let tools = root.join("tools");
+    let cache = root.join("cache");
+    let key = "a".repeat(64);
+    let baseline = cache.join("alpine").join(&key).join("baseline.qcow2");
+    let leases = cache.join("alpine/leases").join(&key);
+    fs::create_dir_all(&tools).unwrap();
+    fs::create_dir_all(baseline.parent().unwrap()).unwrap();
+    fs::create_dir_all(&leases).unwrap();
+    fs::write(&baseline, b"baseline").unwrap();
+    // The VM stopped with the computer, so libvirt knows no VM.
+    program(&tools, "virsh", "exit 0");
+    program(
+        &tools,
+        "qemu-img",
+        &format!(
+            r#"echo '{{"full-backing-filename":"{}"}}'"#,
+            baseline.display()
+        ),
+    );
+    let search = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    // SAFETY: this process has only this test and no other thread reads the environment.
+    unsafe { std::env::set_var("PATH", search) };
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let saved = |path: String| RelativePath::try_from(path).unwrap();
+    let resource = OwnedResource {
+        run_id: "run_test".into(),
+        project_id: "project".into(),
+        platform_id: "alpine".into(),
+        provider: Some(ProviderKind::KvmAlpine),
+        share_identity: None,
+        student_id: "student".into(),
+        domain: format!("thot-{id}"),
+        uuid: id.clone(),
+        overlay: saved(format!("runtime/overlays/{id}/disk.qcow2")),
+        baseline: saved(format!("alpine/{key}/baseline.qcow2")),
+        cache_key: key.clone(),
+        cache_lease: saved(format!("alpine/leases/{key}/{id}.json")),
+        seed: saved(format!("runtime/overlays/{id}/seed.iso")),
+        state: "active".into(),
+    };
+    let before = root.join("before/runs/run_test");
+    for (folder, file) in [(id.as_str(), "disk.qcow2"), ("not-owned", "keep")] {
+        let folder = before.join("runtime/overlays").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(file), b"disk").unwrap();
+    }
+    let lease = leases.join(format!("{id}.json"));
+    fs::write(&lease, serde_json::to_vec(&resource).unwrap()).unwrap();
+    fs::write(leases.join("other.json"), b"another VM").unwrap();
+    fs::rename(root.join("before"), root.join("after")).unwrap();
+    let run = root.join("after/runs/run_test");
+    assert_eq!(fs::metadata(&run).unwrap().uid(), unsafe {
+        libc::geteuid()
+    });
+
+    let configuration = ProviderConfiguration {
+        kind: ProviderKind::KvmAlpine,
+        provider_settings: ProviderSettings::Alpine { no_kvmapf: true },
+        image_url: "https://example.invalid/image".into(),
+        image_sha512: "b".repeat(128),
+        release: "3.24.1".into(),
+        cpus: 1,
+        memory_mib: 512,
+        disk_gib: 8,
+        packages: vec![],
+        agent: root.join("agent"),
+        agent_sha256: "c".repeat(64),
+        build: "test".into(),
+        host_timeout_seconds: 10,
+        preparation_timeout_seconds: 10,
+        guest_boot_timeout_seconds: 10,
+        guest_network: GuestNetwork::Disabled,
+        firmware: "bios".into(),
+        input_mode: "transfer".into(),
+        allow_sharing: false,
+        network_mappings: Default::default(),
+        preparation_scripts: vec![],
+    };
+    let mut journal = Journal::default();
+    thot_provider_kvm::guest::reconcile(&configuration, &resource, &run, &cache, &mut journal)
+        .unwrap();
+
+    assert_eq!(journal.0, ["destroying", "removed"]);
+    assert!(!run.join("runtime/overlays").join(&id).exists());
+    assert!(!lease.exists());
+    assert!(run.join("runtime/overlays/not-owned/keep").exists());
+    assert!(leases.join("other.json").exists());
+    assert!(baseline.exists());
+    fs::remove_dir_all(root).unwrap();
+}

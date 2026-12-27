@@ -27,7 +27,7 @@ A mapping with identifying information for the student:
 - `name`: the student's name.
 - `email`: the student's email address, when supplied.
 
-The current implementation writes those fields in that order. Additional roster properties are not currently copied into this summary.
+The current implementation writes those fields in that order. After a regrading with a corrected name or email, reports show the correction at once. This file is written with the corrected values the next time it is updated, for example by `thot review`. The students used by each regrading are in `evaluation-revisions/<id>/roster.yaml`. Additional roster properties are not currently copied into this summary.
 
 ### `deliveries`
 

@@ -1,6 +1,7 @@
 //! Project discovery, composition and layer resolution for on-demand assessments.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
+mod relative;
 pub mod roster;
 mod settings;
 pub mod standalone;
@@ -8,11 +9,13 @@ pub mod student;
 mod yaml;
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
+pub use relative::RelativePath;
 use serde_yaml::Value;
 pub use settings::{resolve_settings, validate_effective, validate_test_settings};
 pub use yaml::{Document, keys, list, map, string};
@@ -39,6 +42,50 @@ impl Installation {
             catalog: "/usr/local/share/thot/plan-catalog".into(),
             native: "/usr/local/share/thot/native".into(),
         }
+    }
+
+    /// Describe where configuration came from without saving a location of this computer.
+    ///
+    /// Project files are relative to the project. Installed files start with the name of
+    /// their folder: `<system>`, `<user>` or `<native>`.
+    ///
+    /// # Parameters
+    /// - `project`: current project folder.
+    /// - `origins`: file that supplied each configuration value.
+    pub fn saved_origins(
+        &self,
+        project: &Path,
+        origins: BTreeMap<String, PathBuf>,
+    ) -> Result<BTreeMap<String, RelativePath>> {
+        // The most specific folders go first, because one can contain another.
+        let mut roots = vec![("<system>/", self.system.clone())];
+        roots.extend(self.user.clone().map(|path| ("<user>/", path)));
+        roots.push(("<native>/", self.native.clone()));
+        roots.push(("", project.to_owned()));
+        for (_, root) in &mut roots {
+            if let Ok(canonical) = root.canonicalize() {
+                *root = canonical;
+            }
+        }
+        origins
+            .into_iter()
+            .map(|(field, origin)| {
+                let text = origin.to_string_lossy();
+                let saved = if origin.is_relative() {
+                    RelativePath::try_from(text.into_owned())?
+                } else {
+                    let (label, root) = roots
+                        .iter()
+                        .find(|(_, root)| origin.starts_with(root))
+                        .ok_or_else(|| {
+                            format!("{text}: configuration file is outside its folders")
+                        })?;
+                    let below = RelativePath::below(root, &origin)?;
+                    RelativePath::try_from(format!("{label}{}", below.as_str()))?
+                };
+                Ok((field, saved))
+            })
+            .collect()
     }
 }
 

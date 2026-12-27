@@ -1109,7 +1109,8 @@ fn render_professor_report(pdf: &mut PdfDocument, reports: &[Value], project: &s
                     .map(|test| match test["status"].as_str().unwrap_or("") {
                         "passed" => "Pass".to_owned(),
                         "timed_out" => "Timeout".to_owned(),
-                        "skipped" | "not_run" => "Skipped".to_owned(),
+                        "skipped" => "Skipped".to_owned(),
+                        "not_run" => "Not run".to_owned(),
                         "running" => "Running".to_owned(),
                         _ => "No pass".to_owned(),
                     })

@@ -455,10 +455,9 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
     let run = repository::select(&root, args.first().map(String::as_str))?;
     let (runtime, _, cache) = control::paths()?;
     let writer = repository::RunWriter::reopen(&run, &cache, &runtime)?;
-    if !matches!(writer.status().state, State::Completed | State::Failed) {
-        return Err("checks can only be reevaluated after a run is completed or failed".into());
-    }
-    let project = writer.status().project.clone();
+    writer.require_regradable()?;
+    // The run is read where it is now, so a project can be moved between runs.
+    let project = writer.project()?;
     let group = writer.status().group.clone();
     let frozen = thot_engine::recovery::frozen(&run)?;
     let candidate = thot_engine::planning::prepare_reevaluation(
@@ -468,7 +467,13 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
         &thot_core::on_demand::Installation::installed(),
         &frozen,
     )?;
-    writer.reevaluate(&candidate)?;
+    let changes = writer.reevaluate(&candidate)?;
+    if !changes.accepted.is_empty() {
+        println!("Changes since the run that do not affect its saved results:");
+        for change in &changes.accepted {
+            println!("  {change}");
+        }
+    }
     println!(
         "Updated the evaluation plan and reevaluated checks, rubrics, and grades for {}",
         writer.status().run_id

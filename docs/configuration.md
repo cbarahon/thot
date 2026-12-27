@@ -31,9 +31,13 @@ The last three files are the portable configuration. Use [instance selection](#a
 3. For each platform merge **release defaults → selected profile → system → user → project → selected instance → assessment → platform entry → individual test**. Apply only fields legal at each scope. A platform entry can override `platform` and `test` settings. A test can override test settings. Profile settings apply only to platforms using it. Resolve common settings once. A more specific value in a lower file never defeats a higher file's override of the same leaf.
 4. Recursively merge mappings. Replace sequences and scalars wholesale. An explicit empty list clears an inherited list. An empty map inherits its existing keys. Omission inherits. Reject null except where the reference explicitly allows it. Treat each parameter binding, source and filter expression as one value when merging includes. Reject conflicting variant keys after composition.
 5. Apply the reference fallback for any still absent optional value. Check the effective configuration against host capabilities, operation contracts, resource limits and references. Fail with the field path and source file when incompatible. Never silently lower the requested resources or change providers.
-6. Freeze the selected execution configuration and its origins before authorization. Execute that plan until completion. Later execution changes affect subsequent runs; assessment-only changes can be applied to a terminal run with `thot run checks` under the digest rule below. The CLI and Web backend use the same resolver. Launch arguments select a project, group or approval for a particular plan. Environment variables and `.env` files supply no additional v1 assessment overrides.
+6. Freeze the selected execution configuration and its origins before authorization. Execute that plan until completion. Later execution changes affect subsequent runs; assessment-only changes can be applied to a terminal run with [`thot run checks`](#regrade-a-saved-run). The CLI and Web backend use the same resolver. Launch arguments select a project, group or approval for a particular plan. Environment variables and `.env` files supply no additional v1 assessment overrides.
 
-Run snapshots separate test execution from assessment. `snapshots/effective-plan.yaml` contains the immutable execution plan and its `digest`; the active evaluation revision contains evaluation definitions, compiled rules and its independent `digest`. For a terminal run, `thot run checks [RUN_ID]` applies the current project assessment rules to saved observations. It compiles the current workflow against operation contracts frozen in the run and rejects changes to workflow nodes, provider, roster, or delivery assignments. It then atomically publishes the new evaluation and derived results without changing the execution plan or digest. Provider binaries, test executables and built-in preparation assets are not needed because the command does not dispatch tests. The project definition, selected instance and roster, effective settings sources, and any local delivery directories used to validate current assignments must remain available. Existing instructor review decisions are retained; changing a reviewed check definition is rejected. The command does not rerun tests or create another run. Legacy combined snapshots remain readable, and the first reevaluation publishes an evaluation revision while preserving their execution snapshot.
+Run snapshots separate test execution from assessment. `snapshots/effective-plan.yaml` contains the immutable execution plan and its `digest`; the active evaluation revision contains evaluation definitions, compiled rules and its independent `digest`. For a terminal run, `thot run checks [RUN_ID]` applies the current project assessment rules to saved observations. It compiles the current workflow against operation contracts frozen in the run and refuses changes that make the saved results invalid; see [Regrade a saved run](#regrade-a-saved-run). It then atomically publishes the new evaluation and derived results without changing the execution plan or digest. Provider binaries, test executables and built-in preparation assets are not needed because the command does not dispatch tests. The project definition, selected instance and roster, effective settings sources, and any local delivery directories used to validate current assignments must remain available. Existing instructor review decisions are retained; changing a reviewed check definition is rejected. The command does not rerun tests or create another run.
+
+**Saved paths.** Files inside a run never contain a location of the computer. Their paths are relative to the project, the run or the cache, and a run always belongs to the project that contains it: `<project>/runs/<run ID>`. Origins of installed values start with the name of their folder, for example `<system>/defaults.yaml` for `/etc/thot/defaults.yaml`. A finished run can therefore be read, regraded and cleaned after its project is moved. Let an unfinished run end before moving its project.
+
+**Older runs.** Thot reads only the format that it writes. A run saved by an earlier version is refused with a message and its files are not changed. Export the reports you need, and let unfinished runs end, before installing a new version.
 
 The selected profile kind must appear in the system-owned `host.providers` allowlist and have an installed platform catalog entry. Project and assessment layers cannot grant provider or sharing capabilities. Provider-specific operation implementations are selected from that kind; an operation absent from the provider map is rejected during planning. This check is independent of whether the operator has enabled the provider. Provider enablement never installs or qualifies a provider by itself. `host.allow_sharing: true` is required when the effective `platform.input_mode` is `share`; the provider must also implement read-only sharing. Unsupported profiles, operations, firmware, network mappings, resource ceilings, or sharing requests fail before guest allocation.
 
@@ -142,7 +146,7 @@ Here `path` reads the persisted observation. `equals` reads the frozen student a
 
 For standalone test parameters, the professor-authored selector expression can target any named parameter. The engine resolves it and passes the selected result as text through the CLI; the test parses and validates that text for its own operation. JSONPath selectors may return one value for a singular parameter or an ordered list for a repeated parameter. A singular parameter rejects multiple matches. Regex selectors read the selected observation field as text and use the whole match by default, or the requested capture group. Student property values are data and are never parsed as selector expressions. Keep selector source IDs assessment-authored and require earlier test results. Evaluation checks keep their separate operand and comparison rules below.
 
-A malformed selector is an authoring diagnostic. A property may be absent from every row or from an individual student; a missing or invalid required value blocks only that student's dependent work and leaves affected evaluation pending with a reason. Apply existing defaults to omitted optional inputs. Continue independent tests. Only confirmed missing submissions qualify for a configured non-delivery mark. Reevaluation reads frozen properties and committed evidence.
+A malformed selector is an authoring diagnostic. A property may be absent from every row or from an individual student; a missing or invalid required value blocks only that student's dependent work and leaves affected evaluation pending with a reason. Apply existing defaults to omitted optional inputs. Continue independent tests. Only confirmed missing submissions qualify for a configured non-delivery mark. Regrading reads the current properties and the committed evidence. A property that was given to a test cannot change; see [Regrade a saved run](#regrade-a-saved-run).
 
 ### Delivery source catalogue and roster
 
@@ -720,6 +724,44 @@ Thot saves what tests produce and does not judge it; checks do. A failure of the
 The rules are the same for internal and external tests. If a test was blocked for several reasons, a problem of the infrastructure takes priority. A zero divisor, an out-of-range mark or a missing review also yields pending.
 
 For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rubrics, and grades from the current assessment rules and committed test evidence. It updates that existing run and does not execute workflow tests or create another run. Existing instructor review decisions are retained, and a reviewed check's definition cannot be changed by reevaluation. Without an ID, the project-selected run is used. The project definition, selected instance and roster, effective settings sources, and any local delivery directories used to validate current assignments must remain available. Installed provider binaries and test executables are not required.
+
+#### Regrade a saved run
+
+`thot run checks` compares the current project with the project of the run. Saved results are used only if they still answer the same question.
+
+| Refused: start a new run | Accepted and recorded |
+| --- | --- |
+| Another project or instance ID | Project moved to another folder (nothing to record) |
+| Another submission for a student with results | Name or email changed |
+| Operation, parameters, flags or requirements of a test changed | Test name, description, filters or `retries` changed |
+| New test | Test removed; its saved results are kept |
+| `timeout_seconds` changed, if the test timed out for a student | `timeout_seconds` changed, if no student reached it |
+| `stdout_bytes` or `stderr_bytes` changed, if a saved output was cut or is longer than the new limit | Output limit changed, if no saved output is affected |
+| A property given to a test changed, for a student with results of that test | Property used only for grading, or not used, changed |
+| | Student added or removed |
+
+If something is refused, Thot lists every reason and changes nothing. For example, after correcting an email and changing the arguments of the test `divide`:
+
+```text
+the saved results cannot be graded with the current project:
+  tests.divide.parameters: the saved results were obtained with another value; start a new run to use it
+The run was not changed.
+```
+
+After putting the arguments back, the email is accepted:
+
+```text
+Changes since the run that do not affect its saved results:
+  students.ana.email: it does not change the results
+```
+
+- A student added after the run appears in the reports with every test as `Not run` and pending grades.
+- A student who left the roster no longer appears. The results are kept, and appear again if the student returns to the roster.
+- A run made with `--student` is graded only for the students who were chosen.
+- Reports use the names and emails of the last regrading. Test names and filters stay as they were in the run.
+- A cancelled run cannot be regraded.
+
+Each regrading saves the students it used in `evaluation-revisions/<id>/roster.yaml` and the accepted changes in `changes.yaml`. The second file names the changed fields but never contains the old or new values.
 
 ### Rubrics, grades and reports
 

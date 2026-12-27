@@ -42,7 +42,16 @@ pub fn handle(cwd: &Path, args: &[String]) -> Result<()> {
     }
     let (report, run_id, format) = tables::parse_args(&filtered)?;
     let value = if report == tables::Report::Runs {
-        let paths = saved::paths(cwd)?;
+        let (paths, others): (Vec<_>, Vec<_>) = saved::paths(cwd)?
+            .into_iter()
+            .partition(|path| saved::readable(path));
+        if !others.is_empty() {
+            eprintln!(
+                "Not listed: {} run(s) that this version of Thot cannot read. Use \
+                 thot report RUN_ID to see why.",
+                others.len()
+            );
+        }
         let runs = paths
             .into_iter()
             .map(saved::Run::open)

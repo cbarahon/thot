@@ -172,7 +172,10 @@ pub async fn engine_main(
     let server = Arc::new(Server {
         token: bootstrap.token,
         authorization_claimed: std::sync::atomic::AtomicBool::new(false),
-        status: Mutex::new(ControlStatus::from_status(status)),
+        status: Mutex::new(ControlStatus::from_status(
+            status,
+            bootstrap.active.project.clone(),
+        )),
         commands: sender,
     });
     let router = Router::new()
@@ -200,13 +203,15 @@ pub async fn engine_main(
         },
     )
     .await?;
+    let installed = thot_core::on_demand::Installation::installed();
     let (value, configuration, cache) = if bootstrap.resume {
+        let catalog = installed.catalog.clone();
         let run = bootstrap.active.run.clone();
         let recovered = tokio::task::spawn_blocking(move || -> Result<_> {
             let value = crate::recovery::frozen(&run)?;
             crate::recovery::approved(&run, &value)?;
-            crate::recovery::verify_tools(&value)?;
-            let configuration = planning::configuration_from_value(&value["plan"])?;
+            crate::recovery::verify_tools(&value, &catalog)?;
+            let configuration = planning::configuration_from_value(&value["plan"], &catalog)?;
             Ok((value, configuration))
         })
         .await
@@ -258,7 +263,7 @@ pub async fn engine_main(
                 return Ok(());
             }
         };
-        let configuration = plan.provider_configuration()?;
+        let configuration = plan.provider_configuration(&installed.catalog)?;
         let (_, _, cache) = paths()?;
         let preflight_provider = provider.clone();
         let preflight_configuration = configuration.clone();
@@ -382,6 +387,7 @@ pub async fn engine_main(
                 value,
                 provider,
                 configuration,
+                installed.catalog,
                 bootstrap.active,
                 runtime.clone(),
                 cache,

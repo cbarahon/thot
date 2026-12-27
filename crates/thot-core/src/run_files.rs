@@ -1,6 +1,8 @@
 //! Shared identities and digests for Thot's persisted run format.
 //! Author: Carlos; extracted for independent reporting by Codex on 2026-12-15.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
@@ -72,6 +74,29 @@ pub fn legacy_reason_code(outcome: &str, diagnostic: Option<&str>) -> Option<Rea
         }
         _ => None,
     }
+}
+
+/// Format of `status.yaml`. Version 2 saves no location of the project.
+pub const STATUS_SCHEMA: &str = "thot.status/v2";
+/// Format of `snapshots/effective-plan.yaml`. Version 3 saves no location of the project.
+pub const RUN_PLAN_SCHEMA: &str = "thot.run-plan/v3";
+
+/// Refuse a run saved in the format of another version of Thot.
+///
+/// # Parameters
+/// - `found`: format read from the saved file.
+/// - `supported`: format that this version writes.
+/// - `run`: run folder, named in the message.
+pub fn require_supported_schema(found: &str, supported: &str, run: &Path) -> Result<()> {
+    if found == supported {
+        return Ok(());
+    }
+    Err(format!(
+        "run {} was saved by another version of Thot ({found:?}; this version reads \
+         {supported:?}). Its files were not changed. Use the version of Thot that created it \
+         to see or export its results, or start a new run",
+        run.file_name().unwrap_or(run.as_os_str()).to_string_lossy()
+    ))
 }
 
 /// Hash the executable part of a compiled plan, excluding evaluation rules.

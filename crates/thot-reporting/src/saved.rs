@@ -15,17 +15,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thot_core::native_test::RESERVED_EXIT_CODES;
 use thot_core::run_files::{
-    ReasonCode, decode_id, encode_id, evaluation_plan_snapshot, execution_plan_digest,
-    legacy_reason_code, student_expedient_filename, valid_run_id,
+    RUN_PLAN_SCHEMA, ReasonCode, STATUS_SCHEMA, decode_id, encode_id, execution_plan_digest,
+    legacy_reason_code, require_supported_schema, student_expedient_filename, valid_run_id,
 };
 
 use crate::Result;
 
 #[derive(Deserialize)]
 pub(crate) struct Status {
-    schema_version: String,
     pub run_id: String,
-    project: PathBuf,
     #[serde(default)]
     pub group: Option<String>,
     pub state: String,
@@ -45,6 +43,22 @@ struct ActiveEvaluationRevision {
     schema_version: String,
     revision_id: String,
     evaluation_plan_digest: String,
+}
+
+/// Students used by the last regrading.
+#[derive(Deserialize)]
+struct Roster {
+    schema_version: String,
+    students: Vec<RosterStudent>,
+}
+
+#[derive(Deserialize)]
+struct RosterStudent {
+    student_id: String,
+    name: String,
+    email: Option<String>,
+    #[serde(default)]
+    assignments: BTreeMap<String, Assignment>,
 }
 
 impl Status {
@@ -73,6 +87,9 @@ pub(crate) struct Student {
     pub evaluation: Value,
     #[serde(default)]
     pub nodes: BTreeMap<String, Progress>,
+    /// The student was added to the roster after the run, so no test was run.
+    #[serde(skip)]
+    pub added_later: bool,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +203,7 @@ pub(crate) fn select_optional(cwd: &Path, id: Option<&str>) -> Result<Option<Run
 /// Select the newest saved run for one instance, optionally pinned by run ID.
 pub(crate) fn select_instance(cwd: &Path, id: Option<&str>, instance: &str) -> Result<Option<Run>> {
     let candidates = paths(cwd)?;
+    let mut unreadable = None;
     for path in candidates {
         let run_id = path
             .file_name()
@@ -194,7 +212,14 @@ pub(crate) fn select_instance(cwd: &Path, id: Option<&str>, instance: &str) -> R
         if id.is_some_and(|selected| selected != run_id) {
             continue;
         }
-        let run = Run::open(path)?;
+        let run = match Run::open(path.clone()) {
+            // An older run of another instance must not hide a newer one.
+            Err(error) if id.is_none() && !readable(&path) => {
+                unreadable.get_or_insert(error);
+                continue;
+            }
+            run => run?,
+        };
         if run.status.group.as_deref() == Some(instance) {
             return Ok(Some(run));
         }
@@ -202,7 +227,15 @@ pub(crate) fn select_instance(cwd: &Path, id: Option<&str>, instance: &str) -> R
     if let Some(id) = id {
         return Err(format!("run {id:?} was not found for instance {instance:?}").into());
     }
-    Ok(None)
+    unreadable.map_or(Ok(None), Err)
+}
+
+/// Tell whether the run at `path` was saved in the format that this version reads.
+pub(crate) fn readable(path: &Path) -> bool {
+    matches!(
+        yaml::<Value>(path, Path::new("status.yaml")),
+        Ok(Some(status)) if status["schema_version"] == STATUS_SCHEMA
+    )
 }
 
 /// Require a saved run selected by `id` from the project containing `cwd`.
@@ -214,15 +247,21 @@ pub(crate) fn select(cwd: &Path, id: Option<&str>) -> Result<Run> {
 impl Run {
     /// Open a persisted run at `path` and verify that its records refer to its frozen plans.
     pub(crate) fn open(path: PathBuf) -> Result<Self> {
-        let status: Status = yaml(&path, Path::new("status.yaml"))?
+        let status: Value = yaml(&path, Path::new("status.yaml"))?
             .ok_or_else(|| format!("run status is missing in {}", path.display()))?;
-        if status.schema_version != "thot.status/v1"
-            || path
-                .file_name()
-                .is_none_or(|name| name != status.run_id.as_str())
+        require_supported_schema(
+            status["schema_version"].as_str().unwrap_or_default(),
+            STATUS_SCHEMA,
+            &path,
+        )?;
+        let status: Status = serde_json::from_value(status)
+            .map_err(|error| format!("{}: status.yaml: {error}", path.display()))?;
+        if path
+            .file_name()
+            .is_none_or(|name| name != status.run_id.as_str())
         {
             return Err(format!(
-                "invalid persisted run identity or schema in {}",
+                "{}: the run folder does not have the name of its run ID",
                 path.display()
             )
             .into());
@@ -251,13 +290,18 @@ impl Run {
             },
         );
         let evaluation: Value = yaml(&path, &evaluation_path)?.unwrap_or_default();
-        let (execution_digest, evaluation) = snapshots(&status, &frozen, evaluation)?;
+        let (execution_digest, evaluation) = snapshots(&path, &frozen, evaluation)?;
         if active
             .as_ref()
             .is_some_and(|active| evaluation["digest"] != active.evaluation_plan_digest)
         {
             return Err("active evaluation revision digest does not match its plan".into());
         }
+
+        let mut roster = match &active {
+            Some(active) => Some(revision_roster(&path, active)?),
+            None => None,
+        };
 
         let mut students = Vec::new();
         for entry in fs::read_dir(&path)? {
@@ -290,17 +334,34 @@ impl Run {
                     format!("expedient identity mismatch in {}", entry.path().display()).into(),
                 );
             }
-            if let Some(active) = &active {
-                let revision_evaluation = Path::new("evaluation-revisions")
-                    .join(&active.revision_id)
-                    .join("students")
-                    .join(format!("{}.yaml", encode_id(&student.student_id)));
-                student.evaluation = yaml(&path, &revision_evaluation)?.ok_or_else(|| {
-                    format!("active evaluation is missing {}", student.student_id)
-                })?;
+            if let (Some(active), Some(roster)) = (&active, &mut roster) {
+                // The last regrading decides who is reported and with which name and email.
+                let Some(current) = roster.remove(&student.student_id) else {
+                    continue;
+                };
+                student.name = current.name;
+                student.email = current.email;
+                student.evaluation = revision_evaluation(&path, active, &student.student_id)?;
             }
             validate_evaluation(&student, &frozen, &execution_digest, &evaluation)?;
             students.push(student);
+        }
+        if let Some(active) = &active {
+            for added in roster.into_iter().flat_map(BTreeMap::into_values) {
+                let student = Student {
+                    evaluation: revision_evaluation(&path, active, &added.student_id)?,
+                    student_id: added.student_id,
+                    name: added.name,
+                    email: added.email,
+                    assignment: added.assignments,
+                    availability: BTreeMap::new(),
+                    tests: BTreeMap::new(),
+                    nodes: BTreeMap::new(),
+                    added_later: true,
+                };
+                validate_evaluation(&student, &frozen, &execution_digest, &evaluation)?;
+                students.push(student);
+            }
         }
         students.sort_by(|a, b| a.student_id.cmp(&b.student_id));
         // A legacy summary and its replacement can share a runtime record.
@@ -441,29 +502,55 @@ impl Attempt {
     }
 }
 
-/// Validate `frozen` and `evaluation` against their digests and recorded run `status`.
-///
-/// Older persisted runs store both phases inside the execution plan.
-fn snapshots(status: &Status, frozen: &Value, mut evaluation: Value) -> Result<(String, Value)> {
+/// Read the students of the active regrading of the run at `path`, by student ID.
+fn revision_roster(
+    path: &Path,
+    active: &ActiveEvaluationRevision,
+) -> Result<BTreeMap<String, RosterStudent>> {
+    let file = Path::new("evaluation-revisions")
+        .join(&active.revision_id)
+        .join("roster.yaml");
+    let roster: Roster = yaml(path, &file)?
+        .ok_or_else(|| format!("{} is missing in {}", file.display(), path.display()))?;
+    if roster.schema_version != "thot.evaluation-roster/v1" {
+        return Err(format!("{}: unsupported format", path.join(file).display()).into());
+    }
+    Ok(roster
+        .students
+        .into_iter()
+        .map(|student| (student.student_id.clone(), student))
+        .collect())
+}
+
+/// Read the results of one student in the active regrading of the run at `path`.
+fn revision_evaluation(
+    path: &Path,
+    active: &ActiveEvaluationRevision,
+    student_id: &str,
+) -> Result<Value> {
+    let file = Path::new("evaluation-revisions")
+        .join(&active.revision_id)
+        .join("students")
+        .join(format!("{}.yaml", encode_id(student_id)));
+    yaml(path, &file)?.ok_or_else(|| format!("active evaluation is missing {student_id}").into())
+}
+
+/// Validate the `frozen` and `evaluation` plans of the run at `path` against their digests.
+fn snapshots(path: &Path, frozen: &Value, evaluation: Value) -> Result<(String, Value)> {
     if frozen.is_null() && evaluation.is_null() {
         return Ok((String::new(), Value::Null));
     }
+    require_supported_schema(
+        frozen["schema_version"].as_str().unwrap_or_default(),
+        RUN_PLAN_SCHEMA,
+        path,
+    )?;
     let execution_digest = execution_plan_digest(frozen)?;
-    let expected = match frozen["schema_version"].as_str() {
-        Some("thot.run-plan/v2") => execution_digest.clone(),
-        None | Some("thot.run-plan/v1") => digest(&frozen["plan"])?,
-        _ => return Err("unsupported frozen execution plan schema".into()),
-    };
-    if frozen["digest"] != expected
-        || frozen["plan"]["project_root"].as_str() != status.project.to_str()
-    {
-        return Err("frozen execution plan identity or digest mismatch".into());
+    if frozen["digest"] != execution_digest {
+        return Err("frozen execution plan digest mismatch".into());
     }
     if evaluation.is_null() {
-        if frozen["schema_version"] == "thot.run-plan/v2" {
-            return Err("separate evaluation plan is missing".into());
-        }
-        evaluation = serde_json::to_value(evaluation_plan_snapshot(frozen)?)?;
+        return Err("separate evaluation plan is missing".into());
     }
     let payload =
         serde_json::json!({"definition": evaluation["definition"], "rules": evaluation["rules"]});

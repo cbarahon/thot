@@ -4,6 +4,7 @@
 pub(crate) mod evaluation;
 mod external;
 mod inputs;
+pub mod reevaluation;
 mod workflow;
 
 use std::{
@@ -19,7 +20,7 @@ use serde_json::Value as JsonValue;
 use serde_yaml::Value;
 use sha2::{Digest, Sha256};
 use thot_core::{
-    on_demand::{self, Document, Installation, Result, validate_effective},
+    on_demand::{self, Document, Installation, RelativePath, Result, validate_effective},
     sandbox_contracts::planning::{InstallationCatalog, Operation, Platform, RiskCondition},
     sandbox_contracts::{
         ProviderKind,
@@ -53,11 +54,14 @@ impl CompiledPlan {
     ///
     /// # Parameters
     /// - `self`: compiled immutable plan holding the selected profile and effective settings.
+    /// - `catalog`: folder with the installed programs.
     pub fn provider_configuration(
         &self,
+        catalog: &Path,
     ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
         configuration_from_value(
             &serde_json::to_value(self).map_err(|error| error.to_string())?["plan"],
+            catalog,
         )
     }
     pub fn digest(&self) -> &str {
@@ -112,8 +116,6 @@ struct Plan {
     schema_version: &'static str,
     snapshots: BTreeMap<String, Value>,
     environment: BTreeMap<String, String>,
-    project_root: PathBuf,
-    catalog_root: PathBuf,
     project_id: String,
     project_name: String,
     assessment_name: String,
@@ -135,7 +137,7 @@ struct Plan {
     deliveries: BTreeMap<String, Delivery>,
     nodes: Vec<Node>,
     evaluation: Evaluation,
-    origins: BTreeMap<&'static str, BTreeMap<String, PathBuf>>,
+    origins: BTreeMap<&'static str, BTreeMap<String, RelativePath>>,
 }
 
 /// Validate generated roster and assignment data without requiring an installed catalog.
@@ -173,13 +175,7 @@ pub fn compile_candidate(
 ) -> Result<CompiledPlan> {
     let source = on_demand::resolve_candidate(path, explicit, group, install, candidate)?;
     let catalog = InstallationCatalog::load(&install.catalog)?;
-    compile_resolved(
-        source,
-        students,
-        &catalog,
-        &install.catalog,
-        &install.native,
-    )
+    compile_resolved(source, students, &catalog, install)
 }
 
 /// Compile and validate a run before allocation, authorization, or provisioning.
@@ -236,14 +232,29 @@ pub fn prepare_reevaluation(
             .map_err(|error| format!("saved run operation contracts are invalid: {error}"))?;
     let deliveries = inputs::deliveries(&source.assessment.value)?;
     let (students, sources) = inputs::students(&source, &deliveries)?;
-    let students = inputs::select_students(students, &crate::recovery::selection(frozen_plan)?)?;
+    // A run of some students is graded for those that are still in the roster.
+    let selected = crate::recovery::selection(frozen_plan)?;
+    let students = students
+        .into_iter()
+        .filter(|student| selected.is_empty() || selected.iter().any(|id| id == student.id()))
+        .collect::<Vec<_>>();
     let nodes = workflow::compile(
         &source.assessment,
         &source.settings,
         &deliveries,
         &operations,
         provider_id,
-    )?;
+    )
+    .map_err(|error| {
+        // The run saved only the operations that it used, so a new test can stop here.
+        reevaluation::tests_without_results(
+            frozen_plan,
+            &source.assessment.value["platforms"][0]["tests"],
+        )
+        .require_compatible()
+        .err()
+        .unwrap_or(error)
+    })?;
     let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
 
     let mut plan = frozen_plan.clone();
@@ -253,7 +264,6 @@ pub fn prepare_reevaluation(
             .ok_or("project_id is missing")?,
     )
     .map_err(|error| error.to_string())?;
-    plan["project_root"] = serde_json::to_value(&source.root).map_err(|error| error.to_string())?;
     plan["group"] = serde_json::Value::String(source.group);
     plan["snapshots"]["project"] =
         serde_json::to_value(source.project.value).map_err(|error| error.to_string())?;
@@ -283,14 +293,12 @@ pub fn prepare_reevaluation(
 /// - `source`: project documents and effective settings with provenance.
 /// - `wanted`: IDs of the students to run; empty means the whole class.
 /// - `catalog`: validated installed platform and operation catalog.
-/// - `catalog_directory`: directory containing catalog-verified binaries.
-/// - `native_directory`: installed built-in preparation asset directory.
+/// - `install`: installed folders, used to find preparation scripts and to describe origins.
 fn compile_resolved(
     mut source: on_demand::ResolvedProject,
     wanted: &[String],
     catalog: &InstallationCatalog,
-    catalog_directory: &Path,
-    native_directory: &Path,
+    install: &Installation,
 ) -> Result<CompiledPlan> {
     let project = &source.project;
     let project_id = id(
@@ -335,7 +343,7 @@ fn compile_resolved(
         &source.root,
         provider_id,
     )?);
-    let nodes = workflow::compile(
+    let mut nodes = workflow::compile(
         &source.assessment,
         &source.settings,
         &deliveries,
@@ -346,7 +354,14 @@ fn compile_resolved(
     let guest_network = resolve_guest_network(&nodes, &source.settings)?;
     let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
     validate_effective(&source.settings, &source.profile)?;
-    let preparation_scripts = resolve_scripts(&source.root, native_directory, &source.settings)?;
+    let preparation_scripts = resolve_scripts(&source.root, install, &source.settings)?;
+    for node in &mut nodes {
+        node.origins = install
+            .saved_origins(&source.root, std::mem::take(&mut node.origins))?
+            .into_iter()
+            .map(|(field, origin)| (field, origin.as_str().into()))
+            .collect();
+    }
     if !source
         .profile
         .value
@@ -388,6 +403,19 @@ fn compile_resolved(
         .map(|risk| risk.id.clone())
         .chain((guest_network == GuestNetwork::UserNat).then(|| "student-internet".to_owned()))
         .collect::<BTreeSet<_>>();
+    let mut origins = BTreeMap::new();
+    for (name, document) in [
+        ("project", &source.project),
+        ("instance", &source.instance),
+        ("assessment", &source.assessment),
+        ("profile", &source.profile),
+        ("settings", &source.settings),
+    ] {
+        origins.insert(
+            name,
+            install.saved_origins(&source.root, document.origins.clone())?,
+        );
+    }
     let plan = Plan {
         schema_version: "thot.plan/v1",
         snapshots: BTreeMap::from([
@@ -400,10 +428,6 @@ fn compile_resolved(
             ("architecture".into(), std::env::consts::ARCH.into()),
             ("engine_build".into(), env!("CARGO_PKG_VERSION").into()),
         ]),
-        project_root: source.root,
-        catalog_root: catalog_directory
-            .canonicalize()
-            .map_err(|error| error.to_string())?,
         project_id: project_id.to_owned(),
         project_name,
         assessment_name,
@@ -423,13 +447,7 @@ fn compile_resolved(
         deliveries,
         nodes,
         evaluation,
-        origins: BTreeMap::from([
-            ("project", source.project.origins),
-            ("instance", source.instance.origins),
-            ("assessment", source.assessment.origins),
-            ("profile", source.profile.origins),
-            ("settings", source.settings.origins),
-        ]),
+        origins,
     };
     let canonical = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
     let digest = execution_plan_digest(&canonical)?;
@@ -441,36 +459,6 @@ fn compile_resolved(
     })
 }
 
-/// Hash the saved-output compatibility contract used to safely reevaluate a run.
-///
-/// The test workflow, roster and delivery assignments must still identify the same
-/// observations. Platform binaries and host preparation are deliberately omitted because
-/// reevaluation consumes saved evidence and never dispatches those tools again.
-///
-/// # Parameters
-/// - `compiled`: serialized compiled plan envelope containing `plan`.
-pub(crate) fn reevaluation_compatibility_digest(compiled: &JsonValue) -> Result<String> {
-    let plan = compiled.get("plan").unwrap_or(compiled);
-    let mut nodes = plan["nodes"].clone();
-    if let Some(nodes) = nodes.as_array_mut() {
-        for node in nodes.iter_mut().filter_map(JsonValue::as_object_mut) {
-            // Resolved values stay in the comparison. Their installation paths
-            // are provenance and can change across installations.
-            node.remove("origins");
-        }
-    }
-    let contract = serde_json::json!({
-        "project_id": plan["project_id"],
-        "project_root": plan["project_root"],
-        "group": plan["group"],
-        "students": plan["students"],
-        "deliveries": plan["deliveries"],
-        "nodes": nodes,
-    });
-    let bytes = serde_json::to_vec(&contract).map_err(|error| error.to_string())?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
-}
-
 /// Resolve preparation scripts, verify their pins, and freeze bytes and provenance.
 ///
 /// Project-authored files must remain below `definition/`; installed built-ins
@@ -479,11 +467,11 @@ pub(crate) fn reevaluation_compatibility_digest(compiled: &JsonValue) -> Result<
 ///
 /// # Parameters
 /// - `root`: canonical project directory.
-/// - `installed`: installed native asset directory containing built-ins.
+/// - `install`: installed folders; the native one contains the built-in scripts.
 /// - `settings`: effective settings document with origin information.
 pub fn resolve_scripts(
     root: &Path,
-    installed: &Path,
+    install: &Installation,
     settings: &Document,
 ) -> Result<Vec<FrozenPreparationScript>> {
     let declared = settings.value["platform"]["preparation"]["scripts"]
@@ -501,7 +489,7 @@ pub fn resolve_scripts(
             .as_str()
             .ok_or_else(|| format!("{}: path is required", settings.location(&location)))?;
         let (base, relative_path) = if let Some(path) = relative.strip_prefix("builtin/") {
-            (installed, Path::new("builtin").join(path))
+            (install.native.as_path(), Path::new("builtin").join(path))
         } else {
             if origin
                 .canonicalize()
@@ -568,16 +556,26 @@ pub fn resolve_scripts(
             ));
         }
         let timeout_seconds = script["timeout_seconds"].as_u64().unwrap_or(180) as u32;
+        let saved_origin = install
+            .saved_origins(
+                root,
+                BTreeMap::from([(
+                    location.clone(),
+                    settings
+                        .origins
+                        .get(&format!("{location}.path"))
+                        .cloned()
+                        .unwrap_or_else(|| target.clone()),
+                )]),
+            )?
+            .remove(&location)
+            .expect("one origin was given");
         result.push(FrozenPreparationScript {
             path: relative.to_owned(),
             sha256: digest,
             timeout_seconds,
             bytes,
-            origin: settings
-                .origins
-                .get(&format!("{location}.path"))
-                .cloned()
-                .unwrap_or_else(|| target.clone()),
+            origin: saved_origin,
         });
     }
     Ok(result)
@@ -807,8 +805,10 @@ pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
 ///
 /// # Parameters
 /// - `plan`: serialized immutable plan containing the selected profile and settings.
+/// - `catalog`: folder with the installed programs. It is never read from the saved plan.
 pub fn configuration_from_value(
     plan: &serde_json::Value,
+    catalog: &Path,
 ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
     require_dispatchable_interfaces(plan)?;
     let profile = &plan["profile"];
@@ -922,12 +922,7 @@ pub fn configuration_from_value(
             memory_mib: resources["memory_mib"].as_u64().unwrap() as u32,
             disk_gib: resources["disk_gib"].as_u64().unwrap() as u32,
             packages,
-            agent: PathBuf::from(
-                plan["catalog_root"]
-                    .as_str()
-                    .ok_or("frozen catalog root missing")?,
-            )
-            .join(
+            agent: catalog.join(
                 plan["platform"]["agent"]["package"]
                     .as_str()
                     .ok_or("frozen agent package missing")?,

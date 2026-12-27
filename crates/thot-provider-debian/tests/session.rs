@@ -200,7 +200,7 @@ fn run_session_qualification() -> Result<(), String> {
         }) {
             return Err("Debian guest authenticated without native module capability".to_owned());
         }
-        if fs::metadata(&resource.seed)
+        if fs::metadata(resource.seed.resolve(&run))
             .map_err(|error| error.to_string())?
             .len()
             > 512 * 1024
@@ -241,6 +241,7 @@ fn run_session_qualification() -> Result<(), String> {
     }
     if resource
         .overlay
+        .resolve(&run)
         .parent()
         .is_some_and(|directory| directory.exists())
         || runtime.join("shares").join(&resource.uuid).exists()
@@ -282,7 +283,7 @@ fn frozen_script(path: &str, timeout_seconds: u32, bytes: Vec<u8>) -> FrozenPrep
         sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
         timeout_seconds,
         bytes,
-        origin: PathBuf::from(path),
+        origin: path.to_owned().try_into().expect("relative script path"),
     }
 }
 

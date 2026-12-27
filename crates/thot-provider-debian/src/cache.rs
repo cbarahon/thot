@@ -543,7 +543,7 @@ mod tests {
             sha256: "c".repeat(64),
             timeout_seconds: 60,
             bytes: b"#!/bin/sh\n".to_vec(),
-            origin: "/project/setup.sh".into(),
+            origin: "definition/setup.sh".to_owned().try_into().unwrap(),
         });
         assert_changed("preparation script", &changed);
     }

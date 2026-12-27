@@ -270,7 +270,7 @@ fn review_decisions_are_durable_immutable_and_recompute_pending_grades() {
     );
 }
 
-/// Verify an existing run adopts changed evaluation rules while preserving legacy execution evidence.
+/// Verify an existing run adopts changed evaluation rules while preserving execution evidence.
 ///
 /// # Parameters
 /// This test takes no parameters.
@@ -294,20 +294,6 @@ fn terminal_run_publishes_a_complete_evaluation_revision() {
     writer.commit_evaluation(previous.clone()).unwrap();
 
     let effective_path = writer.path().join("snapshots/effective-plan.yaml");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&effective_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut legacy: serde_yaml::Value =
-        serde_yaml::from_slice(&std::fs::read(&effective_path).unwrap()).unwrap();
-    let legacy_plan = serde_json::to_value(&legacy["plan"]).unwrap();
-    let legacy_digest = format!(
-        "{:x}",
-        sha2::Sha256::digest(serde_json::to_vec(&legacy_plan).unwrap())
-    );
-    legacy["schema_version"] = serde_yaml::Value::from("thot.run-plan/v1");
-    legacy["digest"] = serde_yaml::Value::from(legacy_digest);
-    std::fs::write(&effective_path, serde_yaml::to_string(&legacy).unwrap()).unwrap();
-    std::fs::remove_file(writer.path().join("snapshots/evaluation-plan.yaml")).unwrap();
-
     let assessment_path = fixture.root.join("definition/assessment.yaml");
     let mut assessment: serde_yaml::Value =
         serde_yaml::from_slice(&std::fs::read(&assessment_path).unwrap()).unwrap();

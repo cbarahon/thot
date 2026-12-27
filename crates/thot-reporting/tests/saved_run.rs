@@ -25,9 +25,7 @@ impl Drop for Fixture {
 
 impl Fixture {
     /// Create a saved run with one student, a retry, an artifact, and two grade outcomes.
-    ///
-    /// `legacy` selects the combined plan and expedient schema used before split snapshots.
-    fn new(legacy: bool) -> Self {
+    fn new() -> Self {
         let root = std::env::temp_dir().join(format!("thot-reporting-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let fixture = Self(root);
@@ -55,34 +53,28 @@ impl Fixture {
             }
         });
         let plan = json!({
-            "project_id": "demo", "project_root": fixture.0, "project_name": "Frozen project",
+            "project_id": "demo", "project_name": "Frozen project",
             "snapshots": {"assessment": definition}, "evaluation": rules,
             "nodes": [{"id": "inventory", "name": "Inventory", "operation": "vm/inventory", "settings": {"timeout_seconds": 30}}]
         });
         let mut frozen = json!({"plan": plan});
         let evaluation = evaluation_plan_snapshot(&frozen).unwrap();
-        let execution_digest = if legacy {
-            hex(&serde_json::to_vec(&frozen["plan"]).unwrap())
-        } else {
-            frozen["schema_version"] = json!("thot.run-plan/v2");
-            execution_plan_digest(&frozen).unwrap()
-        };
+        frozen["schema_version"] = json!("thot.run-plan/v3");
+        let execution_digest = execution_plan_digest(&frozen).unwrap();
         frozen["digest"] = json!(execution_digest);
         let run = fixture.run();
         write_yaml(
             &run.join("status.yaml"),
             &json!({
-                "schema_version": "thot.status/v1", "run_id": RUN_ID, "project": fixture.0,
+                "schema_version": "thot.status/v2", "run_id": RUN_ID,
                 "state": "completed", "updated_at": "2026-12-15T12:35:00Z",
             }),
         );
         write_yaml(&run.join("snapshots/effective-plan.yaml"), &frozen);
-        if !legacy {
-            write_yaml(
-                &run.join("snapshots/evaluation-plan.yaml"),
-                &serde_json::to_value(&evaluation).unwrap(),
-            );
-        }
+        write_yaml(
+            &run.join("snapshots/evaluation-plan.yaml"),
+            &serde_json::to_value(&evaluation).unwrap(),
+        );
         let stdout = stream(
             &run,
             "id-s01/id-inventory/attempt-2/stdout",
@@ -103,12 +95,8 @@ impl Fixture {
                 "reviewed": {"state": "pending", "value": null, "scale": 10}
             }
         });
-        if legacy {
-            result["plan_digest"] = json!(execution_digest);
-        } else {
-            result["execution_plan_digest"] = json!(execution_digest);
-            result["evaluation_plan_digest"] = json!(evaluation.digest);
-        }
+        result["execution_plan_digest"] = json!(execution_digest);
+        result["evaluation_plan_digest"] = json!(evaluation.digest);
         let student = json!({
             "schema_version": "thot.expedient/v1", "student_id": "s01", "name": "A, Student", "email": "s01@example.test",
             "assignment": {"ova": {"source": "local", "locator": "file:submission.ova"}},
@@ -119,13 +107,11 @@ impl Fixture {
                  "stdout": stdout, "stderr": stderr, "artifacts": [{"role": "log", "source_path": "result.txt", "stream": artifact}]}
             ]}, "evaluation": result,
         });
-        let expedient = run.join(if legacy { "id-s01.yaml" } else { "s01.yaml" });
-        if legacy {
-            write_yaml(&expedient, &student);
-        } else {
-            write_yaml(&expedient, &json!({"student": {"student_id": "s01"}}));
-            write_yaml(&run.join("id-s01/runtime.yaml"), &student);
-        }
+        write_yaml(
+            &run.join("s01.yaml"),
+            &json!({"student": {"student_id": "s01"}}),
+        );
+        write_yaml(&run.join("id-s01/runtime.yaml"), &student);
         fixture
     }
 
@@ -173,10 +159,10 @@ fn hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Verify legacy report formats, resolved and pending scores, and the PDF/CSV bundle.
+/// Verify the report formats, resolved and pending scores, and the PDF/CSV bundle.
 #[test]
 fn renders_all_reports_from_one_saved_run() {
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::new();
     let matrix = fixture.json(&["expedients", "--json"]);
     assert_eq!(fixture.json(&[RUN_ID, "--json"]), matrix);
     assert_eq!(
@@ -264,15 +250,39 @@ fn renders_all_reports_from_one_saved_run() {
     assert!(!fixture.run().join("outputs").exists());
 }
 
-/// Verify combined snapshots and the switch to a newly committed evaluation.
+/// A run of an earlier version is refused with instructions and does not hide the others.
 #[test]
-fn reads_legacy_records_and_reports_the_replaced_evaluation() {
-    let legacy = Fixture::new(true);
-    let current = Fixture::new(false);
-    assert_eq!(
-        legacy.json(&["expedients", "--json"]),
-        current.json(&["expedients", "--json"])
+fn older_run_format_is_refused_with_instructions() {
+    let fixture = Fixture::new();
+    let older = fixture.0.join("runs/run_20261214_123456_001");
+    write_yaml(
+        &older.join("status.yaml"),
+        &json!({
+            "schema_version": "thot.status/v1", "run_id": "run_20261214_123456_001",
+            "project": fixture.0, "state": "completed", "updated_at": DATE,
+        }),
     );
+    let output = fixture.report(&["expedients", "run_20261214_123456_001"]);
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    for expected in [
+        "run_20261214_123456_001 was saved by another version of Thot",
+        "Use the version of Thot that created it",
+        "start a new run",
+    ] {
+        assert!(message.contains(expected), "{message}");
+    }
+    let output = fixture.report(&["runs", "--json"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Not listed: 1 run(s)"));
+    let listed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
+}
+
+/// Verify the switch to a newly committed evaluation.
+#[test]
+fn reports_the_replaced_evaluation() {
+    let current = Fixture::new();
     let expected = current.json(&["expedients", "--json"]);
     fs::copy(
         current.run().join("s01.yaml"),
@@ -311,7 +321,7 @@ fn reads_legacy_records_and_reports_the_replaced_evaluation() {
 
 #[test]
 fn reports_pin_the_active_evaluation_revision() {
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::new();
     let run = fixture.run();
     let mut plan: Value =
         serde_yaml::from_slice(&fs::read(run.join("snapshots/evaluation-plan.yaml")).unwrap())
@@ -340,17 +350,49 @@ fn reports_pin_the_active_evaluation_revision() {
             "evaluation_plan_digest":plan["digest"]
         }),
     );
+    // A corrected name and a student added after the run.
+    write_yaml(
+        &revision.join("roster.yaml"),
+        &json!({"schema_version":"thot.evaluation-roster/v1", "students":[
+            {"student_id":"s01", "name":"Corrected", "email":"new@example.test"},
+            {"student_id":"s02", "name":"Late", "email":"late@example.test"}
+        ]}),
+    );
+    let mut late = student["evaluation"].clone();
+    late["student_id"] = json!("s02");
+    late["checks"] = json!({"layout":{"state":"pending","value":null}});
+    late["rubrics"] = json!({"disk":{"state":"pending","value":null}});
+    late["grades"] = json!({
+        "automated":{"state":"pending","value":null}, "reviewed":{"state":"pending","value":null}
+    });
+    write_yaml(&revision.join("students/id-s02.yaml"), &late);
 
     let report = fixture.json(&["expedients", "--json"]);
     assert_eq!(
         report["expedient_x_evaluation"]["rows"][0]["values"]["automated"],
         "12"
     );
+    let late = &report["expedient_x_test"]["rows"][1];
+    assert_eq!(late["expedient_id"], "s02");
+    assert_eq!(late["values"]["inventory"], "Not run");
+    assert_eq!(
+        report["expedient_x_evaluation"]["rows"][1]["values"]["automated"],
+        ""
+    );
+    let csv = String::from_utf8(
+        fixture
+            .report(&["grades", "--evaluation-items", "--csv"])
+            .stdout,
+    )
+    .unwrap();
+    assert!(csv.contains("Corrected,s01,new@example.test,12"), "{csv}");
+    assert!(csv.contains("Late,s02,late@example.test,,"), "{csv}");
+    assert!(!csv.contains("A, Student"), "{csv}");
 }
 
 #[test]
 fn missing_input_is_visible_without_revealing_unused_properties() {
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::new();
     let path = fixture.run().join("id-s01/runtime.yaml");
     let mut saved: Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
     saved["properties"] = json!({"unused":"private-value"});
@@ -369,7 +411,7 @@ fn missing_input_is_visible_without_revealing_unused_properties() {
 /// Verify that the run list shows the chosen students and how many need attention.
 #[test]
 fn run_list_shows_selected_students_and_attention() {
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::new();
     let run = fixture.json(&["runs", "--json"])["runs"][0].clone();
     assert_eq!(run["selected_students"], Value::Null);
     assert_eq!(run["students_needing_attention"], Value::Null);
@@ -414,7 +456,7 @@ fn run_list_shows_selected_students_and_attention() {
 /// A time limit and cut output are results of the test. Reserved codes are not.
 #[test]
 fn time_limits_and_cut_output_are_normal_results() {
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::new();
     let path = fixture.run().join("id-s01/runtime.yaml");
     let saved: Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
     let marker = |changes: Value| {

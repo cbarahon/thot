@@ -531,6 +531,7 @@ fn test_matrix_marker(status: &str) -> &'static str {
         "timed_out" => "Timeout",
         "failed" | "error" | "cancelled" => "X",
         "running" => "R",
+        "not_run" => "Not run",
         _ => "",
     }
 }

@@ -34,8 +34,10 @@ fn acquisition_source_kind(source_config: &serde_json::Value) -> Result<&'static
     }
 }
 
-use thot_core::run_files::student_expedient_filename;
-use thot_core::run_files::valid_run_id;
+use thot_core::run_files::{
+    RUN_PLAN_SCHEMA, STATUS_SCHEMA, require_supported_schema, student_expedient_filename,
+    valid_run_id,
+};
 pub use thot_core::run_files::{decode_id, encode_id};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,7 +61,6 @@ impl State {
 pub struct Status {
     pub schema_version: String,
     pub run_id: String,
-    pub project: PathBuf,
     pub group: Option<String>,
     pub state: State,
     pub updated_at: DateTime<Utc>,
@@ -183,6 +184,79 @@ pub struct Expedient {
     pub evaluation: serde_yaml::Value,
 }
 
+impl Expedient {
+    /// Describe a student who was not in the run.
+    pub(crate) fn without_results(student_id: &str) -> Self {
+        Self {
+            nodes: BTreeMap::new(),
+            schema_version: "thot.expedient/v2".into(),
+            student_id: student_id.into(),
+            name: String::new(),
+            email: None,
+            assignment: serde_yaml::Value::Null,
+            availability: BTreeMap::new(),
+            tests: BTreeMap::new(),
+            evaluation: serde_yaml::Value::Null,
+        }
+    }
+}
+
+/// Find the project that contains a run, wherever the project is now.
+///
+/// # Parameters
+/// - `run`: run folder, always `<project>/runs/<run ID>`.
+pub fn project_of(run: &Path) -> Result<PathBuf> {
+    let run = run
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", run.display()))?;
+    run.parent()
+        .filter(|runs| runs.file_name().is_some_and(|name| name == "runs"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            format!(
+                "{}: a run must be inside the runs folder of its project",
+                run.display()
+            )
+        })
+}
+
+/// Student data used by one regrading, as it was in the roster at that time.
+#[derive(Debug, Serialize, Deserialize)]
+struct Roster {
+    schema_version: String,
+    students: Vec<serde_json::Value>,
+}
+
+/// Read the students used by the active grading.
+///
+/// # Parameters
+/// - `run`: run folder.
+/// - `active`: active regrading, or none for the grading made when the run finished.
+///
+/// # Returns
+/// The saved students, or none when the run was never graded again.
+pub(crate) fn revision_roster(
+    run: &Path,
+    active: Option<&ActiveEvaluationRevision>,
+) -> Result<Option<Vec<serde_json::Value>>> {
+    let Some(active) = active else {
+        return Ok(None);
+    };
+    let path = run
+        .join("evaluation-revisions")
+        .join(&active.revision_id)
+        .join("roster.yaml");
+    let roster: Roster = read_yaml(&path)?;
+    if roster.schema_version != ROSTER_SCHEMA {
+        return Err(format!("{}: unsupported format", path.display()));
+    }
+    Ok(Some(roster.students))
+}
+
+const ROSTER_SCHEMA: &str = "thot.evaluation-roster/v1";
+const CHANGES_SCHEMA: &str = "thot.evaluation-changes/v1";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ActiveEvaluationRevision {
     pub(crate) schema_version: String,
@@ -257,7 +331,7 @@ fn reported_exit_code(outcome: &str, exit_code: Option<i32>) -> Option<i32> {
     })
 }
 
-/// Load a student's private runtime state, falling back to the legacy combined expedient.
+/// Load a student's private runtime state with the active evaluation.
 ///
 /// # Parameters
 /// - `run`: durable assessment run directory.
@@ -292,12 +366,17 @@ fn read_expedient_revision(
         if evaluation_path.is_file() {
             student.evaluation = read_yaml(&evaluation_path)
                 .map_err(|error| format!("{}: {error}", evaluation_path.display()))?;
-        } else {
+        } else if revision_roster(run, Some(active))?.is_some_and(|roster| {
+            roster
+                .iter()
+                .any(|row| row["student_id"] == student.student_id)
+        }) {
             return Err(format!(
                 "active evaluation revision is missing {}",
                 student.student_id
             ));
         }
+        // A student who left the roster keeps the last grading made before that.
     }
     Ok(student)
 }
@@ -363,13 +442,25 @@ fn expedient_summary(run: &Path, student: &Expedient) -> Result<serde_yaml::Valu
         serde_yaml::to_value(&evaluation_plan["definition"]).map_err(|error| error.to_string())?;
     let mut root = Mapping::new();
     let mut identity = Mapping::new();
+    // Names and emails corrected before the last regrading replace those of the run.
+    let corrected = revision_roster(run, active_evaluation_revision(run)?.as_ref())?
+        .into_iter()
+        .flatten()
+        .find(|row| row["student_id"] == student.student_id);
+    let (name, email) = match &corrected {
+        Some(row) => (
+            row["name"].as_str().unwrap_or(&student.student_id),
+            row["email"].as_str(),
+        ),
+        None => (student.name.as_str(), student.email.as_deref()),
+    };
     identity.insert(
         Value::from("student_id"),
         Value::from(student.student_id.as_str()),
     );
-    identity.insert(Value::from("name"), Value::from(student.name.as_str()));
-    if let Some(email) = &student.email {
-        identity.insert(Value::from("email"), Value::from(email.as_str()));
+    identity.insert(Value::from("name"), Value::from(name));
+    if let Some(email) = email {
+        identity.insert(Value::from("email"), Value::from(email));
     }
     root.insert(Value::from("student"), Value::Mapping(identity));
     root.insert(Value::from("deliveries"), student.assignment.clone());
@@ -695,7 +786,7 @@ impl RunWriter {
     }
 
     fn reserve(project: &Path, group: Option<&str>, now: DateTime<Utc>) -> Result<Self> {
-        let runs = project.join("runs");
+        let runs = io(project.canonicalize())?.join("runs");
         directory(&runs)?;
         let base = format!("run_{}", now.format("%Y%m%d_%H%M%S_%3f"));
         let mut suffix = None;
@@ -719,9 +810,8 @@ impl RunWriter {
         };
         let lock = writer_lock(&path)?;
         let status = Status {
-            schema_version: "thot.status/v1".into(),
+            schema_version: STATUS_SCHEMA.into(),
             run_id: path.file_name().unwrap().to_str().unwrap().into(),
-            project: io(project.canonicalize())?,
             group: group.map(str::to_owned),
             state: State::Starting,
             updated_at: now,
@@ -745,9 +835,8 @@ impl RunWriter {
         writer.yaml(
             "runtime/ownership.yaml",
             &serde_json::json!({
-                "schema_version": "thot.ownership/v1",
+                "schema_version": "thot.ownership/v2",
                 "run_id": writer.status.run_id,
-                "project": writer.status.project,
                 "owner_uid": unsafe { libc::geteuid() },
                 "resources": [],
                 "staging": "runtime/staging",
@@ -760,6 +849,10 @@ impl RunWriter {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    /// Return the present location of the project that contains the run.
+    pub fn project(&self) -> Result<PathBuf> {
+        project_of(&self.path)
     }
     pub fn status(&self) -> &Status {
         &self.status
@@ -825,9 +918,6 @@ impl RunWriter {
             return Ok(self.ack());
         }
         let source = &value["plan"];
-        if source["project_root"].as_str() != self.status.project.to_str() {
-            return Err("plan belongs to another project".into());
-        }
         let tools = serde_yaml::to_value(serde_json::json!({
             "platform": serde_json::to_value(&source["platform"]).map_err(|error| error.to_string())?,
             "operations": serde_json::to_value(&source["operations"]).map_err(|error| error.to_string())?
@@ -847,7 +937,7 @@ impl RunWriter {
         self.yaml("snapshots/approvals.yaml", &Vec::<String>::new())?;
         self.yaml("snapshots/evaluation-plan.yaml", &evaluation_plan)?;
         let mut execution_plan = value.clone();
-        execution_plan["schema_version"] = serde_yaml::Value::from("thot.run-plan/v2");
+        execution_plan["schema_version"] = serde_yaml::Value::from(RUN_PLAN_SCHEMA);
         execution_plan
             .as_mapping_mut()
             .ok_or("compiled plan envelope must be a mapping")?
@@ -887,26 +977,33 @@ impl RunWriter {
     /// Recompute and atomically publish one complete evaluation revision.
     ///
     /// # Parameters
-    /// - `candidate`: freshly compiled project plan whose workflow and evidence identity must match this run.
-    pub fn reevaluate(&self, candidate: &impl Serialize) -> Result<()> {
-        if !matches!(self.status.state, State::Completed | State::Failed) {
-            return Err("evaluation rules can only be updated for a terminal run".into());
-        }
+    /// - `candidate`: plan compiled from the current project.
+    ///
+    /// # Returns
+    /// The accepted differences between the project of the run and the current project. When a
+    /// difference makes the saved results unusable, nothing is changed and the error lists them.
+    pub fn reevaluate(
+        &self,
+        candidate: &impl Serialize,
+    ) -> Result<crate::planning::reevaluation::ChangeReport> {
+        self.require_regradable()?;
         let frozen = crate::recovery::frozen(&self.path)?;
         let candidate_json = serde_json::to_value(candidate).map_err(|error| error.to_string())?;
-        let candidate_digest = crate::planning::reevaluation_compatibility_digest(&candidate_json)?;
-        let current_digest = crate::planning::reevaluation_compatibility_digest(&frozen)?;
-        if candidate_digest != current_digest {
-            return Err(format!(
-                "current project test workflow, roster, or delivery assignments {candidate_digest} differ from this run {current_digest}; start a new run to change them"
-            ));
-        }
+        let students = expedients(&self.path)?;
+        let changes = crate::planning::reevaluation::reevaluation_changes(
+            &frozen,
+            &candidate_json,
+            &students,
+        )?;
+        changes.require_compatible()?;
+        let roster = candidate_json["plan"]["students"]
+            .as_array()
+            .ok_or("current plan has no students")?;
         let evaluation_plan = crate::planning::evaluation_plan_snapshot(&candidate_json)?;
         if candidate_json["evaluation_digest"].as_str() != Some(&evaluation_plan.digest) {
             return Err("compiled evaluation plan digest is invalid".into());
         }
         let previous = crate::grading::evaluation_plan(&self.path)?;
-        let students = expedients(&self.path)?;
         for student in &students {
             if student.evaluation.is_null() {
                 continue;
@@ -927,19 +1024,17 @@ impl RunWriter {
         let evaluation_plan =
             serde_json::to_value(evaluation_plan).map_err(|error| error.to_string())?;
         let evaluations =
-            crate::grading::evaluate_run_fresh_with_plan(&self.path, &evaluation_plan)?;
-        let expected = students
+            crate::grading::evaluate_run_fresh_with_plan(&self.path, &evaluation_plan, roster)?;
+        let expected = roster
             .iter()
-            .map(|student| student.student_id.as_str())
+            .filter_map(|student| student["student_id"].as_str())
             .collect::<std::collections::BTreeSet<_>>();
         let actual = evaluations
             .iter()
             .map(|evaluation| evaluation.student_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
         if expected != actual || actual.len() != evaluations.len() {
-            return Err(
-                "candidate evaluation does not cover every run student exactly once".into(),
-            );
+            return Err("candidate evaluation does not cover every student exactly once".into());
         }
         let revision_id = uuid::Uuid::new_v4().simple().to_string();
         directory(&self.path.join("evaluation-revisions"))?;
@@ -949,6 +1044,20 @@ impl RunWriter {
         self.yaml(
             &format!("evaluation-revisions/{revision_id}/evaluation-plan.yaml"),
             &evaluation_plan,
+        )?;
+        self.yaml(
+            &format!("evaluation-revisions/{revision_id}/roster.yaml"),
+            &Roster {
+                schema_version: ROSTER_SCHEMA.into(),
+                students: roster.clone(),
+            },
+        )?;
+        self.yaml(
+            &format!("evaluation-revisions/{revision_id}/changes.yaml"),
+            &serde_json::json!({
+                "schema_version": CHANGES_SCHEMA,
+                "accepted": changes.accepted,
+            }),
         )?;
         for evaluation in evaluations {
             if evaluation.schema_version != "thot.evaluation/v1"
@@ -980,7 +1089,20 @@ impl RunWriter {
                     .into(),
             },
         )?;
-        Ok(())
+        Ok(changes)
+    }
+
+    /// Check that the run has final results that can be graded again.
+    pub fn require_regradable(&self) -> Result<()> {
+        match self.status.state {
+            State::Completed | State::Failed => Ok(()),
+            State::Cancelled => Err(
+                "a cancelled run cannot be graded again because some tests were not run; \
+                 start a new run"
+                    .into(),
+            ),
+            _ => Err("a run can be graded again only after it finishes".into()),
+        }
     }
 
     pub fn node(
@@ -1124,7 +1246,7 @@ impl RunWriter {
                     .as_str()
                     .ok_or("frozen local source directory missing")?;
                 let local = thot_delivery::LocalFilesystemAgent::with_limits(
-                    &self.status.project,
+                    &self.project()?,
                     ".",
                     &delivery_limits,
                 )
@@ -1422,7 +1544,18 @@ impl RunWriter {
         {
             return Err("review identity or comment is invalid or too long".into());
         }
+        let active = active_evaluation_revision(&self.path)?;
+        if revision_roster(&self.path, active.as_ref())?
+            .is_some_and(|roster| !roster.iter().any(|row| row["student_id"] == student_id))
+        {
+            return Err(format!(
+                "student {student_id:?} is not in the roster of the last regrading"
+            ));
+        }
         let name = format!("{}.yaml", student_expedient_filename(student_id));
+        if !self.path.join(&name).is_file() {
+            return Err(format!("student {student_id:?} has no results in this run"));
+        }
         let mut student = self.read_expedient(&name)?;
         if student.student_id != student_id {
             return Err("review student identity mismatch".into());
@@ -1641,9 +1774,8 @@ impl RunWriter {
         if uuid.to_string() != resource.uuid || resource.domain != format!("thot-{uuid}") {
             return Err("noncanonical resource UUID".into());
         }
-        let directory = self.path.join("runtime/overlays").join(&resource.uuid);
-        let home = std::env::var_os("HOME").ok_or("HOME is required for cache ownership")?;
-        let provider_cache = match resource.provider {
+        let directory = format!("runtime/overlays/{}", resource.uuid);
+        let cache = match resource.provider {
             Some(thot_core::sandbox_contracts::ProviderKind::KvmDebian) => "debian",
             Some(thot_core::sandbox_contracts::ProviderKind::KvmAlpine) | None => "alpine",
             Some(thot_core::sandbox_contracts::ProviderKind::Docker)
@@ -1651,17 +1783,17 @@ impl RunWriter {
                 return Err("provider has no qualified cache namespace".into());
             }
         };
-        let cache = PathBuf::from(home).join(".cache/thot").join(provider_cache);
         thot_core::sandbox_contracts::validate_sha256(&resource.cache_key)
             .map_err(|error| error.to_string())?;
-        if resource.overlay != directory.join("disk.qcow2")
-            || resource.seed != directory.join("seed.iso")
-            || resource.baseline != cache.join(&resource.cache_key).join("baseline.qcow2")
-            || resource.cache_lease
-                != cache
-                    .join("leases")
-                    .join(&resource.cache_key)
-                    .join(format!("{}.json", resource.uuid))
+        if resource.overlay.as_str() != format!("{directory}/disk.qcow2")
+            || resource.seed.as_str() != format!("{directory}/seed.iso")
+            || resource.baseline.as_str()
+                != format!("{cache}/{}/baseline.qcow2", resource.cache_key)
+            || resource.cache_lease.as_str()
+                != format!(
+                    "{cache}/leases/{}/{}.json",
+                    resource.cache_key, resource.uuid
+                )
         {
             return Err("resource paths are outside the owning run or cache".into());
         }
@@ -1897,13 +2029,21 @@ impl RunWriter {
         for (path, volatile) in [(path, false), (cache, false), (runtime, true)] {
             preflight(path, volatile)?;
         }
+        Self::open(path)
+    }
+
+    /// Open a saved run in a test, without the storage checks of the real host.
+    #[cfg(test)]
+    pub(crate) fn reopen_for_test(path: &Path) -> Result<Self> {
+        Self::open(path)
+    }
+
+    fn open(path: &Path) -> Result<Self> {
         let lock = writer_lock(path)?;
         let status = read_status(path)?;
-        if io(path.canonicalize())? != status.project.join("runs").join(&status.run_id) {
-            return Err("persisted run belongs to another project".into());
-        }
+        project_of(path)?;
         let mut writer = Self {
-            path: path.into(),
+            path: io(path.canonicalize())?,
             _lock: lock,
             status,
         };
@@ -2066,11 +2206,16 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     result
 }
 pub fn read_status(path: &Path) -> Result<Status> {
-    let status: Status = read_yaml(&path.join("status.yaml"))?;
-    if status.schema_version != "thot.status/v1"
-        || path.file_name().and_then(|name| name.to_str()) != Some(&status.run_id)
-    {
-        return Err("invalid persisted run identity or schema".into());
+    let saved: serde_yaml::Value = read_yaml(&path.join("status.yaml"))?;
+    require_supported_schema(
+        saved["schema_version"].as_str().unwrap_or_default(),
+        STATUS_SCHEMA,
+        path,
+    )?;
+    let status: Status = serde_yaml::from_value(saved)
+        .map_err(|error| format!("{}: {error}", path.join("status.yaml").display()))?;
+    if path.file_name().and_then(|name| name.to_str()) != Some(&status.run_id) {
+        return Err("the run folder does not have the name of its run ID".into());
     }
     Ok(status)
 }
@@ -2551,10 +2696,12 @@ mod tests {
     }
     fn running(writer: &mut RunWriter) {
         writer.transition(State::Validating, None, None).unwrap();
+        let plan = serde_json::json!({"plan":{"nodes":[{"id":"divide","operation":"bash/run"},{"id":"independent","operation":"bash/run"}],"evaluation":{}}});
+        writer.yaml("snapshots/effective-plan.yaml", &plan).unwrap();
         writer
             .yaml(
-                "snapshots/effective-plan.yaml",
-                &serde_json::json!({"plan":{"nodes":[{"id":"divide","operation":"bash/run"},{"id":"independent","operation":"bash/run"}],"evaluation":{}}}),
+                "snapshots/evaluation-plan.yaml",
+                &crate::planning::evaluation_plan_snapshot(&plan).unwrap(),
             )
             .unwrap();
         writer
@@ -2861,7 +3008,6 @@ mod tests {
             .freeze_value(
                 serde_yaml::to_value(serde_json::json!({
                     "plan": {
-                    "project_root": writer.status.project,
                     "students": [{"student_id":"../status/ñ", "assignments":{}}],
                         "nodes": [{"id":"capture", "operation":"libvirt/boot_capture"}],
                         "operations": {"libvirt/boot_capture": {"output_specs": [{
@@ -2994,14 +3140,13 @@ mod tests {
     }
     #[test]
     fn guest_intents_are_confined_and_lifecycle_acknowledgments_are_durable() {
-        use thot_core::sandbox_contracts::provider::OwnedResource;
+        use thot_core::{on_demand::RelativePath, sandbox_contracts::provider::OwnedResource};
         let fixture = Fixture::new();
         let mut writer = fixture.writer();
         running(&mut writer);
         let uuid = uuid::Uuid::new_v4().to_string();
         let key = "a".repeat(64);
-        let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/thot/alpine");
-        let directory = writer.path.join("runtime/overlays").join(&uuid);
+        let saved = |path: String| RelativePath::try_from(path).unwrap();
         let mut resource = OwnedResource {
             run_id: writer.status.run_id.clone(),
             project_id: "project-test".into(),
@@ -3011,11 +3156,11 @@ mod tests {
             student_id: commit().student,
             domain: format!("thot-{uuid}"),
             uuid: uuid.clone(),
-            overlay: directory.join("disk.qcow2"),
-            baseline: cache.join(&key).join("baseline.qcow2"),
+            overlay: saved(format!("runtime/overlays/{uuid}/disk.qcow2")),
+            baseline: saved(format!("alpine/{key}/baseline.qcow2")),
             cache_key: key.clone(),
-            cache_lease: cache.join("leases").join(&key).join(format!("{uuid}.json")),
-            seed: directory.join("seed.iso"),
+            cache_lease: saved(format!("alpine/leases/{key}/{uuid}.json")),
+            seed: saved(format!("runtime/overlays/{uuid}/seed.iso")),
             state: "intent".into(),
         };
         writer.record_resource(&resource).unwrap();
@@ -3030,7 +3175,7 @@ mod tests {
         let manifest: serde_json::Value =
             read_yaml(&writer.path.join("runtime/ownership.yaml")).unwrap();
         assert_eq!(manifest["resources"][0]["state"], "removed");
-        resource.overlay = "/tmp/unowned.qcow2".into();
+        resource.overlay = saved("unowned.qcow2".into());
         assert!(writer.record_resource(&resource).is_err());
     }
 
@@ -3040,14 +3185,13 @@ mod tests {
     /// This test takes no parameters.
     #[test]
     fn debian_guest_intents_use_the_debian_cache_namespace() {
-        use thot_core::sandbox_contracts::provider::OwnedResource;
+        use thot_core::{on_demand::RelativePath, sandbox_contracts::provider::OwnedResource};
         let fixture = Fixture::new();
         let mut writer = fixture.writer();
         running(&mut writer);
         let uuid = uuid::Uuid::new_v4().to_string();
         let key = "b".repeat(64);
-        let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/thot/debian");
-        let directory = writer.path.join("runtime/overlays").join(&uuid);
+        let saved = |path: String| RelativePath::try_from(path).unwrap();
         let resource = OwnedResource {
             run_id: writer.status.run_id.clone(),
             project_id: "project-test".into(),
@@ -3057,20 +3201,17 @@ mod tests {
             student_id: commit().student,
             domain: format!("thot-{uuid}"),
             uuid: uuid.clone(),
-            overlay: directory.join("disk.qcow2"),
-            baseline: cache.join(&key).join("baseline.qcow2"),
+            overlay: saved(format!("runtime/overlays/{uuid}/disk.qcow2")),
+            baseline: saved(format!("debian/{key}/baseline.qcow2")),
             cache_key: key.clone(),
-            cache_lease: cache.join("leases").join(&key).join(format!("{uuid}.json")),
-            seed: directory.join("seed.iso"),
+            cache_lease: saved(format!("debian/leases/{key}/{uuid}.json")),
+            seed: saved(format!("runtime/overlays/{uuid}/seed.iso")),
             state: "intent".into(),
         };
 
         writer.record_resource(&resource).unwrap();
         let mut wrong_cache = resource;
-        wrong_cache.baseline = PathBuf::from(std::env::var_os("HOME").unwrap())
-            .join(".cache/thot/alpine")
-            .join(&key)
-            .join("baseline.qcow2");
+        wrong_cache.baseline = saved(format!("alpine/{key}/baseline.qcow2"));
         assert!(writer.record_resource(&wrong_cache).is_err());
     }
 }

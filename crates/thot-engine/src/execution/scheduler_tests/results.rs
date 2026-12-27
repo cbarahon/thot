@@ -114,8 +114,7 @@ fn class(nodes: Vec<Value>, checks: Value) -> Class {
         serde_json::to_value(fixture.compile_for(&["student-01".into()]).unwrap()).unwrap();
     let program = b"#!/bin/sh\n";
     let digest = format!("{:x}", Sha256::digest(program));
-    let catalog = PathBuf::from(plan["plan"]["catalog_root"].as_str().unwrap());
-    fs::write(catalog.join("probe"), program).unwrap();
+    fs::write(fixture.catalog().join("probe"), program).unwrap();
     for (id, implementation) in [(EXTERNAL, "external"), (INTERNAL, "native")] {
         plan["plan"]["operations"][id] = json!({
             "id":id, "implementation":implementation, "interface":"single_v1", "flags":[],

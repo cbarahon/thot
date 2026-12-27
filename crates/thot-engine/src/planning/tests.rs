@@ -27,7 +27,6 @@ fn execution_and_evaluation_plans_have_independent_digests() {
         }
     });
     let execution = execution_plan_digest(&compiled).unwrap();
-    let reevaluation_contract = reevaluation_compatibility_digest(&compiled).unwrap();
     let evaluation = evaluation_plan_snapshot(&compiled).unwrap().digest;
 
     compiled["plan"]["snapshots"]["assessment"]["checks"]["gpt"]["operation"] = json!("regex");
@@ -42,20 +41,8 @@ fn execution_and_evaluation_plans_have_independent_digests() {
         evaluation
     );
 
-    compiled["plan"]["platform"]["engine"]["sha256"] = json!("rebuilt-engine-digest");
-    assert_eq!(
-        reevaluation_compatibility_digest(&compiled).unwrap(),
-        reevaluation_contract,
-        "saved-evidence reevaluation does not dispatch the current engine binary"
-    );
-
     compiled["plan"]["nodes"][0]["operation"] = json!("bash/run");
     assert_ne!(execution_plan_digest(&compiled).unwrap(), execution);
-    assert_ne!(
-        reevaluation_compatibility_digest(&compiled).unwrap(),
-        reevaluation_contract,
-        "changing a test operation must require a new run"
-    );
 }
 
 pub(crate) struct Fixture {
@@ -157,6 +144,24 @@ impl Fixture {
              "capabilities":["delivery.acquire/v1","delivery.release/v1","delivery.transfer/v1","virtiofs.input/v1"],"risks":[]}
         ]}).to_string()).unwrap();
         Self { root, install }
+    }
+    pub(crate) fn installation(&self) -> &Installation {
+        &self.install
+    }
+    /// Move the project, and the installed files that this fixture keeps inside it.
+    pub(crate) fn move_to(&mut self, root: PathBuf) {
+        fs::rename(&self.root, &root).unwrap();
+        self.install = Installation {
+            system: root.join("etc"),
+            user: None,
+            catalog: root.join("catalog"),
+            native: root.join("native"),
+        };
+        self.root = root;
+    }
+    /// Folder with the installed programs of this fixture.
+    pub(crate) fn catalog(&self) -> &Path {
+        &self.install.catalog
     }
     /// Compile the plan of a run limited to `students`.
     pub(crate) fn compile_for(&self, students: &[String]) -> Result<CompiledPlan> {
@@ -424,7 +429,7 @@ impl Fixture {
         fs::write(platforms_path, serde_json::to_vec(&platforms).unwrap()).unwrap();
     }
 
-    fn replace(&self, file: &str, from: &str, to: &str) {
+    pub(crate) fn replace(&self, file: &str, from: &str, to: &str) {
         let path = self.root.join(file);
         fs::write(&path, fs::read_to_string(&path).unwrap().replace(from, to)).unwrap();
     }
@@ -462,10 +467,19 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     assert_eq!(offline.node_count(), 13);
     assert_eq!(offline.student_count(), 1);
     assert_eq!(
-        offline.provider_configuration().unwrap().kind,
+        offline
+            .provider_configuration(fixture.catalog())
+            .unwrap()
+            .kind,
         ProviderKind::KvmDebian
     );
-    assert_eq!(offline.provider_configuration().unwrap().disk_gib, 80);
+    assert_eq!(
+        offline
+            .provider_configuration(fixture.catalog())
+            .unwrap()
+            .disk_gib,
+        80
+    );
     assert_eq!(
         offline.plan.settings["delivery"]["max_bytes"],
         25 * 1024 * 1024 * 1024u64
@@ -558,7 +572,10 @@ fn platform_resolution_produces_provider_specific_startup_plans() {
     let alpine_startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
     assert_eq!(alpine_validation.digest(), alpine_startup.digest());
     assert_eq!(
-        alpine_validation.provider_configuration().unwrap().kind,
+        alpine_validation
+            .provider_configuration(fixture.catalog())
+            .unwrap()
+            .kind,
         ProviderKind::KvmAlpine
     );
 
@@ -567,7 +584,10 @@ fn platform_resolution_produces_provider_specific_startup_plans() {
     let debian_startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
     assert_eq!(debian_validation.digest(), debian_startup.digest());
     assert_eq!(
-        debian_validation.provider_configuration().unwrap().kind,
+        debian_validation
+            .provider_configuration(fixture.catalog())
+            .unwrap()
+            .kind,
         ProviderKind::KvmDebian
     );
     assert_ne!(alpine_validation.digest(), debian_validation.digest());
@@ -590,14 +610,21 @@ fn preparation_scripts_are_pinned_and_confined_before_freezing() {
         )).unwrap(),
         &assessment_path,
     );
-    let frozen = resolve_scripts(&root, &root.join("native"), &settings).unwrap();
+    let install = Installation {
+        system: root.join("etc"),
+        user: None,
+        catalog: root.join("catalog"),
+        native: root.join("native"),
+    };
+    let frozen = resolve_scripts(&root, &install, &settings).unwrap();
     assert_eq!(frozen.len(), 1);
     assert_eq!(frozen[0].bytes, script);
     assert_eq!(frozen[0].sha256, digest);
     assert_eq!(frozen[0].timeout_seconds, 600);
+    assert_eq!(frozen[0].origin.as_str(), "definition/assessment.yaml");
     fs::write(&script_path, b"tampered").unwrap();
     assert!(
-        resolve_scripts(&root, &root.join("native"), &settings)
+        resolve_scripts(&root, &install, &settings)
             .unwrap_err()
             .contains("SHA-256")
     );
@@ -609,7 +636,7 @@ fn preparation_scripts_are_pinned_and_confined_before_freezing() {
         Path::new("/etc/thot/system.yaml"),
     );
     assert!(
-        resolve_scripts(&root, &root.join("native"), &system_settings)
+        resolve_scripts(&root, &install, &system_settings)
             .unwrap_err()
             .contains("non-project layers")
     );
@@ -677,7 +704,12 @@ fn precedence_origins_and_yaml_composition_are_enforced() {
         plan.plan.nodes[2].settings["timeout_seconds"].as_u64(),
         Some(200)
     );
-    assert!(plan.plan.nodes[2].origins["timeout_seconds"].ends_with("definition/assessment.yaml"));
+    let origins = &plan.plan.nodes[2].origins;
+    assert_eq!(
+        origins["timeout_seconds"],
+        Path::new("definition/assessment.yaml")
+    );
+    assert_eq!(origins["retries"], Path::new("<system>/defaults.yaml"));
     fixture.replace("definition/shared.yaml", "180", "!custom 180");
     assert!(fixture.compile().unwrap_err().contains("tags"));
 }
@@ -851,7 +883,7 @@ checks:
     );
     let frozen = serde_json::to_value(&compiled).unwrap();
     fs::write(&executable, b"changed after compilation").unwrap();
-    crate::recovery::verify_tools(&frozen).unwrap();
+    crate::recovery::verify_tools(&frozen, fixture.catalog()).unwrap();
     let plan = &frozen["plan"];
     let node = plan["nodes"].as_array().unwrap().last().unwrap();
     let operation = &plan["operations"]["extern/summary"];
@@ -860,7 +892,7 @@ checks:
         json!({"file_delivery":"script"})
     );
     assert!(require_dispatchable_interfaces(plan).is_ok());
-    crate::recovery::verify_tools(&frozen).unwrap();
+    crate::recovery::verify_tools(&frozen, fixture.catalog()).unwrap();
     let parameters = json!({
         "input":"/work/answer file","label":["Part A","-draft"],"min_lines":2,"strict":false
     });
@@ -907,7 +939,7 @@ checks:
         *changed.pointer_mut(field).unwrap() = replacement;
         assert_ne!(crate::recovery::execution_digest(&changed).unwrap(), digest);
         if field.ends_with("project_executable") || field.ends_with("interface") {
-            assert!(crate::recovery::verify_tools(&changed).is_err());
+            assert!(crate::recovery::verify_tools(&changed, fixture.catalog()).is_err());
         }
     }
 
@@ -1464,8 +1496,6 @@ fn reevaluation_keeps_the_student_selection() {
     .unwrap();
     let candidate =
         prepare_reevaluation(&fixture.root, true, None, &fixture.install, &frozen).unwrap();
-    assert_eq!(
-        reevaluation_compatibility_digest(&serde_json::to_value(candidate).unwrap()).unwrap(),
-        reevaluation_compatibility_digest(&frozen).unwrap()
-    );
+    let candidate = serde_json::to_value(candidate).unwrap();
+    assert_eq!(candidate["plan"]["students"], frozen["plan"]["students"]);
 }

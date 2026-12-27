@@ -375,6 +375,7 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
         plan,
         provider,
         config,
+        root.join("catalog"),
         active,
         root.clone(),
         root.clone(),
@@ -761,7 +762,10 @@ impl Class {
                     } => {
                         writer.node(&student, &test, progress).unwrap();
                     }
-                    Command::Acquire { .. } => response = serde_json::json!({"available":true}),
+                    Command::Acquire { .. } => {
+                        let path = writer.path().join("runtime/staging/copy");
+                        response = serde_json::json!({"available":true, "path":path});
+                    }
                     Command::Attempt { attempt, .. } => {
                         writer.commit_attempt(attempt).unwrap();
                     }
@@ -782,6 +786,7 @@ impl Class {
                 ..provider
             }),
             configuration(&runtime),
+            self.fixture.catalog().to_owned(),
             active(&run, &run_id),
             runtime.clone(),
             runtime.clone(),
@@ -826,6 +831,23 @@ impl Class {
             .filter(|saved| *saved == event)
             .count()
     }
+}
+
+/// The engine works with the full path of the copy, but saves it relative to the run.
+#[test]
+fn acquired_copy_is_saved_without_the_location_of_the_project() {
+    let mut class = Class::new(&["acquire"]);
+    let result = class.execute(Provider::default());
+    assert_eq!(result, Ok(RunOutcome::Completed));
+    let summary = fs::read_to_string(class.run().join("student-01.yaml")).unwrap();
+    assert!(
+        summary.contains(r#""path":"runtime/staging/copy""#),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains(class.fixture.root.to_str().unwrap()),
+        "{summary}"
+    );
 }
 
 #[test]

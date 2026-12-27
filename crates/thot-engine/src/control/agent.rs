@@ -238,7 +238,21 @@ fn recover(
     if metadata.version != 1 {
         return Err("unsupported recovery metadata version".into());
     }
-    let mut writer = RunWriter::reopen(&metadata.run, cache, runtime)?;
+    let mut writer = RunWriter::reopen(&metadata.run, cache, runtime).map_err(|error| {
+        let folder = metadata.project.display();
+        if metadata.run.exists() {
+            format!(
+                "cannot recover unfinished {} in {folder}: {error}",
+                metadata.run_id
+            )
+        } else {
+            format!(
+                "{} did not finish and its project is no longer in {folder}; put the project \
+                 back there, let the run finish or cancel it, and then move the project",
+                metadata.run_id
+            )
+        }
+    })?;
     if held {
         if metadata.boot_id != boot_id()?
             || start_identity(metadata.pid)? != metadata.start_identity
@@ -643,7 +657,7 @@ fn spawn(
     let metadata = Active {
         version: 1,
         run: writer.path().into(),
-        project: writer.status().project.clone(),
+        project: writer.project()?,
         run_id: writer.status().run_id.clone(),
         pid: child.id(),
         start_identity: start_identity(child.id())?,
