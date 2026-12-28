@@ -280,6 +280,17 @@ fn run_session_qualification() -> Result<(), String> {
     {
         return Err("guest cleanup left its libvirt domain behind".into());
     }
+    let pools = Command::new("virsh")
+        .args(["-c", "qemu:///session", "pool-list", "--all", "--name"])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !pools.status.success()
+        || String::from_utf8_lossy(&pools.stdout)
+            .lines()
+            .any(|pool| pool.trim() == resource.uuid)
+    {
+        return Err("guest cleanup left its libvirt storage pool behind".into());
+    }
     fs::remove_dir_all(&run).map_err(|error| error.to_string())?;
     Ok(())
 }

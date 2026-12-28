@@ -46,8 +46,6 @@ fn cleanup_after_a_move_removes_only_owned_resources() {
     fs::create_dir_all(baseline.parent().unwrap()).unwrap();
     fs::create_dir_all(&leases).unwrap();
     fs::write(&baseline, b"baseline").unwrap();
-    // The VM stopped with the computer, so libvirt knows no VM.
-    program(&tools, "virsh", "exit 0");
     program(
         &tools,
         "qemu-img",
@@ -61,6 +59,42 @@ fn cleanup_after_a_move_removes_only_owned_resources() {
     unsafe { std::env::set_var("PATH", search) };
 
     let id = uuid::Uuid::new_v4().to_string();
+    // The VM stopped with the computer, so libvirt knows no VM, but its storage pool remains.
+    // Each file in `pools` is a pool; `active` exists while the pool of the VM is active.
+    let pools = root.join("pools");
+    let active = root.join("active");
+    let calls = root.join("calls");
+    fs::create_dir(&pools).unwrap();
+    fs::write(
+        pools.join(&id),
+        format!(
+            "<pool type='dir'><name>{id}</name><uuid>pool-id</uuid><target><path>{}</path></target></pool>",
+            root.join("before/runs/run_test/runtime/overlays").join(&id).display()
+        ),
+    )
+    .unwrap();
+    fs::write(pools.join("other"), b"another pool").unwrap();
+    fs::write(&active, b"").unwrap();
+    program(
+        &tools,
+        "virsh",
+        &format!(
+            r#"shift 2
+echo "$*" >> '{calls}'
+case "$*" in
+  'list --all --uuid') ;;
+  'pool-list --name --all') ls '{pools}' ;;
+  'pool-list --name') if [ -e '{active}' ]; then echo '{id}'; fi ;;
+  'pool-dumpxml {id}') cat '{pools}/{id}' ;;
+  'pool-destroy pool-id') rm '{active}' ;;
+  'pool-undefine pool-id') [ ! -e '{active}' ] && rm '{pools}/{id}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac"#,
+            calls = calls.display(),
+            pools = pools.display(),
+            active = active.display(),
+        ),
+    );
     let saved = |path: String| RelativePath::try_from(path).unwrap();
     let resource = OwnedResource {
         run_id: "run_test".into(),
@@ -128,6 +162,10 @@ fn cleanup_after_a_move_removes_only_owned_resources() {
     assert_eq!(journal.0, ["destroying", "removed"]);
     assert!(!run.join("runtime/overlays").join(&id).exists());
     assert!(!lease.exists());
+    assert!(!pools.join(&id).exists());
+    assert!(pools.join("other").exists());
+    let calls = fs::read_to_string(calls).unwrap();
+    assert!(!calls.contains("pool-delete") && !calls.contains("vol-delete"));
     assert!(run.join("runtime/overlays/not-owned/keep").exists());
     assert!(leases.join("other.json").exists());
     assert!(baseline.exists());
