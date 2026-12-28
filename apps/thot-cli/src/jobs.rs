@@ -255,8 +255,17 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
     let install = thot_core::on_demand::Installation::installed();
     let start = project.unwrap_or(Path::new("."));
     if selected.plan {
-        let plan = offline_plan(&selected)?;
+        let mut plan = offline_plan(&selected)?;
+        let image = planned_image(&mut plan);
         print!("{}", serde_yaml::to_string(&plan)?);
+        eprintln!("{image}");
+        if !plan.test_packages().is_empty() {
+            let packages = plan.test_packages().iter().map(String::as_str);
+            eprintln!(
+                "Packages added for the tests: {}",
+                packages.collect::<Vec<_>>().join(", ")
+            );
+        }
         eprintln!(
             "Longest possible time per student: {} ({} selected), plus the time to save results and remove the VM.",
             readable(plan.longest_student_time()),
@@ -276,6 +285,11 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
         )?)
     })?;
     eprintln!("Thot: plan ready; checking launch requirements.");
+    if calculates_digest(&plan) {
+        eprintln!(
+            "Thot: platform.image_sha512 is not set. The image is downloaded before the run starts, unless it has not changed since the last run."
+        );
+    }
     let frozen: serde_json::Value = serde_json::to_value(plan)?;
     let needs_drive = frozen["plan"]["sources"]
         .as_object()
@@ -298,6 +312,7 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
     let mut fallback_printed = false;
     let mut submitted = false;
     let mut displayed: Option<authorization::PendingDecision> = None;
+    let mut image_shown = false;
     let mut local_refusal = false;
     let mut engine_confirmed = false;
     let mut last_status_error: Option<String> = None;
@@ -306,6 +321,10 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
     let interactive = stdin.is_terminal() && stderr.is_terminal();
     loop {
         let persisted = repository::read_status(&active.run)?;
+        if !image_shown && let Some(image) = saved_image(&active.run) {
+            eprintln!("{}", image.summary());
+            image_shown = true;
+        }
         if persisted.state.terminal() {
             if persisted.state == State::Completed {
                 print_attention(persisted.attention.as_ref());
@@ -330,6 +349,9 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
                     engine_confirmed = true;
                     last_status_error = None;
                     if status.state == State::Running {
+                        if !image_shown && let Some(image) = saved_image(&active.run) {
+                            eprintln!("{}", image.summary());
+                        }
                         return Ok(ExitCode::SUCCESS);
                     }
                     if status.state == State::AwaitingAuthorization && !submitted {
@@ -479,6 +501,91 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
         writer.status().run_id
     );
     Ok(())
+}
+
+/// Whether the image has an address without a digest, so that Thot has to download it first.
+fn calculates_digest(plan: &thot_engine::planning::CompiledPlan) -> bool {
+    let request = plan.image_request();
+    request.url.is_some() && request.sha512.is_none()
+}
+
+/// Find the image that a run would use now, without downloading it.
+///
+/// # Parameters
+/// - `plan`: compiled plan. It gets the image, if one is found.
+///
+/// # Returns
+/// Text for the professor. A plan can be read without Internet access, so this is not an error.
+fn planned_image(plan: &mut thot_engine::planning::CompiledPlan) -> String {
+    if calculates_digest(plan) {
+        return format!(
+            "Image: {}\nWarning: platform.image_sha512 is not set. The run downloads the image to calculate its digest, and shows it.",
+            plan.image_request().url.unwrap_or_default()
+        );
+    }
+    let found = (|| {
+        let (_, _, cache) = control::paths()?;
+        let image = thot_engine::providers::provider_for(plan.provider_kind()?)?.resolve_image(
+            &plan.image_request(),
+            &cache,
+            std::time::Instant::now() + Duration::from_secs(60),
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+        let summary = image.summary();
+        plan.set_image(image)?;
+        Ok::<_, String>(summary)
+    })();
+    found.unwrap_or_else(|error| format!("Image: not known. {error}"))
+}
+
+/// Read the image of a run, once its plan has been saved.
+fn saved_image(run: &Path) -> Option<thot_core::sandbox_contracts::provider::ResolvedImage> {
+    let plan = thot_engine::recovery::frozen(run).ok()?;
+    serde_json::from_value(plan["plan"]["image"].clone()).ok()
+}
+
+/// List the prepared systems, with the space that they take and when they were last used.
+pub fn show_cache() -> Result<()> {
+    let (_, _, cache) = control::paths()?;
+    let baselines = thot_engine::providers::baselines(&cache)?;
+    if baselines.is_empty() {
+        println!("No prepared systems in {}", cache.display());
+        return Ok(());
+    }
+    let mut total = 0;
+    for (system, baseline) in &baselines {
+        total += baseline.bytes;
+        let used = match baseline.last_used {
+            _ if baseline.in_use => "in use".to_owned(),
+            Some(time) => format!(
+                "last used {}",
+                chrono::DateTime::<chrono::Local>::from(time).format("%Y-%m-%d")
+            ),
+            None => "last use not known".to_owned(),
+        };
+        println!(
+            "{system} {}  {}  {used}\n  {}",
+            baseline.version.as_deref().unwrap_or("(version not known)"),
+            size(baseline.bytes),
+            baseline.path.display()
+        );
+    }
+    println!(
+        "Total: {} in {} prepared systems.\nThot does not delete them. To free space, delete the folder of one that is not in use; Thot prepares it again if a run needs it.",
+        size(total),
+        baselines.len()
+    );
+    Ok(())
+}
+
+/// Write a size in the largest unit that keeps it above 1.
+fn size(bytes: u64) -> String {
+    let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    if gib >= 1.0 {
+        format!("{gib:.1} GiB")
+    } else {
+        format!("{:.0} MiB", gib * 1024.0)
+    }
 }
 
 fn offline_plan(selected: &RunSelection) -> Result<thot_engine::planning::CompiledPlan> {

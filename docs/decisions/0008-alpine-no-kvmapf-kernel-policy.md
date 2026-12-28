@@ -12,3 +12,7 @@ In the `kvm-alpine` provider baseline preparation, add `no-kvmapf` (disabling KV
 
 - **Positive**: Eliminates nested-KVM vCPU stalls on Alpine guests, survives Alpine kernel package upgrades, and ensures old cached baselines without the flag are never silently reused.
 - **Negative**: Disabling guest APF may slightly reduce performance for workloads that benefit from asynchronous page faults inside the Alpine guest.
+
+## Update, 2026-12-28
+
+Alpine images from 3.24.2 start with Limine instead of extlinux. For them, the same option is added to every `cmdline` line of `/boot/limine/limine.conf`, which kernel updates do not change. Earlier images still use the files named above. See [ADR 0018](0018-image-selection.md).

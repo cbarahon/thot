@@ -295,9 +295,13 @@ fn configuration(root: &Path) -> ProviderConfiguration {
         provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
             no_kvmapf: true,
         },
-        image_url: String::new(),
-        image_sha512: String::new(),
-        release: String::new(),
+        image: thot_core::sandbox_contracts::provider::ResolvedImage {
+            url: String::new(),
+            version: "test".into(),
+            sha512: String::new(),
+            source: thot_core::sandbox_contracts::provider::ImageSource::ProjectUrl,
+            notice: None,
+        },
         cpus: 1,
         memory_mib: 512,
         disk_gib: 4,

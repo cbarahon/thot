@@ -1359,9 +1359,13 @@ mod recovery_tests {
             provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
                 no_kvmapf: true,
             },
-            image_url: "https://example.invalid/image".into(),
-            image_sha512: "b".repeat(128),
-            release: "3.24.1".into(),
+            image: thot_core::sandbox_contracts::provider::ResolvedImage {
+                url: "https://example.invalid/image".into(),
+                version: "test".into(),
+                sha512: "b".repeat(128),
+                source: thot_core::sandbox_contracts::provider::ImageSource::ProjectUrl,
+                notice: None,
+            },
             cpus: 1,
             memory_mib: 512,
             disk_gib: 8,

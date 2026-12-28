@@ -103,6 +103,8 @@ pub(super) fn compile(
                     ]),
                     output_specs: Vec::new(),
                     risks: Vec::new(),
+                    packages: BTreeMap::new(),
+                    required_settings: Default::default(),
                     interface: Some(standalone::Interface::SingleV1),
                     flags: declaration.flags,
                     project_executable: Some(program),

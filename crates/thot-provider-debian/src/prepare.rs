@@ -19,6 +19,8 @@ const DIAGNOSTIC_LIMIT: usize = 16 * 1024;
 /// Start of the line that reports how a preparation script ended.
 /// `virt-customize` itself ends with 1 whatever the exit code of the script is.
 const SCRIPT_EXIT_CODE: &str = "thot-script-exit-code=";
+/// Use only the official packages of the release that is in the image.
+const SOURCES_COMMAND: &str = "set -eu; . /etc/os-release; : \"${VERSION_CODENAME:?the image has no Debian release name}\"; rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && install -d -m 0755 /etc/apt/sources.list.d && printf '%s\\n' 'Types: deb' 'URIs: https://deb.debian.org/debian' \"Suites: $VERSION_CODENAME $VERSION_CODENAME-updates\" 'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > /etc/apt/sources.list.d/debian.sources && printf '%s\\n' 'Types: deb' 'URIs: https://security.debian.org/debian-security' \"Suites: $VERSION_CODENAME-security\" 'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > /etc/apt/sources.list.d/security.sources";
 const FINALIZE_AGENT_COMMAND: &str = "if getent group libvirt-qemu >/dev/null 2>&1; then usermod -aG libvirt-qemu thot-student || exit $?; fi && systemctl enable thot-agent.service && rm -f /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service && cloud-init clean --logs --seed && truncate -s 0 /etc/machine-id && install -d -m 0755 /var/lib/thot && dpkg-query -W -f='${binary:Package}=${Version}\\n' > /var/lib/thot/package-versions.txt";
 
 /// Results and diagnostics captured while preparing the Debian image.
@@ -30,8 +32,11 @@ pub struct PreparationRecord {
     pub package_versions: Vec<String>,
     /// Ordered preparation script outcomes.
     pub scripts: Vec<ScriptResult>,
-    /// Debian release identifier used to build the baseline.
+    /// Version of the image used to build the baseline.
     pub release: String,
+    /// Address and digest of that image.
+    pub image_url: String,
+    pub image_sha512: String,
 }
 
 /// Outcome of one frozen preparation script.
@@ -84,6 +89,7 @@ pub fn build_debian(
     .map_err(|error| error.to_string())?;
 
     let mut command = Command::new("virt-customize");
+    thot_provider_kvm::allow_guestfs_network(&mut command);
     command
         .arg("--network")
         .arg("-a")
@@ -101,7 +107,7 @@ pub fn build_debian(
         ])
         .args([
             "--run-command",
-            "rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && install -d -m 0755 /etc/apt/sources.list.d && printf '%s\\n' 'Types: deb' 'URIs: https://deb.debian.org/debian' 'Suites: trixie trixie-updates' 'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > /etc/apt/sources.list.d/debian.sources && printf '%s\\n' 'Types: deb' 'URIs: https://security.debian.org/debian-security' 'Suites: trixie-security' 'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > /etc/apt/sources.list.d/security.sources",
+            SOURCES_COMMAND,
         ]);
     command.args([
         "--run-command",
@@ -110,7 +116,10 @@ pub fn build_debian(
     if !config.packages.is_empty() {
         command
             .arg("--run-command")
-            .arg("apt-get update")
+            .arg(format!(
+                "{}; apt-get update",
+                thot_provider_kvm::WAIT_FOR_NETWORK
+            ))
             .arg("--install")
             .arg(config.packages.join(","));
     }
@@ -232,7 +241,9 @@ pub fn build_debian(
         packages: config.packages.clone(),
         package_versions,
         scripts,
-        release: config.release.clone(),
+        release: config.image.version.clone(),
+        image_url: config.image.url.clone(),
+        image_sha512: config.image.sha512.clone(),
     })
 }
 

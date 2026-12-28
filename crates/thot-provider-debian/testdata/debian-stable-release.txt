@@ -1,0 +1,14 @@
+Origin: Debian
+Label: Debian
+Suite: stable
+Version: 13.8
+Codename: trixie
+Changelogs: https://metadata.ftp-master.debian.org/changelogs/@CHANGEPATH@_changelog
+Date: Sat, 21 Nov 2026 09:15:44 UTC
+Acquire-By-Hash: yes
+No-Support-for-Architecture-all: Packages
+Architectures: all amd64 arm64 armel armhf i386 ppc64el riscv64 s390x
+Components: main contrib non-free-firmware non-free
+Description: Debian 13.8 Released 21 November 2026
+MD5Sum:
+ 3e498904a30e240573dac8ddac594e6f  1961125 contrib/Contents-all

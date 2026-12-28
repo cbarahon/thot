@@ -24,7 +24,10 @@ use thot_core::{
     sandbox_contracts::planning::{InstallationCatalog, Operation, Platform, RiskCondition},
     sandbox_contracts::{
         ProviderKind,
-        provider::{FrozenPreparationScript, GuestNetwork, ProviderSettings},
+        provider::{
+            FrozenPreparationScript, GuestNetwork, ImageRequest, ImageSource, ProviderSettings,
+            ResolvedImage,
+        },
     },
     sandbox_protocol::{MAX_NATIVE_MODULE_BYTES, MAX_NATIVE_PLAN_BYTES},
 };
@@ -98,6 +101,51 @@ impl CompiledPlan {
         }
         Ok(())
     }
+    /// Platform of the run.
+    pub fn provider_kind(&self) -> Result<ProviderKind> {
+        self.plan
+            .profile
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "profile kind missing".to_owned())
+            .and_then(|kind| ProviderKind::from_id(kind).map_err(|error| error.to_string()))
+    }
+    /// Image asked for: in the settings, or else in the platform profile.
+    pub fn image_request(&self) -> ImageRequest<'_> {
+        let platform = &self.plan.settings["platform"];
+        let profile = &self.plan.profile["image"];
+        if let Some(url) = platform["image_url"].as_str() {
+            return ImageRequest {
+                url: Some(url),
+                sha512: platform["image_sha512"].as_str(),
+                version: None,
+            };
+        }
+        ImageRequest {
+            url: profile["url"].as_str(),
+            sha512: profile["sha512"].as_str(),
+            version: profile["release"].as_str(),
+        }
+    }
+    /// Save the image of the run in the plan, which changes its digest.
+    ///
+    /// # Parameters
+    /// - `image`: result of `SandboxProvider::resolve_image`.
+    pub fn set_image(&mut self, image: ResolvedImage) -> Result<()> {
+        self.plan.image = Some(image);
+        let plan = serde_json::to_value(&self.plan).map_err(|error| error.to_string())?;
+        self.digest = execution_plan_digest(&plan)?;
+        Ok(())
+    }
+    /// Packages that Thot adds for the internal tests of the assessment.
+    pub fn test_packages(&self) -> &BTreeSet<String> {
+        &self.plan.test_packages
+    }
+    /// Time allowed to prepare the platform, which includes downloading its image.
+    pub fn preparation_timeout(&self) -> Duration {
+        let seconds = &self.plan.settings["platform"]["preparation"]["timeout_seconds"];
+        Duration::from_secs(seconds.as_u64().unwrap_or_default())
+    }
     pub fn digest(&self) -> &str {
         &self.digest
     }
@@ -165,6 +213,12 @@ struct Plan {
     platform: Platform,
     operations: BTreeMap<String, Operation>,
     preparation_scripts: Vec<FrozenPreparationScript>,
+    /// Packages that the internal tests need and the configuration does not list.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    test_packages: BTreeSet<String>,
+    /// Image chosen for the run. Absent until [`CompiledPlan::set_image`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<ResolvedImage>,
     risks: BTreeSet<String>,
     sources: BTreeMap<String, Source>,
     students: Vec<Student>,
@@ -382,7 +436,7 @@ fn compile_resolved(
         &operations_for_provider,
         provider_id,
     )?;
-    validate_operation_requirements(&nodes, &source.profile, &source.settings)?;
+    validate_operation_requirements(&nodes, &operations_for_provider, &source.settings)?;
     let guest_network = resolve_guest_network(&nodes, &source.settings)?;
     let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
     validate_effective(&source.settings, &source.profile)?;
@@ -417,6 +471,24 @@ fn compile_resolved(
             )
         })
         .collect();
+    let listed = [
+        &source.profile.value["template_packages"],
+        &source.settings.value["platform"]["preparation"]["packages"],
+    ];
+    let test_packages = required_packages(
+        &nodes,
+        &operations,
+        provider_kind.id().trim_start_matches("kvm-"),
+    )
+    .into_iter()
+    .filter(|package| {
+        !listed
+            .iter()
+            .filter_map(|packages| packages.as_sequence())
+            .flatten()
+            .any(|listed| listed.as_str() == Some(package))
+    })
+    .collect();
     // Programs that no test uses are not saved with the run.
     let used: BTreeSet<_> = operations
         .values()
@@ -487,6 +559,8 @@ fn compile_resolved(
         platform: platform.clone(),
         operations,
         preparation_scripts,
+        test_packages,
+        image: None,
         risks,
         sources,
         students,
@@ -659,12 +733,6 @@ fn label_or(doc: &Document, key: &str, fallback: &str) -> Result<String> {
     Ok(fallback.to_owned())
 }
 
-/// Check guest package requirements implied by the selected operations.
-///
-/// # Parameters
-/// - `nodes`: compiled workflow nodes with provider-resolved operation IDs.
-/// - `profile`: selected installed profile, including template packages.
-/// - `settings`: effective project and platform settings.
 fn is_network_operation(operation: &str) -> bool {
     matches!(
         operation,
@@ -740,72 +808,52 @@ fn resolve_guest_network(nodes: &[Node], settings: &Document) -> Result<GuestNet
     }
 }
 
+/// Check the network policy and the settings that the selected tests need.
+///
+/// # Parameters
+/// - `nodes`: compiled workflow nodes with provider-resolved operation IDs.
+/// - `operations`: contracts of the operations available on the platform.
+/// - `settings`: effective project and platform settings.
 fn validate_operation_requirements(
     nodes: &[Node],
-    profile: &Document,
+    operations: &BTreeMap<String, Operation>,
     settings: &Document,
 ) -> Result<()> {
-    let _ = resolve_guest_network(nodes, settings)?;
-    if nodes
-        .iter()
-        .any(|node| node.operation == "ssh/get_host_info")
-        && (settings.value["platform"]["guest_credentials"].as_bool() != Some(true)
-            || settings.value["host"]["allow_guest_credentials"].as_bool() != Some(true))
-    {
-        return Err(format!(
-            "{}: ssh/get_host_info requires explicit host and platform approval for protected guest credentials",
-            settings.location("platform.guest_credentials")
-        ));
-    }
-    let has_package = |package: &str| {
-        [
-            &profile.value["template_packages"],
-            &profile.value["settings"]["platform"]["preparation"]["packages"],
-            &settings.value["platform"]["preparation"]["packages"],
-        ]
-        .iter()
-        .any(|packages| {
-            packages
-                .as_sequence()
-                .is_some_and(|packages| packages.iter().any(|item| item.as_str() == Some(package)))
-        })
-    };
-    if nodes.iter().any(|node| node.operation == "network/nmap") && !has_package("nmap") {
-        return Err(format!(
-            "{}: network/nmap requires nmap in the profile or platform preparation packages",
-            settings.location("platform.preparation.packages")
-        ));
-    }
-    if nodes
-        .iter()
-        .any(|node| node.operation == "ssh/get_host_info")
-        && !has_package("openssh-client")
-    {
-        return Err(format!(
-            "{}: ssh/get_host_info requires openssh-client in the profile or platform preparation packages",
-            settings.location("platform.preparation.packages")
-        ));
-    }
-    if !nodes.iter().any(|node| node.operation == "bash/run") {
-        return Ok(());
-    }
-    let contains_bash = |packages: &Value| {
-        packages.as_sequence().is_some_and(|packages| {
-            packages
-                .iter()
-                .any(|package| package.as_str() == Some("bash"))
-        })
-    };
-    if !contains_bash(&profile.value["template_packages"])
-        && !contains_bash(&profile.value["settings"]["platform"]["preparation"]["packages"])
-        && !contains_bash(&settings.value["platform"]["preparation"]["packages"])
-    {
-        return Err(format!(
-            "{}: bash/run requires Bash in template_packages or platform.preparation.packages",
-            settings.location("platform.preparation.packages")
-        ));
+    resolve_guest_network(nodes, settings)?;
+    for node in nodes {
+        for path in &operations[&node.operation].required_settings {
+            let value = path
+                .split('.')
+                .fold(&settings.value, |value, key| &value[key]);
+            if value.as_bool() != Some(true) {
+                return Err(format!(
+                    "{}: {} needs {path}: true",
+                    settings.location(path),
+                    node.operation
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+/// List the packages that the internal tests of a workflow need in the guest.
+///
+/// # Parameters
+/// - `nodes`: compiled workflow nodes.
+/// - `catalog`: contracts of the operations that the nodes use.
+/// - `system`: `alpine` or `debian`.
+fn required_packages(
+    nodes: &[Node],
+    catalog: &BTreeMap<String, Operation>,
+    system: &str,
+) -> BTreeSet<String> {
+    nodes
+        .iter()
+        .filter_map(|node| catalog.get(&node.operation)?.packages.get(system))
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -896,6 +944,30 @@ pub(crate) fn plan_files(plan: &JsonValue) -> Result<Vec<FileReference>> {
         .collect()
 }
 
+/// Read the image that a saved plan uses.
+///
+/// Plans saved before images were chosen for each run have it in their profile.
+///
+/// # Parameters
+/// - `plan`: frozen plan.
+fn saved_image(plan: &JsonValue) -> Result<ResolvedImage> {
+    if let Some(image) = plan.get("image") {
+        return serde_json::from_value(image.clone())
+            .map_err(|error| format!("the image saved in the plan is invalid: {error}"));
+    }
+    let image = &plan["profile"]["image"];
+    match ["url", "sha512", "release"].map(|field| image[field].as_str()) {
+        [Some(url), Some(sha512), Some(version)] => Ok(ResolvedImage {
+            url: url.into(),
+            version: version.into(),
+            sha512: sha512.into(),
+            source: ImageSource::ProjectUrl,
+            notice: None,
+        }),
+        _ => Err("the plan has no image".into()),
+    }
+}
+
 /// Build provider configuration from a frozen plan or verified recovery snapshot.
 ///
 /// # Parameters
@@ -981,7 +1053,7 @@ pub fn configuration_from_value(
             _ => return Err("frozen guest network mode conflicts with settings".into()),
         }
     }
-    let image = &profile["image"];
+    let image = saved_image(plan)?;
     let resources = &settings["platform"]["resources"];
     let mut packages: Vec<String> = profile
         .get("template_packages")
@@ -997,6 +1069,12 @@ pub fn configuration_from_value(
             .iter()
             .map(|value| value.as_str().unwrap().to_owned()),
     );
+    if let Some(added) = plan.get("test_packages") {
+        packages.extend(
+            serde_json::from_value::<BTreeSet<String>>(added.clone())
+                .map_err(|error| format!("saved test packages are invalid: {error}"))?,
+        );
+    }
     let kind_id = profile["kind"]
         .as_str()
         .ok_or("frozen provider kind missing")?;
@@ -1012,9 +1090,7 @@ pub fn configuration_from_value(
         thot_core::sandbox_contracts::provider::ProviderConfiguration {
             kind,
             provider_settings,
-            image_url: image["url"].as_str().unwrap().into(),
-            image_sha512: image["sha512"].as_str().unwrap().into(),
-            release: image["release"].as_str().unwrap().into(),
+            image,
             cpus: resources["cpus"].as_u64().unwrap() as u32,
             memory_mib: resources["memory_mib"].as_u64().unwrap() as u32,
             disk_gib: resources["disk_gib"].as_u64().unwrap() as u32,

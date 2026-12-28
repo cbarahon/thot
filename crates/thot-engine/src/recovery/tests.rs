@@ -133,12 +133,13 @@ fn resume_reuses_import_when_no_dependent_work_remains() {
 /// # Parameters
 /// - `f`: plan fixture that owns the temporary run directory.
 fn writer(f: &Fixture) -> RunWriter {
+    let mut plan = f.compile().unwrap();
+    plan.set_image(crate::planning::tests::test_image())
+        .unwrap();
     let mut writer = repository::test_reserve(&f.root).unwrap();
     writer.transition(State::Validating, None, None).unwrap();
     writer
-        .freeze_value(
-            serde_yaml::to_value(serde_json::to_value(f.compile().unwrap()).unwrap()).unwrap(),
-        )
+        .freeze_value(serde_yaml::to_value(serde_json::to_value(plan).unwrap()).unwrap())
         .unwrap();
     writer.transition(State::Running, None, None).unwrap();
     writer

@@ -10,6 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use std::{io, sync::Arc, time::Duration};
+use thot_core::sandbox_contracts::provider::{ImageRequest, ResolvedImage};
 use tokio::sync::{Mutex, mpsc};
 
 struct Server {
@@ -83,6 +84,45 @@ async fn cancel(AxumState(server): AxumState<Arc<Server>>, headers: HeaderMap) -
         return StatusCode::CONFLICT;
     }
     StatusCode::ACCEPTED
+}
+
+/// Choose the image of a new run. Nothing is returned when the professor cancels it.
+///
+/// # Parameters
+/// - `plan`: compiled plan without an image.
+/// - `cache`: shared immutable cache root.
+/// - `actions`: requests received while the image is chosen, which can include a download.
+async fn choose_image(
+    plan: &planning::CompiledPlan,
+    cache: &Path,
+    actions: &mut mpsc::Receiver<Action>,
+) -> Result<Option<ResolvedImage>> {
+    let provider = crate::providers::provider_for(plan.provider_kind()?)?;
+    let request = plan.image_request();
+    let [url, sha512, version] =
+        [request.url, request.sha512, request.version].map(|text| text.map(str::to_owned));
+    let deadline = std::time::Instant::now() + plan.preparation_timeout();
+    let cache = cache.to_owned();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = cancel.clone();
+    let mut search = tokio::task::spawn_blocking(move || {
+        let request = ImageRequest {
+            url: url.as_deref(),
+            sha512: sha512.as_deref(),
+            version: version.as_deref(),
+        };
+        provider.resolve_image(&request, &cache, deadline, &stop)
+    });
+    let found = loop {
+        tokio::select! {
+            found = &mut search => break found.map_err(|error| error.to_string())?,
+            Some(_) = actions.recv() => cancel.store(true, std::sync::atomic::Ordering::SeqCst),
+        }
+    };
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(None);
+    }
+    found.map(Some)
 }
 
 /// Retries preserve the terminal notification until the agent acknowledges its durable write.
@@ -254,7 +294,7 @@ pub async fn engine_main(
                 &thot_core::on_demand::Installation::installed(),
             )
         });
-        let plan = match compilation.await.map_err(|error| error.to_string())? {
+        let mut plan = match compilation.await.map_err(|error| error.to_string())? {
             Ok(plan) => plan,
             Err(error) => {
                 transition(&runtime, &server, State::Failed, Some(error), None).await?;
@@ -263,6 +303,21 @@ pub async fn engine_main(
                 return Ok(());
             }
         };
+        // The plan keeps this image, so the whole class and a resumed run use the same one.
+        let (_, _, cache) = paths()?;
+        match choose_image(&plan, &cache, &mut actions).await {
+            Ok(Some(image)) => plan.set_image(image)?,
+            outcome => {
+                let (state, error) = match outcome {
+                    Err(error) => (State::Failed, Some(error)),
+                    _ => (State::Cancelled, None),
+                };
+                transition(&runtime, &server, state, error, None).await?;
+                let _ = stop.send(());
+                let _ = service.await;
+                return Ok(());
+            }
+        }
         // The local agent copies these files into the run when it saves the plan.
         let run = bootstrap.active.run.clone();
         let staged = run.join(crate::sandbox_repository::on_demand::STAGED_PLAN);
@@ -273,7 +328,6 @@ pub async fn engine_main(
             return Ok(());
         }
         let mut configuration = plan.provider_configuration(&installed.catalog, &staged)?;
-        let (_, _, cache) = paths()?;
         let preflight_provider = provider.clone();
         let preflight_configuration = configuration.clone();
         let preflight_cache = cache.clone();
