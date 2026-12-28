@@ -91,6 +91,122 @@ fn failure(error: std::io::Error) -> Failure {
         transient,
     }
 }
+/// Open an assigned file or folder without following links.
+///
+/// # Parameters
+/// - `instance`: canonical project root held as the traversal boundary.
+/// - `group`: selected instance ID.
+/// - `source`: validated local source directory below the instance deliveries root.
+/// - `locator`: `file:` locator relative to that source.
+/// - `directory`: whether the submission is a folder.
+/// - `stop`: time limit and cancellation signal.
+fn open(
+    instance: &Path,
+    group: &str,
+    source: &str,
+    locator: &str,
+    directory: bool,
+    stop: &Stop,
+) -> Result<File, Failure> {
+    let invalid = |reason: &str| Failure::new(Outcome::InvalidInput, reason);
+    thot_core::on_demand::validate_local_path(source, "source").map_err(|error| invalid(&error))?;
+    let relative = locator
+        .strip_prefix("file:")
+        .ok_or_else(|| invalid("expected file locator"))?;
+    thot_core::on_demand::validate_local_path(relative, "locator")
+        .map_err(|error| invalid(&error))?;
+    if source != "deliveries" && !source.starts_with("deliveries/") {
+        return Err(invalid("source escapes instance deliveries"));
+    }
+    thot_core::on_demand::validate_id(group, "group").map_err(|error| invalid(&error))?;
+    let mut opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(instance)
+        .map_err(|error| Failure {
+            outcome: Outcome::Inaccessible,
+            ..failure(error)
+        })?;
+    let combined = format!("instances/{group}/{source}/{relative}");
+    let parts: Vec<_> = combined.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        stop.check()?;
+        let part = std::ffi::CString::new(*part).map_err(|_| invalid("NUL in locator"))?;
+        let flags = libc::O_RDONLY
+            | libc::O_CLOEXEC
+            | libc::O_NOFOLLOW
+            | libc::O_NONBLOCK
+            | if index + 1 == parts.len() && !directory {
+                0
+            } else {
+                libc::O_DIRECTORY
+            };
+        let fd = unsafe { libc::openat(opened.as_raw_fd(), part.as_ptr(), flags) };
+        if fd < 0 {
+            let cause = std::io::Error::last_os_error();
+            let absent = cause.raw_os_error() == Some(libc::ENOENT);
+            let mut error = failure(cause);
+            // Only confirmed absence below an accessible source means missing work.
+            if absent {
+                error.outcome = if index < 2 + source.split('/').count() {
+                    Outcome::Inaccessible
+                } else {
+                    Outcome::Missing
+                };
+            }
+            return Err(error);
+        }
+        opened = unsafe { File::from_raw_fd(fd) };
+    }
+    if !directory && !opened.metadata().map_err(failure)?.is_file() {
+        return Err(invalid("assigned delivery is not a regular file"));
+    }
+    Ok(opened)
+}
+
+/// Write a date so that two dates of the same file system can be compared.
+fn date(time: std::time::SystemTime) -> String {
+    let (sign, difference) = match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => (1, after),
+        Err(before) => (-1, before.duration()),
+    };
+    chrono::DateTime::from_timestamp_nanos(sign * difference.as_nanos() as i64).to_rfc3339()
+}
+
+/// Find the newest date in a folder. Its subfolders count too, so a deleted file is noticed.
+fn newest(directory: &File, stop: &Stop) -> std::io::Result<std::time::SystemTime> {
+    let mut newest = directory.metadata()?.modified()?;
+    for entry in fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
+        stop.check().map_err(std::io::Error::other)?;
+        let entry = entry?;
+        let modified = if entry.file_type()?.is_dir() {
+            let folder = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(entry.path())?;
+            self::newest(&folder, stop)?
+        } else {
+            entry.metadata()?.modified()?
+        };
+        newest = newest.max(modified);
+    }
+    Ok(newest)
+}
+
+/// Data written to calculate its digest, and not kept.
+#[derive(Default)]
+struct DigestOnly(Sha256);
+
+impl Write for DigestOnly {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buffer);
+        Ok(buffer.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Acquire a confined local assignment into a read-only, digest-verified run copy.
 ///
 /// # Parameters
@@ -111,60 +227,8 @@ pub fn acquire(
     stop: &Stop,
 ) -> Result<(u64, String), Failure> {
     let invalid = |reason: &str| Failure::new(Outcome::InvalidInput, reason);
-    thot_core::on_demand::validate_local_path(source, "source").map_err(|error| invalid(&error))?;
-    let relative = locator
-        .strip_prefix("file:")
-        .ok_or_else(|| invalid("expected file locator"))?;
-    thot_core::on_demand::validate_local_path(relative, "locator")
-        .map_err(|error| invalid(&error))?;
-    if source != "deliveries" && !source.starts_with("deliveries/") {
-        return Err(invalid("source escapes instance deliveries"));
-    }
-    let mut directory = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(instance)
-        .map_err(|error| Failure {
-            outcome: Outcome::Inaccessible,
-            ..failure(error)
-        })?;
-    thot_core::on_demand::validate_id(group, "group").map_err(|error| invalid(&error))?;
-    let combined = format!("instances/{group}/{source}/{relative}");
-    let parts: Vec<_> = combined.split('/').collect();
-    for (index, part) in parts.iter().enumerate() {
-        stop.check()?;
-        let part = std::ffi::CString::new(*part).map_err(|_| invalid("NUL in locator"))?;
-        let flags = libc::O_RDONLY
-            | libc::O_CLOEXEC
-            | libc::O_NOFOLLOW
-            | libc::O_NONBLOCK
-            | if index + 1 == parts.len() {
-                0
-            } else {
-                libc::O_DIRECTORY
-            };
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), part.as_ptr(), flags) };
-        if fd < 0 {
-            let cause = std::io::Error::last_os_error();
-            let absent = cause.raw_os_error() == Some(libc::ENOENT);
-            let mut error = failure(cause);
-            // Only confirmed absence below an accessible source means missing work.
-            if absent {
-                error.outcome = if index < 2 + source.split('/').count() {
-                    Outcome::Inaccessible
-                } else {
-                    Outcome::Missing
-                };
-            }
-            return Err(error);
-        }
-        directory = unsafe { File::from_raw_fd(fd) };
-    }
-    let metadata = directory.metadata().map_err(failure)?;
-    if !metadata.is_file() {
-        return Err(invalid("assigned delivery is not a regular file"));
-    }
-    if metadata.len() > max_bytes {
+    let directory = open(instance, group, source, locator, false, stop)?;
+    if directory.metadata().map_err(failure)?.len() > max_bytes {
         return Err(invalid("delivery exceeds max_bytes"));
     }
     let parent = destination
@@ -242,54 +306,10 @@ pub fn acquire_directory(
     limits: &thot_core::DeliveryLimits,
     stop: &Stop,
 ) -> Result<(u64, String), Failure> {
-    use std::{
-        collections::BTreeSet,
-        os::unix::{fs::OpenOptionsExt, io::FromRawFd},
-    };
+    use std::collections::BTreeSet;
 
     let invalid = |reason: &str| Failure::new(Outcome::InvalidInput, reason);
-    thot_core::on_demand::validate_local_path(source, "source").map_err(|e| invalid(&e))?;
-    let relative = locator
-        .strip_prefix("file:")
-        .ok_or_else(|| invalid("expected a file: directory locator"))?;
-    thot_core::on_demand::validate_local_path(relative, "locator").map_err(|e| invalid(&e))?;
-    if source != "deliveries" && !source.starts_with("deliveries/") {
-        return Err(invalid("source escapes instance deliveries"));
-    }
-    thot_core::on_demand::validate_id(group, "group").map_err(|e| invalid(&e))?;
-    let mut directory = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(instance)
-        .map_err(failure)?;
-    let combined = format!("instances/{group}/{source}/{relative}");
-    for (index, component) in combined.split('/').enumerate() {
-        stop.check()?;
-        let component = std::ffi::CString::new(component).map_err(|_| invalid("NUL in path"))?;
-        let fd = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                component.as_ptr(),
-                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_DIRECTORY,
-            )
-        };
-        if fd < 0 {
-            let error = std::io::Error::last_os_error();
-            return Err(
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && index + 1 == combined.matches('/').count() + 1
-                {
-                    Failure::new(Outcome::Missing, error.to_string())
-                } else {
-                    failure(error)
-                },
-            );
-        }
-        directory = unsafe { File::from_raw_fd(fd) };
-    }
-    if !directory.metadata().map_err(failure)?.is_dir() {
-        return Err(invalid("assigned directory is not a directory"));
-    }
+    let directory = open(instance, group, source, locator, true, stop)?;
     let parent = destination
         .parent()
         .ok_or_else(|| invalid("missing staging directory"))?;
@@ -360,8 +380,8 @@ pub fn acquire_directory(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn append_directory(
-    builder: &mut tar::Builder<File>,
+fn append_directory<W: Write>(
+    builder: &mut tar::Builder<W>,
     directory: &File,
     prefix: &str,
     total_bytes: &mut u64,
@@ -485,6 +505,87 @@ fn append_directory(
 }
 
 impl crate::LocalFilesystemAgent {
+    /// Describe a submission without copying it, or return nothing when it is not there.
+    ///
+    /// # Parameters
+    /// - `group`: selected instance ID.
+    /// - `submission`: place of the submission in a local source.
+    /// - `stop`: time limit and cancellation signal.
+    pub fn state(
+        &self,
+        group: &str,
+        submission: &crate::Submission,
+        stop: &Stop,
+    ) -> Result<Option<crate::SubmissionState>, Failure> {
+        let source = submission.source_directory.unwrap_or_default();
+        let opened = open(
+            &self.root,
+            group,
+            source,
+            submission.locator,
+            submission.directory,
+            stop,
+        );
+        let file = match opened {
+            Err(error) if error.outcome == Outcome::Missing => return Ok(None),
+            opened => opened?,
+        };
+        let metadata = file.metadata().map_err(failure)?;
+        let modified = if submission.directory {
+            newest(&file, stop)
+        } else {
+            metadata.modified()
+        };
+        Ok(Some(crate::SubmissionState {
+            bytes: (!submission.directory).then_some(metadata.len()),
+            modified_at: Some(date(modified.map_err(failure)?)),
+            checksum: None,
+        }))
+    }
+
+    /// Calculate the digest that an acquisition would save now, without keeping a copy.
+    ///
+    /// # Parameters
+    /// - `group`: selected instance ID.
+    /// - `submission`: place of the submission in a local source.
+    /// - `stop`: time limit and cancellation signal.
+    pub fn sha256(
+        &self,
+        group: &str,
+        submission: &crate::Submission,
+        stop: &Stop,
+    ) -> Result<String, Failure> {
+        let source = submission.source_directory.unwrap_or_default();
+        let input = open(
+            &self.root,
+            group,
+            source,
+            submission.locator,
+            submission.directory,
+            stop,
+        )?;
+        let mut output = DigestOnly::default();
+        if submission.directory {
+            let mut builder = tar::Builder::new(output);
+            append_directory(
+                &mut builder,
+                &input,
+                "",
+                &mut 0,
+                &mut 0,
+                &mut 0,
+                &mut Default::default(),
+                &self.limits,
+                stop,
+            )
+            .map_err(failure)?;
+            output = builder.into_inner().map_err(failure)?;
+        } else {
+            std::io::copy(&mut Stoppable { input, stop }, &mut output).map_err(failure)?;
+        }
+        Ok(format!("{:x}", output.0.finalize()))
+    }
+
     /// Acquire one assignment using this agent's configured root and byte limit.
     ///
     /// # Parameters
@@ -862,5 +963,59 @@ mod tests {
         assert!(failure(std::io::Error::from_raw_os_error(libc::ESTALE)).retryable());
         assert!(!failure(std::io::Error::from_raw_os_error(libc::ENOENT)).retryable());
         assert!(!failure(std::io::Error::other("connection reset by peer")).retryable());
+    }
+
+    #[test]
+    fn state_and_digest_agree_with_the_acquired_copy() {
+        let root = root();
+        let deliveries = root.join("instances/demo/deliveries");
+        fs::create_dir_all(deliveries.join("tree/inner")).unwrap();
+        fs::write(deliveries.join("work.bin"), b"content").unwrap();
+        fs::write(deliveries.join("tree/inner/a.txt"), b"a").unwrap();
+        fs::write(deliveries.join("tree/b.txt"), b"b").unwrap();
+        let limits = thot_core::DeliveryLimits {
+            max_bytes: 1024,
+            max_files: 10,
+        };
+        let agent = crate::LocalFilesystemAgent::with_limits(&root, ".", &limits).unwrap();
+        let stop = stop(10);
+        let place = |locator, directory| crate::Submission {
+            source: "submissions",
+            source_directory: Some("deliveries"),
+            locator,
+            directory,
+        };
+
+        let file = place("file:work.bin", false);
+        let copy = agent
+            .acquire_assignment("demo", "deliveries", file.locator, &root.join("c1"), &stop)
+            .unwrap();
+        assert_eq!(agent.sha256("demo", &file, &stop).unwrap(), copy.1);
+        let state = agent.state("demo", &file, &stop).unwrap().unwrap();
+        assert_eq!(state.bytes, Some(7));
+
+        let tree = place("file:tree", true);
+        let copy = agent
+            .acquire_directory_assignment(
+                "demo",
+                "deliveries",
+                tree.locator,
+                &root.join("c2"),
+                &stop,
+            )
+            .unwrap();
+        assert_eq!(agent.sha256("demo", &tree, &stop).unwrap(), copy.1);
+        let before = agent.state("demo", &tree, &stop).unwrap().unwrap();
+        // The clock of the file system can advance in steps of some milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::remove_file(deliveries.join("tree/inner/a.txt")).unwrap();
+        let after = agent.state("demo", &tree, &stop).unwrap().unwrap();
+        assert_ne!(before.modified_at, after.modified_at);
+
+        let absent = place("file:absent.bin", false);
+        assert_eq!(agent.state("demo", &absent, &stop).unwrap(), None);
+        fs::rename(&deliveries, root.join("elsewhere")).unwrap();
+        assert!(agent.state("demo", &file, &stop).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

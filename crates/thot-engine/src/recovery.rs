@@ -2,11 +2,12 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-15.
 use crate::{
     control::{self, AgentOwnership},
+    retry::RetryRecord,
     sandbox_repository::on_demand::{self as repository, Expedient},
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
@@ -24,6 +25,8 @@ type Result<T> = std::result::Result<T, String>;
 pub struct History {
     pub students: BTreeMap<String, Expedient>,
     pub committed: usize,
+    /// Last retry of the run. While the run is active, it is the one in progress.
+    pub retry: Option<RetryRecord>,
 }
 
 /// Work the executor must perform for a node when resuming a fresh guest.
@@ -31,64 +34,92 @@ pub struct History {
 pub enum ResumeStep {
     /// Reuse the latest committed observation without invoking the operation.
     Reuse,
-    /// Execute a node that has no committed observation or was interrupted.
+    /// Execute a test that is not finished, or that an unfinished one requires.
     Execute,
-    /// Recreate an imported VM workspace needed by outstanding dependent work.
+    /// Import a VM again, and check that it is the same as before.
     RebuildWorkspace,
 }
 
-/// Plan node recovery while preserving committed observations and rebuilding lost guest state.
+/// Choose what to execute for one student in a new VM, for a recovery or a retry.
 ///
-/// A new execution creates a fresh guest. A committed OVA import therefore cannot be treated
-/// as durable guest state when an unfinished descendant still needs the imported workspace.
+/// A new VM has nothing of the previous one. The tests that an unfinished test requires are
+/// therefore executed again, and an imported VM is compared with the first one. The other
+/// results are reused.
 ///
 /// # Parameters
 /// - `plan`: frozen plan object containing the ordered `nodes` array.
-/// - `student`: committed history for one student.
+/// - `student_id`: student to execute.
+/// - `student`: saved results, if there are any.
+/// - `retry`: retry in progress, which limits the work to its steps.
 ///
 /// # Returns
 /// One step per plan node, in plan order.
-pub fn resume_steps(plan: &Value, student: &Expedient) -> Result<Vec<ResumeStep>> {
+pub fn resume_steps(
+    plan: &Value,
+    student_id: &str,
+    student: Option<&Expedient>,
+    retry: Option<&RetryRecord>,
+) -> Result<Vec<ResumeStep>> {
     let nodes = plan["nodes"]
         .as_array()
         .ok_or("frozen plan nodes missing")?;
-    let mut ids = BTreeMap::new();
-    for (index, node) in nodes.iter().enumerate() {
+    let asked = retry.map(|retry| asked_after(retry, student_id));
+    let mut unfinished = BTreeSet::new();
+    for node in nodes {
         let id = node["id"].as_str().ok_or("frozen node ID missing")?;
-        ids.insert(id, index);
-    }
-
-    let committed = |index: usize| {
-        nodes[index]["id"]
-            .as_str()
-            .and_then(|id| latest_attempt(student, id))
+        let after = match &asked {
+            None => 0,
+            Some(asked) => match asked.get(id) {
+                Some(after) => *after,
+                None => continue,
+            },
+        };
+        let finished = student
+            .and_then(|student| newest_attempt(student, id))
             .is_some_and(|attempt| {
-                !["interrupted", "cancelled"].contains(&attempt.outcome.as_str())
-            })
-    };
-    let mut steps = nodes
+                attempt.number > after
+                    && !["interrupted", "cancelled"].contains(&attempt.outcome.as_str())
+            });
+        if !finished {
+            unfinished.insert(id.to_owned());
+        }
+    }
+    let execute = crate::retry::with_required(nodes, &unfinished)?;
+    Ok(nodes
         .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            if committed(index) {
+        .map(|node| {
+            let id = node["id"].as_str().unwrap_or_default();
+            let imported = || {
+                node["operation"] == "libvirt/import_ova"
+                    && student
+                        .and_then(|student| latest_attempt(student, id))
+                        .is_some_and(|attempt| {
+                            crate::sandbox_requirements::successful(
+                                &attempt.outcome,
+                                attempt.exit_code,
+                            )
+                        })
+            };
+            if !execute.iter().any(|test| test == id) {
                 ResumeStep::Reuse
+            } else if imported() {
+                ResumeStep::RebuildWorkspace
             } else {
                 ResumeStep::Execute
             }
         })
-        .collect::<Vec<_>>();
+        .collect())
+}
 
-    for (index, node) in nodes.iter().enumerate() {
-        if node["operation"] != "libvirt/import_ova" || !committed(index) {
-            continue;
-        }
-        if nodes.iter().enumerate().any(|(candidate, _)| {
-            !committed(candidate) && depends_on(candidate, index, nodes, &ids)
-        }) {
-            steps[index] = ResumeStep::RebuildWorkspace;
-        }
-    }
-    Ok(steps)
+/// Tests of one student in a retry, with the last attempt that each had before it.
+pub(crate) fn asked_after<'a>(retry: &'a RetryRecord, student_id: &str) -> BTreeMap<&'a str, u32> {
+    retry
+        .plan
+        .steps
+        .iter()
+        .filter(|step| step.student == student_id)
+        .map(|step| (step.test.as_str(), step.after))
+        .collect()
 }
 
 /// Determine whether a node depends directly or transitively on an earlier plan node.
@@ -140,12 +171,30 @@ pub(crate) fn depends_on_node(nodes: &[Value], candidate: &str, target: &str) ->
     depends_on(candidate, target, nodes, &ids)
 }
 
-/// Return the most recent committed attempt for a node, if any.
+/// Return the attempt that gives the result of a test: the newest one that was not lost.
+///
+/// An attempt lost because of the infrastructure never replaces a good result. It is returned
+/// only when there is no other.
 ///
 /// # Parameters
 /// - `student`: committed history for one student.
 /// - `node_id`: logical node identity from the frozen plan.
 pub(crate) fn latest_attempt<'a>(
+    student: &'a Expedient,
+    node_id: &str,
+) -> Option<&'a repository::Attempt> {
+    result_of(student.tests.get(node_id)?)
+}
+
+/// Choose the attempt that gives the result, among all those of one test.
+pub(crate) fn result_of(attempts: &[repository::Attempt]) -> Option<&repository::Attempt> {
+    attempts
+        .iter()
+        .max_by_key(|attempt| (!crate::retry::no_result(attempt), attempt.number))
+}
+
+/// Return the last attempt of a test, whatever its result.
+pub(crate) fn newest_attempt<'a>(
     student: &'a Expedient,
     node_id: &str,
 ) -> Option<&'a repository::Attempt> {
@@ -166,6 +215,7 @@ pub fn history(run: &Path) -> Result<History> {
             .map(|e| (e.student_id.clone(), e))
             .collect(),
         committed: repository::read_status(run)?.committed_attempts,
+        retry: repository::retries(run)?.pop(),
     })
 }
 /// Return the normalized execution digest for a frozen execution plan.

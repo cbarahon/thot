@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use std::{io, sync::Arc, time::Duration};
-use thot_core::sandbox_contracts::provider::{ImageRequest, ResolvedImage};
+use thot_core::sandbox_contracts::provider::{ImageRequest, ProviderConfiguration, ResolvedImage};
 use tokio::sync::{Mutex, mpsc};
 
 struct Server {
@@ -103,16 +103,29 @@ async fn choose_image(
         [request.url, request.sha512, request.version].map(|text| text.map(str::to_owned));
     let deadline = std::time::Instant::now() + plan.preparation_timeout();
     let cache = cache.to_owned();
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop = cancel.clone();
-    let mut search = tokio::task::spawn_blocking(move || {
+    cancellable(actions, move |stop| {
         let request = ImageRequest {
             url: url.as_deref(),
             sha512: sha512.as_deref(),
             version: version.as_deref(),
         };
         provider.resolve_image(&request, &cache, deadline, &stop)
-    });
+    })
+    .await
+}
+
+/// Do a long step of the preparation. Nothing is returned when the professor cancels it.
+///
+/// # Parameters
+/// - `actions`: requests received meanwhile.
+/// - `step`: work, which has to stop soon after its signal is set.
+async fn cancellable<T: Send + 'static>(
+    actions: &mut mpsc::Receiver<Action>,
+    step: impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> Result<T> + Send + 'static,
+) -> Result<Option<T>> {
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = cancel.clone();
+    let mut search = tokio::task::spawn_blocking(move || step(stop));
     let found = loop {
         tokio::select! {
             found = &mut search => break found.map_err(|error| error.to_string())?,
@@ -123,6 +136,109 @@ async fn choose_image(
         return Ok(None);
     }
     found.map(Some)
+}
+
+/// Why a retry ended before it changed the run.
+enum Stopped {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for Stopped {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Compare the run with the current project, ask for authorization and change the run.
+///
+/// The run is not changed until the last step, so an error or a cancellation leaves it as it was.
+///
+/// # Returns
+/// The plan of the whole run and the configuration of its platform.
+async fn start_retry(
+    request: RetryRequest,
+    active: &Active,
+    group: Option<String>,
+    authorization_timeout: Duration,
+    provider: Arc<dyn thot_core::sandbox_contracts::provider::SandboxProvider>,
+    server: &Server,
+    actions: &mut mpsc::Receiver<Action>,
+) -> std::result::Result<(Value, ProviderConfiguration), Stopped> {
+    let (runtime, _, cache) = paths()?;
+    let installed = thot_core::on_demand::Installation::installed();
+    let project = active.project.clone();
+    let compiled = tokio::task::spawn_blocking(move || {
+        planning::prepare_run(
+            &project,
+            true,
+            group.as_deref(),
+            &[],
+            &thot_core::on_demand::Installation::installed(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let run = active.run.clone();
+    let (compiled, mut prepared) = cancellable(actions, move |stop| {
+        let prepared =
+            crate::retry::prepare(&run, &compiled, &request.students, &request.tests, stop)?;
+        Ok((compiled, prepared))
+    })
+    .await?
+    .ok_or(Stopped::Cancelled)?;
+    if prepared.nothing_to_do() {
+        return Err(Stopped::Failed(crate::retry::COMPLETE.into()));
+    }
+    if prepared.image.is_none() {
+        let image = choose_image(&compiled, &cache, actions)
+            .await?
+            .ok_or(Stopped::Cancelled)?;
+        prepared.set_image(&image)?;
+    }
+    let staged = active
+        .run
+        .join(crate::sandbox_repository::on_demand::STAGED_PLAN);
+    compiled.stage_files(&staged)?;
+    let mut configuration = planning::configuration_from_value(
+        &prepared.envelope["plan"],
+        &installed.catalog,
+        &staged,
+    )?;
+    let checked = configuration.clone();
+    tokio::task::spawn_blocking(move || provider.preflight(&checked, &cache))
+        .await
+        .map_err(|error| error.to_string())??;
+    let warnings: Vec<String> = serde_json::from_value(prepared.envelope["plan"]["risks"].clone())
+        .map_err(|error| error.to_string())?;
+    {
+        let mut current = server.status.lock().await;
+        current.digest = prepared.envelope["digest"].as_str().map(str::to_owned);
+        current.warnings = warnings.clone();
+    }
+    let mut approval = None;
+    if !warnings.is_empty() {
+        transition(&runtime, server, State::AwaitingAuthorization, None, None).await?;
+        match tokio::time::timeout(authorization_timeout, actions.recv()).await {
+            Ok(Some(Action::Authorization(answer))) if answer.approve => approval = Some(answer),
+            Ok(Some(_)) => return Err(Stopped::Cancelled),
+            _ => return Err(Stopped::Failed("authorization timed out".into())),
+        }
+    } else if actions.try_recv().is_ok() {
+        return Err(Stopped::Cancelled);
+    }
+    persist(
+        &runtime,
+        Command::ApplyRetry {
+            run_id: active.run_id.clone(),
+            plan: prepared.envelope.clone(),
+            retry: prepared.plan,
+            approval,
+        },
+    )
+    .await?;
+    configuration.files = active.run.clone();
+    Ok((prepared.envelope, configuration))
 }
 
 /// Retries preserve the terminal notification until the agent acknowledges its durable write.
@@ -280,6 +396,31 @@ pub async fn engine_main(
         }
         let (_, _, cache) = paths()?;
         (value, configuration, cache)
+    } else if let Some(request) = bootstrap.retry.clone() {
+        transition(&runtime, &server, State::Validating, None, None).await?;
+        let started = start_retry(
+            request,
+            &bootstrap.active,
+            bootstrap.group.clone(),
+            Duration::from_secs(bootstrap.authorization_timeout_seconds),
+            provider.clone(),
+            &server,
+            &mut actions,
+        )
+        .await;
+        match started {
+            Ok((value, configuration)) => (value, configuration, paths()?.2),
+            Err(stopped) => {
+                let (state, error) = match stopped {
+                    Stopped::Cancelled => (State::Cancelled, None),
+                    Stopped::Failed(error) => (State::Failed, Some(error)),
+                };
+                transition(&runtime, &server, state, error, None).await?;
+                let _ = stop.send(());
+                let _ = service.await;
+                return Ok(());
+            }
+        }
     } else {
         transition(&runtime, &server, State::Validating, None, None).await?;
         let project = bootstrap.active.project.clone();
@@ -407,7 +548,8 @@ pub async fn engine_main(
         }
         (value, configuration, cache)
     };
-    if !bootstrap.resume && actions.try_recv().is_ok() {
+    // A retry has already changed the run, so it is cancelled like a run in progress.
+    if !bootstrap.resume && bootstrap.retry.is_none() && actions.try_recv().is_ok() {
         transition(&runtime, &server, State::Cancelled, None, None).await?;
     } else {
         transition(&runtime, &server, State::Running, None, None).await?;

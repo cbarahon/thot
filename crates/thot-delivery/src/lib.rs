@@ -96,6 +96,42 @@ pub struct Receipt {
     pub sha256: String,
 }
 
+/// Place of one assigned submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Submission<'a> {
+    /// Source named by the assignment.
+    pub source: &'a str,
+    /// Folder of a local source, relative to the instance.
+    pub source_directory: Option<&'a str>,
+    pub locator: &'a str,
+    /// The submission is a folder, not a file.
+    pub directory: bool,
+}
+
+/// What can be known about a submission without copying it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubmissionState {
+    /// Size of a file. A folder has none, because the saved size is the one of its archive.
+    pub bytes: Option<u64>,
+    /// Date of the last change. For a folder, the newest one of its content.
+    pub modified_at: Option<String>,
+    /// Checksum given by the provider, with its algorithm.
+    pub checksum: Option<String>,
+}
+
+/// Look at submissions where the students left them.
+pub trait SubmissionInfo {
+    /// Describe a submission, or return nothing when it is not there.
+    ///
+    /// An error means that the source cannot be read, so nothing is known.
+    fn current(&self, submission: &Submission) -> Result<Option<SubmissionState>, String>;
+
+    /// Calculate the SHA-256 that an acquisition would save now.
+    ///
+    /// Nothing is returned when the source cannot give it without a download.
+    fn sha256(&self, submission: &Submission) -> Result<Option<String>, String>;
+}
+
 /// Rehash a retained staged file with bounded memory before replay or recovery.
 ///
 /// # Parameters

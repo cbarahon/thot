@@ -1,7 +1,7 @@
 //! Durable run storage and ordered student-facing expedient summaries for on-demand runs.
 //! Acknowledgments are returned only after evidence, references and status are synced.
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-15.
-use crate::{attention::Attention, planning::CompiledPlan};
+use crate::{attention::Attention, planning::CompiledPlan, retry::RetryRecord};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,7 +74,78 @@ pub struct Status {
     /// Students whose results are incomplete. Set only when the run is completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,
+    /// How the run had ended, while a retry has not changed it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_retry: Option<Ended>,
+    /// Why the last retry stopped before it changed the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_error: Option<String>,
 }
+
+/// End of a run, kept while a retry is being prepared.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ended {
+    pub state: State,
+    pub updated_at: DateTime<Utc>,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
+}
+
+/// Retries of a run, in `retries.yaml`.
+#[derive(Debug, Serialize, Deserialize)]
+struct Retries {
+    schema_version: String,
+    retries: Vec<RetryRecord>,
+}
+
+const RETRIES_SCHEMA: &str = "thot.retries/v1";
+const RETRIES: &str = "retries.yaml";
+
+/// Read the retries of a run, the oldest first.
+pub fn retries(run: &Path) -> Result<Vec<RetryRecord>> {
+    let path = run.join(RETRIES);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let saved: Retries = read_yaml(&path)?;
+    if saved.schema_version != RETRIES_SCHEMA {
+        return Err(format!("{}: unsupported format", path.display()));
+    }
+    Ok(saved.retries)
+}
+
+/// Refuse a run that left a virtual machine behind.
+///
+/// # Parameters
+/// - `run`: folder of a finished run.
+pub(crate) fn require_no_resources(run: &Path) -> Result<()> {
+    let manifest: serde_json::Value = read_yaml(&run.join("runtime/ownership.yaml"))?;
+    if manifest["resources"]
+        .as_array()
+        .is_some_and(|resources| resources.iter().any(|item| item["state"] != "removed"))
+    {
+        let id = read_status(run)?.run_id;
+        return Err(format!(
+            "a virtual machine of run {id} was not removed; use thot cleanup {id} first"
+        ));
+    }
+    Ok(())
+}
+
+/// Everything needed to change a run for a retry. It is saved before the first change, so that
+/// an interrupted change can be finished when the run is opened again.
+#[derive(Serialize, Deserialize)]
+struct PendingRetry {
+    plan: serde_yaml::Value,
+    record: RetryRecord,
+    approval: serde_yaml::Value,
+}
+
+/// Message of a retry that the professor stopped before it began to execute tests.
+const RETRY_CANCELLED: &str = "the retry was cancelled before it changed the run";
+
+const PENDING_RETRY: &str = "snapshots/pending-retry.yaml";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stream {
@@ -246,6 +317,18 @@ impl Download {
                 let local =
                     thot_delivery::LocalFilesystemAgent::with_limits(&project, ".", &self.limits)
                         .map_err(|error| error.to_string())?;
+                // Read before the copy: a change during the copy is then noticed by a retry.
+                let place = thot_delivery::Submission {
+                    source: &record.source,
+                    source_directory: Some(&source_directory),
+                    locator: &record.locator,
+                    directory,
+                };
+                record.modified_at = local
+                    .state(&record.group, &place, &self.stop)
+                    .ok()
+                    .flatten()
+                    .and_then(|state| state.modified_at);
                 let result = if directory {
                     local.acquire_directory_assignment(
                         &record.group,
@@ -693,7 +776,7 @@ fn expedient_summary(
         let Some(attempt) = student
             .tests
             .get(id)
-            .and_then(|items| items.iter().max_by_key(|item| item.number))
+            .and_then(|items| crate::recovery::result_of(items))
         else {
             continue;
         };
@@ -1073,6 +1156,8 @@ impl RunWriter {
             committed_attempts: 0,
             error: None,
             attention: None,
+            before_retry: None,
+            retry_error: None,
         };
         let mut writer = Self {
             path,
@@ -1126,6 +1211,13 @@ impl RunWriter {
         error: Option<String>,
         attention: Option<Attention>,
     ) -> Result<Acknowledgment> {
+        if self.status.before_retry.is_some() && state.terminal() {
+            return self.abandon_retry(error);
+        }
+        // The answer to an abandoned retry was lost, so it is asked for again.
+        if self.status.retry_error.is_some() && self.status.state.terminal() && state.terminal() {
+            return Ok(self.ack());
+        }
         let allowed = matches!(
             (&self.status.state, &state),
             (
@@ -1152,7 +1244,278 @@ impl RunWriter {
         next.updated_at = Utc::now();
         self.yaml("status.yaml", &next)?;
         self.status = next;
+        if self.status.state.terminal() {
+            self.finish_retry()?;
+        }
         Ok(self.ack())
+    }
+
+    /// Open a finished run to complete it. Until the retry is applied, nothing else changes.
+    pub fn begin_retry(&mut self) -> Result<()> {
+        if !self.status.state.terminal() {
+            return Err(format!(
+                "run {} has not finished; use thot status",
+                self.status.run_id
+            ));
+        }
+        if !self.path.join("snapshots/effective-plan.yaml").exists() {
+            return Err("the run ended before its plan was saved, so it has nothing to complete; use thot run".into());
+        }
+        require_no_resources(&self.path)?;
+        for folder in ["runtime", "runtime/staging", "runtime/overlays"] {
+            directory(&self.path.join(folder))?;
+        }
+        let staged = self.path.join(STAGED_PLAN);
+        if staged.exists() {
+            io(fs::remove_dir_all(&staged))?;
+        }
+        let mut next = self.status.clone();
+        next.before_retry = Some(Ended {
+            state: next.state,
+            updated_at: next.updated_at,
+            error: next.error.take(),
+            attention: next.attention.take(),
+        });
+        next.state = State::Starting;
+        next.retry_error = None;
+        self.status = next;
+        self.persist_status()
+    }
+
+    /// Give the run back the end that it had, because the retry did not start.
+    ///
+    /// # Parameters
+    /// - `error`: why it did not start. Without one, the professor cancelled it.
+    fn abandon_retry(&mut self, error: Option<String>) -> Result<Acknowledgment> {
+        if self.path.join(PENDING_RETRY).exists() {
+            return Err(
+                "the retry was already being applied; it continues when the run is opened again"
+                    .into(),
+            );
+        }
+        let mut next = self.status.clone();
+        let ended = next.before_retry.take().ok_or("no retry is starting")?;
+        next.state = ended.state;
+        next.updated_at = ended.updated_at;
+        next.error = ended.error;
+        next.attention = ended.attention;
+        next.retry_error = Some(error.unwrap_or_else(|| RETRY_CANCELLED.into()));
+        self.yaml("status.yaml", &next)?;
+        self.status = next;
+        Ok(self.ack())
+    }
+
+    /// Save how the retry in progress ended, if the run has one.
+    fn finish_retry(&self) -> Result<()> {
+        let mut saved = retries(&self.path)?;
+        let Some(last) = saved.last_mut().filter(|last| last.finished_at.is_none()) else {
+            return Ok(());
+        };
+        last.finished_at = Some(self.status.updated_at);
+        last.state = serde_json::to_value(&self.status.state)
+            .ok()
+            .and_then(|state| state.as_str().map(str::to_owned));
+        self.save_retries(saved)
+    }
+
+    fn save_retries(&self, retries: Vec<RetryRecord>) -> Result<()> {
+        self.yaml(
+            RETRIES,
+            &Retries {
+                schema_version: RETRIES_SCHEMA.into(),
+                retries,
+            },
+        )
+    }
+
+    /// Change a finished run so that the listed tests can be executed, and set it running.
+    ///
+    /// The change is saved first and then applied. If it is interrupted, it is applied again
+    /// from the beginning when the run is opened.
+    ///
+    /// # Parameters
+    /// - `plan`: plan of the whole run with the current project. Its files are in the staging
+    ///   folder.
+    /// - `retry`: tests to execute and the reasons.
+    /// - `approval`: authorization of the professor, when the plan has risks.
+    pub fn reopen_for_retry(
+        &mut self,
+        plan: serde_json::Value,
+        retry: crate::retry::RetryPlan,
+        approval: Option<&crate::control::Authorization>,
+    ) -> Result<Acknowledgment> {
+        // The engine sends the same request again if it does not receive the answer.
+        if self.status.state == State::Running {
+            let applied: serde_json::Value =
+                read_yaml(&self.path.join("snapshots/effective-plan.yaml"))?;
+            return if applied["digest"] == plan["digest"] {
+                Ok(self.ack())
+            } else {
+                Err("another plan is already running".into())
+            };
+        }
+        let ended = self
+            .status
+            .before_retry
+            .as_ref()
+            .ok_or("the run was not opened for a retry")?;
+        if !matches!(
+            self.status.state,
+            State::Validating | State::AwaitingAuthorization
+        ) {
+            return Err("a retry has to be validated first".into());
+        }
+        if plan["digest"].as_str() != Some(&crate::planning::execution_plan_digest(&plan)?) {
+            return Err("the plan of the retry has a wrong digest".into());
+        }
+        let staged = self.path.join(STAGED_PLAN);
+        for file in crate::planning::plan_files(&plan["plan"])? {
+            file.read_verified(&staged, MAX_NATIVE_MODULE_BYTES)?;
+            sync(&file.file.resolve(&staged))?;
+        }
+        let approval = match approval {
+            Some(approval) => serde_yaml::to_value(approval),
+            None => serde_yaml::to_value(Vec::<String>::new()),
+        };
+        let pending = PendingRetry {
+            record: RetryRecord {
+                started_at: Utc::now(),
+                run_finished_at: ended.updated_at,
+                finished_at: None,
+                state: None,
+                plan: retry,
+            },
+            plan: serde_yaml::to_value(plan).map_err(|error| error.to_string())?,
+            approval: approval.map_err(|error| error.to_string())?,
+        };
+        self.yaml(PENDING_RETRY, &pending)?;
+        self.apply_retry(pending)?;
+        Ok(self.ack())
+    }
+
+    /// Apply a saved retry. Every step can be repeated without a different result.
+    fn apply_retry(&mut self, pending: PendingRetry) -> Result<()> {
+        self.cache = None;
+        let compiled = serde_json::to_value(&pending.plan).map_err(|error| error.to_string())?;
+        let retry = &pending.record.plan;
+        self.save_plan_files(&compiled["plan"])?;
+        let previous_rules = crate::grading::evaluation_plan(&self.path)?;
+        let rules = serde_json::to_value(crate::planning::evaluation_plan_snapshot(&compiled)?)
+            .map_err(|error| error.to_string())?;
+        let digests = (
+            compiled["digest"].as_str().ok_or("plan digest missing")?,
+            rules["digest"].as_str().ok_or("rules digest missing")?,
+        );
+        let mut known: BTreeMap<_, _> = expedients(&self.path)?
+            .into_iter()
+            .map(|student| (student.student_id.clone(), student))
+            .collect();
+        for row in compiled["plan"]["students"]
+            .as_array()
+            .ok_or("plan students missing")?
+        {
+            let id = row["student_id"].as_str().ok_or("student ID missing")?;
+            let changed = retry.changed_submissions.contains(id);
+            let mut student = known
+                .remove(id)
+                .filter(|_| !changed)
+                .unwrap_or_else(|| Expedient::without_results(id));
+            if row[crate::retry::LEFT_PROJECT] != true {
+                student.name = row["name"].as_str().unwrap_or(id).into();
+                student.email = row["email"].as_str().map(str::to_owned);
+                student.assignment =
+                    serde_yaml::to_value(&row["assignments"]).map_err(|error| error.to_string())?;
+            }
+            for date in retry.new_dates.iter().filter(|date| date.student == id) {
+                if let Some(record) = student.availability.get_mut(&date.delivery) {
+                    record.modified_at = Some(date.modified_at.clone());
+                }
+            }
+            let staging = self.path.join("runtime/staging").join(encode_id(id));
+            for (delivery, record) in &mut student.availability {
+                let copy = staging
+                    .join(encode_id(delivery))
+                    .join(format!("attempt-{}", record.attempt));
+                // `thot cleanup` removes the copies without releasing them.
+                record.released |= record.available && !copy.exists();
+            }
+            let mut reviews = crate::grading::reviews(&student)?;
+            reviews.retain(|check, _| {
+                previous_rules["definition"]["checks"][check]
+                    == rules["definition"]["checks"][check]
+            });
+            student.evaluation = if reviews.is_empty() {
+                serde_yaml::Value::Null
+            } else {
+                serde_yaml::to_value(crate::grading::only_reviews(id, digests, reviews))
+                    .map_err(|error| error.to_string())?
+            };
+            let folder = self.path.join(encode_id(id));
+            directory(&folder)?;
+            self.yaml(&format!("{}/runtime.yaml", encode_id(id)), &student)?;
+            let summary = format!("{}.yaml", student_expedient_filename(id));
+            if !self.path.join(&summary).exists() {
+                // Enough to find the student. The complete file is written below.
+                self.yaml(
+                    &summary,
+                    &serde_json::json!({"student": {"student_id": id}}),
+                )?;
+            }
+            if changed {
+                for entry in io(fs::read_dir(&folder))? {
+                    let path = io(entry)?.path();
+                    if io(fs::symlink_metadata(&path))?.is_dir() {
+                        io(fs::remove_dir_all(&path))?;
+                    }
+                }
+                if staging.exists() {
+                    io(fs::remove_dir_all(&staging))?;
+                }
+            }
+        }
+        self.save_snapshots(&pending.plan)?;
+        self.yaml("snapshots/approvals.yaml", &pending.approval)?;
+        for file in [
+            "snapshots/evaluation-revision.yaml",
+            "runtime/recovery.yaml",
+        ] {
+            let file = self.path.join(file);
+            if file.exists() {
+                io(fs::remove_file(&file))?;
+                sync(file.parent().ok_or("missing parent")?)?;
+            }
+        }
+        let mut manifest: serde_json::Value = read_yaml(&self.path.join("runtime/ownership.yaml"))?;
+        let fields = manifest
+            .as_object_mut()
+            .ok_or("ownership manifest is invalid")?;
+        // All were removed, and they can belong to another image.
+        fields.insert("resources".into(), serde_json::json!([]));
+        fields.remove("cleaned");
+        fields.remove("cleaned_at");
+        self.yaml("runtime/ownership.yaml", &manifest)?;
+        let mut saved = retries(&self.path)?;
+        if saved
+            .last()
+            .is_none_or(|last| last.started_at != pending.record.started_at)
+        {
+            saved.push(pending.record);
+            self.save_retries(saved)?;
+        }
+        self.status.state = State::Running;
+        self.status.error = None;
+        self.status.attention = None;
+        self.status.before_retry = None;
+        self.status.retry_error = None;
+        self.persist_status()?;
+        // Reading a running run also writes the files made from the saved results.
+        self.load()?;
+        let staged = self.path.join(STAGED_PLAN);
+        if staged.exists() {
+            io(fs::remove_dir_all(&staged))?;
+        }
+        io(fs::remove_file(self.path.join(PENDING_RETRY)))?;
+        sync(&self.path.join("snapshots"))
     }
 
     pub fn freeze(&mut self, plan: &CompiledPlan) -> Result<Acknowledgment> {
@@ -1167,6 +1530,12 @@ impl RunWriter {
     fn save_plan_files(&self, plan: &serde_json::Value) -> Result<()> {
         let staged = self.path.join(STAGED_PLAN);
         for reference in crate::planning::plan_files(plan)? {
+            if reference
+                .read_verified(&self.path, MAX_NATIVE_MODULE_BYTES)
+                .is_ok()
+            {
+                continue;
+            }
             let content = reference.read_verified(&staged, MAX_NATIVE_MODULE_BYTES)?;
             let mut folder = self.path.clone();
             let (parent, _) = reference
@@ -1180,10 +1549,42 @@ impl RunWriter {
             }
             atomic(&reference.file.resolve(&self.path), &content)?;
         }
-        if staged.exists() {
-            io(fs::remove_dir_all(&staged))?;
-        }
         Ok(())
+    }
+
+    /// Save the parts of a plan that the run needs to be repeated, recovered and graded.
+    fn save_snapshots(&self, value: &serde_yaml::Value) -> Result<()> {
+        let source = &value["plan"];
+        let tools = serde_yaml::to_value(serde_json::json!({
+            "platform": serde_json::to_value(&source["platform"]).map_err(|error| error.to_string())?,
+            "operations": serde_json::to_value(&source["operations"]).map_err(|error| error.to_string())?
+        })).map_err(|error| error.to_string())?;
+        let compiled = serde_json::to_value(value).map_err(|error| error.to_string())?;
+        for (file, value) in [
+            ("project", &source["snapshots"]["project"]),
+            ("instance", &source["snapshots"]["instance"]),
+            ("definition", &source["snapshots"]["assessment"]),
+            ("origins", &source["origins"]),
+            ("environment", &source["environment"]),
+            ("tool-identities", &tools),
+        ] {
+            self.yaml(&format!("snapshots/{file}.yaml"), value)?;
+        }
+        self.yaml(
+            "snapshots/evaluation-plan.yaml",
+            &crate::planning::evaluation_plan_snapshot(&compiled)?,
+        )?;
+        let mut execution_plan = value.clone();
+        execution_plan["schema_version"] = serde_yaml::Value::from(RUN_PLAN_SCHEMA);
+        execution_plan
+            .as_mapping_mut()
+            .ok_or("compiled plan envelope must be a mapping")?
+            .remove(serde_yaml::Value::from("evaluation_digest"));
+        execution_plan["plan"]
+            .as_mapping_mut()
+            .ok_or("compiled plan data must be a mapping")?
+            .remove(serde_yaml::Value::from("evaluation"));
+        self.yaml("snapshots/effective-plan.yaml", &execution_plan)
     }
 
     /// Save the approved plan, its files and an empty record for each student.
@@ -1207,36 +1608,14 @@ impl RunWriter {
             return Ok(self.ack());
         }
         let source = &value["plan"];
-        let tools = serde_yaml::to_value(serde_json::json!({
-            "platform": serde_json::to_value(&source["platform"]).map_err(|error| error.to_string())?,
-            "operations": serde_json::to_value(&source["operations"]).map_err(|error| error.to_string())?
-        })).map_err(|error| error.to_string())?;
         let compiled = serde_json::to_value(&value).map_err(|error| error.to_string())?;
-        let evaluation_plan = crate::planning::evaluation_plan_snapshot(&compiled)?;
         self.save_plan_files(&compiled["plan"])?;
-        for (file, value) in [
-            ("project", &source["snapshots"]["project"]),
-            ("instance", &source["snapshots"]["instance"]),
-            ("definition", &source["snapshots"]["assessment"]),
-            ("origins", &source["origins"]),
-            ("environment", &source["environment"]),
-            ("tool-identities", &tools),
-        ] {
-            self.yaml(&format!("snapshots/{file}.yaml"), value)?;
-        }
         self.yaml("snapshots/approvals.yaml", &Vec::<String>::new())?;
-        self.yaml("snapshots/evaluation-plan.yaml", &evaluation_plan)?;
-        let mut execution_plan = value.clone();
-        execution_plan["schema_version"] = serde_yaml::Value::from(RUN_PLAN_SCHEMA);
-        execution_plan
-            .as_mapping_mut()
-            .ok_or("compiled plan envelope must be a mapping")?
-            .remove(serde_yaml::Value::from("evaluation_digest"));
-        execution_plan["plan"]
-            .as_mapping_mut()
-            .ok_or("compiled plan data must be a mapping")?
-            .remove(serde_yaml::Value::from("evaluation"));
-        self.yaml("snapshots/effective-plan.yaml", &execution_plan)?;
+        self.save_snapshots(&value)?;
+        let staged = self.path.join(STAGED_PLAN);
+        if staged.exists() {
+            io(fs::remove_dir_all(&staged))?;
+        }
         for student in source["students"]
             .as_sequence()
             .ok_or("plan students missing")?
@@ -1390,7 +1769,7 @@ impl RunWriter {
             State::Completed | State::Failed => Ok(()),
             State::Cancelled => Err(
                 "a cancelled run cannot be graded again because some tests were not run; \
-                 start a new run"
+                 use thot run retry to complete it"
                     .into(),
             ),
             _ => Err("a run can be graded again only after it finishes".into()),
@@ -1596,7 +1975,37 @@ impl RunWriter {
         &mut self,
         downloaded: Downloaded,
     ) -> Result<serde_json::Value> {
-        if let Some(record) = downloaded.record {
+        if let Some(mut record) = downloaded.record {
+            // Results of two submissions are never mixed.
+            let expedient = self.student(&downloaded.student)?;
+            let same = expedient
+                .availability
+                .get(&downloaded.delivery)
+                .is_none_or(|previous| {
+                    !previous.available || !record.available || previous.sha256 == record.sha256
+                });
+            if !same {
+                let copy = downloaded.answer["path"].as_str().map(PathBuf::from);
+                if let Some(copy) = copy.filter(|copy| copy.starts_with(&self.path)) {
+                    io(fs::remove_file(copy))?;
+                }
+                return Ok(unavailable(
+                    "platform_error",
+                    "the submission changed while its saved results were being completed; use thot run retry",
+                    false,
+                ));
+            }
+            // A failed download does not hide that the saved results used a copy.
+            if let Some(previous) = expedient.availability.get(&downloaded.delivery)
+                && previous.available
+                && !record.available
+            {
+                record = Availability {
+                    attempt: record.attempt,
+                    released: true,
+                    ..previous.clone()
+                };
+            }
             self.record_availability(&downloaded.student, &downloaded.delivery, record)?;
         }
         Ok(downloaded.answer)
@@ -1832,7 +2241,22 @@ impl RunWriter {
                 serde_yaml::from_value(student.evaluation.clone()).map_err(|e| e.to_string())?;
             let next: crate::grading::StudentEvaluation =
                 serde_yaml::from_value(value.clone()).map_err(|e| e.to_string())?;
-            if previous.reviews != next.reviews {
+            let rules = &self.load()?.evaluation_plan["rules"]["checks"];
+            let repeated = |id: &str, review: &crate::grading::ReviewRecord| {
+                serde_json::from_value::<Vec<String>>(rules[id]["tests"].clone())
+                    .is_ok_and(|tests| !crate::grading::review_is_current(&student, &tests, review))
+            };
+            let kept = previous.reviews.iter().all(|(id, review)| {
+                next.reviews
+                    .get(id)
+                    .map_or_else(|| repeated(id, review), |saved| saved == review)
+            });
+            if !kept
+                || next
+                    .reviews
+                    .keys()
+                    .any(|id| !previous.reviews.contains_key(id))
+            {
                 return Err("instructor review decisions are immutable".into());
             }
             if !allow_recompute {
@@ -1881,6 +2305,8 @@ impl RunWriter {
         if !["interrupted", "cancelled"].contains(&outcome) {
             return Err("invalid unfinished outcome".into());
         }
+        // A retry leaves alone the tests that it was not asked for.
+        let retry = retries(&self.path)?.pop();
         let cache = self.load()?;
         let plan = cache.plan.clone();
         for student in cache.students.values().cloned().collect::<Vec<_>>() {
@@ -1895,6 +2321,12 @@ impl RunWriter {
                     .get(test)
                     .and_then(|a| a.iter().max_by_key(|a| a.number));
                 let number = progress.map(|p| p.attempt).unwrap_or(1);
+                let asked = retry.as_ref().is_none_or(|retry| {
+                    crate::recovery::asked_after(retry, &student.student_id).contains_key(test)
+                });
+                if progress.is_none() && !asked {
+                    continue;
+                }
                 if latest.is_some_and(|a| a.number >= number) || (!all && progress.is_none()) {
                     continue;
                 }
@@ -2294,6 +2726,10 @@ impl RunWriter {
             status,
             cache: None,
         };
+        let pending = path.join(PENDING_RETRY);
+        if pending.exists() {
+            writer.apply_retry(read_yaml(&pending)?)?;
+        }
         for student in expedients(path)? {
             for attempt in student.tests.values().flatten() {
                 verify_stream(path, &attempt.stdout)?;
@@ -2390,7 +2826,7 @@ impl RunWriter {
         Ok(())
     }
 
-    /// Write the output of the last attempt of a test and the list of all its attempts.
+    /// Write the output of the attempt that gives the result of a test and the list of all its attempts.
     fn publish_test(
         &self,
         cache: &RunCache,
@@ -2400,7 +2836,7 @@ impl RunWriter {
     ) -> Result<()> {
         let folder = student_directory.join(encode_id(test));
         directory(&folder)?;
-        if let Some(latest) = attempts.iter().max_by_key(|attempt| attempt.number) {
+        if let Some(latest) = crate::recovery::result_of(attempts) {
             let stdout = read_stream(&self.path, &latest.stdout)?;
             refresh(&folder.join("stdout"), &stdout)?;
             refresh(

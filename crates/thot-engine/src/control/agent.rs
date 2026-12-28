@@ -79,7 +79,22 @@ fn systemctl(args: &[&str]) -> Result<()> {
     }
     Ok(())
 }
+/// Start a new run.
 pub fn launch(selection: Launch) -> Result<Active> {
+    send_launch(&Command::Launch(selection))
+}
+
+/// Start to complete a finished run.
+///
+/// # Parameters
+/// - `run`: folder of the run.
+/// - `retry`: what the professor asked for.
+pub fn launch_retry(run: PathBuf, retry: RetryRequest) -> Result<Active> {
+    send_launch(&Command::LaunchRetry { run, retry })
+}
+
+/// Start the user agent, if necessary, and send it one launch command.
+fn send_launch(command: &Command) -> Result<Active> {
     let (runtime, _, _) = paths()?;
     private_directory(&runtime)?;
     let guard = OpenOptions::new()
@@ -108,7 +123,8 @@ pub fn launch(selection: Launch) -> Result<Active> {
     systemctl(&["daemon-reload"])?;
     let (_, state, _) = paths()?;
     let recovering = pointer(&state).exists();
-    if !recovering {
+    // Without a living agent, the professor's command also ends a series of failed starts.
+    if !recovering || UnixStream::connect(runtime.join("agent.sock")).is_err() {
         // A completed episode can retain its start counter even while inactive.
         // On the very first launch systemd may not have loaded this unit yet;
         // enable --now below reports actual loading/start failures.
@@ -117,17 +133,54 @@ pub fn launch(selection: Launch) -> Result<Active> {
     systemctl(&["enable", "--now", "thot-local-agent.service"])?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        match rpc(&runtime, &Command::Launch(selection.clone())) {
+        match rpc(&runtime, command) {
             Ok(value) => return serde_json::from_value(value).map_err(|error| error.to_string()),
             Err(error) if error.starts_with("agent transport:") && Instant::now() < deadline => {
-                if recovering && !pointer(&state).exists() {
-                    systemctl(&["enable", "--now", "thot-local-agent.service"])?;
-                }
-                std::thread::sleep(Duration::from_millis(100))
+                std::thread::sleep(Duration::from_millis(300));
+                // The agent of the previous run can have been closing down at the first attempt.
+                systemctl(&["enable", "--now", "thot-local-agent.service"])?;
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Start the user agent again for an unfinished run that nobody is attending.
+///
+/// systemd stops trying after some failures, for example while the disk is full. The agent then
+/// continues the run, or ends it if it cannot.
+///
+/// # Parameters
+/// - `run`: folder of the run.
+///
+/// # Returns
+/// Whether the agent was started. It is not if it was already alive.
+pub fn wake_agent(run: &Path) -> Result<bool> {
+    let (runtime, state, _) = paths()?;
+    let path = pointer(&state);
+    if !path.exists() {
+        return Err("the run did not finish, and Thot has no record of its engine".into());
+    }
+    if read::<Active>(&path)?.run != run {
+        return Err("another run is active; use thot status or wait".into());
+    }
+    let socket = runtime.join("agent.sock");
+    if UnixStream::connect(&socket).is_ok() {
+        return Ok(false);
+    }
+    let _ = systemctl(&["reset-failed", "thot-local-agent.service"]);
+    systemctl(&["enable", "--now", "thot-local-agent.service"])?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // The agent removes its record when the run has ended.
+    while path.exists() && UnixStream::connect(&socket).is_err() {
+        if Instant::now() >= deadline {
+            return Err(
+                "the run cannot continue; see journalctl --user -u thot-local-agent".into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(true)
 }
 
 /// REST requests use a separate thread so synchronous CLI inspection also works
@@ -301,7 +354,7 @@ fn recover(
         let exhausted = writer.recovery_restart(limit)?;
         let students = crate::recovery::selection(&frozen["plan"])?;
         return spawn(
-            engine, writer, lock, timeout, runtime, state, None, students, true, exhausted,
+            engine, writer, lock, timeout, runtime, state, None, students, None, true, exhausted,
         )
         .map(Some);
     }
@@ -464,7 +517,7 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                 let result = (|| {
                     let command: Command =
                         serde_json::from_reader(&mut stream).map_err(|error| error.to_string())?;
-                    if let Command::Launch(selection) = command {
+                    if matches!(command, Command::Launch(_) | Command::LaunchRetry { .. }) {
                         if let Some(current) = &owned {
                             return Err(format!(
                                 "run {} for {} is active; use thot status, thot cancel or wait",
@@ -474,16 +527,28 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                         }
                         let lock = account_lock(&runtime)?;
                         lock.try_lock().map_err(|_|"an engine holds the account lock; inspect the active run before launching")?;
-                        let project = selection
-                            .project
-                            .canonicalize()
-                            .map_err(|error| error.to_string())?;
-                        let mut writer = RunWriter::begin(
-                            &project,
-                            &cache,
-                            &runtime,
-                            selection.group.as_deref(),
-                        )?;
+                        let (mut writer, group, students, retry) = match command {
+                            Command::LaunchRetry { run, retry } => {
+                                let mut writer = RunWriter::reopen(&run, &cache, &runtime)?;
+                                writer.begin_retry()?;
+                                let group = writer.status().group.clone();
+                                (writer, group, Vec::new(), Some(retry))
+                            }
+                            Command::Launch(selection) => {
+                                let project = selection
+                                    .project
+                                    .canonicalize()
+                                    .map_err(|error| error.to_string())?;
+                                let writer = RunWriter::begin(
+                                    &project,
+                                    &cache,
+                                    &runtime,
+                                    selection.group.as_deref(),
+                                )?;
+                                (writer, selection.group, selection.students, None)
+                            }
+                            _ => return Err("invalid launch command".into()),
+                        };
                         if let Err(error) = verify_engine(engine) {
                             writer.transition(State::Failed, Some(error.clone()), None)?;
                             cleanup(&runtime, &state)?;
@@ -494,16 +559,8 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                             ));
                         }
                         let current = spawn(
-                            engine,
-                            writer,
-                            lock,
-                            timeout,
-                            &runtime,
-                            &state,
-                            selection.group,
-                            selection.students,
-                            false,
-                            false,
+                            engine, writer, lock, timeout, &runtime, &state, group, students,
+                            retry, false, false,
                         )?;
                         let metadata = current.metadata.clone();
                         owned = Some(current);
@@ -536,6 +593,16 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                             current.writer.freeze_value(
                                 serde_yaml::to_value(plan).map_err(|error| error.to_string())?,
                             )?;
+                        }
+                        Command::ApplyRetry {
+                            run_id,
+                            plan,
+                            retry,
+                            approval,
+                        } if run_id == current.metadata.run_id => {
+                            current
+                                .writer
+                                .reopen_for_retry(plan, retry, approval.as_ref())?;
                         }
                         Command::Node {
                             run_id,
@@ -656,6 +723,7 @@ fn spawn(
     state: &Path,
     group: Option<String>,
     students: Vec<String>,
+    retry: Option<RetryRequest>,
     resume: bool,
     recovery_exhausted: bool,
 ) -> Result<Owned> {
@@ -703,6 +771,7 @@ fn spawn(
         active: metadata.clone(),
         group,
         students,
+        retry,
         resume,
         recovery_exhausted,
         token,

@@ -4,7 +4,9 @@
 mod agent;
 mod downloads;
 mod engine;
-pub use agent::{agent_main, launch, paths, request, supervisor_settings};
+pub use agent::{
+    agent_main, launch, launch_retry, paths, request, supervisor_settings, wake_agent,
+};
 pub use engine::engine_main;
 #[cfg(test)]
 pub(crate) use engine::final_state;
@@ -34,6 +36,16 @@ pub struct Launch {
     /// Students to run. Empty means the whole class.
     #[serde(default)]
     pub students: Vec<String>,
+}
+
+/// What the professor asked `thot run retry` to do.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryRequest {
+    /// Students to complete. Empty means all.
+    pub students: Vec<String>,
+    /// Tests to repeat even if they have a result.
+    pub tests: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +104,18 @@ pub enum Command {
     },
 
     Launch(Launch),
+    /// Complete a finished run.
+    LaunchRetry {
+        run: PathBuf,
+        retry: RetryRequest,
+    },
+    /// Change the run for the retry and set it running.
+    ApplyRetry {
+        run_id: String,
+        plan: Value,
+        retry: crate::retry::RetryPlan,
+        approval: Option<Authorization>,
+    },
     Ready {
         run_id: String,
         endpoint: String,
@@ -172,6 +196,9 @@ pub struct Bootstrap {
     /// Students to run. Empty means the whole class.
     #[serde(default)]
     pub students: Vec<String>,
+    /// Complete the run instead of executing a new one.
+    #[serde(default)]
+    pub retry: Option<RetryRequest>,
     pub token: String,
     pub authorization_timeout_seconds: u64,
 }

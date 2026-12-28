@@ -25,6 +25,7 @@ Assessments may last hours or days and should continue after the launching CLI/W
 12. The platform is prepared before the first student and its time is not taken from any test. There is no total time limit per student; time while the engine is stopped does not count against a resumed student.
 13. A run can be limited to some students with `--student`. The selection is part of the frozen plan, so a restarted engine keeps it.
 14. `thot run` and `thot status --watch` exit with 0 (completed), 1 (error, failed or cancelled) or 3 (completed, with students who need attention). `thot run` returns 0 when it detaches from a running assessment.
+15. `thot run retry` completes a terminal run in the same folder; there are no runs linked to others. It uses the current project and executes only what has no result, in a new VM, with the tests that it requires. Recovery after a restart uses the same rule. The run does not change until the professor has approved the retry. The change is saved first in `snapshots/pending-retry.yaml`, so that the local agent can finish it after an interruption.
 
 ## Consequences
 

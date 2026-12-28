@@ -14,7 +14,8 @@ use crate::{
     sandbox_repository::on_demand::{Attempt, Expedient},
 };
 
-const NEW_RUN: &str = "start a new run to use it";
+/// What to do about tests or submissions that the run does not have.
+const COMPLETE: &str = "use thot run retry";
 
 /// Differences between the project of a run and the current project.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -31,11 +32,18 @@ pub struct PlanChange {
     /// Changed field, for example `students.ana.email`.
     pub location: String,
     pub reason: String,
+    /// What the professor can do about a blocking change.
+    #[serde(skip)]
+    advice: Option<String>,
 }
 
 impl fmt::Display for PlanChange {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.location, self.reason)
+        write!(formatter, "{}: {}", self.location, self.reason)?;
+        match &self.advice {
+            Some(advice) => write!(formatter, "; {advice}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -44,13 +52,20 @@ impl ChangeReport {
         self.accepted.push(PlanChange {
             location: location.into(),
             reason: reason.into(),
+            advice: None,
         });
     }
 
-    fn block(&mut self, location: impl Into<String>, reason: impl Into<String>) {
+    fn block(
+        &mut self,
+        location: impl Into<String>,
+        reason: impl Into<String>,
+        advice: impl Into<String>,
+    ) {
         self.blocking.push(PlanChange {
             location: location.into(),
             reason: reason.into(),
+            advice: Some(advice.into()),
         });
     }
 
@@ -66,6 +81,58 @@ impl ChangeReport {
         message.push_str("\nThe run was not changed.");
         Err(message)
     }
+}
+
+/// Describe how to obtain the result of a test again.
+fn repeat(test: &str) -> String {
+    format!("use thot run retry --test {test}")
+}
+
+/// List the tests whose saved results were obtained with an earlier version of the project.
+///
+/// A retry continues with them. New tests and submissions are not listed, because it
+/// executes them.
+///
+/// # Parameters
+/// - `frozen`: plan saved with the run.
+/// - `current`: plan of the retry.
+/// - `evidence`: saved results of the run.
+pub(crate) fn changed_tests(
+    frozen: &JsonValue,
+    current: &JsonValue,
+    evidence: &[Expedient],
+) -> Result<Vec<String>> {
+    let mut report = ChangeReport::default();
+    // Without any result, a test cannot have an old one.
+    let with_results: Vec<&JsonValue> = items(&current["nodes"])
+        .iter()
+        .filter(|test| {
+            evidence.iter().any(|student| {
+                test["id"]
+                    .as_str()
+                    .and_then(|test| latest_attempt(student, test))
+                    .is_some_and(|result| !crate::retry::no_result(result))
+            })
+        })
+        .collect();
+    let with_results = serde_json::json!({"nodes": with_results});
+    compare_tests(frozen, &with_results, evidence, &mut report)?;
+    for new in items(&current["students"]) {
+        let id = identity(new, "student_id")?;
+        let old = items(&frozen["students"])
+            .iter()
+            .find(|old| old["student_id"] == id);
+        let results = evidence.iter().find(|student| student.student_id == id);
+        if let Some(old) = old {
+            compare_properties(id, frozen, (old, new), results, &mut report);
+        }
+    }
+    Ok(report
+        .blocking
+        .iter()
+        .filter(|change| change.advice.as_deref() != Some(COMPLETE))
+        .map(PlanChange::to_string)
+        .collect())
 }
 
 /// Compare the plan of a run with the plan compiled from the current project.
@@ -84,7 +151,11 @@ pub(crate) fn reevaluation_changes(
     let mut report = ChangeReport::default();
     for (field, name) in [("project_id", "project"), ("group", "instance")] {
         if frozen[field] != current[field] {
-            report.block(field, format!("the run belongs to another {name}"));
+            report.block(
+                field,
+                format!("the run belongs to another {name}"),
+                "start a new run",
+            );
         }
     }
     compare_tests(frozen, current, evidence, &mut report)?;
@@ -119,14 +190,16 @@ impl ChangeReport {
     fn new_test(&mut self, id: &str) {
         self.block(
             format!("tests.{id}"),
-            format!("the test is new and has no saved results; {NEW_RUN}"),
+            "the test is new and has no saved results",
+            COMPLETE,
         );
     }
 
     fn changed_test(&mut self, id: &str, field: &str) {
         self.block(
             format!("tests.{id}.{field}"),
-            format!("the saved results were obtained with another value; {NEW_RUN}"),
+            "the saved results were obtained with another value",
+            repeat(id),
         );
     }
 }
@@ -217,7 +290,7 @@ fn compare_settings(
         };
         match verdict {
             Ok(reason) => report.accept(location, reason),
-            Err(reason) => report.block(location, format!("{reason}; {NEW_RUN}")),
+            Err(reason) => report.block(location, reason, repeat(id)),
         }
     }
 }
@@ -296,7 +369,8 @@ fn compare_submissions(
         if was_run {
             report.block(
                 location,
-                format!("the saved results belong to another submission; {NEW_RUN}"),
+                "the saved results belong to another submission",
+                COMPLETE,
             );
         } else {
             report.accept(location, "no test was run for this student");
@@ -341,9 +415,10 @@ fn compare_properties(
             Some(test) => report.block(
                 location,
                 format!(
-                    "test {} received another value; {NEW_RUN}",
+                    "test {} received another value",
                     test["id"].as_str().unwrap_or_default()
                 ),
+                repeat(test["id"].as_str().unwrap_or_default()),
             ),
             None => report.accept(location, "no saved result used the old value"),
         }

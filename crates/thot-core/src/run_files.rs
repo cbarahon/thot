@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
-use crate::on_demand::{RelativePath, Result};
+use crate::{
+    native_test::RESERVED_EXIT_CODES,
+    on_demand::{RelativePath, Result},
+};
 
 /// Stable machine-readable reason attached to an observation or assessment evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,10 +284,10 @@ pub fn decode_id(encoded: &str) -> Result<String> {
 /// Return the public student expedient filename component for an ID.
 ///
 /// Simple IDs appear unchanged. IDs that cannot safely be used as YAML filenames,
-/// and the run's reserved `status` name, use the canonical encoded representation.
+/// and the names that the run itself uses, use the canonical encoded representation.
 pub fn student_expedient_filename(id: &str) -> String {
     if !id.is_empty()
-        && id != "status"
+        && !matches!(id, "status" | "retries")
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -311,6 +314,47 @@ pub fn valid_run_id(id: &str) -> bool {
             && id[24..]
                 .parse::<u64>()
                 .is_ok_and(|suffix| suffix.to_string() == id[24..])
+}
+
+/// Tell whether a test has no result because of the infrastructure.
+///
+/// A blocked test is not included: its cause is in an earlier test.
+///
+/// # Parameters
+/// - `outcome`: saved outcome of the attempt.
+/// - `reason`: saved reason, which separates the two kinds of timeout.
+pub fn infrastructure_outcome(outcome: &str, reason: Option<ReasonCode>) -> bool {
+    match outcome {
+        "completed" | "test_error" | "missing" | "not_delivered" | "skipped" | "blocked" => false,
+        "timed_out" => reason != Some(ReasonCode::TestTimeout),
+        _ => true,
+    }
+}
+
+/// Tell whether an attempt says nothing about the work of the student.
+///
+/// The infrastructure failed, the test itself crashed, or the attempt was cancelled. Such an
+/// attempt never replaces a good result, and `thot run retry` executes the test again.
+///
+/// # Parameters
+/// - `outcome`: saved outcome of the attempt.
+/// - `reason`: saved reason. A blocked test has the one of the test that stopped it.
+/// - `runner_signal`: signal that ended the test program.
+/// - `runner_exit_code`: exit code of the test program.
+pub fn without_result(
+    outcome: &str,
+    reason: Option<ReasonCode>,
+    runner_signal: Option<i32>,
+    runner_exit_code: Option<i32>,
+) -> bool {
+    match outcome {
+        "completed" | "test_error" => {
+            runner_signal.is_some()
+                || runner_exit_code.is_some_and(|code| RESERVED_EXIT_CODES.contains(&code))
+        }
+        "blocked" => reason == Some(ReasonCode::InfrastructureFailure),
+        _ => infrastructure_outcome(outcome, reason),
+    }
 }
 
 #[cfg(test)]

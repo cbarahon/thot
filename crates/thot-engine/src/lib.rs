@@ -8,6 +8,7 @@ pub mod grading;
 pub mod planning;
 pub mod providers;
 pub mod recovery;
+pub mod retry;
 pub mod rubrics;
 pub mod sandbox_repository;
 pub mod sandbox_requirements;

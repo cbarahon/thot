@@ -128,18 +128,18 @@ pub fn execute(
         if running.cancel.load(Ordering::SeqCst) {
             return Ok(RunOutcome::Cancelled);
         }
+        if student[crate::retry::LEFT_PROJECT] == true {
+            continue;
+        }
         let id = student["student_id"].as_str().ok_or("student ID missing")?;
         let previous = history.students.get(id);
         let mut prior_observations = committed_observations(&active.run, previous)?;
-        let resume = previous
-            .map(|student| crate::recovery::resume_steps(source, student))
-            .transpose()?
-            .unwrap_or_else(|| {
-                vec![
-                    crate::recovery::ResumeStep::Execute;
-                    source["nodes"].as_array().map_or(0, Vec::len)
-                ]
-            });
+        let resume = crate::recovery::resume_steps(source, id, previous, history.retry.as_ref())?;
+        let asked = history
+            .retry
+            .as_ref()
+            .map(|retry| crate::recovery::asked_after(retry, id))
+            .unwrap_or_default();
         let mut guest: Option<Box<dyn Guest>> = None;
         let mut results: BTreeMap<String, bool> = BTreeMap::new();
         // Tests without a result because of the infrastructure.
@@ -176,11 +176,18 @@ pub fn execute(
                         .then(|| format!("reconstructed import identity is unverified: {error}"))
                 });
                 let unverified_import = recovery_blocked.is_some();
+                let reuse = resume.get(node_index) == Some(&crate::recovery::ResumeStep::Reuse)
+                    && recovery_blocked.is_none();
+                if reuse && prior.is_none() {
+                    // A retry was not asked for this test, which never ran.
+                    lost.insert(test.into());
+                    results.insert(test.into(), false);
+                    continue;
+                }
                 if let Some(prior) = prior
-                    && resume.get(node_index) == Some(&crate::recovery::ResumeStep::Reuse)
-                    && recovery_blocked.is_none()
+                    && reuse
                 {
-                    if crate::grading::reports_infrastructure(prior)
+                    if crate::retry::no_result(prior)
                         || prior.outcome == "blocked"
                             && sources(nodes, node).any(|source| lost.contains(source))
                     {
@@ -196,7 +203,11 @@ pub fn execute(
                     );
                     continue;
                 }
-                let start_attempt = prior.map(|a| a.number + 1).unwrap_or(1);
+                let start_attempt = previous
+                    .and_then(|student| crate::recovery::newest_attempt(student, test))
+                    .map_or(1, |attempt| attempt.number + 1);
+                // Failures before a retry do not reduce its own attempts.
+                let after = asked.get(test).copied().unwrap_or(0);
                 // A crash between durable release and the attempt commit leaves
                 // only the receipt. Admit it solely to the final release node.
                 if operation == "delivery/release"
@@ -256,7 +267,8 @@ pub fn execute(
                         attempts
                             .iter()
                             .filter(|attempt| {
-                                attempt.reason_code == Some(ReasonCode::RetryableTransport)
+                                attempt.number > after
+                                    && attempt.reason_code == Some(ReasonCode::RetryableTransport)
                             })
                             .count() as u32
                     })
@@ -1114,7 +1126,8 @@ pub fn execute(
                             == Some(&crate::recovery::ResumeStep::RebuildWorkspace)
                         && outcome == "completed";
                     if import_rebuild {
-                        match verify_rebuilt_import(&observation.stdout, &prior_observations) {
+                        match verify_rebuilt_import(test, &observation.stdout, &prior_observations)
+                        {
                             Ok(()) => {}
                             Err(error) => {
                                 rebuild_mismatch = Some(error.clone());
@@ -1168,6 +1181,11 @@ pub fn execute(
                             || sources(nodes, node).any(|source| lost.contains(source))
                     } else {
                         infrastructure_outcome(&outcome, reason_code)
+                    };
+                    let reason_code = if outcome == "blocked" && has_no_result {
+                        Some(ReasonCode::InfrastructureFailure)
+                    } else {
+                        reason_code
                     };
                     if has_no_result {
                         lost.insert(test.into());
@@ -1249,14 +1267,16 @@ fn needs_guest(plan: &Value, history: &crate::recovery::History) -> Result<bool>
         .as_array()
         .ok_or("frozen students missing")?
     {
-        let id = student["student_id"].as_str().ok_or("student ID missing")?;
-        let Some(previous) = history.students.get(id) else {
-            if nodes.iter().any(uses_guest) {
-                return Ok(true);
-            }
+        if student[crate::retry::LEFT_PROJECT] == true {
             continue;
-        };
-        let steps = crate::recovery::resume_steps(plan, previous)?;
+        }
+        let id = student["student_id"].as_str().ok_or("student ID missing")?;
+        let steps = crate::recovery::resume_steps(
+            plan,
+            id,
+            history.students.get(id),
+            history.retry.as_ref(),
+        )?;
         if nodes
             .iter()
             .zip(steps)
@@ -1858,7 +1878,7 @@ fn committed_observations(
         return Ok(observations);
     };
     for (test, attempts) in &student.tests {
-        let Some(attempt) = attempts.iter().max_by_key(|attempt| attempt.number) else {
+        let Some(attempt) = crate::recovery::result_of(attempts) else {
             continue;
         };
         let stdout = read_verified_stream(run, &attempt.stdout)?;
@@ -1970,21 +1990,32 @@ fn selected_results_fixture(
 /// Verify that a rebuilt nested VM preserves the committed OVA and disk identities.
 ///
 /// # Parameters
+/// - `import`: ID of the test that imports the OVA.
 /// - `rebuilt_stdout`: JSON observation emitted by the newly executed OVA import.
 /// - `previous`: verified committed observations for the same student and run.
-fn verify_rebuilt_import(rebuilt_stdout: &[u8], previous: &BTreeMap<String, Value>) -> Result<()> {
+fn verify_rebuilt_import(
+    import: &str,
+    rebuilt_stdout: &[u8],
+    previous: &BTreeMap<String, Value>,
+) -> Result<()> {
     let rebuilt: Value =
         serde_json::from_slice(rebuilt_stdout).map_err(|error| error.to_string())?;
-    let old_import = observed_json(previous, "import")?;
-    let old_inventory = observed_json(previous, "inventory")?;
+    let old_import = observed_json(previous, import)?;
     let rebuilt_digest = source_digest(&rebuilt)?;
     if source_digest(&old_import)? != rebuilt_digest {
         return Err("reconstructed OVA source digest differs from committed import".into());
     }
     let rebuilt_disks = disk_identity(&rebuilt, "/summary/disks", "capacity_bytes")?;
     let old_import_disks = disk_identity(&old_import, "/summary/disks", "capacity_bytes")?;
-    let inventory_disks = disk_identity(&old_inventory, "/disks", "virtual_size_bytes")?;
-    if rebuilt_disks != old_import_disks || rebuilt_disks != inventory_disks {
+    // The project can have no inventory, or it could have stopped before it.
+    let inventory_disks = observed_json(previous, "inventory")
+        .ok()
+        .filter(|inventory| inventory["disks"].is_array())
+        .map(|inventory| disk_identity(&inventory, "/disks", "virtual_size_bytes"))
+        .transpose()?;
+    if rebuilt_disks != old_import_disks
+        || inventory_disks.is_some_and(|disks| disks != rebuilt_disks)
+    {
         return Err(
             "reconstructed disk IDs, order, or capacities differ from committed inventory".into(),
         );
@@ -2622,14 +2653,20 @@ mod native_dispatch_tests {
                 serde_json::json!({"stdout":inventory.to_string(),"stdout_truncated":false}),
             ),
         ]);
-        assert!(verify_rebuilt_import(import.to_string().as_bytes(), &observations).is_ok());
+        assert!(
+            verify_rebuilt_import("import", import.to_string().as_bytes(), &observations).is_ok()
+        );
 
         let mut changed_source = import.clone();
         changed_source["summary"]["ova_sha256"] = serde_json::json!("b".repeat(64));
         assert!(
-            verify_rebuilt_import(changed_source.to_string().as_bytes(), &observations)
-                .unwrap_err()
-                .contains("source digest")
+            verify_rebuilt_import(
+                "import",
+                changed_source.to_string().as_bytes(),
+                &observations
+            )
+            .unwrap_err()
+            .contains("source digest")
         );
 
         let mut reordered = import.clone();
@@ -2638,7 +2675,7 @@ mod native_dispatch_tests {
             .unwrap()
             .swap(0, 1);
         assert!(
-            verify_rebuilt_import(reordered.to_string().as_bytes(), &observations)
+            verify_rebuilt_import("import", reordered.to_string().as_bytes(), &observations)
                 .unwrap_err()
                 .contains("disk IDs")
         );
@@ -2646,9 +2683,13 @@ mod native_dispatch_tests {
         let mut changed_capacity = import;
         changed_capacity["summary"]["disks"][0]["capacity_bytes"] = serde_json::json!(4096);
         assert!(
-            verify_rebuilt_import(changed_capacity.to_string().as_bytes(), &observations)
-                .unwrap_err()
-                .contains("capacities")
+            verify_rebuilt_import(
+                "import",
+                changed_capacity.to_string().as_bytes(),
+                &observations
+            )
+            .unwrap_err()
+            .contains("capacities")
         );
     }
 }

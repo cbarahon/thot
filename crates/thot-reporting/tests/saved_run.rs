@@ -468,8 +468,11 @@ fn run_list_shows_selected_students_and_attention() {
         assert!(table.contains(&format!("{RUN_ID}: {line}")), "{table}");
     }
     let csv = String::from_utf8(fixture.report(&["runs", "--csv"]).stdout).unwrap();
-    assert!(csv.contains(",Students,Need attention\r\n"), "{csv}");
-    assert!(csv.contains(",s01,1\r\n"), "{csv}");
+    assert!(
+        csv.contains(",Students,Need attention,Last retry\r\n"),
+        "{csv}"
+    );
+    assert!(csv.contains(",s01,1,\r\n"), "{csv}");
 }
 
 /// A time limit and cut output are results of the test. Reserved codes are not.
@@ -499,5 +502,51 @@ fn time_limits_and_cut_output_are_normal_results() {
     assert_eq!(
         marker(json!({"exit_code": 104, "runner_exit_code": 104})),
         "X"
+    );
+}
+
+/// An older lost result does not appear, and the wait before a retry is not work.
+#[test]
+fn retried_run_shows_the_good_result_and_the_date_of_the_retry() {
+    let fixture = Fixture::new();
+    let path = fixture.run().join("id-s01/runtime.yaml");
+    let mut student: Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let attempts = student["tests"]["inventory"].as_array_mut().unwrap();
+    let mut lost = attempts[0].clone();
+    lost["number"] = json!(3);
+    lost["outcome"] = json!("platform_error");
+    lost["finished_at"] = json!("2026-12-16T12:00:10Z");
+    attempts.push(lost);
+    write_yaml(&path, &student);
+    let status_path = fixture.run().join("status.yaml");
+    let mut status: Value = serde_yaml::from_slice(&fs::read(&status_path).unwrap()).unwrap();
+    status["updated_at"] = json!("2026-12-16T12:00:20Z");
+    write_yaml(&status_path, &status);
+    let before = fixture.json(&["runs", "--json"])["runs"][0].clone();
+    assert_eq!(before["last_retry_at"], Value::Null);
+    write_yaml(
+        &fixture.run().join("retries.yaml"),
+        &json!({"schema_version": "thot.retries/v1", "retries": [{
+            "started_at": "2026-12-16T12:00:00Z", "run_finished_at": "2026-12-15T12:35:00Z",
+            "finished_at": "2026-12-16T12:00:20Z", "state": "completed", "steps": []
+        }]}),
+    );
+
+    let run = fixture.json(&["runs", "--json"])["runs"][0].clone();
+    assert_eq!(run["last_retry_at"], "2026-12-16T12:00:00+00:00");
+    let waited = 1000 * (23 * 3600 + 25 * 60);
+    assert_eq!(
+        run["duration_ms"].as_u64().unwrap(),
+        before["duration_ms"].as_u64().unwrap() - waited
+    );
+    let matrix = fixture.json(&["expedients", "--json"]);
+    assert_eq!(
+        matrix["expedient_x_test"]["rows"][0]["values"]["inventory"],
+        "Ok"
+    );
+    let table = String::from_utf8(fixture.report(&["runs"]).stdout).unwrap();
+    assert!(
+        table.contains("last completed with thot run retry"),
+        "{table}"
     );
 }

@@ -193,6 +193,9 @@ fn print_table(report: Report, response: &Value) -> Result<(), Box<dyn Error>> {
                     "{id}: only these students were selected: {selected}"
                 )?;
             }
+            if let Some(date) = run["last_retry_at"].as_str() {
+                writeln!(output, "{id}: last completed with thot run retry on {date}")?;
+            }
             match run["students_needing_attention"].as_u64() {
                 None | Some(0) => {}
                 Some(1) => writeln!(output, "{id}: 1 student needs attention")?,
@@ -645,6 +648,7 @@ fn tabular_data(report: Report, response: &Value) -> (Vec<String>, Vec<Vec<Strin
                 "Finished errors",
                 "Students",
                 "Need attention",
+                "Last retry",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -667,6 +671,7 @@ fn tabular_data(report: Report, response: &Value) -> (Vec<String>, Vec<Vec<Strin
                         string_or_empty(&run["tests_finished_with_errors"]),
                         selected_students(&run["selected_students"]),
                         string_or_empty(&run["students_needing_attention"]),
+                        string_or_empty(&run["last_retry_at"]),
                     ]
                 })
                 .collect();

@@ -10,7 +10,7 @@ use std::{
 };
 use thot_engine::{
     attention::Attention,
-    control::{self, Active, Launch},
+    control::{self, Active, Launch, RetryRequest},
     sandbox_repository::on_demand::{self as repository, State},
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -147,13 +147,36 @@ fn selection(args: &[String], allow_plan: bool) -> Result<RunSelection<'_>> {
     Ok(selected)
 }
 
+/// Choose a run: the given one, the one in progress in this project, or the latest.
+///
+/// The run in progress is not always the latest, because an older one can be completed.
+fn chosen_run(project: &Path, id: Option<&str>) -> Result<std::path::PathBuf> {
+    let root = thot_core::on_demand::discover(project, false)?;
+    if id.is_none()
+        && let Some(run) = running_in(&root)
+    {
+        return Ok(run);
+    }
+    Ok(repository::select(&root, id)?)
+}
+
+/// Find the run in progress of one project.
+fn running_in(root: &Path) -> Option<std::path::PathBuf> {
+    let (runtime, _, _) = control::paths().ok()?;
+    let active: Active =
+        serde_json::from_slice(&fs::read(runtime.join("active.json")).ok()?).ok()?;
+    let runs = root.join("runs").canonicalize().ok()?;
+    let status = repository::read_status(&active.run).ok()?;
+    (active.run.parent() == Some(&runs) && !status.state.terminal()).then_some(active.run)
+}
+
 /// Request cancellation from the selected run's active local engine.
 ///
 /// # Parameters
 /// - `project`: selected v1 project root.
 /// - `id`: optional run ID, defaulting to the current run.
 pub fn request_cancel(project: &Path, id: Option<&str>) -> Result<()> {
-    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
+    let path = chosen_run(project, id)?;
     let active = active_for(&path)?;
     control::request(&active, "POST", "/v1/cancel", None)?;
     println!("Cancellation requested for {}", active.run_id);
@@ -176,8 +199,7 @@ fn active_for(path: &Path) -> Result<Active> {
 /// # Parameters
 /// - `approve`: approve risks when true, refuse the pending run otherwise.
 pub fn authorize(approve: bool) -> Result<()> {
-    let root = thot_core::on_demand::discover(Path::new("."), false)?;
-    let path = repository::select(&root, None)?;
+    let path = chosen_run(Path::new("."), None)?;
     let active = active_for(&path)?;
     let status = control::request(&active, "GET", "/v1/status", None)?;
     let decision = authorization::PendingDecision::from_status(&active, &status)?;
@@ -192,7 +214,7 @@ pub fn authorize(approve: bool) -> Result<()> {
 /// - `_verbose`: reserved compatibility flag; currently unused.
 /// - `_follow`: reserved compatibility flag; use `watch` instead.
 pub fn inspect(project: &Path, id: Option<&str>, _verbose: bool, _follow: bool) -> Result<()> {
-    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
+    let path = chosen_run(project, id)?;
     let status = repository::read_status(&path)?;
     if !status.state.terminal()
         && let Ok(active) = active_for(&path)
@@ -214,7 +236,7 @@ pub fn inspect(project: &Path, id: Option<&str>, _verbose: bool, _follow: bool) 
 /// - `project`: selected v1 project root.
 /// - `id`: optional run ID, defaulting to the selected run.
 pub fn watch(project: &Path, id: Option<&str>) -> Result<ExitCode> {
-    let path = repository::select(&thot_core::on_demand::discover(project, false)?, id)?;
+    let path = chosen_run(project, id)?;
     loop {
         let status = repository::read_status(&path)?;
         inspect(project, Some(&status.run_id), false, false)?;
@@ -233,6 +255,9 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
     if args.first().is_some_and(|arg| arg == "checks") {
         reevaluate_checks(&args[1..])?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if args.first().is_some_and(|arg| arg == "retry") {
+        return retry(&args[1..]);
     }
     if args.first().is_some_and(|arg| arg == "cancel") {
         request_cancel(Path::new("."), args.get(1).map(String::as_str))?;
@@ -290,16 +315,7 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
             "Thot: platform.image_sha512 is not set. The image is downloaded before the run starts, unless it has not changed since the last run."
         );
     }
-    let frozen: serde_json::Value = serde_json::to_value(plan)?;
-    let needs_drive = frozen["plan"]["sources"]
-        .as_object()
-        .is_some_and(|sources| sources.values().any(|source| source["kind"] == "drive"));
-    if needs_drive {
-        eprintln!("Thot: checking Google Drive authorization.");
-        thot_delivery::drive::HostAuth::load(true)
-            .and_then(|mut auth| auth.ensure_authorized())
-            .map_err(|error| error.reason)?;
-    }
+    ensure_drive(&plan)?;
     let root = thot_core::on_demand::discover(start, project.is_some())?;
     eprintln!("Thot: starting the run engine.");
     let active = control::launch(Launch {
@@ -308,6 +324,166 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
         students: selected.students,
     })?;
     println!("Run {}\n{}", active.run_id, active.run.display());
+    supervise(&active)
+}
+
+/// Check the access to Google Drive, if the project uses it.
+fn ensure_drive(plan: &thot_engine::planning::CompiledPlan) -> Result<()> {
+    let compiled = serde_json::to_value(plan)?;
+    let needs_drive = compiled["plan"]["sources"]
+        .as_object()
+        .is_some_and(|sources| sources.values().any(|source| source["kind"] == "drive"));
+    if needs_drive {
+        eprintln!("Thot: checking Google Drive authorization.");
+        thot_delivery::drive::HostAuth::load(true)
+            .and_then(|mut auth| auth.ensure_authorized())
+            .map_err(|error| error.reason)?;
+    }
+    Ok(())
+}
+
+/// What `thot run retry` has to complete.
+#[derive(Debug, Default, PartialEq)]
+struct RetrySelection {
+    run: Option<String>,
+    students: Vec<String>,
+    tests: Vec<String>,
+    plan: bool,
+}
+
+/// Parse the arguments that follow `thot run retry`.
+fn retry_selection(args: &[String]) -> Result<RetrySelection> {
+    let mut args = args.iter();
+    let mut selected = RetrySelection::default();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--student" => {
+                let id = args.next().ok_or("--student needs a student ID")?;
+                selected.students.push(id.clone());
+            }
+            "--test" => {
+                let id = args.next().ok_or("--test needs a test ID")?;
+                selected.tests.push(id.clone());
+            }
+            "--plan" if !selected.plan => selected.plan = true,
+            id if !id.starts_with('-') && selected.run.is_none() => {
+                selected.run = Some(id.to_owned());
+            }
+            _ => {
+                return Err(
+                    "usage: thot run retry [RUN_ID] [--plan] [--student ID]... [--test ID]..."
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(selected)
+}
+
+/// Complete a finished run: execute only what has no result, and grade it again.
+///
+/// # Parameters
+/// - `args`: arguments that follow `thot run retry`.
+fn retry(args: &[String]) -> Result<ExitCode> {
+    let selected = retry_selection(args)?;
+    let run = chosen_run(Path::new("."), selected.run.as_deref())?;
+    let mut status = repository::read_status(&run)?;
+    if !status.state.terminal() && !selected.plan && control::wake_agent(&run.canonicalize()?)? {
+        status = repository::read_status(&run)?;
+        if !status.state.terminal() {
+            println!(
+                "Run {} had been interrupted, and now it continues. Follow it with thot status --watch, and use thot run retry again if something is still missing.",
+                status.run_id
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    if !status.state.terminal() {
+        return Err(format!(
+            "run {} has not finished; use thot status or thot cancel",
+            status.run_id
+        )
+        .into());
+    }
+    let root = repository::project_of(&run)?;
+    let plan = if selected.plan {
+        offline_plan(&RunSelection {
+            project: Some(&root),
+            instance: status.group.as_deref(),
+            ..RunSelection::default()
+        })?
+    } else {
+        let group = prepare_csv_instance(&root, true, status.group.as_deref())?;
+        with_progress("planning the assessment", || {
+            Ok(thot_engine::planning::prepare_run(
+                &root,
+                true,
+                group.as_deref(),
+                &[],
+                &thot_core::on_demand::Installation::installed(),
+            )?)
+        })?
+    };
+    if !selected.plan {
+        ensure_drive(&plan)?;
+    }
+    let prepared = with_progress(
+        "comparing the run with the project and the submissions",
+        || {
+            Ok(thot_engine::retry::prepare(
+                &run,
+                &plan,
+                &selected.students,
+                &selected.tests,
+                Default::default(),
+            )?)
+        },
+    )?;
+    for warning in &prepared.plan.warnings {
+        eprintln!("Warning: {warning}");
+    }
+    if prepared.nothing_to_do() {
+        println!("The run is already complete");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if prepared.plan.steps.is_empty() {
+        println!(
+            "Every test of {} has a result. The run only has to be graded.",
+            status.run_id
+        );
+    } else {
+        println!(
+            "Tests to execute in {}:\n{}",
+            status.run_id,
+            prepared.plan.summary()
+        );
+    }
+    match &prepared.image {
+        Some(image) => eprintln!("{}", image.summary()),
+        None => eprintln!(
+            "Warning: the project asks for another image than the run used, so these tests run on another system."
+        ),
+    }
+    if selected.plan {
+        return Ok(ExitCode::SUCCESS);
+    }
+    eprintln!("Thot: starting the run engine.");
+    let active = control::launch_retry(
+        run,
+        RetryRequest {
+            students: selected.students,
+            tests: selected.tests,
+        },
+    )?;
+    println!("Run {}\n{}", active.run_id, active.run.display());
+    supervise(&active)
+}
+
+/// Follow a run until its tests start, and ask for authorization if it needs it.
+///
+/// # Parameters
+/// - `active`: run that has just been launched.
+fn supervise(active: &Active) -> Result<ExitCode> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut fallback_printed = false;
     let mut submitted = false;
@@ -321,11 +497,22 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
     let interactive = stdin.is_terminal() && stderr.is_terminal();
     loop {
         let persisted = repository::read_status(&active.run)?;
-        if !image_shown && let Some(image) = saved_image(&active.run) {
+        // Until a retry starts, the saved image is the one of the previous execution.
+        if !image_shown
+            && persisted.before_retry.is_none()
+            && let Some(image) = saved_image(&active.run)
+        {
             eprintln!("{}", image.summary());
             image_shown = true;
         }
         if persisted.state.terminal() {
+            if let Some(error) = persisted.retry_error {
+                return Err(if local_refusal {
+                    "the retry was refused, so the run did not change".into()
+                } else {
+                    error.into()
+                });
+            }
             if persisted.state == State::Completed {
                 print_attention(persisted.attention.as_ref());
                 return Ok(finished(&persisted));
@@ -688,6 +875,23 @@ mod run_selection_tests {
         assert!(selection(&line, false).is_err());
         let error = selection(&args("--student"), true).unwrap_err();
         assert_eq!(error.to_string(), "--student needs a student ID");
+    }
+
+    #[test]
+    fn retry_accepts_one_run_and_several_students_and_tests() {
+        let line = args("run_1 --student ana --test divide --test invalid --plan");
+        assert_eq!(
+            retry_selection(&line).unwrap(),
+            RetrySelection {
+                run: Some("run_1".into()),
+                students: vec!["ana".into()],
+                tests: vec!["divide".into(), "invalid".into()],
+                plan: true,
+            }
+        );
+        for wrong in ["run_1 run_2", "--group a", "--test", "--plan --plan"] {
+            assert!(retry_selection(&args(wrong)).is_err(), "{wrong}");
+        }
     }
 
     #[test]
