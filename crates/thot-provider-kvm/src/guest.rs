@@ -82,6 +82,43 @@ fn is_run_file(found: &str, expected: &Path, run: &Path) -> bool {
                 .is_some_and(|saved| found.ends_with(saved))
 }
 
+/// Return the libvirt UUID of a storage pool only when the pool belongs to a VM.
+///
+/// `virt-install` defines a pool for the folder of the disk and gives it the name of that
+/// folder, which is the UUID of the VM. The pool has another UUID of its own.
+///
+/// # Parameters
+/// - `xml`: definition of the pool that libvirt reports.
+/// - `vm`: UUID of the owned VM.
+/// - `directory`: present overlay folder of the VM.
+/// - `run`: present folder of the run.
+fn owned_pool(xml: &str, vm: &str, directory: &Path, run: &Path) -> Result<Option<String>, String> {
+    let document = roxmltree::Document::parse(xml).map_err(|error| error.to_string())?;
+    let pool = document.root_element();
+    let value = |parent: roxmltree::Node, name: &str| {
+        parent
+            .children()
+            .find(|node| node.has_tag_name(name))
+            .and_then(|node| node.text())
+            .map(str::to_owned)
+    };
+    let path = pool
+        .children()
+        .find(|node| node.has_tag_name("target"))
+        .and_then(|target| value(target, "path"));
+    let owned = pool.has_tag_name("pool")
+        && pool.attribute("type") == Some("dir")
+        && value(pool, "name").as_deref() == Some(vm)
+        && directory.file_name().and_then(|name| name.to_str()) == Some(vm)
+        && path.is_some_and(|path| is_run_file(&path, directory, run));
+    if !owned {
+        return Ok(None);
+    }
+    value(pool, "uuid")
+        .map(Some)
+        .ok_or_else(|| "owned storage pool has no UUID".into())
+}
+
 struct Environment {
     config: ProviderConfiguration,
     /// Present folder of the run that owns the VM.
@@ -160,6 +197,47 @@ impl Environment {
             return Err("owned guest identity or overlay changed; resources preserved".into());
         }
         Ok(true)
+    }
+    /// Tell whether libvirt has a storage pool with the name of this VM.
+    ///
+    /// # Parameters
+    /// - `options`: more options of `pool-list`; without them it lists only active pools.
+    fn has_pool(&self, options: &[&str]) -> Result<bool, String> {
+        let mut args = vec!["-c", "qemu:///session", "pool-list", "--name"];
+        args.extend(options);
+        let names = run(&self.config, "virsh", &args)?;
+        Ok(names.lines().any(|name| name.trim() == self.resource.uuid))
+    }
+    /// Remove the storage pool that `virt-install` defined for the overlay folder.
+    ///
+    /// Only the definition is removed: `pool-destroy` stops a pool and keeps its files. A pool
+    /// with the same name but another folder is not ours and is left as it is.
+    ///
+    /// # Parameters
+    /// - `directory`: overlay folder of this VM.
+    fn remove_pool(&self, directory: &Path) -> Result<(), String> {
+        if !self.has_pool(&["--all"])? {
+            return Ok(());
+        }
+        let virsh = |command: &str, pool: &str| {
+            run(
+                &self.config,
+                "virsh",
+                &["-c", "qemu:///session", command, pool],
+            )
+        };
+        let xml = virsh("pool-dumpxml", &self.resource.uuid)?;
+        let Some(pool) = owned_pool(&xml, &self.resource.uuid, directory, &self.run)? else {
+            return Ok(());
+        };
+        if self.has_pool(&[])? {
+            virsh("pool-destroy", &pool)?;
+        }
+        // A transient pool disappears when it stops.
+        if self.has_pool(&["--all"])? {
+            virsh("pool-undefine", &pool)?;
+        }
+        Ok(())
     }
 }
 impl Guest for Environment {
@@ -449,6 +527,8 @@ impl Guest for Environment {
             if directory.file_name().and_then(|name| name.to_str()) != Some(&self.resource.uuid) {
                 return Err("invalid owned guest directory".into());
             }
+            // Before the folder, so that an interrupted cleanup is repeated with both.
+            self.remove_pool(directory)?;
             match fs::remove_dir_all(directory) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1357,6 +1437,44 @@ mod recovery_tests {
         assert!(owned(&old.join(disk)));
         assert!(!owned(&old.join(disk.replace("run_test", "run_other"))));
         assert!(!owned(&old.join(disk.replace("vm", "other"))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_the_pool_of_the_owned_overlay_folder_is_recognised() {
+        let root = std::env::temp_dir().join(format!("thot-pool-{}", uuid::Uuid::new_v4()));
+        let vm = "11111111-1111-4111-8111-111111111111";
+        let folder = format!("run_test/runtime/overlays/{vm}");
+        let (run, directory) = (root.join("new/run_test"), root.join("new").join(&folder));
+        let old = root.join("old").join(&folder);
+        fs::create_dir_all(&old).unwrap();
+        let find = |kind: &str, name: &str, path: &Path| {
+            let xml = format!(
+                "<pool type='{kind}'><name>{name}</name><uuid>pool-id</uuid><source/>\
+                 <target><path>{}</path></target></pool>",
+                path.display()
+            );
+            owned_pool(&xml, vm, &directory, &run).unwrap()
+        };
+        assert_eq!(find("dir", vm, &directory).as_deref(), Some("pool-id"));
+        assert_eq!(find("dir", "default", &directory), None);
+        assert_eq!(find("logical", vm, &directory), None);
+        assert_eq!(find("dir", vm, directory.parent().unwrap()), None);
+        assert_eq!(find("dir", vm, &directory.join("inside")), None);
+        assert_eq!(find("dir", vm, &old), None, "the original still exists");
+        fs::remove_dir_all(root.join("old")).unwrap();
+        assert_eq!(find("dir", vm, &old).as_deref(), Some("pool-id"));
+
+        let no_path = format!("<pool type='dir'><name>{vm}</name><uuid>pool-id</uuid></pool>");
+        assert_eq!(owned_pool(&no_path, vm, &directory, &run), Ok(None));
+        let other_folder = directory.with_file_name("other");
+        let xml = format!(
+            "<pool type='dir'><name>{vm}</name><uuid>pool-id</uuid>\
+             <target><path>{}</path></target></pool>",
+            other_folder.display()
+        );
+        assert_eq!(owned_pool(&xml, vm, &other_folder, &run), Ok(None));
+        assert!(owned_pool("<pool", vm, &directory, &run).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
