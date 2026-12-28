@@ -4,6 +4,7 @@
 use std::{path::Path, sync::Arc};
 
 use thot_core::sandbox_contracts::{ProviderKind, provider::*};
+pub use thot_provider_kvm::images::CachedBaseline;
 
 /// Return the installed implementation for a provider kind.
 ///
@@ -27,6 +28,22 @@ pub fn provider_for(kind: ProviderKind) -> Result<Arc<dyn SandboxProvider>, Stri
 /// provider kind from the resolved configuration, so unsupported profiles cannot
 /// silently fall back to Alpine.
 pub struct ProviderRegistry;
+
+/// Folders of the cache that contain baselines, by system.
+const SYSTEMS: [&str; 2] = ["alpine", "debian"];
+
+/// List the prepared baselines of every system, the least recently used first.
+///
+/// # Parameters
+/// - `cache`: shared immutable cache root.
+pub fn baselines(cache: &Path) -> Result<Vec<(&'static str, CachedBaseline)>, String> {
+    let mut found = Vec::new();
+    for system in SYSTEMS {
+        let baselines = thot_provider_kvm::images::baselines(&cache.join(system))?;
+        found.extend(baselines.into_iter().map(|baseline| (system, baseline)));
+    }
+    Ok(found)
+}
 
 impl SandboxProvider for ProviderRegistry {
     /// Check host readiness using the provider selected by the configuration.
@@ -119,9 +136,13 @@ mod tests {
                     nested_libvirt: true,
                 },
             },
-            image_url: "https://example.invalid/image.qcow2".into(),
-            image_sha512: "a".repeat(128),
-            release: "test".into(),
+            image: thot_core::sandbox_contracts::provider::ResolvedImage {
+                url: "https://example.invalid/image.qcow2".into(),
+                version: "test".into(),
+                sha512: "a".repeat(128),
+                source: thot_core::sandbox_contracts::provider::ImageSource::ProjectUrl,
+                notice: None,
+            },
             cpus: 2,
             memory_mib: 2048,
             disk_gib: 32,

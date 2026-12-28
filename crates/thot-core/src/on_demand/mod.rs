@@ -17,7 +17,10 @@ use std::{
 
 pub use relative::RelativePath;
 use serde_yaml::Value;
-pub use settings::{resolve_settings, validate_effective, validate_test_settings};
+pub use settings::{
+    resolve_settings, validate_effective, validate_image_url, validate_sha512,
+    validate_test_settings,
+};
 pub use yaml::{Document, keys, list, map, string};
 
 pub type Result<T> = std::result::Result<T, String>;

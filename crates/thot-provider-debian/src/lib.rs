@@ -2,6 +2,7 @@
 //! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
 
 mod cache;
+mod images;
 mod prepare;
 
 use std::{
@@ -16,6 +17,17 @@ use thot_core::sandbox_protocol::StepError;
 pub struct DebianProvider;
 
 impl SandboxProvider for DebianProvider {
+    /// Choose the image of a run. See the trait.
+    fn resolve_image(
+        &self,
+        request: &ImageRequest<'_>,
+        cache: &Path,
+        deadline: std::time::Instant,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ResolvedImage, String> {
+        images::resolve(request, cache, deadline, cancel)
+    }
+
     /// Validate Debian profile support and the caller's user-session KVM host.
     ///
     /// # Parameters

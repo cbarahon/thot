@@ -9,9 +9,16 @@ use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant, SystemTime},
 };
 const POLICY: &str = include_str!("../../../deploy/native/alpine-kernel-policy.sh");
-const APK_VERSION: &str = "3.0.15-r0";
+/// Programs that Thot itself needs in the guest.
+const BASE_PACKAGES: [&str; 3] = ["bash", "busybox-suid", "cloud-init"];
+/// Remaining preparation inside the image, after its packages are installed.
+const SETUP: &str = r#"sh /tmp/thot-kernel.sh; command -v bash; command -v awk; apk info -v > /var/lib/thot-preparation/packages.txt; rm -f /tmp/thot-kernel.sh; mkdir -p /etc/cloud/cloud.cfg.d; printf 'datasource_list: [NoCloud]\nnetwork: {config: enabled}\n' > /etc/cloud/cloud.cfg.d/90-thot.cfg; cloud-init clean --logs"#;
+/// End of an enlarged partition. The 33 sectors after it hold the copy of the partition table.
+const LAST_SECTOR: &str = "-34";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -26,7 +33,7 @@ struct Manifest {
 /// - `config`: resolved provider configuration whose inputs define baseline identity.
 pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
     let identity = serde_json::json!({
-        "image": [&config.image_url,&config.image_sha512,&config.release],
+        "image": config.image.sha512,
         "disk_gib":config.disk_gib,"packages":config.packages,"agent":config.agent_sha256,
         "provider":config.kind,"provider_settings":config.provider_settings,
         "firmware":config.firmware,"input_mode":config.input_mode,
@@ -34,8 +41,7 @@ pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "preparation_scripts":config.preparation_scripts.iter().map(|script|(&script.path,&script.content.sha256,script.timeout_seconds)).collect::<Vec<_>>(),
         "build":config.build,"agent_protocol":thot_core::sandbox_protocol::ALPINE_PROTOCOL_VERSION,
         "native_abi":thot_core::native_test::PROCESS_ABI,"target":thot_core::sandbox_protocol::ALPINE_NATIVE_TARGET,
-        "boot_policy":POLICY,"preparation_revision":3,"apk_tools":APK_VERSION,
-        "network":"offline-guest-host-alpine-main-mirror-only"
+        "boot_policy":POLICY,"preparation_revision":4
     });
     Ok(format!(
         "{:x}",
@@ -47,7 +53,12 @@ pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
 /// # Parameters
 /// - `config`: resolved provider configuration used to create the baseline.
 /// - `cache`: shared immutable cache root.
-pub(super) fn prepare(config: &ProviderConfiguration, cache: &Path) -> Result<Baseline, String> {
+/// - `cancel`: run cancellation signal, checked while the image is downloaded.
+pub(super) fn prepare(
+    config: &ProviderConfiguration,
+    cache: &Path,
+    cancel: &AtomicBool,
+) -> Result<Baseline, String> {
     verify_agent(config)?;
     fs::create_dir_all(cache.join("alpine/locks")).map_err(|error| error.to_string())?;
     let key = key(config)?;
@@ -65,6 +76,10 @@ pub(super) fn prepare(config: &ProviderConfiguration, cache: &Path) -> Result<Ba
     guard.lock().map_err(|error| error.to_string())?;
     guard.sync_all().map_err(|error| error.to_string())?;
     sync(&root.join("locks"))?;
+    // `thot cache` shows this time as the last use of the baseline.
+    guard
+        .set_modified(SystemTime::now())
+        .map_err(|error| error.to_string())?;
     let target = root.join(&key);
     if target.exists()
         && let Err(error) = verify(&target, &key)
@@ -97,7 +112,7 @@ pub(super) fn prepare(config: &ProviderConfiguration, cache: &Path) -> Result<Ba
         fs::create_dir(&building).map_err(|error| error.to_string())?;
         fs::set_permissions(&building, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
-        let result = build(config, &building);
+        let result = build(config, &root, &building, cancel);
         if let Err(error) = result {
             let _ = fs::remove_dir_all(&building);
             return Err(error);
@@ -137,6 +152,7 @@ pub(super) fn prepare(config: &ProviderConfiguration, cache: &Path) -> Result<Ba
     verify(&target, &key)?;
     let lease = File::open(target.join("lease")).map_err(|error| error.to_string())?;
     lease.lock_shared().map_err(|error| error.to_string())?;
+    thot_provider_kvm::images::record_prepared(&root, &config.image)?;
     Ok(Baseline {
         key,
         disk: target.join("baseline.qcow2"),
@@ -193,45 +209,22 @@ pub(super) fn verify(directory: &Path, key: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn download(url: &str, destination: &Path) -> Result<(), String> {
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(u64::from(timeout_seconds(
-            300,
-        )?)))
-        .build()
-        .map_err(|error| error.to_string())?;
-    let mut response = client
-        .get(url)
-        .send()
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| error.to_string())?;
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(destination)
-        .map_err(|error| error.to_string())?;
-    std::io::copy(&mut response, &mut file)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
 /// Build one private Alpine baseline candidate before atomic publication.
 ///
 /// # Parameters
 /// - `config`: resolved provider configuration.
+/// - `root`: cache folder of Alpine.
 /// - `directory`: private staging directory for the candidate baseline.
-fn build(config: &ProviderConfiguration, directory: &Path) -> Result<(), String> {
+/// - `cancel`: run cancellation signal, checked while the image is downloaded.
+fn build(
+    config: &ProviderConfiguration,
+    root: &Path,
+    directory: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let _deadline = PreparationDeadline::new(config.preparation_timeout_seconds);
-    let parts: Vec<_> = config.release.split('.').collect();
-    if parts.len() != 3
-        || !parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        return Err("unsupported Alpine release identity".into());
-    }
+    let deadline =
+        Instant::now() + Duration::from_secs(u64::from(config.preparation_timeout_seconds));
     for package in &config.packages {
         if !package
             .as_bytes()
@@ -247,10 +240,7 @@ fn build(config: &ProviderConfiguration, directory: &Path) -> Result<(), String>
     let build = directory.join("work");
     fs::create_dir(&build).map_err(|error| error.to_string())?;
     let image = build.join("image.qcow2");
-    download(&config.image_url, &image)?;
-    if hash(&image, true)? != config.image_sha512 {
-        return Err("Alpine image SHA-512 mismatch".into());
-    }
+    thot_provider_kvm::images::obtain(root, &config.image, &image, deadline, cancel)?;
     let baseline = directory.join("baseline.qcow2");
     run(
         config,
@@ -262,130 +252,63 @@ fn build(config: &ProviderConfiguration, directory: &Path) -> Result<(), String>
         "qemu-img",
         &["resize", text(&baseline)?, &format!("{}G", config.disk_gib)],
     )?;
-    let root = run(
+    let system = run(
         config,
         "guestfish",
         &["--ro", "-a", text(&baseline)?, "-i", "inspect-os"],
     )?;
-    if root.trim() != "/dev/sda" {
-        return Err("unsupported Alpine image layout; expected whole-disk ext4 root".into());
-    }
-    run(
-        config,
-        "guestfish",
-        &[
-            "-a",
-            text(&baseline)?,
-            "run",
-            ":",
-            "e2fsck-f",
-            "/dev/sda",
-            ":",
-            "resize2fs",
-            "/dev/sda",
-        ],
-    )?;
-    let keys = build.join("keys.tar");
-    run(
-        config,
-        "guestfish",
-        &[
-            "--ro",
-            "-a",
-            text(&baseline)?,
-            "-i",
-            "tar-out",
-            "/etc/apk/keys",
-            text(&keys)?,
-        ],
-    )?;
-    let keydir = build.join("keys");
-    fs::create_dir(&keydir).map_err(|error| error.to_string())?;
-    tar::Archive::new(File::open(&keys).map_err(|error| error.to_string())?)
-        .unpack(&keydir)
-        .map_err(|error| error.to_string())?;
-    let mirror = format!(
-        "https://dl-cdn.alpinelinux.org/alpine/v{}.{}/main",
-        parts[0], parts[1]
-    );
-    let apk = build.join("apk.apk");
-    download(
-        &format!("{mirror}/x86_64/apk-tools-static-{APK_VERSION}.apk"),
-        &apk,
-    )?;
-    let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(
-        File::open(&apk).map_err(|error| error.to_string())?,
-    ));
-    archive.set_ignore_zeros(true);
-    let helper = build.join("apk.static");
-    let mut found = false;
-    for entry in archive.entries().map_err(|error| error.to_string())? {
-        let mut entry = entry.map_err(|error| error.to_string())?;
-        if entry.path().map_err(|error| error.to_string())?.as_ref() == Path::new("sbin/apk.static")
-        {
-            let mut file = File::create(&helper).map_err(|error| error.to_string())?;
-            std::io::copy(&mut entry, &mut file).map_err(|error| error.to_string())?;
-            found = true;
-            break;
+    // Without `--`, the negative number of LAST_SECTOR would be read as an option.
+    let mut resize = vec!["-a", text(&baseline)?, "--", "run"];
+    let system = system.trim();
+    let partition;
+    match system.strip_prefix("/dev/sda") {
+        // Images before Alpine 3.24.2 have one file system without partitions.
+        Some("") => {}
+        // Later images start with BIOS and UEFI, and the system is in the last partition.
+        Some(number) if number.bytes().all(|byte| byte.is_ascii_digit()) => {
+            partition = number.to_owned();
+            resize.extend([
+                ":",
+                "part-expand-gpt",
+                "/dev/sda",
+                ":",
+                "part-resize",
+                "/dev/sda",
+                &partition,
+                LAST_SECTOR,
+            ]);
+        }
+        _ => {
+            return Err(format!(
+                "unsupported Alpine image: expected one system in /dev/sda or in one of its partitions, found {system:?}"
+            ));
         }
     }
-    if !found {
-        return Err("Alpine static package helper is missing".into());
-    }
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))
-        .map_err(|error| error.to_string())?;
-    let repositories = build.join("repositories");
-    write(&repositories, format!("{mirror}\n").as_bytes())?;
-    let packages = build.join("packages");
-    let apkroot = build.join("apk-root");
-    for path in [&packages, &apkroot] {
-        fs::create_dir(path).map_err(|error| error.to_string())?;
-    }
-    let mut args = vec![
-        "--root",
-        text(&apkroot)?,
-        "--keys-dir",
-        text(&keydir)?,
-        "--repositories-file",
-        text(&repositories)?,
-        "--cache-dir",
-        text(&packages)?,
-        "fetch",
-        "--recursive",
-        "--output",
-        text(&packages)?,
-        "bash",
-        "busybox-suid",
-    ];
-    args.extend(config.packages.iter().map(String::as_str));
-    run(config, text(&helper)?, &args)?;
-    let mut hashes = BTreeMap::new();
-    for entry in fs::read_dir(&packages).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        hashes.insert(
-            entry.file_name().to_string_lossy().to_string(),
-            hash(&entry.path(), false)?,
-        );
-    }
+    resize.extend([":", "e2fsck-f", system, ":", "resize2fs", system]);
+    run(config, "guestfish", &resize)?;
     let policy = build.join("kernel.sh");
     write(&policy, POLICY.as_bytes())?;
+    // `apk` of the image checks the signature of each package with the keys of the image.
+    let setup = format!(
+        "set -eu; mkdir -p /var/lib/thot-preparation; {}; apk add --no-cache {} {}; {SETUP}",
+        thot_provider_kvm::WAIT_FOR_NETWORK,
+        BASE_PACKAGES.join(" "),
+        config.packages.join(" "),
+    );
     run(
         config,
         "guestfish",
         &[
+            "--network",
             "-a",
             text(&baseline)?,
             "-i",
-            "copy-in",
-            text(&packages)?,
-            "/tmp",
-            ":",
             "upload",
             text(&policy)?,
             "/tmp/thot-kernel.sh",
             ":",
             "sh",
-            r#"set -eu; apk --no-network add /tmp/packages/*.apk; mkdir -p /var/lib/thot-preparation; sh /tmp/thot-kernel.sh; command -v bash; command -v awk; apk info -v > /var/lib/thot-preparation/packages.txt; rm -rf /tmp/packages /tmp/thot-kernel.sh; mkdir -p /etc/cloud/cloud.cfg.d; printf 'datasource_list: [NoCloud]\nnetwork: {config: enabled}\n' > /etc/cloud/cloud.cfg.d/90-thot.cfg; cloud-init clean --logs"#,
+            &setup,
         ],
     )?;
     for (guest, host) in [
@@ -402,7 +325,18 @@ fn build(config: &ProviderConfiguration, directory: &Path) -> Result<(), String>
         )?;
         write(&directory.join(host), output.as_bytes())?;
     }
-    write(&directory.join("preparation.json"),&serde_json::to_vec(&serde_json::json!({"mirror":mirror,"packages":hashes,"apk_static_sha256":hash(&helper,false)?,"image_sha512":config.image_sha512,"boot_policy":"no-kvmapf","build":config.build})).map_err(|error|error.to_string())?)?;
+    let record = serde_json::json!({
+        "release": config.image.version,
+        "image_url": config.image.url,
+        "image_sha512": config.image.sha512,
+        "packages": config.packages,
+        "boot_policy": "no-kvmapf",
+        "build": config.build,
+    });
+    write(
+        &directory.join("preparation.json"),
+        &serde_json::to_vec(&record).map_err(|error| error.to_string())?,
+    )?;
     fs::remove_dir_all(&build).map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -421,9 +355,13 @@ mod tests {
             provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
                 no_kvmapf: true,
             },
-            image_url: "https://example.invalid/image.qcow2".into(),
-            image_sha512: "a".repeat(128),
-            release: "3.24.1".into(),
+            image: ResolvedImage {
+                url: "https://example.invalid/image.qcow2".into(),
+                version: "3.24.1".into(),
+                sha512: "a".repeat(128),
+                source: ImageSource::ProjectUrl,
+                notice: None,
+            },
             cpus: 1,
             memory_mib: 512,
             disk_gib: 8,
@@ -468,13 +406,19 @@ mod tests {
         for change in 0..4 {
             let mut changed = config.clone();
             match change {
-                0 => changed.image_sha512 = "b".repeat(128),
+                0 => changed.image.sha512 = "b".repeat(128),
                 1 => changed.packages.push("gawk".into()),
                 2 => changed.agent_sha256 = "b".repeat(64),
                 _ => changed.build = "new".into(),
             }
             assert_ne!(expected, key(&changed).unwrap());
         }
+        // The same image gives the same baseline, wherever it comes from.
+        let mut moved = config.clone();
+        moved.image.url = "https://example.invalid/copy.qcow2".into();
+        moved.image.source = ImageSource::LastPrepared;
+        moved.image.notice = Some("offline".into());
+        assert_eq!(expected, key(&moved).unwrap());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -508,14 +452,14 @@ mod tests {
         for name in ["manifest.json", "lease"] {
             fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o400)).unwrap();
         }
-        let baseline = prepare(&config, &root).unwrap();
+        let baseline = prepare(&config, &root, &AtomicBool::new(false)).unwrap();
         assert_eq!(baseline.key, key);
         let packages = path.join("packages.txt");
         fs::set_permissions(&packages, fs::Permissions::from_mode(0o600)).unwrap();
         fs::write(&packages, b"corrupt").unwrap();
         fs::set_permissions(&packages, fs::Permissions::from_mode(0o400)).unwrap();
         assert!(
-            prepare(&config, &root)
+            prepare(&config, &root, &AtomicBool::new(false))
                 .err()
                 .unwrap()
                 .contains("corrupt active")

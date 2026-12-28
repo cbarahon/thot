@@ -6,6 +6,7 @@ license.workspace = true
 [dependencies]
 thot-core = {path="../thot-core"}
 thot-delivery = {path="../thot-delivery"}
+thot-provider-kvm = {path="../thot-provider-kvm"}
 thot-provider-alpine = {path="../thot-provider-alpine"}
 thot-provider-debian = {path="../thot-provider-debian"}
 tokio = {version="1",features=["full"]}

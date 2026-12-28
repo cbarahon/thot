@@ -103,7 +103,11 @@ The installer verifies the release checksum and installs `thot`, `thotd`, `thot-
 
 Follow the [KVM CLI host setup](../deploy/README.md#kvm-cli-host) for the on-demand Alpine provider. It requires KVM/VSOCK access for the professor and a working `qemu:///session` connection. The systemd user manager must receive the updated group membership before launching an engine.
 
-The provider prepares pinned images offline from the Alpine main mirror. Cache assets are immutable and digest-checked; writable overlays and cloud-init seeds belong to the run. Student network denial is enforced through the guest domain definition. See the [provider contract](../crates/thot-provider-alpine/README.md).
+A new run uses the latest official Alpine or Debian image, or the address in `platform.image_url`. Thot installs the packages inside the image with its own `apk` or `apt`, so preparation needs Internet access. Cache assets are immutable and digest-checked; writable overlays and cloud-init seeds belong to the run. Student network denial is enforced through the guest domain definition. See the [provider contract](../crates/thot-provider-alpine/README.md) and [how the image is chosen](configuration.md#choosing-the-image).
+
+**Without Internet access.** Thot uses the last image that it prepared, and says so. This works only if that image was already prepared with the same packages and settings, so run the assessment once with Internet access before the exam.
+
+**Space.** Each new image, list of packages or Thot version adds a prepared system to `~/.cache/thot`. `thot cache` lists them with their size and last use, the oldest first. Thot does not delete them: delete the folder of one that is not in use, and Thot prepares it again if a run needs it.
 
 ### 2.3. Detached Runs and systemd Lingering
 

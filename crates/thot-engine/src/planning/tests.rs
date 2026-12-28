@@ -173,6 +173,16 @@ impl Fixture {
         compile(&self.root, true, None, &[], &self.install)
     }
 
+    /// Resolve the configuration of a plan as a run does, with an image chosen for it.
+    fn configuration(
+        &self,
+        plan: &CompiledPlan,
+    ) -> thot_core::sandbox_contracts::provider::ProviderConfiguration {
+        let mut plan = serde_json::to_value(plan).unwrap()["plan"].take();
+        plan["image"] = json!(test_image());
+        configuration_from_value(&plan, self.catalog(), &self.root).unwrap()
+    }
+
     pub(crate) fn configure_standalone_bash(&self) {
         let path = self.install.catalog.join("platforms.json");
         let mut platforms: JsonValue = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -193,6 +203,7 @@ impl Fixture {
         let registry = thot_core::sandbox_contracts::planning::standalone_contracts().unwrap();
         let contract = &registry["bash/run"];
         bash["interface"] = json!(contract.interface);
+        bash["packages"] = json!(contract.packages);
         bash["parameters"] = json!(contract.parameters);
         bash["output_specs"] = json!(contract.output_specs);
         bash["implementations"]["kvm-alpine"]["capability"] = json!(contract.capability);
@@ -404,6 +415,7 @@ impl Fixture {
                 "parameters":parameters,
                 "outputs":output,
                 "output_specs":if id == "libvirt/boot_capture" {capture_specs.clone()} else {json!([])},
+                "packages":module_spec[id]["packages"],
                 "risks":[]
             }));
         }
@@ -441,6 +453,108 @@ impl Drop for Fixture {
     }
 }
 
+/// An image as a provider chooses it.
+pub(crate) fn test_image() -> ResolvedImage {
+    ResolvedImage {
+        url: "https://example.invalid/system-1.qcow2".into(),
+        version: "1".into(),
+        sha512: "a".repeat(128),
+        source: ImageSource::Latest,
+        notice: None,
+    }
+}
+
+#[test]
+fn resumed_run_keeps_its_image() {
+    let fixture = Fixture::new();
+    let mut plan = fixture.compile().unwrap();
+    assert_eq!(plan.image_request(), ImageRequest::default());
+    let without_image = plan.digest().to_owned();
+    plan.set_image(test_image()).unwrap();
+    assert_ne!(plan.digest(), without_image);
+
+    // A resumed run reads its image from the saved plan, whose digest protects it.
+    let saved = serde_json::to_value(&plan).unwrap();
+    assert_eq!(execution_plan_digest(&saved).unwrap(), plan.digest());
+    let resumed =
+        |plan: &JsonValue| configuration_from_value(plan, fixture.catalog(), &fixture.root);
+    assert_eq!(resumed(&saved["plan"]).unwrap().image, test_image());
+    let mut changed = saved.clone();
+    changed["plan"]["image"]["sha512"] = json!("b".repeat(128));
+    assert_ne!(execution_plan_digest(&changed).unwrap(), plan.digest());
+
+    // Plans saved by earlier versions have the image in their profile.
+    let mut earlier = saved["plan"].clone();
+    earlier.as_object_mut().unwrap().remove("image");
+    assert!(resumed(&earlier).unwrap_err().contains("no image"));
+    earlier["profile"]["image"] = json!({"url": "https://example.invalid/old.qcow2",
+        "sha512": "c".repeat(128), "release": "3.24.1"});
+    assert_eq!(resumed(&earlier).unwrap().image.version, "3.24.1");
+}
+
+#[test]
+fn image_address_of_the_project_replaces_the_one_of_the_profile() {
+    let fixture = Fixture::new();
+    let profile = fixture.install.system.join("platforms/alpine.yaml");
+    let digest = "a".repeat(128);
+    let text = fs::read_to_string(&profile).unwrap().replace(
+        "  architecture: x86_64\n",
+        &format!("  architecture: x86_64\n  url: https://example.invalid/profile.qcow2\n  sha512: {digest}\n  release: lab\n"),
+    );
+    fs::write(&profile, text).unwrap();
+    let plan = fixture.compile().unwrap();
+    assert_eq!(
+        plan.image_request(),
+        ImageRequest {
+            url: Some("https://example.invalid/profile.qcow2"),
+            sha512: Some(&digest),
+            version: Some("lab"),
+        }
+    );
+
+    fixture.replace(
+        "project.yaml",
+        "schema_version: thot.project/v1\n",
+        "schema_version: thot.project/v1\nsettings: {platform: {image_url: 'https://example.invalid/exam.qcow2'}}\n",
+    );
+    let plan = fixture.compile().unwrap();
+    assert_eq!(
+        plan.image_request(),
+        ImageRequest {
+            url: Some("https://example.invalid/exam.qcow2"),
+            sha512: None,
+            version: None,
+        }
+    );
+}
+
+#[test]
+fn packages_of_internal_tests_are_added_automatically() {
+    // The professor does not list Bash, which `bash/run` needs.
+    let fixture = Fixture::new();
+    fixture.configure_standalone_bash();
+    let profile = fixture.install.system.join("platforms/alpine.yaml");
+    let listed = fs::read_to_string(&profile).unwrap();
+    assert!(fixture.compile().unwrap().test_packages().is_empty());
+    fs::write(&profile, listed.replace("[bash]", "[gawk]")).unwrap();
+    let plan = fixture.compile().unwrap();
+    assert_eq!(plan.test_packages(), &BTreeSet::from(["bash".to_owned()]));
+    assert_eq!(fixture.configuration(&plan).packages, ["gawk", "bash"]);
+
+    // The example lists only what its own scripts and programs need.
+    let fixture = Fixture::new();
+    fixture.configure_ova_example();
+    let plan = fixture.compile().unwrap();
+    for package in ["guestfish", "libvirt-daemon-system", "tesseract-ocr-cat"] {
+        assert!(plan.test_packages().contains(package), "{package}");
+    }
+    let packages = fixture.configuration(&plan).packages;
+    assert_eq!(
+        packages.len(),
+        packages.iter().collect::<BTreeSet<_>>().len()
+    );
+}
+
 #[test]
 fn offline_and_startup_freeze_identical_plans_without_input_digests() {
     let fixture = Fixture::new();
@@ -468,19 +582,10 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     assert_eq!(offline.node_count(), 13);
     assert_eq!(offline.student_count(), 1);
     assert_eq!(
-        offline
-            .provider_configuration(fixture.catalog(), &fixture.root)
-            .unwrap()
-            .kind,
+        fixture.configuration(&offline).kind,
         ProviderKind::KvmDebian
     );
-    assert_eq!(
-        offline
-            .provider_configuration(fixture.catalog(), &fixture.root)
-            .unwrap()
-            .disk_gib,
-        80
-    );
+    assert_eq!(fixture.configuration(&offline).disk_gib, 80);
     assert_eq!(
         offline.plan.settings["delivery"]["max_bytes"],
         25 * 1024 * 1024 * 1024u64
@@ -573,10 +678,7 @@ fn platform_resolution_produces_provider_specific_startup_plans() {
     let alpine_startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
     assert_eq!(alpine_validation.digest(), alpine_startup.digest());
     assert_eq!(
-        alpine_validation
-            .provider_configuration(fixture.catalog(), &fixture.root)
-            .unwrap()
-            .kind,
+        fixture.configuration(&alpine_validation).kind,
         ProviderKind::KvmAlpine
     );
 
@@ -585,10 +687,7 @@ fn platform_resolution_produces_provider_specific_startup_plans() {
     let debian_startup = prepare_run(&fixture.root, true, None, &[], &fixture.install).unwrap();
     assert_eq!(debian_validation.digest(), debian_startup.digest());
     assert_eq!(
-        debian_validation
-            .provider_configuration(fixture.catalog(), &fixture.root)
-            .unwrap()
-            .kind,
+        fixture.configuration(&debian_validation).kind,
         ProviderKind::KvmDebian
     );
     assert_ne!(alpine_validation.digest(), debian_validation.digest());
@@ -650,6 +749,7 @@ fn preparation_scripts_are_pinned_and_confined_before_freezing() {
 fn invalid_frozen_script_is_an_error() {
     let fixture = Fixture::new();
     let mut plan = serde_json::to_value(fixture.compile().unwrap()).unwrap()["plan"].take();
+    plan["image"] = json!(test_image());
     let configuration = |plan: &JsonValue| {
         configuration_from_value(plan, fixture.catalog(), &fixture.root)
             .map(|configuration| configuration.preparation_scripts.len())
@@ -1190,6 +1290,7 @@ fn standalone_catalog_resolves_schema_fixtures_before_building_nodes() {
             "parameters": contract.parameters, "flags": contract.flags,
             "outputs": {"exit_code":"integer", "stdout":"bytes", "stderr":"bytes"},
             "output_specs": contract.output_specs, "risks": contract.risks,
+            "packages": contract.packages,
             "implementations": {provider: {
                 "implementation":"native", "capability":contract.capability, "abi":1,
                 "binary":{"package":contract.package, "build":env!("CARGO_PKG_VERSION"),

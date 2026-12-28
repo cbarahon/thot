@@ -1701,6 +1701,7 @@ dependencies = [
  "thot-delivery",
  "thot-provider-alpine",
  "thot-provider-debian",
+ "thot-provider-kvm",
  "thot-reporting",
  "tokio",
  "uuid",
@@ -1711,13 +1712,10 @@ dependencies = [
 name = "thot-provider-alpine"
 version = "0.2.1"
 dependencies = [
- "flate2",
  "libc",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "thot-core",
  "thot-provider-kvm",
  "uuid",

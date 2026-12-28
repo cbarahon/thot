@@ -15,7 +15,7 @@ This document defines the YAML configuration contract for the on-demand architec
 | File | Presence and owner | Scope |
 | --- | --- | --- |
 | `/etc/thot/defaults.yaml` | Required, release-managed | Baseline values for every project |
-| `/etc/thot/platforms/<profile>.yaml` | Required for each selected profile, installed by release or operator | One provider, pinned guest image and reusable platform defaults |
+| `/etc/thot/platforms/<profile>.yaml` | Required for each selected profile, installed by release or operator | One provider, the guest system and reusable platform defaults |
 | `/etc/thot/system.yaml` | Optional, operator | Machine-wide overrides and host capabilities |
 | `$XDG_CONFIG_HOME/thot/config.yaml` | Optional, professor, fallback `~/.config/thot/config.yaml` | Preferences for this account on the host |
 | `<project>/project.yaml` | Required, initializer or project maintainer | Project identity and defaults shared by groups |
@@ -241,10 +241,7 @@ schema_version: thot.platform/v1
 kind: kvm-alpine
 image:
   distribution: Alpine Linux
-  release: "3.24.1"
   architecture: x86_64
-  url: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/generic_alpine-3.24.1-x86_64-bios-cloudinit-r0.qcow2
-  sha512: "8d756f6fc7653daa4fb4e2e213d8a66007bcb1e5a846e28891af62c47b90685c694486c2746099ad99e9e8f5278db76b69d11dfe1e9361aa4c8406df16929a9c"
 firmware: bios
 settings:
   platform:
@@ -255,7 +252,7 @@ settings:
 | Section | Properties and purpose |
 | --- | --- |
 | Root | Version, include, provider kind, image, firmware, template packages and settings |
-| Image | Distribution, release, architecture, HTTPS URL and SHA-512 pin |
+| Image | Distribution and architecture. Optionally, the address of a fixed image. See [Choosing the image](#choosing-the-image) |
 | Settings | Platform and test defaults for this profile |
 
 ### System configuration
@@ -485,17 +482,38 @@ Only system and user files set supervisor preferences. The service must read the
 | Profile property | Rule and fallback | Values and use |
 | --- | --- | --- |
 | `kind` | R | `kvm-alpine` or `kvm-debian`, selects an installed provider |
-| `image` | R | Complete image identity mapping, required before provisioning |
+| `image` | R | Mapping that describes the guest system |
 | `image.distribution` | R | Label identifying the guest OS, consistent with kind |
-| `image.release` | R | Nonempty release string for cache identity and diagnostics |
 | `image.architecture` | R | `x86_64` for these initial providers |
-| `image.url` | R | Absolute HTTPS image URL without embedded credentials |
-| `image.sha512` | R | Expected SHA-512 digest, verify before use |
+| `image.url` | O latest official image | Absolute HTTPS image URL without embedded credentials. A project can replace it with `platform.image_url` |
+| `image.sha512` | O calculated | Expected SHA-512 digest of `image.url`. Rejected without the address |
+| `image.release` | O file name | Name shown for `image.url`. Rejected without the address |
 | `firmware` | O `bios` | `bios` or `uefi` when supported by the image and host |
 | `template_packages` | O `[]` | List of guest package names required by every use of this image |
 | `settings` | O `{}` | Only platform and test defaults |
 
 A profile selects the outer sandbox. An imported VM has separate settings supplied by its import operation. Use Debian for libguestfs inspection. Apply the Alpine kernel policy only to Alpine baselines. Pin the guest agent and provider implementation through the installed catalog. Use a fresh disposable student clone from the prepared baseline. Include image, provider, agent, firmware, packages, preparation scripts and effective preparation settings in cache identity. See [ADR 0006](decisions/0006-kvm-debian-provider-for-multiboot.md) and [ADR 0008](decisions/0008-alpine-no-kvmapf-kernel-policy.md).
+
+### Choosing the image
+
+| In the configuration | Image used |
+| --- | --- |
+| Nothing | The latest official Alpine or Debian image |
+| `platform.image_url` and `platform.image_sha512` | Exactly that image. Thot stops if the digest is different |
+| `platform.image_url` only | The image at that address. Thot downloads it before the run, calculates its digest and shows a warning |
+
+The image is chosen when a run is created and saved in its plan, so all its students use the same one, also if the run is resumed. If the server cannot be reached, Thot uses the last image that it prepared on the computer and says so.
+
+**To repeat a run with the same image**, or to examine two groups on the same system, copy the address and the digest into `project.yaml`. They are under `image` in the run's `snapshots/effective-plan.yaml`, and in the output of `thot run --plan`:
+
+```yaml
+settings:
+  platform:
+    image_url: https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/cloud/alpine-3.25.1-x86_64-cloudinit-r0.qcow2
+    image_sha512: "4d63904efaf98fa2ac46b15a5ba5260e961e8638c328705ff410aa7246211d4c68c91b736d2a442b562cf3521ea7428b107a08d97b7de60db2610db8fd5bf641"
+```
+
+The image must be for the system of the profile and start with BIOS and cloud-init, as the official ones do. Packages come from the servers of the distribution, so their versions can still change. See [ADR 0018](decisions/0018-image-selection.md).
 
 ### Platform settings
 
@@ -503,12 +521,14 @@ These are the complete children of `settings.platform` and `platforms[].platform
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
+| `image_url` | O the profile's image | HTTPS address of the image to use instead of the latest official one |
+| `image_sha512` | O calculated | Expected SHA-512 digest of `image_url`, in the same file as the address |
 | `resources`, `preparation`, `network` | O each `{}` | Guest capacity, course dependencies and phase policies |
 | `resources.cpus` | O 1 | Positive integer up to host CPU ceiling |
 | `resources.memory_mib` | O 512 | Positive integer up to host RAM ceiling. Check provider minimum |
 | `resources.disk_gib` | O 8 | Positive integer up to host disk ceiling. Sets the writable platform guest disk and provider storage preflight; it does not include or infer student delivery sizes |
 | `preparation.timeout_seconds` | O 900 | Duration for the entire preparation phase |
-| `preparation.packages` | O `[]` | Ordered unique package names installed after template packages |
+| `preparation.packages` | O `[]` | Ordered unique package names installed after template packages. List what your scripts and external tests need; Thot adds the packages of its own tests |
 | `preparation.scripts` | O `[]` | Ordered list of preparation script mappings |
 | `preparation.scripts[].path` | R per item | `builtin/<name>` installed script or project-relative file under `definition/`. Installed and personal layers may reference only built-ins |
 | `preparation.scripts[].sha256` | O resolved file digest | Expected SHA-256, reject mismatches. Always record the resolved digest |

@@ -21,9 +21,8 @@ use std::{
 pub struct ProviderConfiguration {
     pub kind: ProviderKind,
     pub provider_settings: ProviderSettings,
-    pub image_url: String,
-    pub image_sha512: String,
-    pub release: String,
+    /// Image chosen for the run. See [`SandboxProvider::resolve_image`].
+    pub image: ResolvedImage,
     pub cpus: u32,
     pub memory_mib: u32,
     pub disk_gib: u32,
@@ -42,6 +41,64 @@ pub struct ProviderConfiguration {
     pub preparation_scripts: Vec<FrozenPreparationScript>,
     /// Folder that contains the scripts: the run, or the staged plan before it is saved.
     pub files: PathBuf,
+}
+
+/// The exact disk image that a run uses. It is saved in the plan, so a resumed run keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedImage {
+    pub url: String,
+    /// Version as its publisher writes it, or the file name for an address of the professor.
+    pub version: String,
+    pub sha512: String,
+    pub source: ImageSource,
+    /// Something the professor should know about this choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+/// Why an image was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSource {
+    /// Newest official image when the run was created.
+    Latest,
+    /// Address written in the configuration.
+    ProjectUrl,
+    /// The server could not be used, so the last image prepared on this computer was chosen.
+    LastPrepared,
+}
+
+/// Image asked for in the configuration. Without an address, the latest official one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImageRequest<'a> {
+    pub url: Option<&'a str>,
+    pub sha512: Option<&'a str>,
+    /// Name given to the image at `url`, if any.
+    pub version: Option<&'a str>,
+}
+
+impl ResolvedImage {
+    /// Check the address and the digest before they are used or saved.
+    pub fn validate(&self) -> Result<(), String> {
+        crate::on_demand::validate_image_url(&self.url)?;
+        crate::on_demand::validate_sha512(&self.sha512)
+    }
+
+    /// Describe the image for the professor, with its notice if there is one.
+    pub fn summary(&self) -> String {
+        let source = match self.source {
+            ImageSource::Latest => "latest official image",
+            ImageSource::ProjectUrl => "address in the configuration",
+            ImageSource::LastPrepared => "last image prepared on this computer",
+        };
+        let mut text = format!("Image: {} ({source})\n  {}", self.version, self.url);
+        if let Some(notice) = &self.notice {
+            text.push_str("\nWarning: ");
+            text.push_str(notice);
+        }
+        text
+    }
 }
 
 /// Resolved outer guest network. Internet mode uses a per-QEMU userspace NAT stack.
@@ -95,13 +152,8 @@ impl ProviderConfiguration {
     /// - `self`: effective configuration created from the frozen plan.
     pub fn validate(&self) -> Result<(), String> {
         super::validate_sha256(&self.agent_sha256).map_err(|error| error.to_string())?;
-        if self.image_sha512.len() != 128
-            || !self
-                .image_sha512
-                .bytes()
-                .all(|byte| matches!(byte,b'0'..=b'9'|b'a'..=b'f'))
-            || !self.image_url.starts_with("https://")
-            || self.cpus == 0
+        self.image.validate()?;
+        if self.cpus == 0
             || self.memory_mib < 512
             || self.disk_gib < 4
             || self.build.is_empty()
@@ -113,9 +165,7 @@ impl ProviderConfiguration {
             .iter()
             .any(|value| !(1..=86400).contains(value))
         {
-            return Err(
-                "invalid provider image identity, capacity or deadline configuration".into(),
-            );
+            return Err("invalid provider capacity or deadline configuration".into());
         }
         if !matches!(self.firmware.as_str(), "bios" | "uefi")
             || !matches!(self.input_mode.as_str(), "transfer" | "share")
@@ -259,6 +309,24 @@ pub trait Guest: Send {
     fn close(&mut self, ownership: &mut dyn Ownership) -> Result<(), String>;
 }
 pub trait SandboxProvider: Send + Sync {
+    /// Choose the exact image of a run before its plan is saved.
+    ///
+    /// Only an address without a digest is downloaded here, to calculate the digest.
+    ///
+    /// # Parameters
+    /// - `_request`: image asked for in the configuration.
+    /// - `_cache`: shared immutable cache root.
+    /// - `_deadline`: time when the search and any download must stop.
+    /// - `_cancel`: run cancellation signal.
+    fn resolve_image(
+        &self,
+        _request: &ImageRequest<'_>,
+        _cache: &std::path::Path,
+        _deadline: std::time::Instant,
+        _cancel: &AtomicBool,
+    ) -> Result<ResolvedImage, String> {
+        Err("provider does not choose images".into())
+    }
     /// Validate host readiness and configuration before run allocation.
     ///
     /// # Parameters

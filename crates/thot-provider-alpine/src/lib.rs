@@ -1,6 +1,7 @@
 //! Purpose: Prepare Alpine-specific baselines and dispatch shared KVM guest operations.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 mod cache;
+mod images;
 use std::{
     fs::{self, OpenOptions},
     path::Path,
@@ -36,6 +37,16 @@ pub(crate) fn timeout_seconds(requested: u32) -> Result<u32, String> {
 }
 
 impl SandboxProvider for AlpineProvider {
+    /// Choose the image of a run. See the trait.
+    fn resolve_image(
+        &self,
+        request: &ImageRequest<'_>,
+        cache: &Path,
+        deadline: std::time::Instant,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ResolvedImage, String> {
+        images::resolve(request, cache, deadline, cancel)
+    }
     /// Check that the host and Alpine configuration satisfy provider requirements.
     ///
     /// # Parameters
@@ -143,7 +154,7 @@ impl SandboxProvider for AlpineProvider {
         if context.cancel.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("Alpine preparation cancelled before cache work".into());
         }
-        cache::prepare(config, cache)
+        cache::prepare(config, cache, &context.cancel)
     }
     /// Reconcile an Alpine resource from the run ownership manifest.
     ///
@@ -193,7 +204,11 @@ pub(crate) fn run(
     program: &str,
     args: &[&str],
 ) -> Result<String, String> {
-    let output = Command::new("timeout")
+    let mut command = Command::new("timeout");
+    if program == "guestfish" {
+        thot_provider_kvm::allow_guestfs_network(&mut command);
+    }
+    let output = command
         .args([
             "--kill-after=5s",
             &timeout_seconds(config.host_timeout_seconds)?.to_string(),

@@ -234,7 +234,9 @@ def plan_catalogs(directory, version):
                         {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
                         implementations, contract["output_specs"])
                 operations[operation].update(interface=contract["interface"], risks=contract["risks"],
-                                             flags=contract.get("flags", []))
+                                             flags=contract.get("flags", []),
+                                             packages=contract.get("packages", {}),
+                                             required_settings=contract.get("required_settings", []))
                 continue
             if operation not in spec.get("planner_outputs", {}):
                 continue

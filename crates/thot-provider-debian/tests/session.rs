@@ -95,9 +95,13 @@ fn run_session_qualification() -> Result<(), String> {
         provider_settings: ProviderSettings::Debian {
             nested_libvirt: true,
         },
-        image_url: "https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.qcow2".into(),
-        image_sha512: "f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407".into(),
-        release: "13-trixie-20261130-2678".into(),
+        image: thot_core::sandbox_contracts::provider::ResolvedImage {
+            url: "https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.qcow2".into(),
+            version: "test".into(),
+            sha512: "f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407".into(),
+            source: thot_core::sandbox_contracts::provider::ImageSource::ProjectUrl,
+            notice: None,
+        },
         cpus: 2,
         memory_mib: 4096,
         disk_gib,

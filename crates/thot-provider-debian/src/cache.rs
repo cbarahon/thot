@@ -13,12 +13,12 @@ use std::{
     path::Path,
     process::Command,
     sync::atomic::Ordering,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use thot_core::sandbox_contracts::provider::*;
 
 /// Cache schema for Debian image customization behavior that changes baseline bytes.
-const BASELINE_BUILDER_REVISION: &str = "debian-baseline-v7";
+const BASELINE_BUILDER_REVISION: &str = "debian-baseline-v8";
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -36,9 +36,7 @@ pub fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "builder": BASELINE_BUILDER_REVISION,
         "kind": config.kind,
         "provider": config.provider_settings,
-        "url": config.image_url,
-        "sha512": config.image_sha512,
-        "release": config.release,
+        "image": config.image.sha512,
         "cpus": config.cpus,
         "memory_mib": config.memory_mib,
         "disk_gib": config.disk_gib,
@@ -98,6 +96,9 @@ pub fn prepare(
         .open(root.join("locks").join(format!("{key}.lock")))
         .map_err(|e| e.to_string())?;
     lock_cache(&lock, deadline, &context.cancel)?;
+    // `thot cache` shows this time as the last use of the baseline.
+    lock.set_modified(SystemTime::now())
+        .map_err(|error| error.to_string())?;
     let target = root.join(&key);
     remove_stale_builds(&root, &key)?;
     let mut verified = false;
@@ -134,9 +135,9 @@ pub fn prepare(
             .map_err(|e| e.to_string())?;
         let result = (|| {
             let image = build.join("source.qcow2");
-            thot_provider_kvm::cache::download_https(
-                &config.image_url,
-                &config.image_sha512,
+            thot_provider_kvm::images::obtain(
+                &root,
+                &config.image,
                 &image,
                 deadline,
                 &context.cancel,
@@ -286,6 +287,7 @@ pub fn prepare(
         .open(target.join("lease"))
         .map_err(|e| e.to_string())?;
     lease.lock_shared().map_err(|e| e.to_string())?;
+    thot_provider_kvm::images::record_prepared(&root, &config.image)?;
     Ok(Baseline {
         key,
         disk: target.join("baseline.qcow2"),
@@ -457,9 +459,13 @@ mod tests {
             provider_settings: ProviderSettings::Debian {
                 nested_libvirt: true,
             },
-            image_url: "https://example.invalid/debian.qcow2".into(),
-            image_sha512: "a".repeat(128),
-            release: "13-trixie-test".into(),
+            image: ResolvedImage {
+                url: "https://example.invalid/debian.qcow2".into(),
+                version: "13-trixie-test".into(),
+                sha512: "a".repeat(128),
+                source: ImageSource::ProjectUrl,
+                notice: None,
+            },
             cpus: 2,
             memory_mib: 4096,
             disk_gib: 80,
@@ -493,10 +499,11 @@ mod tests {
             );
         };
         let mut changed = original.clone();
-        changed.image_url.push_str(".changed");
-        assert_changed("image URL", &changed);
-        let mut changed = original.clone();
-        changed.image_sha512.replace_range(..1, "c");
+        changed.image.url.push_str(".changed");
+        changed.image.source = ImageSource::LastPrepared;
+        // The same image gives the same baseline, wherever it comes from.
+        assert_eq!(original_key, key(&changed).unwrap());
+        changed.image.sha512.replace_range(..1, "c");
         assert_changed("image digest", &changed);
         let mut changed = original.clone();
         changed.packages.push("libhivex-bin".into());

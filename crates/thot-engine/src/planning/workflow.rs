@@ -948,101 +948,66 @@ mod result_binding_tests {
         }
     }
 
-    fn requirement_documents(
-        network: &str,
-        packages: &str,
-        credentials: bool,
-    ) -> (Document, Document) {
-        let profile = serde_yaml::from_str::<Value>(&format!(
-            "template_packages: [{packages}]\nsettings: {{platform: {{preparation: {{packages: []}}}}}}\n"
-        )).unwrap();
+    /// Settings with a student network and approval for guest credentials, or without them.
+    fn requirement_settings(network: &str, credentials: bool) -> Document {
         let settings = serde_yaml::from_str::<Value>(&format!(
             "platform:\n  network: {{student_tests: {network}, default: lab}}\n  guest_credentials: {credentials}\n  preparation: {{packages: []}}\nhost: {{allow_guest_credentials: {credentials}}}\n"
         )).unwrap();
-        (
-            Document::new(profile, Path::new("profile.yaml")),
-            Document::new(settings, Path::new("settings.yaml")),
+        Document::new(settings, Path::new("settings.yaml"))
+    }
+
+    /// Check the requirements of one operation of the registry.
+    fn check_requirements(operation: &str, settings: &Document) -> Result<()> {
+        let contracts = thot_core::sandbox_contracts::planning::standalone_contracts().unwrap();
+        let contract = &contracts[operation];
+        let operations = BTreeMap::from([(
+            operation.to_owned(),
+            serde_json::from_value(serde_json::json!({
+                "id": operation, "implementation": "native", "platform": "kvm-alpine",
+                "capability": contract.capability, "abi": 1,
+                "binary": {"package": contract.package, "build": "test", "sha256": "0"},
+                "parameters": {}, "outputs": {}, "risks": [],
+                "required_settings": contract.required_settings,
+            }))
+            .unwrap(),
+        )]);
+        super::super::validate_operation_requirements(
+            &[requirement_node(operation)],
+            &operations,
+            settings,
         )
     }
 
     #[test]
-    fn network_requirements_fail_closed_on_policy_packages_and_credentials() {
+    fn network_requirements_fail_closed_on_policy_and_credentials() {
+        let settings = requirement_settings("deny", false);
+        for operation in ["network/nmap", "rest/request", "http/request"] {
+            let error = check_requirements(operation, &settings).unwrap_err();
+            assert!(error.contains("requires networking"), "{error}");
+        }
+
+        let settings = requirement_settings("allow", false);
+        assert_eq!(check_requirements("network/nmap", &settings), Ok(()));
+        let error = check_requirements("ssh/get_host_info", &settings).unwrap_err();
+        assert!(
+            error.contains("needs host.allow_guest_credentials: true"),
+            "{error}"
+        );
+        let mut half = settings.clone();
+        half.value["host"]["allow_guest_credentials"] = Value::from(true);
+        let error = check_requirements("ssh/get_host_info", &half).unwrap_err();
+        assert!(
+            error.contains("needs platform.guest_credentials: true"),
+            "{error}"
+        );
+        let settings = requirement_settings("allow", true);
+        assert_eq!(check_requirements("ssh/get_host_info", &settings), Ok(()));
+
         let nmap = requirement_node("network/nmap");
-        let (profile, settings) = requirement_documents("deny", "nmap", false);
-        assert!(
-            super::super::validate_operation_requirements(
-                std::slice::from_ref(&nmap),
-                &profile,
-                &settings
-            )
-            .unwrap_err()
-            .contains("requires networking")
-        );
-        let rest = requirement_node("rest/request");
-        assert!(
-            super::super::validate_operation_requirements(
-                std::slice::from_ref(&rest),
-                &profile,
-                &settings
-            )
-            .unwrap_err()
-            .contains("requires networking")
-        );
         let http = requirement_node("http/request");
-        assert!(
-            super::super::validate_operation_requirements(
-                std::slice::from_ref(&http),
-                &profile,
-                &settings
-            )
-            .unwrap_err()
-            .contains("requires networking")
-        );
-
-        let (profile, settings) = requirement_documents("allow", "", false);
-        assert!(
-            super::super::validate_operation_requirements(
-                std::slice::from_ref(&nmap),
-                &profile,
-                &settings
-            )
-            .unwrap_err()
-            .contains("requires nmap")
-        );
-
-        let ssh = requirement_node("ssh/get_host_info");
-        let (profile, settings) = requirement_documents("allow", "openssh-client", false);
-        assert!(
-            super::super::validate_operation_requirements(
-                std::slice::from_ref(&ssh),
-                &profile,
-                &settings
-            )
-            .unwrap_err()
-            .contains("host and platform approval")
-        );
-
-        let (profile, settings) = requirement_documents("allow", "nmap", true);
-        assert!(
-            super::super::validate_operation_requirements(
-                std::slice::from_ref(&nmap),
-                &profile,
-                &settings
-            )
-            .is_ok()
-        );
-
-        let http = requirement_node("http/request");
-        let (profile, mut settings) = requirement_documents("internet", "", false);
+        let mut settings = requirement_settings("internet", false);
         settings.value["platform"]["network"]["default"] = Value::String("disconnected".into());
-        assert!(
-            super::super::validate_operation_requirements(
-                std::slice::from_ref(&http),
-                &profile,
-                &settings
-            )
-            .is_ok()
-        );
+        assert_eq!(check_requirements("http/request", &settings), Ok(()));
         assert_eq!(
             super::super::resolve_guest_network(std::slice::from_ref(&http), &settings).unwrap(),
             thot_core::sandbox_contracts::provider::GuestNetwork::UserNat

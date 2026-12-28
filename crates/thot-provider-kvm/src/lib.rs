@@ -3,6 +3,7 @@
 
 pub mod cache;
 pub mod guest;
+pub mod images;
 pub mod transfer;
 pub mod vsock;
 
@@ -15,6 +16,24 @@ use std::{
     process::Command,
 };
 use thot_core::sandbox_contracts::provider::ProviderConfiguration;
+
+/// Let `libguestfs` give network access to the image that it is changing.
+///
+/// It creates the socket of `passt`, its network helper, in `XDG_RUNTIME_DIR` or else in `/tmp`.
+/// The AppArmor profile of `passt` in Debian allows only the second.
+///
+/// # Parameters
+/// - `command`: a `libguestfs` program that has not been started.
+pub fn allow_guestfs_network(command: &mut Command) {
+    command.env_remove("XDG_RUNTIME_DIR");
+}
+
+/// Shell command that waits for IPv4 inside a `libguestfs` appliance, for up to 20 seconds.
+///
+/// Where the network also has IPv6, the appliance starts before it receives its IPv4 address,
+/// and the servers of packages may be reachable only with IPv4.
+pub const WAIT_FOR_NETWORK: &str =
+    "i=0; until ip -4 route | grep -q '^default' || [ $i -ge 20 ]; do sleep 1; i=$((i+1)); done";
 
 /// Run one host-side guest command with the configured deadline and session URI.
 ///

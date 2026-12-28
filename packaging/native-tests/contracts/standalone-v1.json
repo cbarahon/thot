@@ -153,6 +153,11 @@
       }
     ],
     "package": "thot-test-bash",
+    "packages": {
+      "alpine": [
+        "bash"
+      ]
+    },
     "parameters": {
       "args": {
         "cardinality": "many",
@@ -341,6 +346,14 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-disk",
+    "packages": {
+      "debian": [
+        "guestfish",
+        "guestfs-tools",
+        "libguestfs-xfs",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "disk_name": {
         "kind": "text",
@@ -362,6 +375,14 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-disk",
+    "packages": {
+      "debian": [
+        "guestfish",
+        "guestfs-tools",
+        "libguestfs-xfs",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "disk_id": {
         "kind": "text",
@@ -398,6 +419,14 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-disk",
+    "packages": {
+      "debian": [
+        "guestfish",
+        "guestfs-tools",
+        "libguestfs-xfs",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "disk_name": {
         "kind": "text",
@@ -419,6 +448,15 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-disk",
+    "packages": {
+      "debian": [
+        "guestfish",
+        "guestfs-tools",
+        "libguestfs-xfs",
+        "libhivex-bin",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "disk_id": {
         "kind": "text",
@@ -823,6 +861,19 @@
       }
     ],
     "package": "thot-test-libvirt",
+    "packages": {
+      "debian": [
+        "libvirt-clients",
+        "libvirt-daemon-system",
+        "ovmf",
+        "qemu-system-x86",
+        "qemu-utils",
+        "tesseract-ocr",
+        "tesseract-ocr-cat",
+        "tesseract-ocr-eng",
+        "tesseract-ocr-spa"
+      ]
+    },
     "parameters": {
       "boot_capture": {
         "cardinality": "one",
@@ -885,6 +936,15 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-libvirt",
+    "packages": {
+      "debian": [
+        "libvirt-clients",
+        "libvirt-daemon-system",
+        "ovmf",
+        "qemu-system-x86",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "name": {
         "cardinality": "one",
@@ -902,6 +962,15 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-libvirt",
+    "packages": {
+      "debian": [
+        "libvirt-clients",
+        "libvirt-daemon-system",
+        "ovmf",
+        "qemu-system-x86",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "max_memory_mib": {
         "cardinality": "one",
@@ -937,6 +1006,15 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-libvirt",
+    "packages": {
+      "debian": [
+        "libvirt-clients",
+        "libvirt-daemon-system",
+        "ovmf",
+        "qemu-system-x86",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "name": {
         "cardinality": "one",
@@ -954,6 +1032,15 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-libvirt",
+    "packages": {
+      "debian": [
+        "libvirt-clients",
+        "libvirt-daemon-system",
+        "ovmf",
+        "qemu-system-x86",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "name": {
         "cardinality": "one",
@@ -971,6 +1058,14 @@
     "interface": "single_v1",
     "output_specs": [],
     "package": "thot-test-network",
+    "packages": {
+      "alpine": [
+        "nmap"
+      ],
+      "debian": [
+        "nmap"
+      ]
+    },
     "parameters": {
       "exclude_ports": {
         "kind": "text",
@@ -1008,6 +1103,14 @@
     "interface": "single_v1",
     "output_specs": [],
     "package": "thot-test-ssh",
+    "packages": {
+      "alpine": [
+        "openssh-client"
+      ],
+      "debian": [
+        "openssh-client"
+      ]
+    },
     "parameters": {
       "credential_ref": {
         "kind": "text",
@@ -1038,6 +1141,10 @@
       "kvm-alpine",
       "kvm-debian"
     ],
+    "required_settings": [
+      "host.allow_guest_credentials",
+      "platform.guest_credentials"
+    ],
     "risks": [
       {
         "id": "student-network",
@@ -1054,6 +1161,14 @@
     "interface": "multi_v1",
     "output_specs": [],
     "package": "thot-test-disk",
+    "packages": {
+      "debian": [
+        "guestfish",
+        "guestfs-tools",
+        "libguestfs-xfs",
+        "qemu-utils"
+      ]
+    },
     "parameters": {
       "imported_vm": {
         "kind": "text",

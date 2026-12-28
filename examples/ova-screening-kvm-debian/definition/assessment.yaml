@@ -17,31 +17,19 @@ platforms:
       resources: {cpus: 2, memory_mib: 4096, disk_gib: 80}
       preparation:
         timeout_seconds: 1800
+        # Thot adds the packages of its own tests. These are for the scripts of this project.
         packages:
           - bash
           - ca-certificates
           - cloud-init
           - dbus
           - fonts-dejavu-core
-          - guestfish
-          - guestfs-tools
           - iproute2
           - kmod
           - libguestfs-tools
-          - libguestfs-xfs
-          - libhivex-bin
-          - libvirt-clients
-          - libvirt-daemon-system
-          - ovmf
           - polkitd
           - python3
           - python3-pil
-          - qemu-system-x86
-          - qemu-utils
-          - tesseract-ocr
-          - tesseract-ocr-cat
-          - tesseract-ocr-eng
-          - tesseract-ocr-spa
           - virtinst
         scripts:
           - path: builtin/debian-libvirt.sh

@@ -66,6 +66,7 @@ pub fn resolve_settings(
             )?;
         }
         validate(&overlay.value, "", &overlay).map_err(|error| format!("settings.{error}"))?;
+        forget_replaced_image(&mut settings, &overlay.value["platform"]);
         settings.merge(overlay);
     }
     // Host capabilities are operator-owned; supervisor preferences may also be user-owned.
@@ -87,11 +88,28 @@ pub fn resolve_settings(
     for key in ["platform", "test"] {
         if let Some(value) = platform.get(key) {
             validate(value, key, &entry)?;
+            if key == "platform" {
+                forget_replaced_image(&mut settings, value);
+            }
             settings.merge(entry.select(key).under_key(key));
         }
     }
     validate_profile(profile)?;
     Ok(settings)
+}
+
+/// Remove the digest of an image that a more specific layer replaces with another address.
+///
+/// # Parameters
+/// - `settings`: settings merged so far.
+/// - `platform`: platform settings of the next layer.
+fn forget_replaced_image(settings: &mut Document, platform: &Value) {
+    if platform.get("image_url").is_some()
+        && let Some(merged) = settings.value["platform"].as_mapping_mut()
+    {
+        merged.remove("image_sha512");
+        settings.origins.remove("platform.image_sha512");
+    }
 }
 
 /// Refuse the total time limit per student, which earlier versions accepted.
@@ -159,9 +177,32 @@ fn validate_profile(doc: &Document) -> Result<()> {
         &doc.location("image.architecture"),
         &["x86_64"],
     )?;
-    validate_label(&image["release"], &doc.location("image.release"))?;
+    let Some(url) = image.get("url") else {
+        // Without an address the latest official image is used, so these would be ignored.
+        for key in ["release", "sha512"] {
+            if image.get(key).is_some() {
+                return Err(format!(
+                    "{}: this describes the image at image.url; add the address or delete this line to use the latest official image",
+                    doc.location(&format!("image.{key}"))
+                ));
+            }
+        }
+        return Ok(());
+    };
     let field = doc.location("image.url");
-    let url = string(&image["url"], &field)?;
+    validate_image_url(string(url, &field)?).map_err(|error| format!("{field}: {error}"))?;
+    if let Some(release) = image.get("release") {
+        validate_label(release, &doc.location("image.release"))?;
+    }
+    if let Some(digest) = image.get("sha512") {
+        let field = doc.location("image.sha512");
+        validate_sha512(string(digest, &field)?).map_err(|error| format!("{field}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Check the address of a disk image.
+pub fn validate_image_url(url: &str) -> Result<()> {
     if !url.strip_prefix("https://").is_some_and(|rest| {
         rest.split_once('/')
             .is_some_and(|(host, path)| !host.is_empty() && !host.contains('@') && !path.is_empty())
@@ -169,18 +210,19 @@ fn validate_profile(doc: &Document) -> Result<()> {
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '#' | '?'))
     {
-        return Err(format!(
-            "{field}: expected an HTTPS image URL without credentials"
-        ));
+        return Err("expected an HTTPS image URL without credentials".into());
     }
-    let field = doc.location("image.sha512");
-    let digest = string(&image["sha512"], &field)?;
+    Ok(())
+}
+
+/// Check the text of a SHA-512 digest.
+pub fn validate_sha512(digest: &str) -> Result<()> {
     if digest.len() != 128
         || !digest
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Err(format!("{field}: expected a lowercase SHA-512 digest"));
+        return Err("expected a lowercase SHA-512 digest".into());
     }
     Ok(())
 }
@@ -217,6 +259,8 @@ fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
         ],
         "delivery" => &["max_bytes", "max_files"],
         "platform" => &[
+            "image_url",
+            "image_sha512",
             "resources",
             "preparation",
             "network",
@@ -245,6 +289,13 @@ fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
         "supervisor" => &["authorization_timeout_seconds", "restart_attempts"],
         _ => return leaf(value, path, &doc.location(path), doc),
     };
+    if path == "platform" && value.get("image_sha512").is_some() && value.get("image_url").is_none()
+    {
+        return Err(format!(
+            "{}: a digest needs the address of its image; add image_url next to it",
+            doc.location("platform.image_sha512")
+        ));
+    }
     for (key, value) in map(value, &doc.location(path))? {
         let key = string(key, path)?;
         let child = if path.is_empty() {
@@ -271,6 +322,12 @@ fn leaf(value: &Value, path: &str, field: &str, doc: &Document) -> Result<()> {
     match path {
         "default_profile" => validate_id(string(value, field)?, field),
         "language" => one_of(value, field, &["en"]),
+        "platform.image_url" => {
+            validate_image_url(string(value, field)?).map_err(|error| format!("{field}: {error}"))
+        }
+        "platform.image_sha512" => {
+            validate_sha512(string(value, field)?).map_err(|error| format!("{field}: {error}"))
+        }
         "platform.input_mode" => one_of(value, field, &["transfer", "share"]),
         "platform.network.template_install" | "platform.network.preparation" => {
             one_of(value, field, &["mirrors", "allow", "deny"])
@@ -729,5 +786,92 @@ mod tests {
             Value::Sequence(vec![Value::from("kvm-alpine")])
         );
         assert_eq!(settings.value["host"]["allow_sharing"], Value::Bool(false));
+    }
+
+    /// Merge the settings of a project and an assessment over a profile without an address.
+    fn merged(project: &str, assessment: &str) -> Result<Document> {
+        let doc =
+            |text: &str, file| Document::new(serde_yaml::from_str(text).unwrap(), Path::new(file));
+        let assessment = doc(
+            &format!("settings: {{platform: {{{assessment}}}}}\nplatforms: [{{id: lab}}]"),
+            "assessment.yaml",
+        );
+        let empty = doc("{}", "empty.yaml");
+        resolve_settings(
+            &doc("settings: {}", "defaults.yaml"),
+            &doc(
+                "kind: kvm-alpine\nimage: {distribution: Alpine Linux, architecture: x86_64}",
+                "alpine.yaml",
+            ),
+            &[
+                &empty,
+                &empty,
+                &doc(
+                    &format!("settings: {{platform: {{{project}}}}}"),
+                    "project.yaml",
+                ),
+                &assessment,
+            ],
+            &assessment.value["platforms"][0],
+        )
+    }
+
+    #[test]
+    fn digest_without_address_is_rejected() {
+        let digest = "a".repeat(128);
+        let error = merged(&format!("image_sha512: {digest}"), "").unwrap_err();
+        assert!(error.contains("project.yaml"), "{error}");
+        assert!(error.contains("add image_url"), "{error}");
+        // An address in another file does not say which image the digest belongs to.
+        assert!(
+            merged(
+                "image_url: 'https://example.invalid/a.qcow2'",
+                &format!("image_sha512: {digest}")
+            )
+            .is_err()
+        );
+
+        let profile = |fields: &str| {
+            let text = format!(
+                "kind: kvm-alpine\nimage: {{distribution: Alpine Linux, architecture: x86_64{fields}}}"
+            );
+            validate_profile(&Document::new(
+                serde_yaml::from_str(&text).unwrap(),
+                Path::new("alpine.yaml"),
+            ))
+        };
+        assert_eq!(profile(""), Ok(()));
+        assert_eq!(profile(", url: 'https://example.invalid/a.qcow2'"), Ok(()));
+        assert!(
+            profile(&format!(", sha512: {digest}"))
+                .unwrap_err()
+                .contains("image.url")
+        );
+        assert!(
+            profile(", release: 3.24.1")
+                .unwrap_err()
+                .contains("image.url")
+        );
+        assert!(profile(", url: 'http://example.invalid/a.qcow2'").is_err());
+    }
+
+    #[test]
+    fn new_address_does_not_keep_the_digest_of_the_replaced_one() {
+        let project = format!(
+            "image_url: 'https://example.invalid/a.qcow2', image_sha512: {}",
+            "a".repeat(128)
+        );
+        let kept = merged(&project, "").unwrap();
+        assert_eq!(
+            kept.value["platform"]["image_sha512"]
+                .as_str()
+                .map(str::len),
+            Some(128)
+        );
+        let replaced = merged(&project, "image_url: 'https://example.invalid/b.qcow2'").unwrap();
+        let platform = &replaced.value["platform"];
+        assert_eq!(platform["image_url"], "https://example.invalid/b.qcow2");
+        assert!(platform.get("image_sha512").is_none());
+        assert!(!replaced.origins.contains_key("platform.image_sha512"));
     }
 }

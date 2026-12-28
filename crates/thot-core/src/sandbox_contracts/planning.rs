@@ -52,6 +52,12 @@ pub struct Operation {
     #[serde(default)]
     pub output_specs: Vec<crate::native_test::OutputSpec>,
     pub risks: Vec<Risk>,
+    /// Packages that the test needs in the guest, by system: `alpine` or `debian`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, BTreeSet<String>>,
+    /// Settings that must be `true` before the test can be used.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub required_settings: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<Interface>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +90,12 @@ pub struct CatalogOperation {
     #[serde(default)]
     pub output_specs: Vec<crate::native_test::OutputSpec>,
     pub risks: Vec<Risk>,
+    /// Packages that the test needs in the guest, by system: `alpine` or `debian`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, BTreeSet<String>>,
+    /// Settings that must be `true` before the test can be used.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub required_settings: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<Interface>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -519,6 +531,8 @@ impl InstallationCatalog {
             outputs: declaration.outputs.clone(),
             output_specs: declaration.output_specs.clone(),
             risks: declaration.risks.clone(),
+            packages: declaration.packages.clone(),
+            required_settings: declaration.required_settings.clone(),
             interface: declaration.interface,
             flags: declaration.flags.clone(),
             project_executable: None,
@@ -538,6 +552,12 @@ pub struct StandaloneContract {
     pub parameters: BTreeMap<String, Parameter>,
     pub output_specs: Vec<crate::native_test::OutputSpec>,
     pub risks: Vec<Risk>,
+    /// Packages that the test needs in the guest, by system: `alpine` or `debian`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, BTreeSet<String>>,
+    /// Settings that must be `true` before the test can be used.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub required_settings: BTreeSet<String>,
     #[serde(default)]
     pub flags: Vec<String>,
 }
@@ -560,6 +580,8 @@ impl StandaloneContract {
             || operation.flags != self.flags
             || operation.output_specs != self.output_specs
             || operation.risks != self.risks
+            || operation.packages != self.packages
+            || operation.required_settings != self.required_settings
             || operation.outputs.len() != 3
             || ["exit_code", "stdout", "stderr"]
                 .into_iter()

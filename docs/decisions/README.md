@@ -21,3 +21,4 @@ This directory contains Architecture Decision Records (ADRs). Some describe futu
 | [0015](0015-instance-deliveries.md) | Instance-owned local deliveries | Target Architecture |
 | [0016](0016-standalone-test-cli.md) | Standalone test executables and infrastructure exit codes | Accepted for implementation |
 | [0017](0017-automated-instance-preparation.md) | Automated instance preparation and student JSONPath bindings | Accepted for implementation |
+| [0018](0018-image-selection.md) | Choose the platform image for each run | Accepted and implemented |
