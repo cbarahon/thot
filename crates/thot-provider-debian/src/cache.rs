@@ -50,7 +50,9 @@ pub fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "network_mappings": config.network_mappings,
         "input_mode": config.input_mode,
         "allow_sharing": config.allow_sharing,
-        "scripts": config.preparation_scripts,
+        "scripts": config.preparation_scripts.iter()
+            .map(|script| (&script.path, &script.content.sha256, script.timeout_seconds))
+            .collect::<Vec<_>>(),
     });
     Ok(format!(
         "{:x}",
@@ -446,6 +448,7 @@ fn verify(directory: &Path, key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use thot_core::run_files::FileReference;
 
     /// Build a small valid Debian configuration for cache identity tests.
     fn config() -> ProviderConfiguration {
@@ -473,6 +476,7 @@ mod tests {
             allow_sharing: false,
             network_mappings: BTreeMap::new(),
             preparation_scripts: vec![],
+            files: Default::default(),
         }
     }
 
@@ -537,15 +541,24 @@ mod tests {
         let mut changed = original.clone();
         changed.allow_sharing = true;
         assert_changed("sharing", &changed);
-        let mut changed = original;
+        let mut changed = original.clone();
+        let saved = |path: &str| path.to_owned().try_into().unwrap();
         changed.preparation_scripts.push(FrozenPreparationScript {
             path: "setup.sh".into(),
-            sha256: "c".repeat(64),
             timeout_seconds: 60,
-            bytes: b"#!/bin/sh\n".to_vec(),
-            origin: "definition/setup.sh".to_owned().try_into().unwrap(),
+            content: FileReference::new(saved("files/preparation/1-setup.sh"), b"#!/bin/sh\n"),
+            origin: saved("definition/setup.sh"),
         });
         assert_changed("preparation script", &changed);
+        // The same script gives the same baseline wherever the run keeps it.
+        let mut moved = changed.clone();
+        moved.files = "/another/run".into();
+        moved.preparation_scripts[0].content.file = saved("files/preparation/2-setup.sh");
+        moved.preparation_scripts[0].origin = saved("definition/assessment.yaml");
+        assert_eq!(key(&changed).unwrap(), key(&moved).unwrap());
+        moved.preparation_scripts[0].content =
+            FileReference::new(saved("files/preparation/1-setup.sh"), b"#!/bin/zh\n");
+        assert_ne!(key(&changed).unwrap(), key(&moved).unwrap());
     }
 
     /// Reject a cache entry whose manifest is absent or malformed.

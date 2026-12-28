@@ -2,7 +2,7 @@
 
 A student expedient is the instructor-facing record for one student in an assessment run. It has a YAML summary file named `<student-id>.yaml`. Detailed runtime data and evidence live under a companion directory whose name uses the filesystem-safe encoded student ID. Here, `student-id` means the student's identifier itself; it does not mean an ID prefix followed by the identifier. The summary filename is encoded only when needed to make the name safe. Readers also accept existing expedients that used the earlier `id-<encoded-student-id>.yaml` naming format.
 
-The summary gives the instructor the information needed to review an assessment: student details, assigned deliveries, test outcomes, and evaluation results. The companion directory holds supporting evidence. Instructors can usually review the summary alone and consult the evidence when results are unclear or suspicious, or when explaining a grade to a student. Evidence can include captured program output, files produced by tests, screenshots, and other artifacts.
+The summary gives the instructor the information needed to review an assessment: student details, assigned deliveries, test outcomes, and evaluation results. The companion directory holds supporting evidence. The summary names the evidence files instead of repeating their content. Instructors can usually review the summary alone and open the evidence when results are unclear or suspicious, or when explaining a grade to a student. Evidence can include captured program output, files produced by tests, screenshots, and other artifacts.
 
 Under [ADR 0017](../decisions/0017-automated-instance-preparation.md), evaluation can select a property from the frozen student record. The summary retains the existing identity fields. Keep unused CSV columns out of the summary and reports. When a required value is unavailable, inspect the dependent item's reason in `runtime.yaml`. A blank cell alone cannot establish non-submission.
 
@@ -41,17 +41,19 @@ A list containing the latest recorded attempt for each test that has an attempt.
 - `name`: the configured display name, when present.
 - `description`: the configured description, when present.
 - `outcome`: execution outcome, such as `completed`, `timed_out`, `cancelled`, or an infrastructure-related outcome.
-- `diagnosis`: explanatory text when execution failed or returned a non-zero exit code; otherwise null. For `blocked`, this identifies the required test or delivery that did not pass or become available.
+- `diagnosis`: one short line when execution failed or returned a non-zero exit code; otherwise null. It does not repeat what the test wrote: read `stderr` for that. For `blocked`, this identifies the required test or delivery that did not pass or become available.
 - `output_cut`: which outputs were longer than their limit, as a list with `stdout`, `stderr` or both. Only the first part was saved. The field is absent when nothing was cut. `diagnosis` says the same for people, for example `stdout was cut at 16384 bytes; test timed out`.
 - `exit_code`: process exit code, or null when a standalone process did not exit normally.
 - `signal`: terminating signal number when the observed process was killed by a signal.
 - `runner_exit_code` and `runner_signal`: standalone runner termination, when available. Bash checks and the compatibility `exit_code` field use the submitted process status.
 - `diagnosis`: a process, supervisor, prerequisite, or infrastructure diagnostic. A blocked test names its unmet prerequisite. Captured stderr remains separate.
-- `stdout`: captured standard output, optionally filtered for display by test configuration.
-- `stderr`: captured standard error.
-- `artifacts`: paths of files produced by the test and retained as evidence.
+- `stdout` and `stderr`: files with the captured output of the last attempt. An empty output has an empty file.
+- `stdout_filtered`: file with the part of the output selected by `filter_jsonpath` or `filter_grep`. Present only when the test has one of them.
+- `artifacts`: files produced by the test and retained as evidence.
 
-The test list is a readable summary. Raw stdout and stderr bytes, attempt history, timestamps, prerequisites, truncation metadata, and artifact metadata are retained in the evidence directory and runtime records. Consult those files when the summary is insufficient. Configured output filters affect only the summary view; they do not alter the raw captured streams.
+**Paths are relative to the run folder**, so they stay correct when the project is moved. For the example below, open `runs/<run ID>/id-s-1042/id-run_solution/stdout`. The folder names start with `id-` so that no ID can be confused with a file of Thot.
+
+The test list is a readable summary. Raw stdout and stderr bytes, attempt history, timestamps, prerequisites, truncation metadata, and artifact metadata are retained in the evidence directory and runtime records. Consult those files when the summary is insufficient. Filters never change the captured output.
 
 ### `evaluation`
 
@@ -103,8 +105,8 @@ tests:
     outcome: completed
     diagnosis: null
     exit_code: 0
-    stdout: "All checks passed"
-    stderr: ""
+    stdout: id-s-1042/id-run_solution/stdout
+    stderr: id-s-1042/id-run_solution/stderr
     artifacts: []
 evaluation:
   checks:

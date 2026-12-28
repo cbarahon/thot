@@ -31,7 +31,7 @@ pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "provider":config.kind,"provider_settings":config.provider_settings,
         "firmware":config.firmware,"input_mode":config.input_mode,
         "network_mappings":config.network_mappings,"guest_network":config.guest_network,
-        "preparation_scripts":config.preparation_scripts.iter().map(|script|(&script.path,&script.sha256,script.timeout_seconds)).collect::<Vec<_>>(),
+        "preparation_scripts":config.preparation_scripts.iter().map(|script|(&script.path,&script.content.sha256,script.timeout_seconds)).collect::<Vec<_>>(),
         "build":config.build,"agent_protocol":thot_core::sandbox_protocol::ALPINE_PROTOCOL_VERSION,
         "native_abi":thot_core::native_test::PROCESS_ABI,"target":thot_core::sandbox_protocol::ALPINE_NATIVE_TARGET,
         "boot_policy":POLICY,"preparation_revision":3,"apk_tools":APK_VERSION,
@@ -440,6 +440,7 @@ mod tests {
             allow_sharing: false,
             network_mappings: Default::default(),
             preparation_scripts: Vec::new(),
+            files: Default::default(),
         }
     }
     /// Create a temporary cache root, executable agent, and matching provider configuration.

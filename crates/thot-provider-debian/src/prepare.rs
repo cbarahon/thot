@@ -1,7 +1,6 @@
 //! Purpose: Build and verify the immutable Debian cloud baseline used by Thot KVM runs.
 //! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
-use sha2::Digest;
 use std::{
     fs,
     io::Read,
@@ -165,14 +164,8 @@ pub fn build_debian(
     let mut scripts = Vec::new();
     for (index, script) in config.preparation_scripts.iter().enumerate() {
         ensure_running(context, deadline)?;
-        if format!("{:x}", sha2::Sha256::digest(&script.bytes)) != script.sha256 {
-            return Err(format!(
-                "preparation script {} changed after planning",
-                script.path
-            ));
-        }
         let staged = image.with_file_name(format!(".thot-preparation-{index}.sh"));
-        fs::write(&staged, &script.bytes).map_err(|error| error.to_string())?;
+        fs::write(&staged, config.script(script)?).map_err(|error| error.to_string())?;
         let mut customize = Command::new("virt-customize");
         customize
             .arg("--no-network")

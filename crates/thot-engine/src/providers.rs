@@ -138,6 +138,7 @@ mod tests {
             allow_sharing: false,
             network_mappings: Default::default(),
             preparation_scripts: vec![],
+            files: Default::default(),
         }
     }
 

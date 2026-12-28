@@ -37,6 +37,17 @@ Run snapshots separate test execution from assessment. `snapshots/effective-plan
 
 **Saved paths.** Files inside a run never contain a location of the computer. Their paths are relative to the project, the run or the cache, and a run always belongs to the project that contains it: `<project>/runs/<run ID>`. Origins of installed values start with the name of their folder, for example `<system>/defaults.yaml` for `/etc/thot/defaults.yaml`. A finished run can therefore be read, regraded and cleaned after its project is moved. Let an unfinished run end before moving its project.
 
+**Large files.** YAML files inside a run contain only references to other files, with their path relative to the run folder. The programs and preparation scripts of the project are copied into the run once, and the plan keeps their digest:
+
+```yaml
+project_executable:
+  file: files/extern/check_network
+  sha256: 9f2c...        # 64 digits
+  bytes: 1048576
+```
+
+Thot checks the digest each time it uses the file. If the file was changed or is missing, the test is not run with it. Test output is referenced in the same way from the [student file](reference/student-expedient-reference.md#tests).
+
 **Older runs.** Thot reads only the format that it writes. A run saved by an earlier version is refused with a message and its files are not changed. Export the reports you need, and let unfinished runs end, before installing a new version.
 
 The selected profile kind must appear in the system-owned `host.providers` allowlist and have an installed platform catalog entry. Project and assessment layers cannot grant provider or sharing capabilities. Provider-specific operation implementations are selected from that kind; an operation absent from the provider map is rejected during planning. This check is independent of whether the operator has enabled the provider. Provider enablement never installs or qualifies a provider by itself. `host.allow_sharing: true` is required when the effective `platform.input_mode` is `share`; the provider must also implement read-only sharing. Unsupported profiles, operations, firmware, network mappings, resource ceilings, or sharing requests fail before guest allocation.
@@ -591,7 +602,7 @@ For example, given an executable declaring `h`, `c` and an integer `min_lines`, 
 | `tests[].parameters` | O `{}` | Map of declared parameter names to bindings. Supply every required parameter |
 | `tests[].flags` | O `[]` | Executable tests only. Ordered list of distinct declared ASCII letters, case-sensitive. `[h, c]` emits `-h -c`. No dashes, bundles or attached values. |
 | `tests[].requires` | O `[]` | List of prerequisites, all must hold |
-| `tests[].filter_jsonpath`, `tests[].filter_grep` | O each absent | Structured extraction then text filtering. Each accepts one expression, an ordered list or a label-to-expression map |
+| `tests[].filter_jsonpath`, `tests[].filter_grep` | O each absent | Select the part of the output worth reading. Thot saves it in `stdout.filtered`, next to the complete output, and the student file refers to both. Each accepts one expression |
 | `timeout_seconds` | O 60 | Maximum time that the test itself may run on each attempt. See [time limits](#time-limits-and-cut-output). For `delivery/acquire` and `delivery/transfer`, it limits that step |
 | `retries` | O 0 | 0–10 additional attempts for retryable operational failures. Keep attempt history |
 | `stdout_bytes`, `stderr_bytes` | O each 16384 | 1–67108864 bytes per captured stream. The first part is saved and the rest is discarded; the program continues. Reported separately for each |

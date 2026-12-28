@@ -9,7 +9,9 @@ use std::{
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use thot_core::run_files::{evaluation_plan_snapshot, execution_plan_digest};
+use thot_core::run_files::{
+    RUN_PLAN_SCHEMA, STATUS_SCHEMA, evaluation_plan_snapshot, execution_plan_digest,
+};
 
 const RUN_ID: &str = "run_20261215_123456_001";
 const DATE: &str = "2026-12-15T12:34:56Z";
@@ -59,14 +61,14 @@ impl Fixture {
         });
         let mut frozen = json!({"plan": plan});
         let evaluation = evaluation_plan_snapshot(&frozen).unwrap();
-        frozen["schema_version"] = json!("thot.run-plan/v3");
+        frozen["schema_version"] = json!(RUN_PLAN_SCHEMA);
         let execution_digest = execution_plan_digest(&frozen).unwrap();
         frozen["digest"] = json!(execution_digest);
         let run = fixture.run();
         write_yaml(
             &run.join("status.yaml"),
             &json!({
-                "schema_version": "thot.status/v2", "run_id": RUN_ID,
+                "schema_version": STATUS_SCHEMA, "run_id": RUN_ID,
                 "state": "completed", "updated_at": "2026-12-15T12:35:00Z",
             }),
         );
@@ -109,7 +111,10 @@ impl Fixture {
         });
         write_yaml(
             &run.join("s01.yaml"),
-            &json!({"student": {"student_id": "s01"}}),
+            &json!({"student": {"student_id": "s01"}, "tests": [{
+                "id": "inventory", "stdout": "id-s01/id-inventory/stdout",
+                "stderr": "id-s01/id-inventory/stderr"
+            }]}),
         );
         write_yaml(&run.join("id-s01/runtime.yaml"), &student);
         fixture
@@ -139,6 +144,19 @@ impl Fixture {
         );
         serde_json::from_slice(&output.stdout).unwrap()
     }
+}
+
+#[test]
+fn pdf_report_contains_referenced_output() {
+    let fixture = Fixture::new();
+    let output = fixture.report(&["grades", "--all", "--output-dir", "outputs"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pdf = fs::read(fixture.0.join("inside/outputs/students/s01.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("captured evidence"));
 }
 
 /// Write one fixture `value` as YAML at `path`.

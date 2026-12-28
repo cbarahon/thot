@@ -122,10 +122,18 @@ impl Guest for Session {
     }
     fn negotiate_modules(
         &mut self,
-        _: ModuleOffer,
-        _: &BTreeMap<String, Vec<u8>>,
+        offer: ModuleOffer,
+        blobs: &BTreeMap<String, Vec<u8>>,
         _: Instant,
     ) -> Result<()> {
+        for operation in &offer.operations {
+            let blob = &blobs[&operation.executable_sha256];
+            assert_eq!(blob.len() as u64, operation.length);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(blob)),
+                operation.executable_sha256
+            );
+        }
         std::thread::sleep(self.copy_delay.expect("no Bash node is eligible"));
         Ok(())
     }
@@ -297,6 +305,7 @@ fn configuration(root: &Path) -> ProviderConfiguration {
         allow_sharing: false,
         network_mappings: BTreeMap::new(),
         preparation_scripts: Vec::new(),
+        files: Default::default(),
     }
 }
 /// Describe the engine that owns `run`.
@@ -708,16 +717,19 @@ impl Class {
                 node.clone()
             })
             .collect();
-        Self::with(fixture, plan, nodes, serde_json::json!({}))
+        Self::with(fixture, plan, nodes, serde_json::json!({}), &[])
     }
     /// Freeze a run with the given tests and checks.
+    ///
+    /// `files` are the ones named in the plan, with their content.
     fn with(
         fixture: crate::planning::tests::Fixture,
         mut plan: Value,
         nodes: Vec<Value>,
         checks: Value,
+        files: &[(&str, &[u8])],
     ) -> Self {
-        use crate::sandbox_repository::on_demand::{State, test_reserve};
+        use crate::sandbox_repository::on_demand::{STAGED_PLAN, State, test_reserve};
         plan["plan"]["nodes"] = nodes.into();
         plan["plan"]["evaluation"] = serde_json::json!({"checks":checks,"rubrics":{},"grades":{}});
         plan["digest"] = crate::planning::execution_plan_digest(&plan)
@@ -725,6 +737,11 @@ impl Class {
             .into();
         let mut writer = test_reserve(&fixture.root).unwrap();
         writer.transition(State::Validating, None, None).unwrap();
+        for (file, content) in files {
+            let staged = writer.path().join(STAGED_PLAN).join(file);
+            fs::create_dir_all(staged.parent().unwrap()).unwrap();
+            fs::write(staged, content).unwrap();
+        }
         writer
             .freeze_value(serde_yaml::to_value(&plan).unwrap())
             .unwrap();
@@ -839,7 +856,8 @@ fn acquired_copy_is_saved_without_the_location_of_the_project() {
     let mut class = Class::new(&["acquire"]);
     let result = class.execute(Provider::default());
     assert_eq!(result, Ok(RunOutcome::Completed));
-    let summary = fs::read_to_string(class.run().join("student-01.yaml")).unwrap();
+    let output = class.run().join("id-student-01/id-acquire/stdout");
+    let summary = fs::read_to_string(output).unwrap();
     assert!(
         summary.contains(r#""path":"runtime/staging/copy""#),
         "{summary}"
