@@ -30,7 +30,7 @@ The VM gets the smaller of each declared quantity and its cap. Missing OVF quant
 The [archive reader](../../../apps/thot-test-modules/src/ova.rs) accepts a canonical regular file under `/work`, `/run/thot/inputs` or `/run/thot-inputs`. Provide plain or gzip-compressed tar, nonempty and at most 25 GiB. Extracted member data is also limited to 25 GiB. Allow space for scratch extraction, converted images and later overlays.
 
 - Use at most 64 unique regular members with safe relative UTF-8 paths, exactly one OVF and at most one optional `.mf`. Metadata files are limited to 1 MiB each. Manifest entries are verified using SHA1, SHA256 or SHA512. An absent manifest reports zero verified entries.
-- Supply one to six disks, at most 128 GiB combined virtual capacity. Use unique safe disk IDs and referenced VMDK or VDI files. Each virtual size must match its declaration and backing images are rejected.
+- Supply one to six disks, at most 128 GiB combined virtual capacity. Use unique safe disk IDs and referenced VMDK or VDI files. Each virtual size must match its declaration and backing images are rejected. The hardware section can refer to a disk as `ovf:/disk/<id>`, the form that VirtualBox writes, `ovf://disk/<id>` or `/disk/<id>`.
 - Provide nested KVM (`/dev/kvm`), working libvirt and QEMU, `virsh`, `qemu-img`, writable guest storage and compatible OVMF code and variable files for EFI. At most one referenced NVRAM file is accepted.
 
 ## State and evidence

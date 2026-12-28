@@ -16,6 +16,9 @@ use thot_core::sandbox_contracts::provider::{
 };
 
 const DIAGNOSTIC_LIMIT: usize = 16 * 1024;
+/// Start of the line that reports how a preparation script ended.
+/// `virt-customize` itself ends with 1 whatever the exit code of the script is.
+const SCRIPT_EXIT_CODE: &str = "thot-script-exit-code=";
 const FINALIZE_AGENT_COMMAND: &str = "if getent group libvirt-qemu >/dev/null 2>&1; then usermod -aG libvirt-qemu thot-student || exit $?; fi && systemctl enable thot-agent.service && rm -f /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service && cloud-init clean --logs --seed && truncate -s 0 /etc/machine-id && install -d -m 0755 /var/lib/thot && dpkg-query -W -f='${binary:Package}=${Version}\\n' > /var/lib/thot/package-versions.txt";
 
 /// Results and diagnostics captured while preparing the Debian image.
@@ -177,9 +180,7 @@ pub fn build_debian(
                 staged.display()
             ))
             .args(["--run-command"])
-            .arg(format!(
-                "THOT_IMAGE_CUSTOMIZATION=1 /bin/sh /tmp/thot-preparation-{index}.sh"
-            ));
+            .arg(script_command(index));
         customize
             .args(["--run-command"])
             .arg(format!("rm -f /tmp/thot-preparation-{index}.sh"));
@@ -193,20 +194,17 @@ pub fn build_debian(
         );
         let _ = fs::remove_file(&staged);
         let output = result?;
-        let diagnostic = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.status.success() {
+            return Err(script_failure(
+                &script.path,
+                &String::from_utf8_lossy(&output.stderr),
+            ));
+        }
         scripts.push(ScriptResult {
             path: script.path.clone(),
             exit_code: output.status.code(),
-            diagnostic: diagnostic.clone(),
+            diagnostic: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
-        if !output.status.success() {
-            return Err(format!(
-                "Debian preparation script {} failed with {:?}: {}",
-                script.path,
-                output.status.code(),
-                diagnostic
-            ));
-        }
     }
     let mut sanitize = Command::new("virt-customize");
     sanitize
@@ -236,6 +234,44 @@ pub fn build_debian(
         scripts,
         release: config.release.clone(),
     })
+}
+
+/// Command that runs a preparation script and reports its exit code when it fails.
+///
+/// # Parameters
+/// - `index`: position of the script in the plan.
+fn script_command(index: usize) -> String {
+    format!(
+        "THOT_IMAGE_CUSTOMIZATION=1 /bin/sh /tmp/thot-preparation-{index}.sh || {{ code=$?; printf '\\n{SCRIPT_EXIT_CODE}%s\\n' \"$code\" >&2; exit \"$code\"; }}"
+    )
+}
+
+/// Explain why a preparation script failed.
+///
+/// The text after the exit code comes from `virt-customize` and is left out.
+///
+/// # Parameters
+/// - `path`: script as written in the assessment.
+/// - `stderr`: error output of `virt-customize`, which includes that of the script.
+fn script_failure(path: &str, stderr: &str) -> String {
+    // `virt-customize` repeats the command in its own message, so only a line that
+    // starts with the text and has a number is the report.
+    let reported = stderr.rmatch_indices(SCRIPT_EXIT_CODE).find_map(|(at, _)| {
+        let output = &stderr[..at];
+        let code = stderr[at + SCRIPT_EXIT_CODE.len()..].lines().next()?;
+        (output.is_empty() || output.ends_with('\n')).then_some(())?;
+        Some((output, code.trim().parse::<i32>().ok()?))
+    });
+    match reported {
+        Some((output, code)) => format!(
+            "Debian preparation script {path} ended with exit code {code}: {}",
+            output.trim()
+        ),
+        None => format!(
+            "Debian preparation script {path} could not be run: {}",
+            stderr.trim()
+        ),
+    }
 }
 
 /// Run a child in a new process group, drain both streams, and honor cancellation and deadline.
@@ -388,6 +424,31 @@ mod tests {
             "if getent group libvirt-qemu >/dev/null 2>&1; then usermod -aG libvirt-qemu thot-student"
         ));
         assert!(FINALIZE_AGENT_COMMAND.contains("systemctl enable thot-agent.service"));
+    }
+
+    #[test]
+    fn failed_script_shows_its_own_exit_code() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("script.sh");
+        fs::write(&script, "printf 'package is missing' >&2; exit 3").unwrap();
+        let command =
+            script_command(0).replace("/tmp/thot-preparation-0.sh", script.to_str().unwrap());
+        let output = Command::new("sh").args(["-c", &command]).output().unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let stderr = String::from_utf8(output.stderr).unwrap()
+            + &format!("virt-customize: error: {command}: command exited with an error\n");
+        assert_eq!(
+            script_failure("definition/prep/bad.sh", &stderr),
+            "Debian preparation script definition/prep/bad.sh ended with exit code 3: package is missing"
+        );
+    }
+
+    #[test]
+    fn failure_before_the_script_starts_has_no_exit_code() {
+        assert_eq!(
+            script_failure("definition/prep/bad.sh", "virt-customize: no kernel\n"),
+            "Debian preparation script definition/prep/bad.sh could not be run: virt-customize: no kernel"
+        );
     }
 
     /// Ensure noisy subprocesses cannot use unbounded memory for captured diagnostics.

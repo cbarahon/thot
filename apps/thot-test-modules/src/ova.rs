@@ -355,6 +355,22 @@ fn verify_manifest(root: &Path, members: &HashSet<PathBuf>) -> Result<Value> {
     uncovered.sort();
     Ok(json!({"present":true,"verified_entries":entries.len(),"uncovered_members":uncovered}))
 }
+/// Find the ID in a reference to a disk or file of the appliance.
+///
+/// VirtualBox writes `ovf:/disk/<id>`. Other tools write `/disk/<id>` or `ovf://disk/<id>`.
+///
+/// # Parameters
+/// - `resource`: value of `HostResource`.
+/// - `kind`: `disk` or `file`.
+fn resource_id<'a>(resource: &'a str, kind: &str) -> Option<&'a str> {
+    let path = resource.strip_prefix("ovf:").unwrap_or(resource);
+    let path = path
+        .strip_prefix("//")
+        .filter(|_| resource.starts_with("ovf:"))
+        .or_else(|| path.strip_prefix('/'))?;
+    path.strip_prefix(kind)?.strip_prefix('/')
+}
+
 /// Parse descriptor for Thot native test module behavior.
 ///
 /// # Parameters
@@ -452,7 +468,7 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
             }
             Some("17") => {
                 let id = value("HostResource")
-                    .and_then(|s| s.strip_prefix("ovf:/disk/"))
+                    .and_then(|resource| resource_id(resource, "disk"))
                     .and_then(|id| disks.iter().position(|d| d.disk_id == id))
                     .ok_or_else(|| invalid("OVF hardware refers to missing disk"))?;
                 if !order.contains(&id) {
@@ -461,7 +477,7 @@ fn parse_descriptor(text: &str) -> Result<Descriptor> {
             }
             Some("32768") => {
                 let path = value("HostResource")
-                    .and_then(|resource| resource.strip_prefix("ovf:/file/"))
+                    .and_then(|resource| resource_id(resource, "file"))
                     .and_then(|id| refs.get(id))
                     .ok_or_else(|| invalid("OVF NVRAM resource refers to a missing file"))?;
                 if nvram.replace(path.clone()).is_some() {
@@ -749,6 +765,16 @@ fn read_ova(staged: &Path, scratch_parent: &Path) -> Result<ExtractedOva> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_references_of_other_tools_are_accepted() {
+        for resource in ["ovf:/disk/a", "ovf://disk/a", "/disk/a"] {
+            assert_eq!(resource_id(resource, "disk"), Some("a"), "{resource}");
+        }
+        for resource in ["disk/a", "//disk/a", "ovf:disk/a", "ovf:/file/a", "/diska"] {
+            assert_eq!(resource_id(resource, "disk"), None, "{resource}");
+        }
+    }
 
     #[test]
     /// Ovf matches disk ids and hardware order for Thot native test module behavior.

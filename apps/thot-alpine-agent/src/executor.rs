@@ -225,11 +225,20 @@ pub fn configure_provider(provider: &str) -> Result<(), String> {
         .map_err(|_| "guest provider identity was already configured".to_owned())
 }
 
+/// Give a test the usual umask instead of that of the agent, which is 0077 on Debian.
+///
+/// Other accounts must reach some files of a test. For example, QEMU opens imported disks.
+fn use_test_umask() {
+    unsafe {
+        libc::umask(0o022);
+    }
+}
+
 /// Select the minimum supplementary groups for an authenticated native operation.
 ///
-/// Debian nested virtualization groups are granted only to sealed native modules
-/// advertising the native argument/context capability. Bash and other operations
-/// always run with an empty supplementary group list.
+/// Debian nested virtualization groups are granted only to Thot's own `libvirt/`,
+/// `ova/` and `libguestfs/` tests. Bash, the programs of a project and all other
+/// operations always run with an empty supplementary group list.
 ///
 /// # Parameters
 /// - `operation`: operation ID from the validated native request.
@@ -275,11 +284,12 @@ fn execution_group_names(
     if protected_credentials {
         return &["thot-credentials"];
     }
-    let native_context = capabilities
-        .iter()
-        .any(|capability| capability.id == "module.native-args-context" && capability.version >= 1);
+    let sealed_module = capabilities.iter().any(|capability| {
+        ["module.standalone-cli", native_test::CAPABILITY].contains(&capability.id.as_str())
+            && capability.version >= 1
+    });
     if !is_debian_provider
-        || !native_context
+        || !sealed_module
         || !["libvirt/", "ova/", "libguestfs/"]
             .iter()
             .any(|prefix| operation.starts_with(prefix))
@@ -478,6 +488,7 @@ pub async fn execute_task(
         command.process_group(0);
         unsafe {
             command.as_std_mut().pre_exec(move || {
+                use_test_umask();
                 if libc::setgroups(supplementary_groups.len(), supplementary_groups.as_ptr()) != 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -740,6 +751,7 @@ async fn execute_standalone(
                     return Err(io::Error::last_os_error());
                 }
             }
+            use_test_umask();
             if libc::setgroups(groups.len(), groups.as_ptr()) != 0
                 || libc::setgid(1001) != 0
                 || libc::setuid(1001) != 0
@@ -1380,6 +1392,16 @@ impl StageStore {
                     "file path escapes /work",
                 ));
             }
+            // Tests run as another account and must reach the file, whatever the umask is.
+            // They cannot list the folder.
+            let private = root.join(".thot");
+            for directory in canonical_parent
+                .ancestors()
+                .take_while(|directory| directory.starts_with(&private))
+            {
+                let mode = fs::metadata(directory)?.permissions().mode();
+                fs::set_permissions(directory, fs::Permissions::from_mode(mode | 0o011))?;
+            }
             if fs::symlink_metadata(&destination).is_ok() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -1569,15 +1591,74 @@ mod tests {
     /// This test takes no parameters.
     #[test]
     fn debian_libvirt_modules_receive_only_required_virtualization_groups() {
-        let native_context = PlatformCapability {
-            id: "module.native-args-context".into(),
-            version: 1,
-        };
+        for capability in ["module.native-args-context", "module.standalone-cli"] {
+            let sealed = [PlatformCapability {
+                id: capability.into(),
+                version: 1,
+            }];
+            for operation in [
+                "libvirt/import_ova",
+                "ova/inspect_disks",
+                "libguestfs/disk_info",
+            ] {
+                assert_eq!(
+                    execution_group_names(true, operation, &sealed),
+                    ["kvm", "libvirt", "libvirt-qemu"]
+                );
+                assert!(execution_group_names(false, operation, &sealed).is_empty());
+            }
+            for operation in ["extern/libvirt", "bash/run"] {
+                assert!(execution_group_names(true, operation, &sealed).is_empty());
+            }
+        }
+    }
 
-        assert_eq!(
-            execution_group_names(true, "libvirt/capture_boot", &[native_context]),
-            ["kvm", "libvirt", "libvirt-qemu"]
-        );
+    #[test]
+    fn tests_do_not_inherit_the_private_umask_of_the_agent() {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "umask"]);
+        unsafe {
+            command.pre_exec(|| {
+                libc::umask(0o077);
+                use_test_umask();
+                Ok(())
+            });
+        }
+        assert_eq!(command.output().unwrap().stdout, b"0022\n");
+    }
+
+    /// Let the test account open copied files when the agent creates private folders.
+    #[test]
+    fn copied_files_can_be_reached_by_the_test_account() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["inputs", "results"] {
+            // The Debian agent has umask 0077, so its folders start private.
+            let private = root.path().join(".thot").join(folder);
+            fs::create_dir_all(&private).unwrap();
+            for directory in [private.parent().unwrap(), &private] {
+                fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let chunk = StageFileChunkRequest {
+                task_id: format!("transfer-{folder}"),
+                file_path: format!("/work/.thot/{folder}/file"),
+                total_size: 3,
+                expected_sha256: format!("{:x}", Sha256::digest(b"abc")),
+                chunk_index: 0,
+                final_chunk: true,
+                bytes: b"abc".to_vec(),
+            };
+            assert!(
+                StageStore::new()
+                    .stage_at(chunk, root.path())
+                    .unwrap()
+                    .complete
+            );
+            for directory in [private.parent().unwrap(), &private] {
+                let mode = fs::metadata(directory).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o711);
+            }
+        }
     }
 
     #[test]
