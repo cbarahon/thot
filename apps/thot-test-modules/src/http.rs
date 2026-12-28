@@ -140,23 +140,23 @@ fn classify_reqwest(error: reqwest::Error) -> TransportError {
     }
 }
 
-pub fn run_cli() -> i32 {
+pub fn run_cli() -> std::process::ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = parse_options(&args).and_then(|options| execute(options, &mut ReqwestTransport));
     match result {
         Ok((0, out, err)) => {
             print!("{out}");
             eprint!("{err}");
-            0
+            std::process::ExitCode::SUCCESS
         }
         Ok((code, out, err)) => {
             print!("{out}");
             eprint!("{err}");
-            i32::from(code)
+            std::process::ExitCode::from(code)
         }
         Err((code, kind, message)) => {
             standalone::diagnostic(kind, message);
-            i32::from(code)
+            std::process::ExitCode::from(code)
         }
     }
 }

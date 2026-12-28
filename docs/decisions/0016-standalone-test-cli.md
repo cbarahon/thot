@@ -6,7 +6,7 @@
 
 Use the [standalone test CLI](../reference/tests-reference.md#standalone-cli-contract) for both kinds of executable. The engine resolves bindings, owns student and attempt identity and selects a verified implementation. The agent passes ordered short flags and named argument pairs, retains stdin for future data, supervises the process tree and captures raw output. Artifact-producing programs receive a caller-supplied output directory. Progress may use an optional separate descriptor. Tests require no Thot-specific context. Rust and SDK helpers are optional.
 
-The [exit-code table](../reference/tests-reference.md#exit-codes) is binding for internal tests and advisory for external programs. Keep launcher failures, test exits, observed child exits and academic judgments distinct. Apply [ADR 0003](0003-separate-observation-from-assessment.md) when evidence is unavailable. [ADR 0007](0007-native-tests-prefer-apis-over-cli.md) still governs how a test implements its measurement internally.
+The [exit-code table](../reference/tests-reference.md#exit-codes) is binding for internal tests and advisory for external programs. Code 115 means that the test itself crashed, for internal and external programs. Internal tests return it through a shared guard around their main function. Keep launcher failures, test exits, observed child exits and academic judgments distinct. Apply [ADR 0003](0003-separate-observation-from-assessment.md) when evidence is unavailable. [ADR 0007](0007-native-tests-prefer-apis-over-cli.md) still governs how a test implements its measurement internally.
 
 ## Migration
 

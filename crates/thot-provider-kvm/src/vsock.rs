@@ -5,6 +5,7 @@ use std::{
     fs,
     time::{Duration, Instant},
 };
+use thot_core::sandbox_protocol::{FailureKind, StepError};
 /// Bind a VSOCK listener on the host for one authenticated guest session.
 ///
 /// # Parameters
@@ -79,7 +80,7 @@ pub(super) fn accept_vsock(
     listener: &std::fs::File,
     timeout_seconds: u32,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<(std::fs::File, u32), String> {
+) -> Result<(std::fs::File, u32), StepError> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_seconds));
     loop {
@@ -88,8 +89,9 @@ pub(super) fn accept_vsock(
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(format!(
-                "guest agent did not connect over VSOCK within {timeout_seconds} seconds"
+            return Err(StepError::new(
+                FailureKind::Transport,
+                format!("guest agent did not connect over VSOCK within {timeout_seconds} seconds"),
             ));
         }
         let mut poll_fd = libc::pollfd {
@@ -107,7 +109,10 @@ pub(super) fn accept_vsock(
             if error.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
-            return Err(format!("cannot wait for guest VSOCK connection: {error}"));
+            return Err(StepError::new(
+                FailureKind::Transport,
+                format!("cannot wait for guest VSOCK connection: {error}"),
+            ));
         }
         let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of_val(&addr) as libc::socklen_t;
@@ -129,6 +134,9 @@ pub(super) fn accept_vsock(
         ) {
             continue;
         }
-        return Err(format!("cannot accept guest VSOCK connection: {error}"));
+        return Err(StepError::new(
+            FailureKind::Transport,
+            format!("cannot accept guest VSOCK connection: {error}"),
+        ));
     }
 }

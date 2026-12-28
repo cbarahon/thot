@@ -383,6 +383,82 @@ pub struct ExecuteTaskResult {
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_manifest: Option<OutputManifest>,
+    /// What went wrong when the test has no result. The text is only for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureKind>,
+}
+
+/// Cause of a step that has no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// The connection with the VM was lost or never started.
+    Transport,
+    /// A time limit was reached.
+    Timeout,
+    /// The VM had no memory, processes or space left.
+    Resource,
+    /// A request or an answer was not valid.
+    Contract,
+    /// Any other failure.
+    Internal,
+}
+
+/// Failure of a step, with its cause apart from the text that explains it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepError {
+    pub kind: FailureKind,
+    pub message: String,
+}
+
+impl StepError {
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// Tell whether doing the step again in a new VM can help.
+    pub fn retryable(&self) -> bool {
+        self.kind == FailureKind::Transport
+    }
+}
+
+impl std::fmt::Display for StepError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl From<String> for StepError {
+    fn from(message: String) -> Self {
+        Self::new(FailureKind::Internal, message)
+    }
+}
+
+impl From<&str> for StepError {
+    fn from(message: &str) -> Self {
+        Self::new(FailureKind::Internal, message)
+    }
+}
+
+impl From<StepError> for String {
+    fn from(error: StepError) -> Self {
+        error.message
+    }
+}
+
+/// Every failure to read or write a frame loses the connection. A frame that arrives
+/// complete but cannot be understood is a defect, and sending it again would not help.
+impl From<ProtocolError> for StepError {
+    fn from(error: ProtocolError) -> Self {
+        let kind = match &error {
+            ProtocolError::Io(_) => FailureKind::Transport,
+            _ => FailureKind::Contract,
+        };
+        Self::new(kind, error.to_string())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

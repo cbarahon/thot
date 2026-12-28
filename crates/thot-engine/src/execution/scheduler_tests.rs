@@ -94,6 +94,8 @@ struct Provider {
     root: PathBuf,
     /// Student whose guest never starts.
     unavailable: Option<&'static str>,
+    /// Cause for which the first start fails. The later ones work.
+    first_start: Mutex<Option<FailureKind>>,
     prepare_error: Option<&'static str>,
     prepare_delay: Duration,
     /// Time that every VM needs to start.
@@ -125,7 +127,7 @@ impl Guest for Session {
         offer: ModuleOffer,
         blobs: &BTreeMap<String, Vec<u8>>,
         _: Instant,
-    ) -> Result<()> {
+    ) -> StepResult<()> {
         for operation in &offer.operations {
             let blob = &blobs[&operation.executable_sha256];
             assert_eq!(blob.len() as u64, operation.length);
@@ -141,7 +143,11 @@ impl Guest for Session {
     ///
     /// - `input`: file identity captured for the delivery under test.
     /// - `_deadline`: unused because the fixture does no I/O.
-    fn publish_input(&mut self, input: &VerifiedInput, _deadline: Instant) -> Result<GuestInput> {
+    fn publish_input(
+        &mut self,
+        input: &VerifiedInput,
+        _deadline: Instant,
+    ) -> StepResult<GuestInput> {
         assert_eq!(input.staged_path, Path::new("/staging/attempt-1"));
         assert_eq!(input.bytes, 42);
         assert_eq!(input.delivery_id, "ova");
@@ -229,10 +235,13 @@ impl SandboxProvider for Provider {
         _: &Baseline,
         request: &StudentEnvironment,
         _: &mut dyn Ownership,
-    ) -> Result<Box<dyn Guest>> {
+    ) -> StepResult<Box<dyn Guest>> {
         self.events.lock().unwrap().push("create".into());
         if self.unavailable == Some(request.student_id.as_str()) {
             return Err("the VM did not start".into());
+        }
+        if let Some(kind) = self.first_start.lock().unwrap().take() {
+            return Err(StepError::new(kind, "no answer"));
         }
         std::thread::sleep(self.boot_delay);
         let (socket, mut peer) = UnixStream::pair().unwrap();
@@ -343,7 +352,7 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
                 }
                 Command::Acquire { test, attempt, .. } => {
                     if test == "acquire" && attempt == 1 {
-                        serde_json::json!({"available":false,"outcome":"platform_error","reason":"Input/output error"})
+                        serde_json::json!({"available":false,"outcome":"platform_error","reason":"Input/output error","retryable":true})
                     } else if test == "acquire" {
                         serde_json::json!({"available":true})
                     } else {
@@ -542,7 +551,6 @@ fn shared_delivery_is_republished_for_a_replacement_guest() {
         assert_eq!(parameters["ova"], "/verified/mounted.ova");
     }
     assert_eq!(events.lock().unwrap().as_slice(), ["publish", "publish"]);
-    assert!(retryable("frame I/O error: failed to fill whole buffer"));
 }
 
 #[test]
@@ -634,6 +642,7 @@ fn only_reserved_codes_and_crashes_mean_that_there_is_no_result() {
         timed_out: false,
         resource_exceeded: false,
         platform_error: false,
+        failure: None,
         cancelled: false,
         interrupted: false,
         truncated: false,
@@ -644,9 +653,12 @@ fn only_reserved_codes_and_crashes_mean_that_there_is_no_result() {
         (outcome, reason)
     };
     let no_result = ("platform_error", Some(ReasonCode::InfrastructureFailure));
+    let crash = ("platform_error", Some(ReasonCode::TestCrash));
     for code in 0..=255 {
         result.exit_code = Some(code);
-        let expected = if (101..=119).contains(&code) {
+        let expected = if code == 115 {
+            crash
+        } else if (101..=119).contains(&code) {
             no_result
         } else {
             ("completed", None)
@@ -656,7 +668,7 @@ fn only_reserved_codes_and_crashes_mean_that_there_is_no_result() {
     }
     result.exit_code = None;
     result.signal = Some(libc::SIGSEGV);
-    assert_eq!(outcome(&result), no_result);
+    assert_eq!(outcome(&result), crash);
     result.signal = None;
     result.exit_code = Some(101);
     result.cancelled = true;
@@ -670,9 +682,40 @@ fn only_reserved_codes_and_crashes_mean_that_there_is_no_result() {
     result.timed_out = false;
     result.interrupted = true;
     assert_eq!(outcome(&result).0, "interrupted");
-    assert!(!retryable(
-        "probable infrastructure error (101): interpreter missing"
-    ));
+}
+
+#[test]
+fn transport_retry_does_not_depend_on_the_message() {
+    for (kind, attempts) in [
+        (FailureKind::Transport, 2),
+        (FailureKind::Internal, 1),
+        (FailureKind::Resource, 1),
+        (FailureKind::Contract, 1),
+    ] {
+        let mut class = Class::new(&["acquire"]);
+        for node in class.plan["plan"]["nodes"].as_array_mut().unwrap() {
+            node["settings"]["retries"] = 1.into();
+        }
+        let result = class.execute(Provider {
+            first_start: Mutex::new(Some(kind)),
+            ..Provider::default()
+        });
+        assert_eq!(result, Ok(RunOutcome::Completed));
+        let students = crate::sandbox_repository::on_demand::expedients(&class.run()).unwrap();
+        let saved = &students[0].tests["acquire"];
+        assert_eq!(saved.len(), attempts, "{kind:?}");
+        let reason = if kind == FailureKind::Transport {
+            ReasonCode::RetryableTransport
+        } else {
+            ReasonCode::InfrastructureFailure
+        };
+        assert_eq!(saved[0].reason_code, Some(reason));
+        assert_eq!(saved[attempts - 1].outcome == "completed", attempts == 2);
+    }
+    // Texts that were once searched for no longer matter.
+    assert!(!StepError::from("Connection reset").retryable());
+    let lost = ProtocolError::Io(std::io::Error::other("any text"));
+    assert!(StepError::from(lost).retryable());
 }
 
 #[test]

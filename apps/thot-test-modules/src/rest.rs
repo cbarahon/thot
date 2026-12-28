@@ -13,18 +13,18 @@ use std::{
 };
 use thot_test_sdk::standalone;
 
-pub fn run_cli() -> i32 {
+pub fn run_cli() -> std::process::ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = parse_and_run(&args, &mut ReqwestTransport);
     match result {
         Ok((code, out, err)) => {
             print!("{out}");
             eprint!("{err}");
-            i32::from(code)
+            std::process::ExitCode::from(code)
         }
         Err((code, kind, message)) => {
             standalone::diagnostic(kind, message);
-            i32::from(code)
+            std::process::ExitCode::from(code)
         }
     }
 }

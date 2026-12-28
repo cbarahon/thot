@@ -13,6 +13,10 @@ use thot_core::native_test::{CHILD_RESULT_FD, CHILD_RESULT_PATH, ChildResult};
 use thot_test_sdk::standalone;
 
 fn main() -> ExitCode {
+    standalone::guard(run_main)
+}
+
+fn run_main() -> ExitCode {
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "bash/run")

@@ -71,7 +71,7 @@ impl Run {
                 "signal": attempt.filter(|_| !running).and_then(|attempt| attempt.signal),
                 "reason_code": attempt
                     .filter(|_| !running)
-                    .and_then(|attempt| attempt.reason_code())
+                    .and_then(|attempt| attempt.reason_code)
                     .and_then(|code| serde_json::to_value(code).ok()),
                 "process_diagnostic": attempt.filter(|_| !running).and_then(|attempt| attempt.process_diagnostic.as_deref()),
                 "output_cut": attempt.filter(|_| !running).map(|attempt| attempt.output_cut()).unwrap_or_default(),

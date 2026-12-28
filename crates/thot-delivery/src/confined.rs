@@ -1,5 +1,6 @@
 //! Purpose: Confine local delivery intake to one instance and atomically stage immutable copies.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
+use crate::{Stop, Stoppable, Stopped};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,27 +11,74 @@ use std::{
         unix::fs::OpenOptionsExt,
     },
     path::Path,
-    time::{Duration, Instant},
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Missing,
     InvalidInput,
     Inaccessible,
     PlatformError,
+    TimedOut,
+    Cancelled,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Failure {
     pub outcome: Outcome,
     pub reason: String,
+    /// The same request can work later, for example after a network folder comes back.
+    #[serde(default)]
+    transient: bool,
 }
+
+impl Failure {
+    fn new(outcome: Outcome, reason: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            reason: reason.into(),
+            transient: false,
+        }
+    }
+
+    /// Tell whether trying again can help.
+    pub fn retryable(&self) -> bool {
+        self.transient
+    }
+}
+
+impl From<Stopped> for Failure {
+    fn from(stopped: Stopped) -> Self {
+        let outcome = match stopped {
+            Stopped::Cancelled => Outcome::Cancelled,
+            Stopped::TimedOut => Outcome::TimedOut,
+        };
+        Self::new(outcome, stopped.to_string())
+    }
+}
+
 /// Classify a filesystem error without treating inaccessible paths as missing work.
 ///
 /// # Parameters
 /// - `error`: operating-system error raised while opening or staging an assignment.
 fn failure(error: std::io::Error) -> Failure {
+    if let Some(stopped) = Stopped::in_error(&error) {
+        return stopped.into();
+    }
+    let transient = matches!(
+        error.raw_os_error(),
+        Some(
+            libc::EIO
+                | libc::EAGAIN
+                | libc::ESTALE
+                | libc::ETIMEDOUT
+                | libc::ECONNRESET
+                | libc::ECONNREFUSED
+                | libc::EHOSTDOWN
+                | libc::EHOSTUNREACH
+                | libc::ENETUNREACH
+        )
+    );
     let outcome = match error.raw_os_error() {
         Some(libc::ENOENT) => Outcome::PlatformError,
         Some(libc::EACCES | libc::EPERM) => Outcome::Inaccessible,
@@ -40,6 +88,7 @@ fn failure(error: std::io::Error) -> Failure {
     Failure {
         outcome,
         reason: error.to_string(),
+        transient,
     }
 }
 /// Acquire a confined local assignment into a read-only, digest-verified run copy.
@@ -51,7 +100,7 @@ fn failure(error: std::io::Error) -> Failure {
 /// - `locator`: `file:` locator relative to that source.
 /// - `destination`: run-scoped staged file path that must not already exist.
 /// - `max_bytes`: maximum accepted file size.
-/// - `timeout`: total acquisition budget.
+/// - `stop`: time limit and cancellation signal.
 pub fn acquire(
     instance: &Path,
     group: &str,
@@ -59,13 +108,9 @@ pub fn acquire(
     locator: &str,
     destination: &Path,
     max_bytes: u64,
-    timeout: Duration,
+    stop: &Stop,
 ) -> Result<(u64, String), Failure> {
-    let deadline = Instant::now() + timeout;
-    let invalid = |reason: &str| Failure {
-        outcome: Outcome::InvalidInput,
-        reason: reason.into(),
-    };
+    let invalid = |reason: &str| Failure::new(Outcome::InvalidInput, reason);
     thot_core::on_demand::validate_local_path(source, "source").map_err(|error| invalid(&error))?;
     let relative = locator
         .strip_prefix("file:")
@@ -81,18 +126,13 @@ pub fn acquire(
         .open(instance)
         .map_err(|error| Failure {
             outcome: Outcome::Inaccessible,
-            reason: error.to_string(),
+            ..failure(error)
         })?;
     thot_core::on_demand::validate_id(group, "group").map_err(|error| invalid(&error))?;
     let combined = format!("instances/{group}/{source}/{relative}");
     let parts: Vec<_> = combined.split('/').collect();
     for (index, part) in parts.iter().enumerate() {
-        if Instant::now() >= deadline {
-            return Err(Failure {
-                outcome: Outcome::PlatformError,
-                reason: "acquisition timed out".into(),
-            });
-        }
+        stop.check()?;
         let part = std::ffi::CString::new(*part).map_err(|_| invalid("NUL in locator"))?;
         let flags = libc::O_RDONLY
             | libc::O_CLOEXEC
@@ -142,14 +182,12 @@ pub fn acquire(
         let mut digest = Sha256::new();
         let mut total = 0u64;
         let mut buffer = [0; 65536];
+        let mut input = Stoppable {
+            input: directory,
+            stop,
+        };
         loop {
-            if Instant::now() >= deadline {
-                return Err(Failure {
-                    outcome: Outcome::PlatformError,
-                    reason: "acquisition timed out".into(),
-                });
-            }
-            let count = directory.read(&mut buffer).map_err(failure)?;
+            let count = input.read(&mut buffer).map_err(failure)?;
             if count == 0 {
                 break;
             }
@@ -168,7 +206,10 @@ pub fn acquire(
             .map_err(failure)?;
         let mut verification = Sha256::new();
         std::io::copy(
-            &mut File::open(&temporary).map_err(failure)?,
+            &mut Stoppable {
+                input: File::open(&temporary).map_err(failure)?,
+                stop,
+            },
             &mut verification,
         )
         .map_err(failure)?;
@@ -199,18 +240,14 @@ pub fn acquire_directory(
     locator: &str,
     destination: &Path,
     limits: &thot_core::DeliveryLimits,
-    timeout: Duration,
+    stop: &Stop,
 ) -> Result<(u64, String), Failure> {
     use std::{
         collections::BTreeSet,
         os::unix::{fs::OpenOptionsExt, io::FromRawFd},
     };
 
-    let deadline = Instant::now() + timeout;
-    let invalid = |reason: &str| Failure {
-        outcome: Outcome::InvalidInput,
-        reason: reason.into(),
-    };
+    let invalid = |reason: &str| Failure::new(Outcome::InvalidInput, reason);
     thot_core::on_demand::validate_local_path(source, "source").map_err(|e| invalid(&e))?;
     let relative = locator
         .strip_prefix("file:")
@@ -227,9 +264,7 @@ pub fn acquire_directory(
         .map_err(failure)?;
     let combined = format!("instances/{group}/{source}/{relative}");
     for (index, component) in combined.split('/').enumerate() {
-        if Instant::now() >= deadline {
-            return Err(invalid("directory acquisition timed out"));
-        }
+        stop.check()?;
         let component = std::ffi::CString::new(component).map_err(|_| invalid("NUL in path"))?;
         let fd = unsafe {
             libc::openat(
@@ -244,10 +279,7 @@ pub fn acquire_directory(
                 if error.kind() == std::io::ErrorKind::NotFound
                     && index + 1 == combined.matches('/').count() + 1
                 {
-                    Failure {
-                        outcome: Outcome::Missing,
-                        reason: error.to_string(),
-                    }
+                    Failure::new(Outcome::Missing, error.to_string())
                 } else {
                     failure(error)
                 },
@@ -284,7 +316,7 @@ pub fn acquire_directory(
             &mut total_entries,
             &mut seen,
             limits,
-            deadline,
+            stop,
         )
         .map_err(failure)?;
         let output = builder.into_inner().map_err(failure)?;
@@ -305,8 +337,14 @@ pub fn acquire_directory(
             .set_permissions(fs::Permissions::from_mode(0o400))
             .map_err(failure)?;
         let mut digest = Sha256::new();
-        std::io::copy(&mut File::open(&temporary).map_err(failure)?, &mut digest)
-            .map_err(failure)?;
+        std::io::copy(
+            &mut Stoppable {
+                input: File::open(&temporary).map_err(failure)?,
+                stop,
+            },
+            &mut digest,
+        )
+        .map_err(failure)?;
         let hash = format!("{:x}", digest.finalize());
         fs::hard_link(&temporary, destination).map_err(failure)?;
         fs::remove_file(&temporary).map_err(failure)?;
@@ -331,7 +369,7 @@ fn append_directory(
     total_entries: &mut usize,
     seen: &mut std::collections::BTreeSet<String>,
     limits: &thot_core::DeliveryLimits,
-    deadline: Instant,
+    stop: &Stop,
 ) -> std::io::Result<()> {
     use std::{
         os::unix::{fs::MetadataExt, io::FromRawFd},
@@ -341,12 +379,7 @@ fn append_directory(
     let mut entries = fs::read_dir(entries_path)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        if Instant::now() >= deadline {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "directory acquisition timed out",
-            ));
-        }
+        stop.check().map_err(std::io::Error::other)?;
         let name = entry.file_name().into_string().map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -418,7 +451,7 @@ fn append_directory(
                 total_entries,
                 seen,
                 limits,
-                deadline,
+                stop,
             )?;
         } else if metadata.is_file() {
             *total_files = total_files.saturating_add(1);
@@ -436,7 +469,11 @@ fn append_directory(
             header.set_gid(0);
             header.set_mtime(0);
             header.set_cksum();
-            builder.append_data(&mut header, PathBuf::from(path), child)?;
+            builder.append_data(
+                &mut header,
+                PathBuf::from(path),
+                Stoppable { input: child, stop },
+            )?;
         } else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -456,14 +493,14 @@ impl crate::LocalFilesystemAgent {
     /// - `source`: validated local source path.
     /// - `locator`: relative `file:` assignment locator.
     /// - `destination`: exclusive run staging path.
-    /// - `timeout`: total acquisition budget.
+    /// - `stop`: time limit and cancellation signal.
     pub fn acquire_assignment(
         &self,
         group: &str,
         source: &str,
         locator: &str,
         destination: &Path,
-        timeout: Duration,
+        stop: &Stop,
     ) -> Result<(u64, String), Failure> {
         acquire(
             &self.root,
@@ -472,7 +509,7 @@ impl crate::LocalFilesystemAgent {
             locator,
             destination,
             self.limits.max_bytes,
-            timeout,
+            stop,
         )
     }
 
@@ -483,7 +520,7 @@ impl crate::LocalFilesystemAgent {
         source: &str,
         locator: &str,
         destination: &Path,
-        timeout: Duration,
+        stop: &Stop,
     ) -> Result<(u64, String), Failure> {
         acquire_directory(
             &self.root,
@@ -492,7 +529,7 @@ impl crate::LocalFilesystemAgent {
             locator,
             destination,
             &self.limits,
-            timeout,
+            stop,
         )
     }
 }
@@ -514,10 +551,7 @@ pub fn browse(
     relative: Option<&str>,
     max_entries: usize,
 ) -> Result<Vec<BrowseEntry>, Failure> {
-    let invalid = |reason: &str| Failure {
-        outcome: Outcome::InvalidInput,
-        reason: reason.into(),
-    };
+    let invalid = |reason: &str| Failure::new(Outcome::InvalidInput, reason);
     thot_core::on_demand::validate_id(group, "group").map_err(|e| invalid(&e))?;
     thot_core::on_demand::validate_local_path(source, "source").map_err(|e| invalid(&e))?;
     if source != "deliveries" && !source.starts_with("deliveries/") {
@@ -588,6 +622,18 @@ pub struct BrowseEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        sync::{Arc, atomic::AtomicBool},
+        time::Duration,
+    };
+
+    fn stop(seconds: u64) -> Stop {
+        Stop::after(
+            Duration::from_secs(seconds),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
     fn root() -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("thot-confined-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("instances/demo/deliveries/a b/deep")).unwrap();
@@ -606,7 +652,7 @@ mod tests {
             locator,
             &root.join("stage/input"),
             100,
-            Duration::from_secs(2),
+            &stop(2),
         )
     }
     #[test]
@@ -648,7 +694,7 @@ mod tests {
                 "file:a b/deep/script.sh",
                 &root.join("stage/tiny"),
                 2,
-                Duration::from_secs(1)
+                &stop(1)
             )
             .is_err()
         );
@@ -689,7 +735,7 @@ mod tests {
             "file:a b",
             &root.join("stage/first.tar"),
             &limits,
-            Duration::from_secs(2),
+            &stop(2),
         )
         .unwrap();
         let second = acquire_directory(
@@ -699,7 +745,7 @@ mod tests {
             "file:a b",
             &root.join("stage/second.tar"),
             &limits,
-            Duration::from_secs(2),
+            &stop(2),
         )
         .unwrap();
         assert_eq!(first, second);
@@ -743,7 +789,7 @@ mod tests {
                     "file:a b",
                     &destination,
                     &limit,
-                    Duration::from_secs(2),
+                    &stop(2),
                 )
                 .is_err()
             );
@@ -763,11 +809,58 @@ mod tests {
                 "file:a b",
                 &root.join("stage/linked.tar"),
                 &limits,
-                Duration::from_secs(2),
+                &stop(2),
             )
             .is_err()
         );
         assert!(!root.join("stage/linked.tar").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancel_and_time_limit_have_their_own_outcomes_and_leave_no_files() {
+        let root = root();
+        let cancelled = Stop::after(Duration::from_secs(9), Arc::new(AtomicBool::new(true)));
+        let late = stop(0);
+        let limits = thot_core::DeliveryLimits {
+            max_bytes: 64,
+            max_files: 4,
+        };
+        for (signal, outcome) in [(&cancelled, Outcome::Cancelled), (&late, Outcome::TimedOut)] {
+            let destination = root.join("stage/stopped");
+            let file = acquire(
+                &root,
+                "demo",
+                "deliveries",
+                "file:a b/deep/script.sh",
+                &destination,
+                100,
+                signal,
+            );
+            let directory = acquire_directory(
+                &root,
+                "demo",
+                "deliveries",
+                "file:a b",
+                &destination,
+                &limits,
+                signal,
+            );
+            for result in [file, directory] {
+                let failure = result.unwrap_err();
+                assert_eq!(failure.outcome, outcome);
+                assert!(!failure.retryable());
+            }
+            assert!(fs::read_dir(root.join("stage")).map_or(0, |entries| entries.count()) == 0);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_faults_of_the_storage_are_retryable() {
+        assert!(failure(std::io::Error::from_raw_os_error(libc::EIO)).retryable());
+        assert!(failure(std::io::Error::from_raw_os_error(libc::ESTALE)).retryable());
+        assert!(!failure(std::io::Error::from_raw_os_error(libc::ENOENT)).retryable());
+        assert!(!failure(std::io::Error::other("connection reset by peer")).retryable());
     }
 }

@@ -2,6 +2,7 @@
 //! Purpose: Carry durable engine commands between the local agent and the active run writer.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 mod agent;
+mod downloads;
 mod engine;
 pub use agent::{agent_main, launch, paths, request, supervisor_settings};
 pub use engine::engine_main;
@@ -72,6 +73,10 @@ pub enum Command {
         source: String,
         attempt: u32,
         timeout_ms: u64,
+    },
+    /// Stop the downloads of the run, now and later. The answer does not wait for them.
+    CancelAcquire {
+        run_id: String,
     },
     Release {
         run_id: String,
@@ -204,6 +209,33 @@ pub fn rpc(runtime: &Path, command: &Command) -> Result<Value> {
 /// Pause dispatch while the agent reconnects rather than losing a completed observation.
 pub fn durable_rpc(runtime: &Path, command: &Command) -> Result<Value> {
     loop {
+        match rpc(runtime, command) {
+            Err(error) if error.starts_with("agent transport:") => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Ask for a delivery again after a lost connection, unless the run was cancelled meanwhile.
+///
+/// # Parameters
+/// - `runtime`: folder that contains the socket of the local agent.
+/// - `command`: acquisition command.
+/// - `cancel`: cancellation signal of the run.
+pub(crate) fn acquire_rpc(
+    runtime: &Path,
+    command: &Command,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Value> {
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(serde_json::json!({
+                "available":false,"outcome":"cancelled","reason":"the run was cancelled",
+                "retryable":false
+            }));
+        }
         match rpc(runtime, command) {
             Err(error) if error.starts_with("agent transport:") => {
                 std::thread::sleep(std::time::Duration::from_millis(100));

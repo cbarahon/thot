@@ -1,14 +1,7 @@
 //! Purpose: Discover, inspect, retrieve, and match v1 project delivery sources from the Thot CLI.
 //! Author: Carlos; created 2026-12-13; last edited by Codex on 2026-12-15.
 
-use std::{
-    collections::BTreeSet,
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::Path,
-    sync::atomic::AtomicBool,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use thot_core::on_demand::{Installation, ResolvedProject};
 use thot_delivery::matching::{IntakeFile, RosterStudent, assignment_rows, match_files};
 
@@ -748,8 +741,7 @@ fn get(
         },
         Path::new(destination),
         &limits,
-        Instant::now() + Duration::from_secs(3600),
-        &AtomicBool::new(false),
+        &thot_delivery::Stop::after(Duration::from_secs(3600), Default::default()),
         &mut auth,
     )
     .map_err(|error| error.reason)?;

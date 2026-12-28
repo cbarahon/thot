@@ -4,7 +4,9 @@
 use super::PlatformCapability;
 use super::ProviderKind;
 use crate::{
-    on_demand::RelativePath, run_files::FileReference, sandbox_protocol::MAX_NATIVE_MODULE_BYTES,
+    on_demand::RelativePath,
+    run_files::FileReference,
+    sandbox_protocol::{MAX_NATIVE_MODULE_BYTES, StepError},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -231,7 +233,7 @@ pub trait Guest: Send {
         offer: crate::sandbox_protocol::ModuleOffer,
         blobs: &std::collections::BTreeMap<String, Vec<u8>>,
         deadline: std::time::Instant,
-    ) -> Result<(), String>;
+    ) -> Result<(), StepError>;
     /// Publish one verified delivery and wait for the guest's read-only digest acknowledgment.
     ///
     /// # Parameters
@@ -242,7 +244,7 @@ pub trait Guest: Send {
         &mut self,
         input: &VerifiedInput,
         deadline: std::time::Instant,
-    ) -> Result<GuestInput, String>;
+    ) -> Result<GuestInput, StepError>;
     /// Detach the guest mount after all consumers complete and before host release.
     ///
     /// # Parameters
@@ -316,7 +318,7 @@ pub trait SandboxProvider: Send + Sync {
         baseline: &Baseline,
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,
-    ) -> Result<Box<dyn Guest>, String>;
+    ) -> Result<Box<dyn Guest>, StepError>;
 }
 
 #[cfg(test)]

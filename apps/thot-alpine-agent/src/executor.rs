@@ -18,7 +18,7 @@ use thot_core::{
     sandbox_contracts::PlatformCapability,
     sandbox_protocol::{
         ExecuteTaskRequest, ExecuteTaskResult, ExecutionStatus, ExtractDirectoryInputRequest,
-        ModuleLaunch, OfferedOperation, StageFileChunkRequest, StageFileChunkResult,
+        FailureKind, ModuleLaunch, OfferedOperation, StageFileChunkRequest, StageFileChunkResult,
         output_attempt_id,
     },
 };
@@ -505,11 +505,7 @@ pub async fn execute_task(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if task.module.is_some() => {
-            return Ok(early_result(
-                &task,
-                ExecutionStatus::PlatformError,
-                &format!("cannot launch test module: {e}"),
-            ));
+            return Ok(start_failure(&task, "cannot launch test module: ", &e));
         }
         Err(e) => return Err(e.into()),
     };
@@ -652,6 +648,7 @@ pub async fn execute_task(
         interrupted: false,
         truncated,
         output_manifest,
+        failure: failure_of(execution),
     })
 }
 
@@ -793,11 +790,7 @@ async fn execute_standalone(
     let (status, stdout, stderr) = match result {
         Ok(result) => result,
         Err(error) => {
-            return Ok(early_result(
-                &task,
-                ExecutionStatus::PlatformError,
-                &error.to_string(),
-            ));
+            return Ok(start_failure(&task, "", &error));
         }
     };
     let timed_out = status.is_none();
@@ -854,6 +847,7 @@ async fn execute_standalone(
             Err(error) => {
                 result.status = ExecutionStatus::PlatformError;
                 result.platform_error = true;
+                result.failure = Some(FailureKind::Internal);
                 result.diagnostics = error;
             }
         }
@@ -1212,7 +1206,46 @@ pub(crate) fn early_result(
         interrupted: false,
         truncated: false,
         output_manifest: None,
+        failure: failure_of(status),
     }
+}
+
+/// Usual cause of a status without a result.
+///
+/// # Parameters
+/// - `status`: how the task ended.
+fn failure_of(status: ExecutionStatus) -> Option<FailureKind> {
+    match status {
+        ExecutionStatus::PlatformError => Some(FailureKind::Internal),
+        ExecutionStatus::TimedOut => Some(FailureKind::Timeout),
+        ExecutionStatus::Unsupported => Some(FailureKind::Contract),
+        _ => None,
+    }
+}
+
+/// Report a test that the VM could not start.
+///
+/// # Parameters
+/// - `task`: requested test.
+/// - `context`: text that explains the step.
+/// - `error`: failure given by the system.
+pub(crate) fn start_failure(
+    task: &ExecuteTaskRequest,
+    context: &str,
+    error: &io::Error,
+) -> ExecuteTaskResult {
+    let mut result = early_result(
+        task,
+        ExecutionStatus::PlatformError,
+        &format!("{context}{error}"),
+    );
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EAGAIN | libc::ENOMEM | libc::ENOSPC | libc::EMFILE | libc::ENFILE)
+    ) {
+        result.failure = Some(FailureKind::Resource);
+    }
+    result
 }
 
 /// Return the agent capabilities advertised during authentication.

@@ -190,7 +190,7 @@ impl Guest for Environment {
         offer: ModuleOffer,
         blobs: &std::collections::BTreeMap<String, Vec<u8>>,
         deadline: std::time::Instant,
-    ) -> Result<(), String> {
+    ) -> Result<(), StepError> {
         if offer.run_id != self.resource.run_id || offer.unit_id != self.resource.student_id {
             return Err("module offer is outside the authenticated student session".into());
         }
@@ -200,7 +200,8 @@ impl Guest for Environment {
                     return Err(format!(
                         "guest lacks module capability {}@{}",
                         required.id, required.version
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -216,7 +217,7 @@ impl Guest for Environment {
         &mut self,
         input: &thot_core::sandbox_contracts::provider::VerifiedInput,
         deadline: std::time::Instant,
-    ) -> Result<thot_core::sandbox_contracts::provider::GuestInput, String> {
+    ) -> Result<thot_core::sandbox_contracts::provider::GuestInput, StepError> {
         use std::os::unix::fs::PermissionsExt;
         let directory = self
             .share_directory
@@ -231,7 +232,8 @@ impl Guest for Environment {
         if share_mode & 0o055 != 0o055 {
             return Err(format!(
                 "guest input export root is not traversable (mode {share_mode:04o})"
-            ));
+            )
+            .into());
         }
         let staged = fs::symlink_metadata(&input.staged_path).map_err(|error| error.to_string())?;
         if staged.file_type().is_symlink()
@@ -267,7 +269,10 @@ impl Guest for Environment {
                 loop {
                     if std::time::Instant::now() >= deadline {
                         let _ = fs::remove_file(&published);
-                        return Err("read-only export copy exceeded its deadline".into());
+                        return Err(StepError::new(
+                            FailureKind::Timeout,
+                            "read-only export copy exceeded its deadline",
+                        ));
                     }
                     let count = source
                         .read(&mut buffer)
@@ -334,9 +339,8 @@ impl Guest for Environment {
                 filename,
                 sha256: input.sha256.clone(),
             }),
-        )
-        .map_err(|error| error.to_string())?;
-        match read_frame::<_, AgentResponse>(self.channel()).map_err(|error| error.to_string())? {
+        )?;
+        match read_frame::<_, AgentResponse>(self.channel())? {
             AgentResponse::InputMounted(response)
                 if response.run_id == run_id
                     && response.student_unit_id == student_id
@@ -348,7 +352,7 @@ impl Guest for Environment {
                     sha256: response.sha256,
                 })
             }
-            AgentResponse::ProtocolError(error) => Err(error.error_message),
+            AgentResponse::ProtocolError(error) => Err(error.error_message.into()),
             _ => Err("guest input publication acknowledgment mismatch".into()),
         }
     }
@@ -494,7 +498,7 @@ pub fn create(
     baseline: &Baseline,
     request: &StudentEnvironment,
     ownership: &mut dyn Ownership,
-) -> Result<Box<dyn Guest>, String> {
+) -> Result<Box<dyn Guest>, StepError> {
     config.validate()?;
     crate::verify_guest_network(config)?;
     if !matches!(
@@ -604,7 +608,7 @@ pub fn create(
         share_directory: share_directory.clone(),
         closed: false,
     };
-    let result = (|| {
+    let result = (|| -> Result<(), StepError> {
         fs::create_dir_all(runtime.join("overlays")).map_err(|error| error.to_string())?;
         sync(&runtime)?;
         fs::create_dir(&directory).map_err(|error| error.to_string())?;
@@ -643,7 +647,7 @@ pub fn create(
             )
         } != 0
         {
-            return Err(std::io::Error::last_os_error().to_string());
+            return Err(std::io::Error::last_os_error().to_string().into());
         }
         let mut random = [0u8; 32];
         File::open("/dev/urandom")
@@ -858,9 +862,8 @@ pub fn create(
                 nonce: nonce.clone(),
                 secret: token,
             }),
-        )
-        .map_err(|error| error.to_string())?;
-        match read_frame::<_, AgentResponse>(&mut stream).map_err(|error| error.to_string())? {
+        )?;
+        match read_frame::<_, AgentResponse>(&mut stream)? {
             AgentResponse::Handshake(response)
                 if response.protocol_version == ALPINE_PROTOCOL_VERSION
                     && response.nonce == nonce
@@ -890,7 +893,7 @@ pub fn create(
                         .iter()
                         .any(|capability| capability.id == required && capability.version == 1)
                     {
-                        return Err(format!("guest lacks required capability {required}@1"));
+                        return Err(format!("guest lacks required capability {required}@1").into());
                     }
                 }
                 if config.input_mode == "share"
@@ -912,20 +915,20 @@ pub fn create(
     match result {
         Ok(()) => Ok(Box::new(guest)),
         Err(error) => {
-            let diagnostic = if error.contains("did not connect over VSOCK") {
+            let diagnostic = if guest.stream.is_none() && error.retryable() {
                 capture_cloud_init_output(&guest.config, &guest.resource.uuid, &guest.overlay())
                     .ok()
             } else {
                 None
             };
             if let Err(cleanup) = guest.close(ownership) {
-                return Err(format!(
-                    "{error}; cleanup requires reconciliation: {cleanup}"
-                ));
+                // The old VM may still exist, so another one must not replace it.
+                return Err(format!("{error}; cleanup requires reconciliation: {cleanup}").into());
             }
             match diagnostic {
-                Some(diagnostic) if !diagnostic.is_empty() => Err(format!(
-                    "{error}; guest cloud-init output tail: {diagnostic}"
+                Some(diagnostic) if !diagnostic.is_empty() => Err(StepError::new(
+                    error.kind,
+                    format!("{error}; guest cloud-init output tail: {diagnostic}"),
                 )),
                 _ => Err(error),
             }

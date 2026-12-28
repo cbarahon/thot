@@ -4,6 +4,13 @@
 set -euo pipefail
 # Print an installer error and terminate before changing installed files.
 fail(){ echo "thot installer: $*" >&2; exit 1; }
+# Warn when a run is active, because it reads the programs that are about to be replaced.
+# The parameter is the folder with the state of the processes, which only the tests change.
+warn_active_run(){
+ if grep -qsx thot-engine "${1:-/proc}"/[0-9]*/comm; then
+  echo "thot installer: warning: a Thot run is active on this computer. Its remaining tests can fail when its programs are replaced. Next time, let the run finish or stop it with 'thot cancel' first." >&2
+ fi
+}
 [[ $(id -u) == 0 ]] || fail "run the installer as root; assessment itself runs as your ordinary account"
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail "this distribution requires x86-64 Linux"
 if [[ ${1:-} == --uninstall ]]; then
@@ -83,6 +90,7 @@ for binary in thot thot-engine; do
  dependency_report=$(ldd "$stage_dir/$binary" 2>&1) || fail "cannot inspect runtime libraries for $binary"
  [[ $dependency_report != *"not found"* ]] || fail "install missing runtime libraries for $binary: $dependency_report"
 done
+warn_active_run
 install -d -m755 /usr/local/bin /usr/local/share/thot/plan-catalog /usr/local/share/thot/native/builtin /etc/systemd/user /etc/thot/platforms
 for binary in thot thot-engine; do
  install -m755 "$stage_dir/$binary" "/usr/local/bin/$binary.new"

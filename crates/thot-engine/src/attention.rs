@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use thot_core::run_files::{ReasonCode, legacy_reason_code};
+use thot_core::run_files::ReasonCode;
 
 use crate::{grading::reports_infrastructure, recovery, sandbox_repository::on_demand::Expedient};
 
@@ -83,9 +83,7 @@ pub(crate) fn needs_attention(plan: &Value, student: &Expedient) -> Vec<Attentio
             let reason_code = match recovery::latest_attempt(student, test) {
                 None => ReasonCode::InfrastructureFailure,
                 Some(attempt) => {
-                    let reason = attempt.reason_code.or_else(|| {
-                        legacy_reason_code(&attempt.outcome, attempt.process_diagnostic.as_deref())
-                    });
+                    let reason = attempt.reason_code;
                     if !reports_infrastructure(attempt)
                         || attempt.outcome == "invalid_input"
                             && reason == Some(ReasonCode::StudentInputUnavailable)
@@ -93,12 +91,7 @@ pub(crate) fn needs_attention(plan: &Value, student: &Expedient) -> Vec<Attentio
                         return None;
                     }
                     reason
-                        .filter(|reason| {
-                            !matches!(
-                                reason,
-                                ReasonCode::TestFailure | ReasonCode::ExternalStatusReview
-                            )
-                        })
+                        .filter(|reason| *reason != ReasonCode::TestFailure)
                         .unwrap_or(ReasonCode::InfrastructureFailure)
                 }
             };

@@ -7,6 +7,10 @@ const MAX_BYTES: u64 = 62 * 1024 * 1024;
 static CHUNK: [u8; 64 * 1024] = [0xA5; 64 * 1024];
 
 fn main() -> ExitCode {
+    standalone::guard(run_main)
+}
+
+fn run_main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let parsed = || -> Result<(u64, String), String> {
         let options = standalone::named(&args, &["size_bytes", "output_dir"])?;

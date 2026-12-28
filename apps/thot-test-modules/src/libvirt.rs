@@ -227,6 +227,10 @@ fn seed_uefi_variables(
 /// # Parameters
 /// This method uses the current instance as its receiver, or accepts no explicit parameters.
 fn main() -> ExitCode {
+    standalone::guard(run_main)
+}
+
+fn run_main() -> ExitCode {
     if std::env::args_os().nth(1).is_some() {
         run_cli()
     } else {

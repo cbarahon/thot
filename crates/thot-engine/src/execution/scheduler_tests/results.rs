@@ -57,6 +57,7 @@ pub(super) fn respond(
                 timed_out: answer.timed_out,
                 resource_exceeded: false,
                 platform_error: false,
+                failure: None,
                 cancelled: false,
                 interrupted: false,
                 truncated: answer.cut,
