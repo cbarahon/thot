@@ -1,5 +1,7 @@
 # ADR 0009: Automated Boot Capture and Deferred `from_result` Parameter Binding
 
+**Status:** current. The project format named here (`thot.dev/v4`) was replaced by [`thot.assessment/v1`](../configuration.md); `from_result` and `libvirt/boot_capture` work in it.
+
 ## Context
 
 Evaluating multiboot student OVAs (Arch, Windows, optional Alpine) requires (1) driving pre-import targeted OS probes from dynamically discovered partition numbers without writing custom cross-test hacks, and (2) reliably capturing the boot menu and post-selection OS screens without modifying the imported base disks.

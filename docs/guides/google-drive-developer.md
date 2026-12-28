@@ -1,13 +1,19 @@
-# Google Drive OAuth: developer and release setup
+# Google Drive: register the client
 
-Thot's intended distribution model uses **one OAuth Desktop client registered
-by the Thot developer**, with each professor independently consenting to access
-their own Drive. The developer creates the Google Cloud project; professors do
-not. The client identifies Thot, whereas each professor's access and refresh
-tokens authorize that professor's account. A developer's own tokens cannot
-authorize another person's Drive.
+To read Google Drive, Thot needs an **OAuth Desktop client**: an identity that Google gives to a program. **Thot does not include one**, so somebody must register it once. The same client can serve several professors. Each of them then gives access to their own Drive; the client alone gives access to nothing.
 
-Builds can bundle a Desktop client using `THOT_GDRIVE_CLIENT_FILE` pointing to Google's JSON, or the `THOT_GDRIVE_CLIENT_ID` and `THOT_GDRIVE_CLIENT_SECRET` build environment variables. A single JSON file in the ignored `secrets/` directory is detected locally. GitHub releases build on GitHub and require repository Actions secrets named `THOT_GDRIVE_CLIENT_ID` and `THOT_GDRIVE_CLIENT_SECRET`; local files are not transferred. Runtime environment variables override bundled values. Professor tokens stay private. Live OAuth and Drive transfer still require qualification.
+## Give the client to Thot
+
+Set these two variables in the session where you use `thot`, for example in `~/.profile`, and log in again:
+
+```sh
+export THOT_GDRIVE_CLIENT_ID="....apps.googleusercontent.com"
+export THOT_GDRIVE_CLIENT_SECRET="..."
+```
+
+Thot keeps the access that each professor gives in `~/.config/thot/google-drive-token.json`, which only that account can read. Another path can be set with `THOT_GDRIVE_TOKEN_FILE`. To use another client or Google account, delete that file and give access again.
+
+[Collecting submissions](delivery-agents.md) explains the rest of the use.
 
 ## Development and testing: fastest pilot
 
@@ -29,8 +35,7 @@ Builds can bundle a Desktop client using `THOT_GDRIVE_CLIENT_FILE` pointing to G
    children; it currently ignores nested folders.
 4. In **Clients**, create an OAuth client of type **Desktop app**. Record its
    client ID and client secret. Do not use a web, device, service-account or
-   Personal-mode client for these current instructions. Bundle the client when building Thot as described above.
-   Do not give them your personal access or refresh token.
+   Personal-mode client for these current instructions. Give both values to each professor, but never your personal access or refresh token.
 5. Ask the professor to authorize as the added test user, list a folder and
    download one test file. Then test a full run and repeat after token expiry.
    Record success or failure without sharing client secrets, authorization URLs,
@@ -61,9 +66,8 @@ test client as a substitute for production readiness. See Google's [Drive
 scope guide](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
 and [verification guidance](https://support.google.com/cloud/answer/13463073?hl=en).
 
-The release supplies the registered Desktop client as an
-application default, while retaining a documented override for development or
-self-hosted clients. Configure GitHub Actions secrets before publishing. Google treats installed applications as public clients: a
+Thot could then include the client, so that professors need no setup. This is an
+[open question](../architecture-questions.md). Google treats installed applications as public clients: a
 distributed client secret can be recovered whether it is in a binary or a
 shipped configuration file. It identifies the app and must not be relied on
 as a confidential server secret. Follow Google's credential-handling policies
@@ -74,8 +78,8 @@ and [OAuth policies](https://developers.google.com/identity/protocols/oauth2/pol
 Keep individual professor tokens private and outside project configuration,
 source control, images, logs, results and guests. Plan client rotation and
 re-consent: the current cache rejects a different configured client ID and a
-refresh token is tied to the client that obtained it. The existing override
-uses environment variables; automatic rotation, account selection and
+refresh token is tied to the client that obtained it. The client is set
+with environment variables; automatic rotation, account selection and
 any guided login command are **not implemented**. No developer token should be
 embedded or shared. Verification does not override an institution's app policy.
 
@@ -90,13 +94,8 @@ current `drive.readonly` choice is read-only but broad across the account.
 See [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
 and [desktop Picker](https://developers.google.com/workspace/drive/picker/guides/desktop-mobile-picker).
 
-Today the callback listens on a random localhost port on the machine running
-the interactive command. For a headless host, authorize on a desktop using the
-same client, then securely transfer the token cache to the host and protect it;
-for a container, use persistent private storage. This is a manual workaround,
-not a built-in transfer flow. A browser on another machine cannot reach the
-headless host's localhost without a correctly configured tunnel or port
-forwarding. Thot has no guided tunnel or fixed-port container workflow today.
+Google answers to a random local port of the computer where Thot runs. If that
+computer has no browser, use an [SSH tunnel](delivery-agents.md).
 Google's device-code flow supports `drive.file` but **not** `drive.readonly`,
 so it cannot replace the current flow without changing the scope and file
 selection model. A browser is still needed somewhere for consent. See

@@ -1,5 +1,7 @@
 # ADR 0006: Add `kvm-debian` Provider for Multiboot and Libguestfs Workflows
 
+**Status:** current. The Debian version is no longer fixed: [ADR 0018](0018-image-selection.md) uses the current stable release.
+
 ## Context
 
 Multiboot OVA screening requires `virt-filesystems`, `virt-inspector`, `guestfish`, filesystem/registry inspection (`ext4`, `Btrfs`, `NTFS`, `hivex`), and Tesseract OCR inside the sandbox. Stable Alpine Linux repositories do not provide `virt-filesystems` or `virt-inspector` (and `edge/testing` lacks both and is unsuitable for a stable baseline).
@@ -17,4 +19,4 @@ Adopt **Alternative 3**: add `kvm-debian` (`profile: debian-libvirt`) alongside 
 ## Consequences
 
 - **Positive**: Uses maintained Debian 13 stable packages (`guestfs-tools`, `libguestfs-tools`, `guestfish`, `tesseract-ocr`, `libvirt`, `ovmf`), keeps all tests for a student inside one single-provider sequential run, and avoids expanding host-side image-parser attack surface.
-- **Negative**: Requires maintaining two guest platform lifecycles (`apt-get`/systemd/GRUB2 vs. `apk`/OpenRC/extlinux), produces a larger baseline image footprint than Alpine, and temporarily dispatches through `thot-kvm-alpine` until providers are wired behind `SandboxProvider`.
+- **Negative**: Requires maintaining two guest platform lifecycles (`apt-get`/systemd/GRUB2 vs. `apk`/OpenRC/extlinux) and produces a larger baseline image footprint than Alpine.

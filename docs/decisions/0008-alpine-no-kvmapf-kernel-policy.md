@@ -1,5 +1,7 @@
 # ADR 0008: Persist `no-kvmapf` on the Alpine Nested-KVM Guest Kernel
 
+**Status:** current.
+
 ## Context
 
 During nested-KVM execution inside the `kvm-alpine` outer guest, host KVM logs showed outer guest vCPUs stalling in `kvm_async_pf_task_wait_schedule`. Testing on Debian 13 (`kvm-debian`) showed nested KVM domains starting cleanly without this stall.

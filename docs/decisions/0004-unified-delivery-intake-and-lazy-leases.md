@@ -1,8 +1,6 @@
 # ADR 0004: Unified Read-Only Delivery Intake and Lazy `InputLease` Staging
 
-## Status Note
-
-This ADR describes the currently implemented `crates/thot-delivery` intake contract. Under the target on-demand architecture (see [ADR 0011](0011-deliverable-lifecycle-as-workflow-tests.md) and the [Migration Plan](../migration-plan.md)), deliverable acquisition and release will evolve from a separate delivery-agent subsystem into explicit workflow tests integrated into the engine's dependency graph.
+**Status:** replaced by [ADR 0011](0011-deliverable-lifecycle-as-workflow-tests.md) (collecting submissions is part of the workflow) and [ADR 0015](0015-instance-deliveries.md) (exact locations instead of file names). Still valid: sources are only read, and every copy is checked with SHA-256.
 
 ## Context
 

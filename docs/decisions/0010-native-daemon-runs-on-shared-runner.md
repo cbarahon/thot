@@ -1,5 +1,7 @@
 # ADR 0010: Execute `thotd` Native Sandbox Runs on the Shared Runner with Projections
 
+**Status:** replaced. The `thotd` daemon was retired. [ADR 0014](0014-detached-run-supervision-and-recovery.md) describes how runs work now. Report views for students and export are a [future idea](../future-ideas.md).
+
 ## Context
 
 `thotd` historically ran only legacy VirtualBox VM activity projects (`vm_activity_runs`). Adding HTTP API support for `SandboxProject` evaluations (`thot.dev/v2`–`v4`) risked duplicating execution logic or creating an incompatible translation layer into legacy VirtualBox activities.

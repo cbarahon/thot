@@ -1,5 +1,7 @@
 # ADR 0007: Native Test Modules Prefer Library APIs Over CLI Wrappers
 
+**Status:** current. It is a guideline for new internal tests; `qemu-img`, `virsh` and similar programs are still used where a library is not practical.
+
 ## Context
 
 Several native test modules invoke external command-line utilities (`virt-filesystems`, `virt-inspector`, `guestfish`) and parse their text/CSV/XML output, coupling module reliability to CLI flag semantics and output formatting across distributions.

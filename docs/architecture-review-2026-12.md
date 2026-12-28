@@ -2,7 +2,7 @@
 
 Reviewed revision: `6732bfe` (2026-12-24). Review date: 2026-12-26.
 
-This review covers the on-demand architecture as it now exists in code. The earlier [architecture review](architecture-review.md) covers the proof of concept, and the [migration closure plan](on-demand-architecture-migration/007-migration-closure.md) holds decisions C01–C14. This document refers to those records where they overlap.
+This review covers the on-demand architecture as it now exists in code. The earlier [architecture review](history/architecture-review-poc.md) covers the proof of concept, and the [migration closure plan](history/on-demand-architecture-migration/007-migration-closure.md) holds decisions C01–C14. This document refers to those records where they overlap.
 
 [Decisions](#5-decisions) keeps the options, the maintainer's answers and the discussion. The [summary table](#6-decision-summary) lists the results on one page.
 
@@ -171,7 +171,7 @@ Decision: [D11](#d11-how-should-test-crashes-be-reported).
 | Debian support | [Deployment notes](../deploy/ON_DEMAND.md) say not to use `kvm-debian` for students yet | It ships, and an OVA run has passed | See D12 |
 | Contributor rules | [AGENTS.md](../AGENTS.md) names `thot-api`, `thot-runner`, `thotd` and VirtualBox | None are in the active workspace | Update it |
 | ADR status | ADRs 0001–0009 have no status section; 0011–0014 are labelled as targets | Much of 0011–0014 is built | Add a uniform status and "superseded by" field |
-| Broken links | `on-demand-architecture-migration/migration-plan.md` is linked from many pages; `deploy/sandbox-defaults.yaml` and three other files are also missing | The general plan is at [`docs/migration-plan.md`](migration-plan.md) | Fix the links and check them in CI |
+| Broken links | `on-demand-architecture-migration/migration-plan.md` is linked from many pages; `deploy/sandbox-defaults.yaml` and three other files are also missing | The general plan is at [`docs/migration-plan.md`](history/migration-plan.md) | Fix the links and check them in CI |
 
 Vocabulary also varies: *group* and *instance*, *test* and *workflow node*, *delivery* and *deliverable*. The [domain model](domain-model.md) should choose one term for each.
 
@@ -768,7 +768,7 @@ Comments:
 | D16 | Engine restructuring | After D1–D5 | Approved | 2026-12-26 |
 | D17 | Tests blocked by a failed test | Count as not met | Approved | 2026-12-26 |
 
-The register in the [closure plan](on-demand-architecture-migration/007-migration-closure.md) also needs attention. C01–C07 have no box ticked, although C01–C05 are recorded there as implemented.
+The register in the [closure plan](history/on-demand-architecture-migration/007-migration-closure.md) also needs attention. C01–C07 have no box ticked, although C01–C05 are recorded there as implemented.
 
 ## 7. Suggested order of work
 

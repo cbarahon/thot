@@ -1,6 +1,6 @@
 # 006 · Prepare assessment instances from rosters and submissions
 
-**Approved for implementation · 2026-12-20.** [ADR 0017](../decisions/0017-automated-instance-preparation.md) records the decision. The [configuration reference](../configuration.md#automated-instance-preparation) specifies the YAML and JSONPath forms.
+**Approved for implementation · 2026-12-20.** [ADR 0017](../../decisions/0017-automated-instance-preparation.md) records the decision. The [configuration reference](../../configuration.md#automated-instance-preparation) specifies the YAML and JSONPath forms.
 
 ## Goal and baseline
 
@@ -78,7 +78,7 @@ Nom,Cognoms,Adreça electrònica,web_ip,api_ip
 Alex,Example,alex@example.org,https://web.example.org,https://api.example.org/prod
 ```
 
-Import every non-identity column by its exact header. No property declarations or renaming in `assessment.yaml`. Derive required inputs from the consumers and their parameter contracts. A new unused column still appears in the generated instance. Use `$.student.properties.web_ip` for the five HTTP nodes and `$.student.properties.api_ip` for the eleven REST nodes. The simple aliases `$.student.web_ip` and `$.student.api_ip` also work. Test and evaluation parameters resolve against the same student's frozen record. See [CSV and student JSONPath](../configuration.md#csv-and-student-jsonpath) for typed comparisons, escaping and missing values.
+Import every non-identity column by its exact header. No property declarations or renaming in `assessment.yaml`. Derive required inputs from the consumers and their parameter contracts. A new unused column still appears in the generated instance. Use `$.student.properties.web_ip` for the five HTTP nodes and `$.student.properties.api_ip` for the eleven REST nodes. The simple aliases `$.student.web_ip` and `$.student.api_ip` also work. Test and evaluation parameters resolve against the same student's frozen record. See [CSV and student JSONPath](../../configuration.md#csv-and-student-jsonpath) for typed comparisons, escaping and missing values.
 
 For the 18-row acceptance fixture, expect 15 frontend values and 14 API values. Report 14 ready, one frontend-only and three missing both. Keep all 18 students. The frontend-only student runs the five frontend tests. The three without endpoints issue no requests. Missing endpoints never borrow another student's destination. No missing-file warnings apply. Report availability separately from actual test outcomes. Additional fixtures cover API-only students, invalid URLs and repeated destinations on tests that mutate shared state.
 
@@ -166,5 +166,5 @@ test. Live Drive consent, a full OVA guest and approved RoomBook booking
 writes on fresh disposable endpoints also remain open. No student service
 was contacted for qualification.
 
-See the [professor workflow](../guides/professor.md) and
-[upgrade and rollback instructions](../development-and-operations.md#upgrading-and-rolling-back-generated-instances).
+See the [professor workflow](../../guides/professor.md) and
+[upgrade and rollback instructions](../../../deploy/ON_DEMAND.md#update).

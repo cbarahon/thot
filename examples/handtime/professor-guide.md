@@ -38,8 +38,8 @@ fixture uses deterministic idempotency for cart, order and contact writes.
 
 ## Run and inspect
 
-From the project directory, run `thot validate`, `thot run`, `thot status`,
-`thot log` and `thot report`. Collections publish `response.body` and redacted
+From the project directory, run `thot validate`, `thot run`, `thot status`
+and `thot report`. Collections publish `response.body` and redacted
 `response.json` artifacts, bounded to 8 MiB and 1 MiB respectively. Keep
 response artifacts private because they can contain application data.
 

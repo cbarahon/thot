@@ -1,10 +1,10 @@
 # ADR 0017 — Automated assessment instance preparation
 
-**Accepted for implementation.** [Migration plan 006](../on-demand-architecture-migration/006-instance-flow-plan.md) tracks delivery. The [configuration contract](../configuration.md#automated-instance-preparation) defines the inputs.
+**Status:** current and implemented. [Plan 006](../history/on-demand-architecture-migration/006-instance-flow-plan.md) records how. The [configuration contract](../configuration.md#automated-instance-preparation) defines the inputs.
 
 ## Context
 
-An instructor may receive only a spreadsheet of deployed endpoints, only submissions with a roster, or a mixture. The current intake command couples roster generation to file matching. The on-demand planner accepts only one application-specific URL property. A CSV-only directory can therefore fail discovery before the professor can prepare it.
+Before this decision, the intake command joined the student list to the matching of files. An instructor may receive only a spreadsheet of deployed endpoints, only submissions with a roster, or a mixture. The planner accepted only one property with a URL, and an instance with only a CSV file could not be used.
 
 ## Decision
 

@@ -1,6 +1,6 @@
 # Case 3 — Complete test migration
 
-**Status:** Sprint 12 package inventory, full local checks, release archive verification and an installed Alpine workflow are recorded in [Sprint 12 release evidence](sprint-12-release-evidence.md). Sprints 1–11 have per-sprint records; the [migration map](../reference/tests/migration-map.md) covers legacy interfaces and examples. The release gate remains open: the current Alpine workflow is being qualified, Debian OVA/disk qualification is incomplete, and VirtualBox remains unavailable because the supplied host has no VirtualBox installation or isolated boundary. This plan covers the [approved standalone CLI](../reference/tests-reference.md#standalone-cli-contract), [ADR 0016](../decisions/0016-standalone-test-cli.md), [assessment configuration](../configuration.md#ordered-workflow-and-test-settings) and all test operations identified below. The previous [Bash](001-bash-hello-world_migration-plan.md) and [OVA](002-ova-screening-kvm-debian_plan.md) cases supply regression workflows.
+**Status:** Sprint 12 package inventory, full local checks, release archive verification and an installed Alpine workflow are recorded in [Sprint 12 release evidence](sprint-12-release-evidence.md). Sprints 1–11 have per-sprint records; the [migration map](../test-migration-map.md) covers legacy interfaces and examples. The release gate remains open: the current Alpine workflow is being qualified, Debian OVA/disk qualification is incomplete, and VirtualBox remains unavailable because the supplied host has no VirtualBox installation or isolated boundary. This plan covers the [approved standalone CLI](../../reference/tests-reference.md#standalone-cli-contract), [ADR 0016](../../decisions/0016-standalone-test-cli.md), [assessment configuration](../../configuration.md#ordered-workflow-and-test-settings) and all test operations identified below. The previous [Bash](001-bash-hello-world_migration-plan.md) and [OVA](002-ova-screening-kvm-debian_plan.md) cases supply regression workflows.
 
 ## Baseline and completion target
 
@@ -19,7 +19,7 @@ Compared local `main` at `45d01b5` (also the local `origin/main` tracking ref) a
 
 ### Audit method
 
-Compare the `operations` maps in all three revisions of `packaging/native-tests/*.json` with `planner_outputs` on this branch. Check the actual dispatchers in `apps/thot-test-modules/src/` and the fixed contract list in [core planning](../../crates/thot-core/src/sandbox_contracts/planning.rs). On main also review `crates/thot-engine/src/tests/mod.rs` and its adapters, `crates/thot-test-logic/src/`, `apps/thot-virtualbox-agent/src/agent.rs` and `examples/*/extern/`. Use `git show 45d01b5:<path>` for sources absent here. Repeat the comparison before release and record new differences.
+Compare the `operations` maps in all three revisions of `packaging/native-tests/*.json` with `planner_outputs` on this branch. Check the actual dispatchers in `apps/thot-test-modules/src/` and the fixed contract list in [core planning](../../../crates/thot-core/src/sandbox_contracts/planning.rs). On main also review `crates/thot-engine/src/tests/mod.rs` and its adapters, `crates/thot-test-logic/src/`, `apps/thot-virtualbox-agent/src/agent.rs` and `examples/*/extern/`. Use `git show 45d01b5:<path>` for sources absent here. Repeat the comparison before release and record new differences.
 
 The following read-only audit reproduces the package comparison from the repository root. Supply the intended release revision in place of `1426065` for later audits.
 
@@ -48,7 +48,7 @@ PY
 
 ## Operation backlog
 
-Sprint numbers indicate the first required acceptance milestone. All executable rows also require the common contract and final release gates. Provider assignments below are proposed qualification targets. The current [operation reference](../reference/tests-reference.md) records shipped availability.
+Sprint numbers indicate the first required acceptance milestone. All executable rows also require the common contract and final release gates. Provider assignments below are proposed qualification targets. The current [operation reference](../../reference/tests-reference.md) records shipped availability.
 
 ### Existing branch operations
 
@@ -88,7 +88,7 @@ Sprint numbers indicate the first required acceptance milestone. All executable 
 
 ### Pending migration from handtime-use-case
 
-The HandTime catalog contains all 22 main IDs plus the five below. Inspect `6aa364e:packaging/native-tests/{http,rest}.json` and `6aa364e:apps/thot-test-modules/src/{http,rest,http_session,http_evidence}.rs`. The branch also changes Cargo dependencies, agent capabilities, release automation and installation. The [example](../../examples/handtime/configuration.thot.yaml) is already present here in the older format. Its workflow nodes reuse operations and do not increase the count.
+The HandTime catalog contains all 22 main IDs plus the five below. Inspect `6aa364e:packaging/native-tests/{http,rest}.json` and `6aa364e:apps/thot-test-modules/src/{http,rest,http_session,http_evidence}.rs`. The branch also changes Cargo dependencies, agent capabilities, release automation and installation. The [example](../../../examples/handtime/configuration.thot.yaml) is already present here in the older format. Its workflow nodes reuse operations and do not increase the count.
 
 | Operation | Sprint | Source and acceptance target |
 | --- | --- | --- |
@@ -138,7 +138,7 @@ Start from the inventory. Defer disk and VM fixtures to sprints 9–11. Capture 
 - Build an argument vector without a shell. Emit the operation selector only for multi-operation binaries, then short switches in user order, then `--parameter_name value` pairs sorted by ASCII name. Preserve underscores, UTF-8, empty values, spaces and leading dashes. Repeat list options in order, omit empty lists, encode booleans explicitly and structured values as compact JSON. Append `--output_dir PATH` only for declared artifacts. Bound argument sizes before spawn.
 - Freeze the selected interface, executable bytes or immutable verified reference, hashes, bindings, flags, resource settings and outputs in the execution plan. Include them in digest and recovery validation. Resolve attempt-local paths at dispatch. Never put secrets in arguments or snapshots.
 
-**Exit:** Golden vectors reproduce the [reference example](../reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments) exactly. Invalid plans fail before guest allocation. Changing a flag, executable or interface changes the execution digest. Old plans select their original interface without trial execution.
+**Exit:** Golden vectors reproduce the [reference example](../../reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments) exactly. Invalid plans fail before guest allocation. Changing a flag, executable or interface changes the execution digest. Old plans select their original interface without trial execution.
 
 ### Sprint 2 — Run ordinary processes and collect evidence
 
@@ -166,7 +166,7 @@ Depends on 1. Update `crates/thot-engine/src/execution.rs`, guest `native_plan.r
 
 Depends on 2. Integrate all three delivery steps and `bash/run` on Alpine. Replace hardcoded capture paths, UID and SDK metadata requirements. Keep isolation enforced by the agent. Separate runner completion from the submitted program's raw streams, exit and signal. Specify a versioned child-result record in an agent-verified declared output for wrappers that need both statuses. Preserve the observed child status in existing check bindings.
 
-Implement the [exit-code table](../reference/tests-reference.md#exit-codes) across execution, persistence, grading, reporting and CLI diagnostics. Require assigned internal statuses 0–10 and 101–114, leaving 115–119 unused. Flag unknown internal codes as contract violations. Show probable infrastructure cause, test, attempt, original code and available stderr. Leave dependent grades pending for infrastructure failures. Treat external code collisions as review hints. Never retry or penalize solely from an advisory number. Give supervisor evidence precedence.
+Implement the [exit-code table](../../reference/tests-reference.md#exit-codes) across execution, persistence, grading, reporting and CLI diagnostics. Require assigned internal statuses 0–10 and 101–114, leaving 115–119 unused. Flag unknown internal codes as contract violations. Show probable infrastructure cause, test, attempt, original code and available stderr. Leave dependent grades pending for infrastructure failures. Treat external code collisions as review hints. Never retry or penalize solely from an advisory number. Give supervisor evidence precedence.
 
 **Exit:** Reproduce the Bash division assessment, including expected child status 99. A submitted script exiting 101 remains a student observation. An internal missing-tool exit 101 leaves the grade pending. Test all assigned codes, reserved and unknown values, timeout, cancellation, transfer corruption, retry exhaustion, release and offline `thot run checks` against old and new saved runs.
 
@@ -215,7 +215,7 @@ Depends on 2, 3 and 6. Port `http/request` and `http/collect` from HandTime. Bui
 3. Replace `http_session.rs::Session::open` dependence on `request.key` with an explicit private session directory supplied by the caller. Scope it per student and platform, outside artifacts. Lock and atomically update each named jar, retain the 1–64 character name rule, 128-entry and 65,536-byte limits, and clear state on teardown. Check that two invocations can share a jar while different sessions and students cannot. Report names without cookie values.
 4. For `http/request`, preserve `contains` and `header_contains` facts. Move success predicates out of the donor's exit-code calculation. A received 404 or content mismatch is measurable. Keep timeout and transport errors distinct. For `http/collect`, replace `request.output_dir` with `--output_dir`. Emit `response.body` (8 MiB maximum) and `response.json` (1 MiB maximum). Bound the preview independently, flag truncation, redact sensitive headers and remove query strings from reported URLs. Reject unsafe evidence before publication.
 
-**Exit:** Test both commands using the [fixture](../../examples/handtime/fixture/server.py) through the test transport. Cover success, redirect rejection, timeout, oversized preview, artifact overflow, missing text, cookies, redaction and a malformed response. Verify all four website nodes with synthetic pages.
+**Exit:** Test both commands using the [fixture](../../../examples/handtime/fixture/server.py) through the test transport. Cover success, redirect rejection, timeout, oversized preview, artifact overflow, missing text, cookies, redaction and a malformed response. Verify all four website nodes with synthetic pages.
 
 ### Sprint 8 — REST requests, deferred values and HandTime assessment
 

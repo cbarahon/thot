@@ -6,7 +6,7 @@ Step 5 was exercised on 2026-12-12 against `thot-ondemand.lan`. The host runs De
 
 Shared lifecycle types and traits live in `thot-core::sandbox_contracts::provider`. The engine executable injects `thot-provider-alpine::AlpineProvider`. The provider crate depends on core contracts and third-party libraries. It receives resolved configuration, a baseline handle and one student request. Scheduling, source resolution, grading and durable run writes belong to the engine/local agent.
 
-Preparation verifies the [Alpine 3.24.1 BIOS image pin](../../deploy/platforms/alpine.yaml), expands its whole-disk ext4 root to 8 GiB, and uses the image's APK keys to fetch/install mirror packages. The fixed-version static APK helper comes from the Alpine main HTTPS mirror. Host downloads precede offline guestfs installation. Preparation records APK digests, helper identity, installed packages and the generated extlinux APPEND line. The guest inventory includes Bash 5.3.9-r1, BusyBox 1.37.0-r32 and linux-virt 6.18.35-r0.
+Preparation verifies the [Alpine 3.24.1 BIOS image pin](../../../deploy/platforms/alpine.yaml), expands its whole-disk ext4 root to 8 GiB, and uses the image's APK keys to fetch/install mirror packages. The fixed-version static APK helper comes from the Alpine main HTTPS mirror. Host downloads precede offline guestfs installation. Preparation records APK digests, helper identity, installed packages and the generated extlinux APPEND line. The guest inventory includes Bash 5.3.9-r1, BusyBox 1.37.0-r32 and linux-virt 6.18.35-r0.
 
 The cache key used for the final qualification was `e6f6ce1bdb2e164afaa5c8d1aefe3eef8fba6358e6ed21d0253096e89764e737`. It includes image/preparation identity, disk size, provider build, agent SHA-256, native ABI, protocol and boot policy. Cache files are read-only and manifest-verified. Publication syncs files and directories before rename. Shared file locks and persistent per-guest lease records protect live or unreconciled backing files.
 
@@ -14,7 +14,7 @@ Qualified guest agent SHA-256 was `0e95043a0b2874423fc9606d3a251bdf85990b5472172
 
 ## Actual guest checks
 
-The [qualification harness](../../retired/crates/thot-provider-alpine/examples/qualify.rs) used the provider interface and real KVM guests. Its ownership journal captured intent, active UUIDs, authentication, destruction and verified removal. Each student received a new linked overlay and seed. Host XML checks confirmed zero NICs. The VSOCK peer CID matched the owned domain, and authentication checked nonce, run, student, target and capabilities.
+The [qualification harness](../../../retired/crates/thot-provider-alpine/examples/qualify.rs) used the provider interface and real KVM guests. Its ownership journal captured intent, active UUIDs, authentication, destruction and verified removal. Each student received a new linked overlay and seed. Host XML checks confirmed zero NICs. The VSOCK peer CID matched the owned domain, and authentication checked nonce, run, student, target and capabilities.
 
 | Qualification run | Evidence |
 | --- | --- |

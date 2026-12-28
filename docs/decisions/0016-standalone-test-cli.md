@@ -1,6 +1,6 @@
 # ADR 0016 — Standalone test executables
 
-**Accepted for implementation.** This decision applies to internal and external executable tests. Engine-owned delivery steps retain their workflow contracts.
+**Status:** current and implemented: all packaged operations use this interface. This decision applies to internal and external executable tests. Engine-owned delivery steps retain their workflow contracts.
 
 ## Decision
 

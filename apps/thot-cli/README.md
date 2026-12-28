@@ -1,19 +1,26 @@
-# Thot CLI
+# Command line
 
-**Instance preparation.** [Plan 006](../../docs/on-demand-architecture-migration/006-instance-flow-plan.md) adds `thot instance list|prepare|show|review|set|assign` and `--instance ID`. Preparation imports extra CSV columns as properties, inventories local/Drive sources for delivery assessments, applies saved overrides, and safely refreshes managed output after checking its digest. A normal new run prepares a selected or unique CSV-backed instance before compiling its launch plan. `show` prints the generated YAML; `review` lists assigned and missing roles; `set` and `assign` persist corrections in `overrides.yaml`. Validation and plan previews build a candidate in memory. They report unavailable Drive inventory without starting OAuth. Review lists missing URL inputs and warns about shared write destinations.
+This crate builds the `thot` command. To learn how to use it, follow the [professor guide](../../docs/guides/professor.md).
 
-Run `thot validate` and `thot run` from a v1 project containing `project.yaml` and `definition/assessment.yaml`. Existing hand-authored `instances/ID/instance.yaml` files remain supported. For a CSV-backed instance, place `students.csv` in `instances/ID/`; a normal new `thot run` safely prepares or refreshes the generated instance before freezing its plan. Use `thot instance prepare --dry-run` to preview and `thot instance prepare` to prepare explicitly. `thot validate` and `thot run --plan` are read-only and never prepare files. Use `--instance ID` when there is more than one candidate; `--group ID` remains an alias. See the [Bash reference project](../../examples/bash-hello-world/README.md), [RoomBook CSV example](../../examples/roombook/README.md), and [configuration reference](../../docs/configuration.md).
+| Command | Use | Changes files |
+| --- | --- | --- |
+| `thot validate`, `thot run --plan` | Check the project and show what would run | No |
+| `thot instance list`, `show`, `review` | See the groups, their students and the assigned files | No |
+| `thot instance prepare`, `set`, `assign` | Create or correct the assignments. `prepare --dry-run` only shows the changes | Yes |
+| `thot deliveries list`, `guess`, `get` | See, match or copy submissions | `guess` and `get` |
+| `thot run` | Start a run. `--student ID` limits it to some students | Yes |
+| `thot status [--watch]`, `thot cancel`, `thot authorize` | Follow, stop or approve a run | Yes, the last two |
+| `thot run retry`, `thot run checks` | [Complete](../../docs/guides/professor.md#complete-a-run) or regrade a finished run | Yes |
+| `thot review` | Answer a question that only the professor can grade | Yes |
+| `thot report` | Show or export results | Only the exported files |
+| `thot cleanup`, `thot cache` | Free space and see the prepared images | `cleanup` |
+| `thot config show --effective` | Show the settings that apply | No |
 
-`thot run --student ID` runs only that student; repeat the option for more. `thot run` and `thot status --watch` exit with 0 when the run completed, 1 when it failed or was cancelled, and 3 when it completed but some students need attention. `thot run` returns 0 when it leaves the run in the background. `thot run retry` completes a finished run, and `thot run checks` only grades it again; see [when to use each](../../docs/guides/professor.md#complete-a-run). See [how a run ends](../../docs/guides/professor.md#how-a-run-ends).
+`thot --help` has the complete syntax.
 
-The run command welcomes you, reports that it is planning the assessment, and repeats a short progress update every eight seconds if planning takes longer. It then reports launch checks and engine startup before detaching once running. `thot status --watch` watches progress; `thot cancel` stops work. When an explicit risk is present, authorization applies to the exact run, plan digest and risk set.
+- **Choosing a group.** With more than one instance, add `--instance ID`. `--group` is an older name of the same option.
+- **Exit codes** of `thot run` and `thot status --watch`: 0 completed; 1 error, failed or cancelled; 3 completed, but some students need attention. `thot run` returns 0 when it leaves the run working in the background. See [how a run ends](../../docs/guides/professor.md#how-a-run-ends).
+- **Approval.** See [run authorization](../../docs/development-and-operations.md#run-authorization).
+- **Older projects,** with `configuration.thot.yaml` or `configuration.yaml`, are refused with a message.
 
-When a run needs authorization, the warnings appear in the terminal where you started `thot run`. At `Approve this run? [y/n]`, type `y` or `yes` to proceed, or `n` or `no` to refuse, then press Enter. Thot submits the decision for that run. The launcher continues monitoring it and returns when execution starts or the run ends.
-
-If stdin or stderr is not a terminal, or input reaches EOF, the launcher prints instructions and continues monitoring without submitting a decision. From the project directory, use `thot authorize --approve` or `thot authorize --refuse` while pending. The engine timeout continues while you decide; see [run authorization](../../docs/development-and-operations.md#run-authorization).
-
-`thot report [RUN_ID]` reads committed evidence directly, including after shutdown or changes to the live definition. `thot cleanup [RUN_ID]` removes verified inactive disposable runtime while preserving historical grades and originals. Inspection never starts the agent or a VM. See [operation and recovery](../../deploy/ON_DEMAND.md).
-
-For v1 Drive assignments, set `THOT_GDRIVE_CLIENT_ID` and `THOT_GDRIVE_CLIENT_SECRET` for a Google Desktop OAuth client. Before launching an unattended run, `thot run` verifies or interactively refreshes consent for Drive sources. Run `thot deliveries guess` inside a project to inventory configured Google Drive and local sources, match filenames against the roster in `students.csv`, and write the inferred `instance.yaml`. Local sources default to the group's `deliveries/` folder. Project and group are inferred from context when possible; pass `--project` or `--group` when ambiguous. Add `--source ID` to limit inventory to one source and `--student ID` to limit matching to one roster entry. A pre-existing instance is preserved as a timestamped backup. Configure source `extensions` in project-level `sources.yaml` to exclude unrelated files such as reports and PDFs. `thot deliveries list SOURCE` lists direct provider files; `get` downloads a selected provider ID without overwriting an existing file. `thot assignments import PROJECT GROUP STUDENT_ID DELIVERY_ID SOURCE_ID LOCATOR [NAME]` remains available for an explicit correction. The Drive read-only scope grants account-wide read visibility. Tokens remain in the invoking user's private Thot config directory, outside the project. On remote hosts the CLI prints the loopback SSH tunnel needed for browser consent.
-
-Legacy daemon, VirtualBox and delivery-management commands are retired. A project containing only legacy configuration receives a migration error; there is no fallback reader.
+`thot local agent` is started by systemd, not by users. See the [architecture](../../docs/architecture.md#2-parts).

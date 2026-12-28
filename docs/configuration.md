@@ -1,14 +1,16 @@
-# Thot configuration architecture
+# Thot configuration
 
 ## 1. Introduction
 
-This document defines the YAML configuration contract for the on-demand architecture. The examples below show the `thot.project/v1`, `thot.instance/v1`, and `thot.assessment/v1` project split. Flat `thot.dev/v4` and legacy daemon configurations describe older entry paths; the on-demand first release targets v1 and does not promise coexistence or an automatic conversion tool. Migration work for an existing project must preserve its source and be reviewed before it is replaced.
+This page describes every configuration file of Thot and its properties. `thot validate` refuses unknown properties and values that are not listed here, except for a few [settings without effect](architecture-questions.md#settings-without-effect).
 
-**For professors.** Start with [the assessment](#the-assessment). Reuse it next term by creating another instance. See [automated preparation](#automated-instance-preparation) for the approved CSV workflow and [v1 intake](#delivery-source-catalogue-and-roster) for current commands.
+Older projects, with a `configuration.thot.yaml` or `configuration.yaml` file, are not supported and there is no automatic conversion. Copy their content to the present files by hand and keep the original until you have checked the result.
+
+**For professors.** Start with the guide to [create a project](guides/creating_project.md). Then use this page to look up a property. The most useful parts are [the assessment](#the-assessment), [students and submissions](#automated-instance-preparation), [regrading](#regrade-a-saved-run) and [completing a run](#complete-a-saved-run).
 
 **For operators.** Install the release defaults and platform profiles together. Put workstation preferences in the system file. A professor can keep personal preferences across projects. The [precedence rules](#2-files-and-precedence) explain which settings a project can change.
 
-**For developers.** The [field reference](#4-reference) defines a closed set of core properties. [Validation and acceptance cases](#5-validation-and-acceptance-cases) describe how independent tools and the engine should agree. The file split, property spelling, bounds and example operations below are proposed decisions where the existing [architecture policies](architecture-questions.md#closed-implementation-policies) leave details open.
+**For developers.** The [field reference](#4-reference) lists every property. [Validation and acceptance cases](#5-validation-and-acceptance-cases) describe results that must not change.
 
 ## 2. Files and precedence
 
@@ -31,7 +33,7 @@ The last three files are the portable configuration. Use [instance selection](#a
 3. For each platform merge **release defaults → selected profile → system → user → project → selected instance → assessment → platform entry → individual test**. Apply only fields legal at each scope. A platform entry can override `platform` and `test` settings. A test can override test settings. Profile settings apply only to platforms using it. Resolve common settings once. A more specific value in a lower file never defeats a higher file's override of the same leaf.
 4. Recursively merge mappings. Replace sequences and scalars wholesale. An explicit empty list clears an inherited list. An empty map inherits its existing keys. Omission inherits. Reject null except where the reference explicitly allows it. Treat each parameter binding, source and filter expression as one value when merging includes. Reject conflicting variant keys after composition.
 5. Apply the reference fallback for any still absent optional value. Check the effective configuration against host capabilities, operation contracts, resource limits and references. Fail with the field path and source file when incompatible. Never silently lower the requested resources or change providers.
-6. Freeze the selected execution configuration and its origins before authorization. Execute that plan until completion. Later execution changes affect subsequent runs; assessment-only changes can be applied to a terminal run with [`thot run checks`](#regrade-a-saved-run). The CLI and Web backend use the same resolver. Launch arguments select a project, group or approval for a particular plan. Environment variables and `.env` files supply no additional v1 assessment overrides.
+6. Freeze the selected execution configuration and its origins before authorization. Execute that plan until completion. Later execution changes affect new runs and [`thot run retry`](#complete-a-saved-run); assessment-only changes can be applied to a terminal run with [`thot run checks`](#regrade-a-saved-run). Launch arguments select a project, group or approval for a particular plan. Environment variables and `.env` files supply no additional v1 assessment overrides.
 
 Run snapshots separate test execution from assessment. `snapshots/effective-plan.yaml` contains the immutable execution plan and its `digest`; the active evaluation revision contains evaluation definitions, compiled rules and its independent `digest`. For a terminal run, `thot run checks [RUN_ID]` applies the current project assessment rules to saved observations. It compiles the current workflow against operation contracts frozen in the run and refuses changes that make the saved results invalid; see [Regrade a saved run](#regrade-a-saved-run). It then atomically publishes the new evaluation and derived results without changing the execution plan or digest. Provider binaries, test executables and built-in preparation assets are not needed because the command does not dispatch tests. The project definition, selected instance and roster, effective settings sources, and any local delivery directories used to validate current assignments must remain available. Existing instructor review decisions are retained; changing a reviewed check definition is rejected. The command does not rerun tests or create another run.
 
@@ -66,9 +68,9 @@ Use UTF-8 YAML 1.2, one mapping per file. Reject custom tags, merge keys, aliase
 
 ### Automated instance preparation
 
-**On-demand instance flow under [ADR 0017](decisions/0017-automated-instance-preparation.md).** This section takes precedence over the v1 examples below for generated instances. See [plan 006](on-demand-architecture-migration/006-instance-flow-plan.md) for implemented behavior and remaining work.
+`thot instance prepare` reads the student list and the submissions, and writes `instance.yaml`. See [ADR 0017](decisions/0017-automated-instance-preparation.md) for the reasons.
 
-Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclosing instance directory, then by a unique candidate. Include directories containing only `students.csv`. Report ambiguity with the available IDs. Accept `--group` as a migration alias and reject conflicting selections. Read v1 `group_id` and require the effective ID to match the directory. Write `schema_version: thot.instance/v2` and `instance_id` for newly generated documents. Keep existing hand-authored v1 projects usable without a CSV.
+Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclosing instance directory, then by a unique candidate. Include directories containing only `students.csv`. Report ambiguity with the available IDs. `--group` is an older name of `--instance`. Read v1 `group_id` and require the effective ID to match the directory. Write `schema_version: thot.instance/v2` and `instance_id` for newly generated documents. Keep existing hand-authored v1 projects usable without a CSV.
 
 | Input | Resolution |
 | --- | --- |
@@ -157,11 +159,9 @@ Here `path` reads the persisted observation. `equals` reads the frozen student a
 
 For standalone test parameters, the professor-authored selector expression can target any named parameter. The engine resolves it and passes the selected result as text through the CLI; the test parses and validates that text for its own operation. JSONPath selectors may return one value for a singular parameter or an ordered list for a repeated parameter. A singular parameter rejects multiple matches. Regex selectors read the selected observation field as text and use the whole match by default, or the requested capture group. Student property values are data and are never parsed as selector expressions. Keep selector source IDs assessment-authored and require earlier test results. Evaluation checks keep their separate operand and comparison rules below.
 
-A malformed selector is an authoring diagnostic. A property may be absent from every row or from an individual student; a missing or invalid required value blocks only that student's dependent work and leaves affected evaluation pending with a reason. Apply existing defaults to omitted optional inputs. Continue independent tests. Only confirmed missing submissions qualify for a configured non-delivery mark. Regrading reads the current properties and the committed evidence. A property that was given to a test cannot change; see [Regrade a saved run](#regrade-a-saved-run).
+A malformed selector is an authoring diagnostic. A property may be absent from every row or from an individual student; a missing or invalid required value blocks only that student's dependent work and leaves affected evaluation pending with a reason. Apply existing defaults to omitted optional inputs. Continue independent tests. Regrading reads the current properties and the committed evidence. A property that was given to a test cannot change; see [Regrade a saved run](#regrade-a-saved-run).
 
 ### Delivery source catalogue and roster
-
-**Current v1 intake.** Instance preparation imports identity fields and preserves every extra CSV column as a student property. General student selectors are implemented for test and evaluation parameters; see [CSV and student JSONPath](#csv-and-student-jsonpath).
 
 Delivery intake inputs are kept separate from the generated instance. Project `sources.yaml` defines reusable sources, `instances/<id>/sources.yaml` overrides them, and inline `sources` in `instance.yaml` has highest precedence. `students.csv` is the professor-provided roster. The CLI infers the project from the current directory and the instance only when there is one candidate. When inference is ambiguous, pass `--project PATH` or `--instance ID`; `--group` remains an alias. Select one source with `--source ID` when needed.
 
@@ -209,7 +209,7 @@ output after checking its state and preserving overrides.
 
 Roster CSV headers may identify student ID, name, and email using common English, Spanish, or Catalan labels. If the CSV omits a dedicated full-name field, given name and surname columns are combined. Keep the CSV as the only authored roster source; do not copy roster data into a second hand-maintained file.
 
-Use these examples together. The release image identity is taken from the repository's [Alpine platform definition](../deploy/platforms/alpine.yaml). The example assumes a release providing the proposed delivery operations and an instructor-supplied executable that prints the file's line count as text. No real student data or credentials are required.
+Use these examples together. They need a program written by the professor, `definition/extern/count-lines`, which prints the number of lines of a file.
 
 ### Release defaults
 
@@ -257,7 +257,7 @@ settings:
 
 ### System configuration
 
-`/etc/thot/system.yaml` describes the host. This example restricts selection to the installed Alpine provider. Host capability declarations require verification during preflight. Set `allow_internet: false` to reject assessments requesting `student_tests: internet`. The default is `true`, but Internet access still requires explicit assessment configuration and run approval.
+`/etc/thot/system.yaml` describes the host. This example restricts selection to the installed Alpine provider. Set `allow_internet: false` to reject assessments requesting `student_tests: internet`. The default is `true`, but Internet access still requires explicit assessment configuration and run approval.
 
 ```yaml
 schema_version: thot.system/v1
@@ -274,7 +274,7 @@ settings:
 | Section | Properties and purpose |
 | --- | --- |
 | Root | Version, include, host, supervisor and shared settings |
-| Host | Providers, CPU, memory and disk ceilings, sharing, guest token and Internet capabilities |
+| Host | Providers, CPU, memory and disk ceilings, sharing, SSH credentials and Internet access |
 | Supervisor | Approval timeout and restart budget |
 
 ### Personal configuration
@@ -342,7 +342,7 @@ assignments:
 | Root | Version, include, group ID, settings, sources, students and assignments |
 | Sources | Named local directory or Drive folder |
 | Students | ID, display name, email and custom properties |
-| Assignments | Student or group, named resources with source, locator and optional display name |
+| Assignments | Student, named resources with source, locator and optional display name |
 
 ### The assessment
 
@@ -391,7 +391,7 @@ rubrics:
     criteria:
       - {input: correct, weight: 1}
 grades:
-  final: {rubrics: [content], scale: 10, not_delivered_mark: null}
+  final: {rubrics: [content], scale: 10}
 ```
 
 | Section | Properties and purpose |
@@ -400,9 +400,9 @@ grades:
 | Deliveries and extern | Logical input kinds, executable path and digest, typed parameters and declared artifacts |
 | Platforms | ID, profile, platform overrides, test defaults and ordered tests |
 | Tests | ID, operation, parameters, prerequisites, timeout, retries, stream limits and filters |
-| Checks and marks | Observations, operations, parameters, inputs, calculation, weights and formula; applicability and rounding are deferred |
-| Rubrics and grades | Criteria, rubrics, calculation, weights, scale and missing-work policy; applicability and rounding are deferred |
-| Reports | Formats, projection and language through shared settings |
+| Checks and marks | Observations, operations, parameters, inputs, calculation and formula |
+| Rubrics and grades | Criteria, rubrics, calculation, weights, and scale |
+| Reports | Only `formats: [terminal]` and `view: instructor`, which are the default. Choose reports [in the command line](../README.md#reports) |
 
 For a different course using only packaged operations omit `extern`. For an observation-only trial omit all four scoring sections. Adding an explicit final `delivery/release` node permits early host cleanup after the last consumer. Without it the acquired copy survives until explicit cleanup.
 
@@ -435,8 +435,8 @@ The following lists are exhaustive. Each root also accepts the common include li
 | User | `schema_version`, `supervisor`, `settings` | R version, O others `{}` | `thot.user/v1`, override system service and runtime preferences |
 | Project | `schema_version`, `project_id` | R both | `thot.project/v1`, stable ID used in plan and resource ownership |
 | Project | `name`, `settings` | O project ID, `{}` | Display label and shared overrides |
-| Generated instance (approved) | `schema_version`, `instance_id`, `students` | R all | `thot.instance/v2`, ID matching directory, roster list |
-| Legacy instance | `schema_version`, `group_id`, `students` | R all | `thot.instance/v1`, ID matching directory, roster list |
+| Generated instance | `schema_version`, `instance_id`, `students` | R all | `thot.instance/v2`, ID matching directory, roster list |
+| Instance written by hand | `schema_version`, `group_id`, `students` | R all | `thot.instance/v1`, ID matching directory, roster list |
 | Instance | `settings`, `sources`, `assignments` | O `{}`, `{}`, `[]` | Shared overrides, source map and assignment list |
 | Assessment | `schema_version`, `platforms` | R both | `thot.assessment/v1`, exactly one platform entry |
 | Assessment | `name`, `settings` | O project name, `{}` | Report title and highest shared overrides |
@@ -449,16 +449,16 @@ All roots except profiles accept the full `settings` mapping. Profiles accept on
 | Property under `settings` | Rule and fallback | Values and use |
 | --- | --- | --- |
 | `default_profile` | O `alpine` | Installed profile ID used when an entry omits its profile |
-| `language` | O `en` | `en` only. Other locale values are rejected during compilation. Preserve observation bytes in their original language |
+| `language` | O `en` | Only `en` |
 | `runtime`, `delivery`, `platform`, `test` | O each `{}` | Execution deadlines, intake bounds, sandbox settings and per-operation defaults |
 | `runtime.host_command_timeout_seconds` | O 300 | Duration for a host provider command |
-| `runtime.agent_idle_seconds` | O 120 | Duration without a heartbeat before treating the guest agent as unreachable |
+| `runtime.agent_idle_seconds` | O 120 | Accepted, without effect at present |
 | `runtime.guest_boot_timeout_seconds` | O 180 | Duration to obtain an authenticated guest connection |
 | `runtime.transfer_timeout_seconds` | O 3600 | Duration per input or artifact transfer. It is not part of the time of a test: files are copied before its clock starts. Reaching it is an infrastructure problem |
 | `delivery.max_bytes` | O 134217728 | 1–68719476736 bytes per delivery, sum regular files for a directory |
 | `delivery.max_files` | O 10000 | 1–100000 regular files per delivery, reject symlinks and special files |
 
-The earliest active deadline wins. For a multi-gigabyte submission increase both the delivery limit and relevant test/transfer timeouts. A 25 GiB operation limit still applies if intake permits 64 GiB. Resource limits apply independently of capacity checks. Put writable runtime under `runs/<run-id>/runtime/`, shared immutable assets under `~/.cache/thot/` and temporary service sockets and locks under `$XDG_RUNTIME_DIR`. These locations follow [ADR 0012](decisions/0012-project-local-runtime-and-shared-caches.md). Legacy storage overrides have no equivalent in this schema.
+The earliest active deadline wins. For a multi-gigabyte submission increase both the delivery limit and relevant test/transfer timeouts. A 25 GiB operation limit still applies if intake permits 64 GiB. Resource limits apply independently of capacity checks. Put writable runtime under `runs/<run-id>/runtime/`, shared immutable assets under `~/.cache/thot/` and temporary service sockets and locks under `$XDG_RUNTIME_DIR`. These locations follow [ADR 0012](decisions/0012-project-local-runtime-and-shared-caches.md).
 
 Platform disk capacity is independent of delivery limits. Generic defaults reserve the platform's configured disk requirement only; they do not add the maximum possible student delivery size. Projects with disk-heavy operations should explicitly size `platform.resources.disk_gib` for their expected working set, while keeping `settings.delivery.max_bytes` as a separate intake bound.
 
@@ -466,7 +466,7 @@ Platform disk capacity is independent of delivery limits. Generic defaults reser
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
-| `host.providers` | O installed supported providers | Nonempty unique list of `kvm-alpine`, `kvm-debian`. Verify each selected provider on this host |
+| `host.providers` | O `[kvm-alpine]` | Nonempty unique list of `kvm-alpine`, `kvm-debian`. Add `kvm-debian` to use Debian |
 | `host.max_cpus` | O host logical CPU count | Positive integer, maximum vCPUs per guest |
 | `host.max_memory_mib` | O half physical RAM rounded down | Positive integer MiB ceiling per guest. Also check currently available RAM |
 | `host.max_disk_gib` | O 128 | Positive integer GiB ceiling per writable guest disk. This is a platform capacity ceiling; delivery limits are separate project settings |
@@ -484,11 +484,11 @@ Only system and user files set supervisor preferences. The service must read the
 | `kind` | R | `kvm-alpine` or `kvm-debian`, selects an installed provider |
 | `image` | R | Mapping that describes the guest system |
 | `image.distribution` | R | Label identifying the guest OS, consistent with kind |
-| `image.architecture` | R | `x86_64` for these initial providers |
+| `image.architecture` | R | `x86_64` |
 | `image.url` | O latest official image | Absolute HTTPS image URL without embedded credentials. A project can replace it with `platform.image_url` |
 | `image.sha512` | O calculated | Expected SHA-512 digest of `image.url`. Rejected without the address |
 | `image.release` | O file name | Name shown for `image.url`. Rejected without the address |
-| `firmware` | O `bios` | `bios` or `uefi` when supported by the image and host |
+| `firmware` | O `bios` | Only `bios` works. A VM imported from an OVA can use UEFI |
 | `template_packages` | O `[]` | List of guest package names required by every use of this image |
 | `settings` | O `{}` | Only platform and test defaults |
 
@@ -529,24 +529,24 @@ These are the complete children of `settings.platform` and `platforms[].platform
 | `resources.disk_gib` | O 8 | Positive integer up to host disk ceiling. Sets the writable platform guest disk and provider storage preflight; it does not include or infer student delivery sizes |
 | `preparation.timeout_seconds` | O 900 | Duration for the entire preparation phase |
 | `preparation.packages` | O `[]` | Ordered unique package names installed after template packages. List what your scripts and external tests need; Thot adds the packages of its own tests |
-| `preparation.scripts` | O `[]` | Ordered list of preparation script mappings |
+| `preparation.scripts` | O `[]` | Only with `kvm-debian`. Ordered list of preparation script mappings |
 | `preparation.scripts[].path` | R per item | `builtin/<name>` installed script or project-relative file under `definition/`. Installed and personal layers may reference only built-ins |
 | `preparation.scripts[].sha256` | O resolved file digest | Expected SHA-256, reject mismatches. Always record the resolved digest |
 | `preparation.scripts[].timeout_seconds` | O 180 | Duration within the overall preparation deadline |
-| `network.template_install`, `network.preparation` | O each `mirrors` | `mirrors` permits configured provider package mirrors only, `allow` enables sandbox connectivity, `deny` disables it |
-| `network.student_tests` | O `allow` | `deny` disables guest networking. `allow` attaches an explicitly named isolated network when a network operation requires it. `internet` requests unprivileged userspace networking for the outer KVM guest, including Bash and external tests. Internet requests require `host.allow_internet: true`, reject named network defaults, and require per-run approval |
-| `network.mappings` | O `{}` | Map logical OVA network labels to provider-approved sandbox network IDs. Reject unknown destinations |
-| `network.default` | O disconnected | Selects the isolated sandbox network used by `allow` and OVA fallback mappings. `internet` requires this to be absent or `disconnected` |
-| `input_mode` | O `transfer` | `transfer` requires a transfer node for each acquired guest input. `share` exposes verified staging read-only, subject to host and provider support |
+| `network.template_install`, `network.preparation` | O each `mirrors` | Accepted (`mirrors`, `allow`, `deny`), without effect at present: installing packages always uses the network |
+| `network.student_tests` | O `allow` | `deny` disables guest networking. `allow` connects the VM only if a test needs the network, and then only to the isolated network named in `network.default`; without such a test the VM has no network. `internet` requests unprivileged userspace networking for the outer KVM guest, including Bash and external tests. Internet requests require `host.allow_internet: true`, reject named network defaults, and require per-run approval |
+| `network.mappings` | O `{}` | Not available: the platforms refuse any value |
+| `network.default` | O disconnected | Name of the isolated network used by `allow`. `internet` requires this to be absent or `disconnected` |
+| `input_mode` | O `transfer` | `transfer` requires a transfer node for each acquired guest input. `share` lets the VM read the verified copy without copying it. Only with `kvm-debian` and `host.allow_sharing: true` |
 | `guest_credentials` | O false | Boolean; requires system host authorization for `ssh/get_host_info` protected key references |
 
-A higher-level package list replaces the whole lower list. Include all preparation dependencies still required by the course. Reject unsupported phase restrictions. Keep broker credentials on the host by default. `ssh/get_host_info` requires both credential settings and produces a `guest-credentials` plan risk. Its opaque references resolve to root-owned, read-only files provisioned in the guest baseline; the private key is group-readable only by the operation-specific `thot-credentials` group. Do not place credential contents in project configuration. Other guest token modes remain unavailable. See [ADR 0013](decisions/0013-acquisition-boundary-and-risk-authorization.md).
+A higher-level package list replaces the whole lower list. Include all preparation dependencies still required by the course. Google credentials never leave the computer. `ssh/get_host_info` requires both credential settings and produces a `guest-credentials` plan risk. Its opaque references resolve to root-owned, read-only files provisioned in the guest baseline; the private key is group-readable only by the operation-specific `thot-credentials` group. Do not place credential contents in project configuration.  See [ADR 0013](decisions/0013-acquisition-boundary-and-risk-authorization.md).
 
 Script paths are resolved by their declaring layer. Project-authored scripts must be below `definition/`; system, account, profile, and release layers can name installed `builtin/<name>` scripts only. Reject symlinked path components and hard links, require a regular file, verify an optional declared digest, and always freeze the resolved bytes, SHA-256 digest, origin, order, and timeout in the run plan. Editing the source after planning does not alter that run.
 
 ### Instance data and source identities
 
-A roster may be empty during authoring. Require at least one student to run. Resolve assignments per student even when a group submits one shared file. The source name identifies the configured inventory. The locator identifies the object inside it. The resource key identifies its role in the assessment.
+A roster may be empty during authoring. Require at least one student to run. The source name identifies the configured inventory. The locator identifies the object inside it. The resource key identifies its role in the assessment.
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
@@ -557,8 +557,7 @@ A roster may be empty during authoring. Require at least one student to run. Res
 | `students[].name` | O student ID | Display label |
 | `students[].email` | O absent | Single email address for identification and matching |
 | `students[].properties` | O `{}` | Exact string keys. Generated CSV properties hold strings or null. Preserve supported manual scalar and list values. See [student selectors](#csv-and-student-jsonpath) |
-| `assignments[].student_id` | C | Existing roster ID or blank for review. Exclusive with `student_ids` |
-| `assignments[].student_ids` | C | Reserved for shared assignments; planning currently rejects this field. Use one assignment per student |
+| `assignments[].student_id` | R | Existing roster ID or blank for review |
 | `assignments[].resources` | R | Nonempty mapping from logical delivery ID to one source reference. The key may be blank on an unassigned row |
 | `resources.<id>.source` | R | ID from this instance's sources |
 | `resources.<id>.locator` | R | `file:<relative-path>` or `gdrive:<provider-id>` matching source kind. Reject traversal, ambiguous names and arbitrary URLs |
@@ -578,16 +577,16 @@ resources:
 
 **Assessment boundary.** Only the instance stores source mappings. The assessment declares logical IDs and kinds, uses literal IDs in lifecycle parameters and binds inputs through `{delivery: script}`. Reject physical submission paths, locators and selectors used to bypass delivery bindings. Availability requires a verified acquisition for this run, student and delivery. Keep read-only originals outside staging and evidence. See [ADR 0015](decisions/0015-instance-deliveries.md).
 
-Drive folder URLs are validated offline as canonical `https://drive.google.com/drive/folders/<ID>` links. Assignment locators carry only opaque IDs (`gdrive:<ID>`); the engine does not fetch files during validation. At run time, the host broker checks direct folder membership, expected name, ordinary-file MIME type, size and available revision metadata before bounded streaming into an exclusive temporary file. `thot deliveries list|get|guess` and reviewed `thot assignments import` are standalone CLI operations and require no guest or database. OAuth credentials are configured with `THOT_GDRIVE_CLIENT_ID` and `THOT_GDRIVE_CLIENT_SECRET`; the private token cache is stored outside project and run data.
+Drive folder URLs are validated offline as canonical `https://drive.google.com/drive/folders/<ID>` links. Assignment locators carry only opaque IDs (`gdrive:<ID>`); the engine does not fetch files during validation. At run time, the host broker checks direct folder membership, expected name, ordinary-file MIME type, size and available revision metadata before bounded streaming into an exclusive temporary file. `thot deliveries list|get|guess` and reviewed `thot assignments import` are standalone CLI operations and require no guest or database. The Google client is configured with `THOT_GDRIVE_CLIENT_ID` and `THOT_GDRIVE_CLIENT_SECRET`; the private token cache is stored outside project and run data.
 
-An absent assignment can represent a missing submission. An unknown source or resource key is a configuration error. A failed inventory request is an operational problem. Preserve source, locator, acquisition attempt and digest separately. Avoid publishing private locators in student views. For Drive, a minimal source is `inbox: {kind: gdrive, folder_url: "https://drive.google.com/drive/folders/EXAMPLE"}` with a resource such as `answer: {source: inbox, locator: "gdrive:EXAMPLE_FILE_ID"}`. See [Drive setup](guides/delivery-agents.md#google-drive-professor-setup).
+An absent assignment can represent a missing submission. An unknown source or resource key is a configuration error. A failed inventory request is an operational problem. Preserve source, locator, acquisition attempt and digest separately. For Drive, a minimal source is `inbox: {kind: gdrive, folder_url: "https://drive.google.com/drive/folders/EXAMPLE"}` with a resource such as `answer: {source: inbox, locator: "gdrive:EXAMPLE_FILE_ID"}`. See [Drive setup](guides/delivery-agents.md#google-drive-professor-setup).
 
 ### Assessment inputs and external operations
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
 | `deliveries.<id>.kind` | R | `file` or `directory`, verified during acquisition |
-| `deliveries.<id>.required` | O true | Boolean. A missing required input invokes the relevant grade policy. Optional absence skips consumers and makes their criteria inapplicable |
+| `deliveries.<id>.required` | O true | Boolean, without effect at present: a missing submission always leaves the results that need it pending |
 | `extern.<id>.path` | R | Project-relative executable under `definition/extern/`, run inside the sandbox using the Thot test CLI contract |
 | `extern.<id>.flags` | O `[]` | Supported short switches, each a distinct single ASCII letter. The invocation chooses a subset. |
 | `extern.<id>.sha256` | O computed digest | Expected executable SHA-256. Freeze and verify before dispatch |
@@ -607,7 +606,7 @@ Professors supply interpreters and dependencies through preparation and ensure e
 
 ### Ordered workflow and test settings
 
-The planner accepts `flags` for a standalone operation and validates project declarations under `extern`. Both KVM agents can dispatch the standalone interface. Directory input acquisition and artifact-to-input bindings remain pending. Under the [standalone CLI](reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments), declare allowed switches in the installed operation or `extern.<id>.flags`. Select them only on the node. Pass resolved parameters as `--parameter_name value`, repeating the pair for lists. Preserve underscores. Flags precede parameters. Reserve `output_dir` for agent-managed artifacts. No execution context is supplied on stdin.
+The planner accepts `flags` for a standalone operation and validates project declarations under `extern`. A folder can be an input if it comes from a local source and `input_mode` is `transfer`. Under the [standalone CLI](reference/tests-reference.md#from-assessment-yaml-to-command-line-arguments), declare allowed switches in the installed operation or `extern.<id>.flags`. Select them only on the node. Pass resolved parameters as `--parameter_name value`, repeating the pair for lists. Preserve underscores. Flags precede parameters. Reserve `output_dir` for agent-managed artifacts. No execution context is supplied on stdin.
 
 For example, given an executable declaring `h`, `c` and an integer `min_lines`, the node fragment `{flags: [h, c], parameters: {min_lines: 2}}` yields `-h -c --min_lines 2`. See the [exit-code contract](reference/tests-reference.md#exit-codes) before configuring checks on process results.
 
@@ -627,7 +626,7 @@ For example, given an executable declaring `h`, `c` and an integer `min_lines`, 
 | `retries` | O 0 | 0–10 additional attempts after a lost connection. See [retries](#retries). Keep attempt history |
 | `stdout_bytes`, `stderr_bytes` | O each 16384 | 1–67108864 bytes per captured stream. The first part is saved and the rest is discarded; the program continues. Reported separately for each |
 
-The four timeout, retry and stream-limit properties are legal in `settings.test`, `platforms[].test` and directly on each test. A catalog operation may supply its own timeout and retry fallback before configuration layers are applied. A configured release-wide value therefore overrides that fallback. Capture bounded raw streams separately. Derived filters operate on captured data and produce YAML views. A failed filter records a processing diagnostic. Preserve original evidence.
+The four timeout, retry and stream-limit properties are legal in `settings.test`, `platforms[].test` and directly on each test. A catalog operation may supply its own timeout and retry fallback before configuration layers are applied. A configured release-wide value therefore overrides that fallback. Capture bounded raw streams separately. Filters read the saved output and write their result in another file. A failed filter records a processing diagnostic. Preserve original evidence.
 
 #### Retries
 
@@ -674,39 +673,37 @@ Both checks are needed, because a program can print the right result and then ke
 - Only elapsed time counts, also for programs that use several cores. A higher limit on processor time, `timeout_seconds` × virtual processors plus a margin, protects the computer.
 - Output longer than `stdout_bytes` or `stderr_bytes` is cut, and checks use the saved part. The student file reports it in `diagnosis` and [`output_cut`](reference/student-expedient-reference.md). Cut JSON normally cannot be read, so a check that needs it is not met: raise the limit and run the test again.
 
-**Prerequisites.** Each entry is one of the following forms. Reject forward references, cycles and cross-platform test references. The initial implementation can support one platform and reject additional entries with a clear diagnostic.
+**Prerequisites.** Each entry is one of the following forms. A test can only require earlier tests.
 
 | Form | Fields, values and semantics |
 | --- | --- |
 | `fetch` | Required earlier test ID. Continue on successful completion, normally exit 0 |
-| `{test: inspect, jsonpath: '$.ok'}` | Both fields required. Apply JSONPath to the earlier observation and require at least one truthy match |
 | `{delivery: answer}` | Required declared delivery ID. Require verified availability for this student and run following an earlier acquisition |
 
-**Lifecycle operations.** These proposed catalog entries each require the single parameter `delivery`, a literal logical delivery ID. The engine resolves the source from the frozen assignment. Preserve professor-managed originals in all paths.
+**Lifecycle operations.** Each one requires the single parameter `delivery`, a literal logical delivery ID. The engine resolves the source from the frozen assignment. Preserve professor-managed originals in all paths.
 
 | Operation | Contract |
 | --- | --- |
-| `delivery/acquire` | Request host staging through the broker, or approved guest acquisition on a capable platform. Publish availability after verification. Distinguish confirmed absence, invalid input and source/platform faults |
-| `delivery/transfer` | Require host availability and transfer mode. Copy to this student's guest and verify the digest. Guest-acquired inputs already reside in that guest and need no transfer |
-| `delivery/release` | Optional final node for a host copy. Validate ordering after all consumers. Wait for them to finish or skip, verify ownership, record release or cleanup failure. Retain staging on cancellation |
+| `delivery/acquire` | Copy the submission to a private folder of the run and verify it. Distinguish a missing submission, an invalid one and a problem of the source |
+| `delivery/transfer` | Require host availability and transfer mode. Copy to this student's guest and verify the digest. |
+| `delivery/release` | Delete the private copy when the tests end. Optional, and only as the last test, so only one submission can be released this way. `thot cleanup` deletes the others |
 
 ### Parameter bindings
 
 [Student selectors](#csv-and-student-jsonpath) apply to test and evaluation operands. They resolve against the frozen student record for the current run.
 
-A supplied scalar is literal except a whole string beginning with `$.student`, which selects from the student record, including `properties` and assigned `resources`. Queries stay literal. A list is legal for a many-valued input. A mapping must match exactly one form below.
+A value is used as written, except a string beginning with `$.student.`, which reads a property of the student. A list is legal for a many-valued input. A mapping must match exactly one form below.
 
 | Binding property | Rule and fallback | Values and use |
 | --- | --- | --- |
 | `literal` | R in literal form | Scalar escaped from selector processing, for example `{literal: "$.student.name"}` |
 | `delivery` | R in delivery form | Logical delivery ID for a staged file or directory of matching kind |
-| `artifact.test`, `artifact.output` | R both in artifact form | Earlier producer ID and declared output ID. Use the same student and platform, or an explicitly published read-only shared artifact |
 | `from_result.test` | R in result form | Earlier test ID on the same platform for this student. It does not have to be in `requires`, and its exit code does not matter |
 | `from_result.field` | R | `$.stdout`, `$.stderr` or `$.exit_code` |
 | `from_result.jsonpath`, `from_result.regex` | C exactly one | JSONPath on structured content or regex on the selected observation field's text. Convert exit status to decimal text for regex |
 | `from_result.group` | O 0 with regex only | Nonnegative capture index, 0 means the whole match. Validate index at compile time |
 
-Student-property selectors and result JSONPath and regex bindings are available on standalone test parameters. Malformed expressions are rejected before the run. The test receives selected values as CLI text and owns semantic parsing. File and directory parameters can receive selected text when the professor chooses that binding; delivery and artifact bindings remain available for Thot-staged inputs. Artifact binding support and cross-platform publication remain separate capabilities.
+Student-property selectors and result JSONPath and regex bindings are available on standalone test parameters. Malformed expressions are rejected before the run. The test receives selected values as CLI text and owns semantic parsing. File and directory parameters can also receive selected text; use `delivery` for submissions. A file produced by one test cannot be the input of another.
 
 A test always runs, whatever the number of values found:
 
@@ -724,22 +721,21 @@ There is one exception. If the earlier test has no result because of the infrast
 
 ### Checks and marks
 
-Evaluation reads persisted observations and, under ADR 0017, the frozen student context. The following tables describe the baseline operands. See [student bindings](#csv-and-student-jsonpath) for the approved extensions. Use unique IDs across checks, marks, rubrics and grades. Reject cycles and unknown references. Check values are 0 or 1. Marks are finite values from 0 to 1. Pending carries a reason and a null value. Inapplicable items are excluded from aggregation.
+Checks and marks read the saved results of the tests and the [properties of the student](#csv-and-student-jsonpath). Use unique IDs across checks, marks, rubrics and grades. Check values are 0 or 1. Marks go from 0 to 1. A pending item has a reason and no value.
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
-| `checks.<id>.tests` | R | Unique test ID list. Empty only for instructor review or independent CSV import |
-| `checks.<id>.operation` | O `exit_code` | `exit_code`, `regex`, `jsonpath`, `timed_out`, `output_cut`, `review` or `import/csv` |
+| `checks.<id>.tests` | R | Unique test ID list. Empty only for `review` |
+| `checks.<id>.operation` | O `exit_code` | `exit_code`, `regex`, `jsonpath`, `timed_out`, `output_cut` or `review` |
 | `checks.<id>.parameters` | O `{}` | Operation-specific map below. Required children depend on operation |
 | `checks.<id>.decode` | O `none` | `none` or `stdout`. JSONPath checks require `stdout` and parse the test's complete stdout as JSON |
-| `checks.<id>.match` | O `all` | `all`, `any`, `one`, `none` or `majority` across selected tests. Strict majority exceeds half |
+| `checks.<id>.match` | O `all` | Only `all`: every listed test must meet the check |
 | `marks.<id>.tests` | R | Unique test IDs whose observations provide numeric values |
 | `marks.<id>.calculation` | O `formula` | Only `formula` is supported for marks |
-| `marks.<id>.values` | R | Under ADR 0017 a variable may select a numeric student value. Baseline alternatives are a numeric literal or `{test: TEST_ID, jsonpath: $.field.path}` selecting a finite number from that test's JSON stdout |
+| `marks.<id>.values` | R | Each variable is a number, a numeric property of the student (`$.student.properties.NAME`) or `{test: TEST_ID, jsonpath: $.field.path}`, which reads a number from the JSON output of that test. Every test in `tests` must be used |
 | `marks.<id>.formula` | R | Safe arithmetic expression over declared variable names. Supports decimal constants, parentheses, `+ - * /`, unary signs, `abs(x)`, `min(x, y, ...)`, and `max(x, y, ...)`; executable code is never evaluated |
-| `applicable_if`, `round_digits` | Deferred; rejected | These fields are reserved for later work and are rejected during planning |
 
-Marks can combine test observations with student operands under ADR 0017. For example, `values: {actual: {test: disk-probe, jsonpath: $.disk.bytes}, required: 100}` can be paired with `formula: max(0, 1 - abs(actual - required) / required)` to score relative size error. All mark values must resolve to `0..=1`; a test without a result because of the infrastructure leaves the mark pending. Output that cannot be read, including invalid JSON or a missing numeric path, gives 0. Invalid arithmetic, such as a zero divisor, or a result out of range stays pending. `applicable_if` and `round_digits` are specified for later work and are rejected during planning today.
+For example, `values: {actual: {test: disk-probe, jsonpath: $.disk.bytes}, required: 100}` can be paired with `formula: max(0, 1 - abs(actual - required) / required)` to score relative size error. All mark values must resolve to `0..=1`; a test without a result because of the infrastructure leaves the mark pending. Output that cannot be read, including invalid JSON or a missing numeric path, gives 0. Invalid arithmetic, such as a zero divisor, or a result out of range stays pending.
 
 | Check operation | Complete built-in parameter contract |
 | --- | --- |
@@ -747,9 +743,8 @@ Marks can combine test observations with student operands under ADR 0017. For ex
 | `timed_out` | Required Boolean `equals`. Compare with whether the test reached its own time limit. For example, a server that must keep running passes with `{equals: true}` |
 | `output_cut` | Required Boolean `equals`. Optional `field`, `stdout` (default) or `stderr`. Compare with whether that output was cut at its limit. Use `{field: stdout, equals: false}` to require complete output |
 | `regex` | Required string `pattern`, compiled regex. Optional `field` defaults to `stdout`, also accepts `stderr`. Pass on a match |
-| `jsonpath` | In the baseline form, required string `predicate`, supported JSONPath filter against JSON stdout. Not met if stdout is not valid JSON. Pass when at least one array row matches. Filters support `&&`, scalar `==`/`!=`, and numeric `>`, `>=`, `<`, `<=`; for example `$.partitions[?(@.size_bytes >= 104857600 && @.size_bytes <= 524288000)]` |
-| `review` | Optional label `prompt`, default check ID. Await a durable instructor verdict; use `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]` after the run becomes terminal |
-| `import/csv` | Required `file` under `definition/` and `column` header. Optional `key` defaults to `student_id`, also accepts `external_id` from student properties. Require one matching row with 0 or 1 |
+| `jsonpath` | Either `path` and `equals`, to [compare with a property of the student](#csv-and-student-jsonpath), or a string `predicate`, supported JSONPath filter against JSON stdout. Not met if stdout is not valid JSON. Pass when at least one array row matches. Filters support `&&`, scalar `==`/`!=`, and numeric `>`, `>=`, `<`, `<=`; for example `$.partitions[?(@.size_bytes >= 104857600 && @.size_bytes <= 524288000)]` |
+| `review` | Required string `prompt`, the question for the professor. The check is pending until the professor answers with `thot review RUN_ID STUDENT_ID CHECK_ID pass|fail [NOTE]` after the run becomes terminal |
 
 Thot saves what tests produce and does not judge it; checks do. A failure of the student gives a mark. A result stays pending only when the infrastructure prevented the test from running or finishing, or when the test says so with a reserved code.
 
@@ -767,7 +762,7 @@ Thot saves what tests produce and does not judge it; checks do. A failure of the
 | Test ends with a reserved code, 101–119, or is stopped by a signal | Pending, and the student needs attention. A crash of the test has the reason `test_crash` |
 | Same, but the check expects exactly that code | Met |
 | The program run by `bash/run` ends with any code or is stopped by a signal | Judged by the check |
-| Missing submission | Pending; see `not_delivered_mark` |
+| Missing submission | Pending |
 
 The rules are the same for internal and external tests. If a test was blocked for several reasons, a problem of the infrastructure takes priority. A zero divisor, an out-of-range mark or a missing review also yields pending.
 
@@ -850,16 +845,15 @@ The run keeps its ID and date. `retries.yaml`, in the run folder, records each r
 | `grades.<id>.weights` | O all 1 | Positive finite numbers aligned with rubrics for weighted calculations only |
 | `calculation` | O `weighted_avg` | On rubrics, `weighted_avg`, `weighted_sum` or `min`. On grades, only `weighted_avg` |
 | `scale` | O 10 | Positive finite maximum score per rubric or grade |
-| `applicable_if`, `round_digits` | Deferred; rejected | Reserved for later work and rejected during planning |
-| `grades.<id>.not_delivered_mark` | O null | Null holds the grade for review. A number from 0 through the grade scale explicitly assigns that score for confirmed missing required work on which this grade depends |
-| `reports.formats` | O `[terminal]` | Exactly `[terminal]` is currently supported in assessment YAML. Other values or combinations are rejected |
-| `reports.view` | O `instructor` | `instructor` only is currently supported in assessment YAML. Student and export projections are deferred |
+| `grades.<id>.not_delivered_mark` | O null | Only `null`, which changes nothing: a grade that needs a missing submission stays pending |
+| `reports.formats` | O `[terminal]` | Only `[terminal]` |
+| `reports.view` | O `instructor` | Only `instructor` |
 
-Report command formats are selected separately by CLI flags. The migrated CLI currently emits terminal, CSV, YAML and JSON matrices/statistics, student and instructor PDFs, and Moodle CSV. Those command outputs do not make the corresponding `reports.formats` or `reports.view` YAML settings available. HTML output is not currently implemented.
+These two properties do not limit the reports: choose CSV, PDF and other formats [in the command line](../README.md#reports). Postponed properties such as `applicable_if` and `round_digits` are refused; see [future ideas](future-ideas.md).
 
-For grades, divide each rubric score by its scale first. Weighted averages divide by the sum of included weights and multiply by the destination scale. `min` multiplies the lowest input by the scale, so one criterion not met gives 0. Weighted sums add the inputs multiplied by their weights, as points. Validate that maximum possible points fit the scale. With no applicable inputs the result is inapplicable. Propagate operational pending before applying missing-work policy. Do not silently clamp or round.
+For grades, divide each rubric score by its scale first. Weighted averages divide by the sum of included weights and multiply by the destination scale. `min` multiplies the lowest input by the scale, so one criterion not met gives 0. Weighted sums add the inputs multiplied by their weights, as points. Validate that maximum possible points fit the scale. If one input is pending, the result is pending. Thot does not round.
 
-In the example, `count-lines` returning the text `3` yields check 1, mark 1, rubric 10 and final grade 10. A measured count of 2 yields 0. Confirmed absence leaves the grade unset with a missing-submission reason. A failed transfer also leaves it unset with an infrastructure reason. A projection does not authenticate the reader. Keep signed full-evidence archives for instructors and exclude credentials, disposable runtime and staged copies.
+In the example, `count-lines` returning the text `3` yields check 1, mark 1, rubric 10 and final grade 10. A measured count of 2 yields 0. Confirmed absence leaves the grade unset with a missing-submission reason. A failed transfer also leaves it unset with an infrastructure reason.
 
 ## 5. Validation and acceptance cases
 
@@ -877,14 +871,10 @@ Use a single resolver for validation, effective configuration inspection, run pl
 | Assign the same basename under two folders and repeat the paths in another group | Each acquisition uses the selected group and full assigned path |
 | Attempt traversal, a symlinked parent or a physical script binding | Reject without reading unassigned content |
 | Release staging after acquisition | Original files and recorded evidence survive |
-| Leave the second file absent or deny access to the first | Distinct missing and operational outcomes with the agreed grade reasons |
+| Leave the second file absent or deny access to the first | Both grades are pending, with different reasons |
 | Change the assessment after starting | The active plan and stored results retain the original configuration |
 | Rename an earlier test without updating references | Reject dangling prerequisites, bindings and check inputs together |
 
-**Extension contract.** Keep operation-specific parameter names, required flags, types, defaults, ranges, output schemas, provider compatibility and risk predicates in the versioned release catalog. Generate matching help and reference tables from that metadata. The [existing native operation reference](development-and-operations.md#41-native-test-catalogue) describes current modules. A new module extends only its declared parameter mapping. Reject unknown operation parameters. A new provider needs a validated profile schema, supported capability list, image policy, user-space qualification and documentation. Direct HTTP, SCP and FTP intake, archive extraction, additional providers and multi-platform publication need their own declared contracts before they are accepted. Reject unsupported features explicitly.
+**New tests and platforms.** Each operation declares its parameters, output files, packages and risks in the catalogue of the release. See [internal tests in Rust](reference/tests/develop-rust.md) to add one.
 
-**OVA migration status.** Sprint 6 adds source-level `thot-test-libvirt` and `thot-test-disk` binaries for bounded OVA import and read-only facts. Until their operation contracts are admitted to the active catalog and the engine supports native offers and deferred bindings, project validation must continue to reject those OVA operations before allocating a guest.
-
-The installed native catalog carries each operation's declared output roles, paths, required flags, and byte limits into the frozen plan. For `libvirt/boot_capture`, the authenticated Debian agent exposes only bounded reads under the attempt output directory; the engine checks the manifest, declaration, byte count, and digest, then the run writer stores immutable artifact streams and references with the attempt before acknowledging it. Missing required, undeclared, duplicate, linked, oversized, or corrupt outputs fail the operation as an infrastructure error. Guest-local files that are not declared and committed are not Thot evidence. Artifact retrieval and durable storage have workspace test coverage; disposable KVM capture and interruption/replay fault qualification remain pending.
-
-**Migration boundary.** The project and assessment retain v1. Generated instances move to v2 under ADR 0017, with continued v1 instance reading. Flat v2–v4 projects and legacy daemon configurations belong to existing legacy entry paths and are not part of the target project contract. No automatic converter is required by this contract. For a manually migrated project, retain its original separately until the instructor reviews the new file split, assignments, missing-work behavior, host settings, and credential boundary. A breaking change to a file's meaning requires a new version of that file and a documented migration.
+Thot saves only the output files that the operation declares. A required file that is missing, or a file that is not declared, too large or damaged, is an infrastructure error.

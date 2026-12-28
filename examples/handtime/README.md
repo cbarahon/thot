@@ -18,4 +18,4 @@ must reconcile an ambiguous write before resubmitting it. The fixture's
 in-memory service resets on restart and has idempotent cart, order and contact
 semantics. See the [fixture docs](fixture/README.md).
 
-Start with [the assessment](definition/assessment.yaml), [synthetic instance](instances/demo/instance.yaml), and [professor guide](professor-guide.md). The root `configuration.thot.yaml` is a same-content compatibility copy of the v1 assessment.
+Start with [the assessment](definition/assessment.yaml), [synthetic instance](instances/demo/instance.yaml), and [professor guide](professor-guide.md). The root `configuration.thot.yaml` is an old copy that Thot does not read.

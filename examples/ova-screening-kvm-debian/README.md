@@ -1,19 +1,16 @@
 # OVA screening on KVM Debian
 
-This example migrates the Arch/Windows multiboot screening activity to Thot's
-`thot.project/v1`, `thot.instance/v1`, and `thot.assessment/v1` project layout.
+This example assesses a submitted VM with Arch Linux and Windows.
 The original Catalan activity statement remains in
 [`activity_statement.html`](activity_statement.html). The implementation
 imports an assigned OVA once, inventories its disks, probes selected Linux and
 Windows partitions, performs three independent boot captures, destroys the
 imported VM, and releases staged input after consumers finish.
 
-This activity is a development fixture. The Debian provider, native OVA
-operations, Google Drive intake, and real student submissions have not yet
-passed this case's release qualification. See the [migration plan](../../docs/on-demand-architecture-migration/002-ova-screening-kvm-debian_plan.md)
-and [qualification status](../../docs/requirements.md#53-current-implementation-and-qualification-status).
-Do not use the provisional rubric for consequential marks before qualification
-and instructor review.
+The [OVA screening guide](../../docs/guides/ova-screening.md) explains how to use
+it. The complete assessment has been tried with test VMs and few real
+submissions; see [what has been tested](../../docs/requirements.md#53-what-has-been-tested).
+Review the evidence and the rubric before using its grades.
 
 ## Project files
 
@@ -36,10 +33,9 @@ The Drive folder URL is a placeholder. Set it in `sources.yaml`, authorize the
 Drive account, then run `thot deliveries guess` from this project directory.
 The command guesses both OVA and PDF worksheet assignments. The PDF is an
 optional delivery for manual review. Guessing lists files that need manual
-assignment and students with no assignment. Open `instances/demo/instance.yaml`
-to fill in blank student IDs and select a role for any file with a blank
-resource key. For staged one-student qualification, use
-`thot deliveries guess --student STUDENT_ID`.
+assignment and students with no assignment. Correct them with
+`thot instance assign`; do not edit `instance.yaml`. To try one student, use
+`thot run --student STUDENT_ID`.
 
 For an isolated local qualification copy, change only the instance source to
 `kind: local` and set the assignment locator to
@@ -92,8 +88,7 @@ available storage against the configured platform disk capacity and rejects
 insufficient capacity rather than silently resizing. The staged delivery also
 occupies storage while the run is active. Import removes each extracted disk
 after its final successful conversion, but archive extraction and conversion
-still overlap temporarily. Measure peak use with the real 25 GiB boundary
-fixture before qualification.
+still overlap temporarily.
 
 The OVA readers accept byte counts and scaled OVF disk capacities such as
 `byte * 2^30`. For a standalone stream-optimized VMDK whose embedded filename
@@ -108,9 +103,7 @@ met. Results stay pending only after an infrastructure problem.
 
 ## Checking the project
 
-Use a Thot build that implements v1 projects and the `debian-libvirt` profile.
-The installed release supplies system defaults and the platform profile required
-for full resolution. From this directory, inspect and plan with:
+From this directory:
 
 ```sh
 thot validate
@@ -130,7 +123,5 @@ updates that run in place and preserves instructor review decisions. The
 `automated` grade can be reported as soon as its evidence-backed checks resolve;
 the `final` grade remains pending until required reviews are recorded.
 
-A successful configuration check does not qualify Drive access, guest boot,
-native operations, or the grading decisions. For real-provider trials, follow
-the qualification procedure in the migration plan on an authorized nested-KVM
-host. Report test commands and results with synthetic or redacted data only.
+`thot validate` does not check the access to Drive or the VMs. Try the
+assessment with one student before the exam.

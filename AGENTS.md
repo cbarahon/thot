@@ -11,7 +11,7 @@ Thot is a Rust Cargo workspace. Reusable crates live in `crates/`:
 - `thot-provider-kvm`: code shared by the KVM platforms; `thot-provider-alpine` and `thot-provider-debian` implement each one.
 - `thot-test-sdk` and `thot-test-logic`: support code for tests.
 
-Applications live in `apps/`: `thot-cli` (the `thot` command), `thot-alpine-agent` (guest agent, also built as `thot-debian-agent`) and `thot-test-modules` (internal tests). Tests are mainly colocated in source modules. Documentation, examples, deployment assets, release packaging and development tooling live in `docs/`, `examples/`, `deploy/`, `packaging/` and `dev/`. Code in `retired/` is historical and is not built.
+Applications live in `apps/`: `thot-cli` (the `thot` command), `thot-alpine-agent` (guest agent, also built as `thot-debian-agent`) and `thot-test-modules` (internal tests). Tests are mainly colocated in source modules. Documentation, examples, deployment assets, release packaging and development tooling live in `docs/`, `examples/`, `deploy/`, `packaging/` and `dev/`. Code in `retired/` is historical and is not built. Documents in `docs/history/` are finished plans and are not updated.
 
 ## Build, Test, and Development
 
@@ -20,12 +20,13 @@ Applications live in `apps/`: `thot-cli` (the `thot` command), `thot-alpine-agen
 - `make fmt` formats all Rust code using `cargo fmt`.
 - `make lint` runs Clippy across workspace targets and treats warnings as errors.
 - `make check-links` reports documentation links to missing files.
+- `dev/check_walkthrough.sh` runs the commands of the professor guide with the installed Thot; `--kvm` includes those that start virtual machines. Run it after changing a command or the guide.
 - `make check` runs the formatting, lint, test and link checks without changing files. GitHub Actions runs the same command.
 - `make hooks` enables the Git hooks: formatting is checked before each commit and `make check` runs before each push. Run it once in each clone.
 - `rust-toolchain.toml` fixes the Rust version for every computer and for GitHub Actions. To update it, change the version there and correct anything `make check` reports in the same commit.
 - For a quicker local build, use `cargo check --workspace`.
 
-VirtualBox-related integration behavior requires a suitable Linux host and VirtualBox installation; ordinary unit tests do not establish that VM integration works on a host.
+Tests that start virtual machines require a Linux host with KVM; ordinary unit tests do not establish that they work.
 
 ## Coding Style
 
@@ -33,7 +34,7 @@ Use Rust 2024 conventions and let `rustfmt` set layout (four-space indentation).
 
 ## Testing Guidelines
 
-Add unit tests for behavior changes and integration tests for public API or cross-crate behavior. Use descriptive test names that state the expected behavior; tests use Rust's built-in `#[test]` and `#[tokio::test]` attributes. Run `make test`; when changing VM execution, also validate on a configured VirtualBox host and describe that environment in the change summary. No coverage threshold is configured in the repository.
+Add unit tests for behavior changes and integration tests for public API or cross-crate behavior. Use descriptive test names that state the expected behavior; tests use Rust's built-in `#[test]` and `#[tokio::test]` attributes. Run `make test`; when changing VM execution, also validate on a configured KVM host and describe that environment in the change summary. No coverage threshold is configured in the repository.
 
 ## Commits and Pull Requests
 
@@ -41,4 +42,4 @@ Recent commits use short, direct subject lines, usually phrased as an action (fo
 
 ## Configuration and Sensitive Data
 
-Do not commit credentials, real student data, or machine-specific VM paths. Treat project test programs as trusted code: they run with the daemon account's permissions. Keep runtime and host setup changes documented in `deploy/` or the relevant application README.
+Do not commit credentials, real student data, or machine-specific VM paths. Never run student programs, or project test programs, directly on the host: they belong in the virtual machine. Keep runtime and host setup changes documented in `deploy/` or the relevant application README.

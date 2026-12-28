@@ -2,7 +2,7 @@
 
 On 2026-12-12, a disposable Alpine 3.24.4 guest (kernel `6.18.60-0-virt`, Bash 5.3.9, BusyBox awk 1.37.0) booted under QEMU 10.0.13 with KVM on `thot-ondemand.lan` (Debian 13.7, kernel `6.12.113+deb13-amd64`). QEMU ran with `-nic none` and the guest reported only `lo`. The harness invoked `bash --` with literal arguments as UID 65534. It separately captured the exit code and both streams for every invocation and powered off the guest after all samples.
 
-This is the fixture gate for F01–F03. The harness resolved the demo instance and independently evaluated the [checks and rubric](../../examples/bash-hello-world/definition/assessment.yaml) from the guest observations using the workspace's Rust regex library. Step 8 covers execution through the migrated Thot engine, provider and report.
+This is the fixture gate for F01–F03. The harness resolved the demo instance and independently evaluated the [checks and rubric](../../../examples/bash-hello-world/definition/assessment.yaml) from the guest observations using the workspace's Rust regex library. Step 8 covers execution through the migrated Thot engine, provider and report.
 
 ## Input identities
 
@@ -18,7 +18,7 @@ All five roster entries resolved to distinct regular files under the instance's 
 
 ## Guest observations
 
-Streams are shown as JSON strings. The [example guide](../../examples/bash-hello-world/README.md#expected-results) records the expected results.
+Streams are shown as JSON strings. The [example guide](../../../examples/bash-hello-world/README.md#expected-results) records the expected results.
 
 | Student | Invocation | Exit | Stdout | Stderr |
 | --- | --- | ---: | --- | --- |

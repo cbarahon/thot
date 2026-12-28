@@ -43,7 +43,7 @@ Each call reaps stale attempts and cold-boots a separate domain. Screen sampling
 
 ## Evidence and failure modes
 
-The [approved CLI](../tests-reference.md#standalone-cli-contract) supplies `--output_dir PATH` and delegates manifest collection to the agent.
+The [command](../tests-reference.md#standalone-cli-contract) supplies `--output_dir PATH` and delegates manifest collection to the agent.
 
 Stdout is **YAML** with schema version 1. Check `status`, `reason`, `boot_system`, `menu_entries`, `selection`, `key_events`, `timing`, `frames` and `post_selection_text` where present. Attempt identity, resource counts, cleanup, stop method and `artifact_paths` document the disposable VM. Diagnostics may also appear on stderr.
 
