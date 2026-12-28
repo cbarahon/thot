@@ -1,17 +1,110 @@
-# On-demand installation and operation
+# Installation and operation
 
-The source package contains the CLI, short-lived engine, user unit, static Alpine and Debian agents, nine native test packages, both KVM profiles and digest-checked operation/platform catalogs. Sprint 12 generated a 31-file archive, verified its manifests and binary identities, and installed it on the Debian 13 test host. The archived bundle is local test evidence; this change does not publish a release. Alpine process/delivery and Debian artifact smoke workflows passed on that host. Debian OVA/disk qualification remains open, and no VirtualBox provider is shipped. Thot installs no daemon, VirtualBox service or privileged execution helper.
+This page is for the person who maintains Thot on a computer. To learn how to use it, follow the [professor guide](../docs/guides/professor.md).
 
-Install a published bundle with `sudo bash thot-install.sh`, or test a locally built release with `sudo bash deploy/install.sh --archive /path/to/thot-linux-x86_64-unknown-linux-gnu.tar.gz`. The archive must have its generated sibling `SHA256SUMS`. The installer rejects unexpected members, links, duplicate identities, mismatched binaries and non-static guest programs. Finish old work and stop retired Thot services before upgrading. Existing project data, VM storage and accounts are preserved. `--uninstall` removes the on-demand program and user unit without deleting project history, settings or caches. The installer warns when a run is active, because its remaining tests can fail when the programs are replaced. Let the run finish or cancel it first.
+## Requirements
 
-On an x86-64 Linux host install KVM/QEMU, libvirt user-session tools, `virt-install`, `qemu-img`, `cloud-localds` and `guestfish`. Give the ordinary professor account access to `/dev/kvm` and `/dev/vhost-vsock` through host group/udev policy, then start a fresh login/user manager so it sees the new groups. `virsh -c qemu:///session list --all` must work as that account. Thot checks prerequisites and never elevates privileges. Existing assessments remain disconnected unless configured. Set `platform.network.student_tests: internet` in an assessment to request unprivileged QEMU userspace networking for the outer student guest. This requires QEMU user networking support, host permission (`host.allow_internet`, default true), and per-run approval. No bridge or persistent libvirt network is needed. The guest can initiate connections through the host, including to private and VPN-reachable destinations. Inbound port forwarding is not configured. Built-in HTTP and REST clients retain their public-address checks. For `network/nmap` or `ssh/get_host_info`, configure `student_tests: allow` with an active isolated libvirt network without forwarding. The host administrator provisions that lab network. Alpine package preparation remains independent of student guest networking.
+- Linux on x86-64, with systemd. Thot has been tested with Debian 13.
+- KVM: `/dev/kvm` and `/dev/vhost-vsock` exist, and the professor's account can write to them.
+- To assess submitted VMs (OVA files), nested virtualization.
+- Preferably a physical computer. Thot also works in a virtual machine with nested virtualization, but a virtual machine inside another one was too slow: Alpine did not start in 180 seconds.
+- The project and the home folder of the professor on a local disk, not in a folder kept in memory such as `/tmp` in Debian 13.
 
-Run `thot validate`, `thot run`, `thot status --watch` and `thot report` from a migrated project. The launcher enables the user unit while work is outstanding and disables it at terminal shutdown. Thot never changes systemd lingering. The professor may explicitly enable lingering with `loginctl enable-linger USER` when work must survive logout and start recovery at boot. Without lingering, the user manager and enabled unit start at the next login.
+| Used by | Programs | Debian packages |
+| --- | --- | --- |
+| Installer | `curl`, `sha256sum`, `python3`, `install`, `systemctl`, `ldd` | `curl`, `python3` |
+| Virtual machines | `qemu-img`, `virsh`, `virt-install`, `cloud-localds`, `guestfish`, `virt-customize`, `virt-copy-out` | `qemu-system-x86`, `qemu-utils`, `libvirt-daemon-system`, `libvirt-clients`, `virtinst`, `libguestfs-tools`, `cloud-image-utils` |
 
-The `kvm-debian` profile is being qualified separately. Sprint 4 adds host-side Drive inventory/acquisition, a durable staging release command, and a per-student read-only virtiofs input path. Its virt-install XML has been syntax-checked on Debian 13, but no complete cold/warm student guest or share-isolation run has qualified it. A newly generated local bundle contains the provider components, but no published release or installed ordinary-account acceptance run includes them yet. Do not select it for student runs until the migration tracker records the runtime gates complete and the provider is included in a verified release bundle.
+[Section 1 of the guide](../docs/guides/professor.md#1-install) has the commands. The professor must start a new session after joining the group `kvm`; restarting the computer is the simplest way. This command must work with the professor's account, without `sudo`:
 
-A live engine keeps the account lock and its bearer while the agent reconnects. A lost engine is replaced only against its frozen plan, recorded approval and matching installed tool identities. Reconciliation checks run/student identity, UUID, domain disks, paths, file ownership, backing image and independent cache lease. Unverifiable resources are preserved and reported. Interrupted work gets a separate attempt; committed work is skipped. Retained inputs are rehashed and retransferred into a fresh guest. Changed originals are never a recovery fallback. The resolved student deadline includes downtime. Engine restarts are bounded by the frozen supervisor budget (default five); operational retries keep their separate test budget. Exhaustion stops dispatch after verified resource reconciliation.
+```sh
+virsh -c qemu:///session list --all
+```
 
-`thot cancel` stops dispatch, interrupts a download in progress, destroys the current verified guest, records unfinished nodes and keeps evidence and staged inputs. `thot cleanup [RUN_ID]` is an explicit, inactive-run operation: it verifies ownership before removing disposable overlays and staging. It preserves snapshots, student expedients, streams, grades, originals and immutable caches. Unknown files or symlinks block cleanup. The ownership manifest records completion of cleanup and the run can no longer resume. Historical reports remain available without starting an agent or VM.
+## Install
 
-For supervisor failures inspect `journalctl --user -u thot-local-agent.service`, `thot status` and the run's `runtime/ownership.yaml`. A free lock invalidates stale process metadata; Thot never kills a PID merely because a pointer names it. Restore matching binaries or resolve reported ownership discrepancies before retrying recovery. Do not edit an active run's files. Start a new run to assess changed originals or definitions.
+Follow [the guide](../docs/guides/professor.md#1-install) for a published version, or [install a local build](../docs/development-and-operations.md#install-a-local-build).
+
+The installer checks the digests of the package and copies these files. It creates no account and starts no service.
+
+| Place | Content |
+| --- | --- |
+| `/usr/local/bin/` | `thot` and `thot-engine` |
+| `/usr/local/share/thot/` | Programs that run inside the VMs, and the catalogues with their digests |
+| `/etc/thot/defaults.yaml`, `/etc/thot/platforms/` | Default settings and platforms. **Each installation replaces them** |
+| `/etc/systemd/user/thot-local-agent.service` | Service that runs with the professor's account during an assessment |
+
+Put your own settings in `/etc/thot/system.yaml`, which the installer never changes. For example, to allow Debian and forbid Internet access for student programs:
+
+```yaml
+schema_version: thot.system/v1
+host:
+  providers: [kvm-alpine, kvm-debian]
+  allow_internet: false
+```
+
+See [all the settings](../docs/configuration.md#system-configuration).
+
+## Update
+
+1. **Let the active run finish**, or stop it with `thot cancel`. Replacing the programs during a run can make its remaining tests fail.
+2. **Export the reports that you need.** Until `v1.0.0`, a new version may not read runs saved by an earlier one. It refuses them with a message and does not change them.
+3. Copy the project folders if you may return to the earlier version. A project used with a newer version may not work with an older one.
+4. Run the installer of the new version.
+
+## Remove
+
+```sh
+sudo bash thot-install.sh --uninstall
+```
+
+This removes the programs and the service. It keeps projects, settings in `/etc/thot` and prepared images in `~/.cache/thot`, which you can delete by hand.
+
+## Network of the VMs
+
+The VMs have no network unless the assessment asks for it.
+
+| `student_tests` | Use | On the computer |
+| --- | --- | --- |
+| `allow`, without network tests | Default | Nothing. The VM has no network |
+| `internet` | HTTP, REST and programs that need the Internet | Nothing. No bridge or libvirt network is needed. `host.allow_internet: false` forbids it |
+| `allow` with a named network | `network/nmap` and `ssh/get_host_info` in a private laboratory | An administrator creates an active, isolated libvirt network |
+
+With `internet`, a VM can reach every address that the computer can reach, including private networks and VPNs. No computer can connect to the VM.
+
+Preparing the system image needs Internet access in all cases, except when a prepared image is already in the cache.
+
+## Interrupted runs
+
+The service starts the engine again when it fails, up to 5 times. Change the number with `supervisor.restart_attempts`. Finished tests are kept; the interrupted one starts again in a new VM.
+
+| What happened | What to do |
+| --- | --- |
+| The computer restarted | Log in, and the run continues. To continue without logging in, enable *lingering* first: `loginctl enable-linger USER`. Thot never changes this setting |
+| The engine failed 5 times | Look at the reason with `thot status`, correct it and use `thot run retry` |
+| The disk filled up | Free some space. If the run does not advance, use `thot cancel` and then `thot run retry`. A paused VM does not continue by itself |
+| The run was cancelled or failed | `thot run retry` executes only what is missing. It also works after `thot cleanup` |
+| The programs of Thot changed during the run | Install the earlier version again, or cancel and use `thot run retry` |
+
+Do not edit or move a project during a run.
+
+## Free space
+
+| Command or folder | What it removes |
+| --- | --- |
+| `thot cleanup [RUN_ID]` | Disks and copies of submissions of a finished run. Results, reports and original submissions are kept |
+| `thot cache` | Nothing: it lists the prepared images, their size and last use. Delete the folder of an old one by hand when no run is active; Thot prepares it again if needed |
+
+`thot cleanup` checks that each VM and disk belongs to the run. If something does not match, it keeps it and says why.
+
+## Diagnose
+
+| Where | What it shows |
+| --- | --- |
+| `thot status` | State of the run, and students who need attention |
+| `journalctl --user -u thot-local-agent` | Messages of the service and the engine |
+| `runs/<run ID>/<student>/<test>/<test>.log` | All the attempts of one test |
+| `runs/<run ID>/runtime/ownership.yaml` | VMs and disks created by the run |
+| `virsh -c qemu:///session list --all` | VMs of the account. Those of Thot start with `thot-` |
+
+Never edit the files of a run to solve a problem.

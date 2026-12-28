@@ -1,5 +1,7 @@
 # ADR 0003: Separate Observations from Assessment and Isolate Infrastructure Errors
 
+**Status:** current, made more precise in December 2026. A test blocked by the student's own work, or that reaches its own time limit, now counts as not met instead of pending. See decisions [D3](../architecture-review-2026-12.md#d3-how-should-timeouts-be-graded) and [D17](../architecture-review-2026-12.md#d17-what-if-a-failed-test-blocks-the-next-one).
+
 ## Context
 
 In automated grading, conflating test execution with grading criteria prevents reusing tests across rubrics, and conflating missing student submissions or host/network/tool failures with failed student work unfairly awards zero marks.

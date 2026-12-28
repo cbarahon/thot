@@ -2,7 +2,7 @@
 
 ## Instance preparation
 
-[Plan 006](006-instance-flow-plan.md) · [ADR 0017](../decisions/0017-automated-instance-preparation.md) · Approved for implementation. Record code and qualification evidence per sprint.
+[Plan 006](006-instance-flow-plan.md) · [ADR 0017](../../decisions/0017-automated-instance-preparation.md) · Approved for implementation. Record code and qualification evidence per sprint.
 
 | Sprint | Scope | Status |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ For every transition set Current and the corresponding latest date in YYYY-MM-DD
 | Date | ID | From | To | Revision and evidence |
 | --- | --- | --- | --- | --- |
 | 2026-12-12 | All | Unassessed | Per table | Static review of 93d620d and local fixture, see corresponding plan IDs |
-| 2026-12-12 | F01, C01, C03, D01, D02, X03 | Per table | Unchanged | [ADR 0015](../decisions/0015-instance-deliveries.md) supersedes the earlier requirement to flatten the fixture. Documentation decision only. |
+| 2026-12-12 | F01, C01, C03, D01, D02, X03 | Per table | Unchanged | [ADR 0015](../../decisions/0015-instance-deliveries.md) supersedes the earlier requirement to flatten the fixture. Documentation decision only. |
 | 2026-12-12 | F01–F03 | Partial | Validated | See the commit that adds this entry. On `thot-ondemand.lan`, a disposable Alpine KVM guest verified five input identities and produced 15 observations. The six checks yielded grades of 10, 9, 5, 8 and 0. [Guest evidence](grading-contract-evidence.md). Thot run IDs apply at step 8. |
 
 At step 1, workspace testing was blocked. `make test` stops because the legacy Alpine test target includes the missing `docs/planning/20261206_complete_multiboot_usecase.md`. A retry excluding that target exposed CLI job API compile errors. A further reduced run encountered test-module dependency errors and exhausted local build space.

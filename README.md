@@ -1,63 +1,66 @@
 # Thot
 
-Thot is an on-demand assessment tool for professors. It acquires assigned student files, transfers verified copies into disposable Alpine KVM guests, executes instructor-defined Bash tests, and grades committed evidence. The first migrated workflow is [Bash division](examples/bash-hello-world/README.md).
+Thot helps professors to grade practical work. It takes the files that students submit, runs the tests that the professor has defined inside disposable virtual machines, and calculates grades from the saved results.
 
-One systemd user agent supervises one short-lived engine per account. The engine compiles an immutable plan before dispatch, persists attempts and raw output, and exits after recording terminal status. Reports read retained evidence without starting services or guests. Student guests have no network interface.
+- **Student programs run in a virtual machine**, not on your computer. Each student gets a new one, which is deleted afterwards.
+- **Results are ordinary files** in the project folder: text, YAML and PDF. There is no database.
+- **Nothing keeps running.** Thot starts when you use it and stops when the assessment ends.
+- **A technical problem never becomes a zero.** The result stays pending until you repeat the test.
 
-## Install and run
+**To start,** follow the [professor guide](docs/guides/professor.md). It installs Thot, runs an example with five invented students and explains the results.
 
-See [installation and operation](deploy/ON_DEMAND.md) for release installation, ordinary-user KVM/libvirt prerequisites, recovery and explicit cleanup. The distribution contains the CLI, engine, user unit, static guest agent, native Bash module, defaults and verified catalogs. It installs no system daemon. Lingering remains an operator choice.
+## What works now
 
-Copy the reference project to a writable local filesystem, then run:
+The current version is `0.2.1`, a test version on the way to `v1.0.0`.
+
+| Feature | Situation |
+| --- | --- |
+| Bash scripts and your own test programs on Alpine Linux (`kvm-alpine`) | Works; tested on a real computer |
+| Tests of submitted virtual machines, in OVA format, on Debian (`kvm-debian`) | Works; tested with few real submissions |
+| HTTP and REST tests | Work with simulated services; not yet tested with real ones |
+| Submissions in local folders | Works |
+| Submissions in Google Drive | Works, but needs [your own Google client](docs/guides/google-drive-developer.md). Expired access and interrupted downloads are not yet tested |
+| Reports in the terminal, CSV, YAML, JSON and PDF, and grades for Moodle | Work |
+
+**Planned for `v1.0.0`:** tests directly on the computer (`local`), containers (`container`), virtual machines prepared by the professor (`kvm-custom`), VirtualBox tests, a web interface and signed releases. None of them can be used yet. The [sprint plan](docs/v1.0.0-sprint-plan.md) has the details.
+
+## A short example
+
+After [installing Thot](docs/guides/professor.md), copy an example to a folder of your own and run it:
 
 ```sh
-cp -a examples/bash-hello-world ~/thot-course-project
-cd ~/thot-course-project
+cp -r examples/bash-hello-world ~/bash-division
+cd ~/bash-division
 thot validate
 thot run
 thot status --watch
 thot report
 ```
 
-The first run downloads the latest official Alpine image and prepares an immutable baseline. Subsequent runs reuse the verified cache. Each student receives a fresh disposable overlay. Staged submissions and historical evidence remain until explicit `thot cleanup [RUN_ID]`; cleanup preserves reports and originals.
+The first run downloads the Alpine image and prepares it. Later runs reuse it.
 
 ## Reports
 
-Run these commands from a project directory or a directory inside it. Report
-commands use the newest saved run by default. Supply its run ID to report an
-earlier run. Reports read the frozen plans, student expedients, and saved
-evidence directly. After `thot run checks` or `thot run retry`, they use the new results saved
-in the same run.
+Run these commands inside a project. Without a run ID they use the newest run. They only read saved files, so they work at any time.
 
-| Command | Output |
+| Command | Result |
 | --- | --- |
-| `thot report [RUN_ID]` or `thot report expedients [RUN_ID]` | Student matrices for tests, checks, rubrics, and final grades |
-| `thot report runs` | Run history and test progress |
-| `thot report deliveries [tests\|checks] [RUN_ID]` | Delivery summary or per-test or per-check matrix |
-| `thot report test_stats [RUN_ID]` | Test outcomes and durations |
-| `thot report checks_stats [RUN_ID]` | Check outcomes |
-| `thot report rubric_stats [RUN_ID]` | Rubric score distributions |
-| `thot report grades --evaluation-items --csv [RUN_ID]` | Moodle grades CSV on stdout |
-| `thot report grades --students --pdf [RUN_ID]` | Individual progress PDFs and linked test artifacts |
-| `thot report grades --professor --pdf [RUN_ID]` | Instructor grade and assessment matrices in a PDF |
-| `thot report grades --all [RUN_ID]` | Student and instructor PDFs plus Moodle CSV |
+| `thot report [RUN_ID]` | Tests, checks, rubrics and grades of each student |
+| `thot report runs` | List of runs and their progress |
+| `thot report deliveries [tests\|checks] [RUN_ID]` | Summary for each submission |
+| `thot report test_stats [RUN_ID]` | Results and duration of each test |
+| `thot report checks_stats [RUN_ID]` | Results of each check |
+| `thot report rubric_stats [RUN_ID]` | Distribution of rubric points |
+| `thot report grades --evaluation-items --csv [RUN_ID]` | Grades in CSV for Moodle, on the screen |
+| `thot report grades --students --pdf [RUN_ID]` | One PDF per student, with links to the test files |
+| `thot report grades --professor --pdf [RUN_ID]` | One PDF for the professor with all grades |
+| `thot report grades --all [RUN_ID]` | The three previous results together |
 
-Matrix, summary and statistics reports accept `--csv`, `--yaml`, or `--json`.
-Pending grades appear as blank cells. Test markers describe the saved process
-outcome. Check and rubric timing fields remain empty because the engine does
-not measure those durations.
+- The tables accept `--csv`, `--yaml` or `--json`.
+- A pending grade is an empty cell.
+- Files are saved in `grades/<run ID>/`. Choose another folder with `--output-dir DIR`. Keep the PDF of a student together with its folder of files, or its links stop working.
 
-The grade bundle defaults to `grades/<run-id>/`. It contains
-`professor_grades.pdf`, `moodle_grades.csv`, and the `students/` directory.
-Use `--output-dir DIR` to choose another destination for the bundle or either
-PDF command. Keep a student PDF's artifact directory with the PDF to preserve
-its links. The same tool can be built on its own with
-`cargo build -p thot-reporting`. The standalone executable accepts the arguments
-that follow `thot report`.
-
-## Build and validate
-
-See the [tests reference](docs/reference/tests-reference.md) for packaged operations, developer guides and the approved standalone CLI contract. The new interface is pending implementation.
+## Development
 
 `rustup` installs the Rust version named in [`rust-toolchain.toml`](rust-toolchain.toml) the first time you build:
 
@@ -65,11 +68,15 @@ See the [tests reference](docs/reference/tests-reference.md) for packaged operat
 make hooks   # once per clone: check before each commit and push
 make check   # formatting, lint, tests and documentation links
 make build
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl -p thot-alpine-agent -p thot-test-modules
-packaging/package.sh target/release target/x86_64-unknown-linux-musl/release dist
 ```
 
-Static guest builds require `musl-tools`. Actual VM integration requires a configured Linux KVM host; unit tests do not establish host compatibility.
+`make check` does not start virtual machines. Changes that affect them must also be tried on a computer with KVM. See [development and operations](docs/development-and-operations.md) to build and install your own package.
 
-The Cargo workspace contains reusable crates under `crates/` and applications under `apps/`. See [architecture](docs/architecture.md), [configuration](docs/configuration.md), [migration plan](docs/migration-plan.md) and [tracking](docs/on-demand-architecture-migration/tracking.md). Independent historical capabilities live under [retired/](retired/README.md), outside the active dependency graph. Daemon, VirtualBox and legacy project commands are retired; legacy-only projects must be migrated to the v1 project layout.
+| Folder | Content |
+| --- | --- |
+| `crates/` | Libraries: project model, engine, deliveries, reports and platforms |
+| `apps/` | Programs: `thot`, the agent that runs inside the virtual machines, and the internal tests |
+| `docs/` | [Documentation](docs/README.md) |
+| `examples/` | Example projects with invented students |
+| `deploy/`, `packaging/`, `dev/` | Installer, release package and development tools |
+| `retired/` | Old code, kept for reference and not built |

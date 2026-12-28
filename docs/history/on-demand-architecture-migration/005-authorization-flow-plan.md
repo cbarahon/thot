@@ -1,6 +1,6 @@
 # 005 · Approve or refuse a run in the launching terminal
 
-**Status — implementation complete.** The [operations guide](../development-and-operations.md#run-authorization) describes the installed flow.
+**Status — implementation complete.** The [operations guide](../../development-and-operations.md#run-authorization) describes the installed flow.
 
 ## Goal and current behavior
 

@@ -15,10 +15,10 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`libvirt/start_vm`](tests/libvirt-vm-lifecycle.md#libvirtstart_vm) | Debian | Start an imported, owned VM and verify its running state |
 | [`libvirt/stop_vm`](tests/libvirt-vm-lifecycle.md#libvirtstop_vm) | Debian | Gracefully stop an owned VM with a bounded force fallback |
 | [`libvirt/destroy_vm`](tests/libvirt-destroy_vm.md) | Debian | Remove an imported VM and its owned files |
-| [`VirtualBox/import_ova`](tests/virtualbox-vm-lifecycle.md#virtualboximport_ova) | Unavailable | Contract retained for migration; no provider is shipped |
-| [`VirtualBox/start_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxstart_vm) | Unavailable | Contract retained for migration; no provider is shipped |
-| [`VirtualBox/stop_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxstop_vm) | Unavailable | Contract retained for migration; no provider is shipped |
-| [`VirtualBox/destroy_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxdestroy_vm) | Unavailable | Contract retained for migration; no provider is shipped |
+| [`VirtualBox/import_ova`](tests/virtualbox-vm-lifecycle.md#virtualboximport_ova) | Planned for `v1.0.0` | Not available yet |
+| [`VirtualBox/start_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxstart_vm) | Planned for `v1.0.0` | Not available yet |
+| [`VirtualBox/stop_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxstop_vm) | Planned for `v1.0.0` | Not available yet |
+| [`VirtualBox/destroy_vm`](tests/virtualbox-vm-lifecycle.md#virtualboxdestroy_vm) | Planned for `v1.0.0` | Not available yet |
 | [`delivery/release`](tests/delivery-release.md) | Both | Close the guest and release the acquired copy |
 | [`libguestfs/disk_info`](tests/libguestfs-disk_info.md) | Debian | Inventory a standalone disk and estimate usage |
 | [`libguestfs/linux_tinycore_info`](tests/libguestfs-linux_tinycore_info.md) | Debian | Identify Tiny Core from its bounded base initramfs |
@@ -37,15 +37,15 @@ Tests collect evidence for a student. Checks interpret that evidence, so a succe
 | [`rest/request_from_result`](tests/rest-request.md#restrequest_from_result) | Alpine and Debian, approved network only | Safely use one committed result value in a REST request |
 | [`extern/<id>`](tests/extern.md) | Both | Run a frozen project-supplied executable in the guest |
 
-The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. The standalone registry records 28 test-operation contracts: 24 executable operations ship in the current package set, while the four VirtualBox contracts remain unavailable. The generated release catalog contains those 24 operations and three engine-owned delivery nodes. `extern/<id>` is project-defined and is not a fixed catalog entry. Alpine means `kvm-alpine` and Debian means `kvm-debian`. The installed provider must be allowed by host policy. Compatibility here means a declared implementation, without a guarantee of host qualification. See the [legacy migration map](tests/migration-map.md) for old names, argument changes, evidence and example dispositions.
+The [package declarations](../../packaging/native-tests/) and [engine workflow compiler](../../crates/thot-engine/src/planning/workflow.rs) define the project interface. Thot includes 24 test operations and the three `delivery/*` steps. The four VirtualBox operations are planned. `extern/<id>` is project-defined and is not a fixed catalog entry. Alpine means `kvm-alpine` and Debian means `kvm-debian`. To use Debian, [allow it on the computer](../../deploy/ON_DEMAND.md#install).
 
 ## Global guidelines for tests
 
 ### Standalone CLI contract
 
-The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [standalone contract registry](../../packaging/native-tests/contracts/standalone-v1.json) covers the 28 executable IDs in the migration inventory. Bash, disk inspection, libvirt tests, the output fixture and project executables use standalone dispatch. The disk and libvirt executables retain their SDK request path when launched without an operation selector for older callers. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for compatibility.
+The planner validates standalone declarations and freezes the interface, executable identity and typed bindings. The [contract registry](../../packaging/native-tests/contracts/standalone-v1.json) lists the parameters and requirements of each internal test. See [ADR 0016](../decisions/0016-standalone-test-cli.md) for the reasons.
 
-Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, SDK request, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
+Internal and external tests are independent executables. They must run from a shell with their documented inputs and dependencies, without a Thot agent, fixed user ID or private workspace layout. A test may still require an imported VM, libvirt or other resources. Document how to supply them outside Thot. Engine-owned `delivery/*` workflow steps have no CLI.
 
 Rust is preferred for internal tests. The SDK is optional. Its role under this contract is to simplify CLI parsing, diagnostics, exit codes and artifact handling. Any language can implement the same interface directly.
 
@@ -82,7 +82,7 @@ The agent passes an argument vector directly. Shell quotes above show argument b
 
 ### Streams and execution ownership
 
-The engine retains run, student, platform, test, repetition and attempt identities. The agent supervises deadlines, child processes, stream capture and resource limits. **Stdin receives EOF by default** and is reserved for future explicit input data. No SDK context, prompts or hidden control messages are required. The agent provides a nonblocking datagram descriptor in `THOT_PROGRESS_FD`. Send short UTF-8 messages of at most 1,024 bytes. The agent can relay the latest message with its heartbeat. Execution must succeed without that channel.
+The engine retains run, student, platform, test, repetition and attempt identities. The agent supervises deadlines, child processes, stream capture and resource limits. **Stdin receives EOF by default** and is reserved for future explicit input data. No prompts or hidden control messages are used. The agent provides a nonblocking datagram descriptor in `THOT_PROGRESS_FD`. Send short UTF-8 messages of at most 1,024 bytes. The agent can relay the latest message with its heartbeat. Execution must succeed without that channel.
 
 Thot captures the process exit status, stdout and stderr separately, including truncation information. Keep the original bytes. Tests that execute submitted programs must distinguish the child's outcome from the test executable's own status. For example, a successful Bash runner can observe a child exit of 99 or 101. Preserve that value as the child observation for checks and retain the runner status separately. Never classify student-controlled exit codes as infrastructure reports.
 
@@ -150,7 +150,7 @@ Internal tests must use assigned codes only. External programs must avoid 101–
 - A crash in Rust returns 101. Thot reads it as a missing program: the result stays pending, but the explanation is wrong.
 - A crash in Python and most other languages returns 1. Thot reads it as an ordinary result, so the student can lose points.
 
-Catch unexpected errors in your main function and return 115. The [external test guide](tests/develop-extern.md#report-a-crash) has an example.
+Catch unexpected errors in your main function and return 115. The [external test guide](tests/develop-extern.md#1-write-the-program) has an example.
 
 A test stopped by a signal has crashed and is treated as code 115. Thot records launch failures and time limits separately, without inventing an exit code.
 
@@ -169,8 +169,8 @@ For a reserved code, the instructor sees **probable infrastructure error** (**th
 
 ## Develop a test
 
-- [Internal Rust modules](tests/develop-rust.md) covers the SDK, a complete handler, catalog registration, packaging and end-to-end verification.
-- [External programs in any language](tests/develop-extern.md) covers a standalone program, a guest adapter and the proposed project integration. See the [external test reference](tests/extern.md) for configuration and current limitations.
+- [Test in any language](tests/develop-extern.md), for one project. See also [all the fields of `extern`](tests/extern.md).
+- [Internal test in Rust](tests/develop-rust.md), included in Thot.
 
 ## Build a workflow
 

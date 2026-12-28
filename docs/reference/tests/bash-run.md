@@ -36,4 +36,4 @@ The runner returns 0 after observing the submitted process. The versioned `child
 
 Checks continue to read the submitted process status from `exit_code`. The saved attempt also records `runner_exit_code` and can record separate child and runner signals. The division example expects a child exit of 99 and the diagnostic `Division by 0`. A submitted script exiting 101 also produces a child observation. When the runner returns 101 because Bash itself is missing, dependent checks and grades stay pending.
 
-The agent enforces the attempt deadline, bounds each stream separately and terminates descendants on expiry or completion. A supervisor timeout can preserve partial stdout and stderr. It leaves the child status unavailable. Existing SDK plans retain their historical evidence and launch contract.
+The agent enforces the attempt deadline, bounds each stream separately and terminates descendants on expiry or completion. A supervisor timeout can preserve partial stdout and stderr. It leaves the child status unavailable.

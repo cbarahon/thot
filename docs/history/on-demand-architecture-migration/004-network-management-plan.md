@@ -23,7 +23,7 @@ Use [libvirt user networking backed by QEMU SLIRP](https://libvirt.org/formatdom
 
 ## Current behaviour and compatibility contract
 
-[Architecture](../architecture.md), [ADR 0002](../decisions/0002-userspace-first-and-sandbox-isolation.md) and [requirements](../requirements.md) describe networking as enabled by default. The [configuration reference](../configuration.md#platform-settings) and [deployment guide](../../deploy/ON_DEMAND.md) describe the narrower implementation. The planner currently checks operation IDs twice. Both providers require an active isolated network, and shared KVM code rejects forwarding. HTTP and REST also require public destinations. Preserve the isolated-network checks and add a separate userspace path.
+[Architecture](../../architecture.md), [ADR 0002](../../decisions/0002-userspace-first-and-sandbox-isolation.md) and [requirements](../../requirements.md) describe networking as enabled by default. The [configuration reference](../../configuration.md#platform-settings) and [deployment guide](../../../deploy/ON_DEMAND.md) describe the narrower implementation. The planner currently checks operation IDs twice. Both providers require an active isolated network, and shared KVM code rejects forwarding. HTTP and REST also require public destinations. Preserve the isolated-network checks and add a separate userspace path.
 
 | Effective student policy | Other settings and workflow | Resolved outer guest network | Expected result |
 |---|---|---|---|
@@ -110,9 +110,9 @@ Each step includes its basic acceptance tests. Keep intermediate changes buildab
 
 ### 7. Align the documentation and examples
 
-- Update [architecture](../architecture.md), [requirements](../requirements.md) and the [decision index](../decisions/README.md). Record a follow-up to ADR 0002 explaining explicit Internet opt-in, compatibility, the trust boundary and process-owned cleanup.
-- Update [configuration](../configuration.md), [project creation](../guides/creating_project.md), [professor guide](../guides/professor.md) and [deployment](../../deploy/ON_DEMAND.md). Include the one-setting example, host veto, lab conflict remedy, per-run authorization, prerequisites and troubleshooting. Remove the implication that Internet users need an isolated libvirt network.
-- Update [HTTP](../reference/tests/http-request.md), [REST](../reference/tests/rest-request.md) and [test reference](../reference/tests-reference.md). Distinguish NIC availability from client destination restrictions and lab-only operations.
+- Update [architecture](../../architecture.md), [requirements](../../requirements.md) and the [decision index](../../decisions/README.md). Record a follow-up to ADR 0002 explaining explicit Internet opt-in, compatibility, the trust boundary and process-owned cleanup.
+- Update [configuration](../../configuration.md), [project creation](../../guides/creating_project.md), [professor guide](../../guides/professor.md) and [deployment](../../../deploy/ON_DEMAND.md). Include the one-setting example, host veto, lab conflict remedy, per-run authorization, prerequisites and troubleshooting. Remove the implication that Internet users need an isolated libvirt network.
+- Update [HTTP](../../reference/tests/http-request.md), [REST](../../reference/tests/rest-request.md) and [test reference](../../reference/tests-reference.md). Distinguish NIC availability from client destination restrictions and lab-only operations.
 - In `examples/roombook/definition/assessment.yaml` and `examples/handtime/definition/assessment.yaml`, replace the isolated lab selection with `student_tests: internet` for the deployed-service examples. Remove stale inherited lab defaults where applicable. Keep synthetic fixtures, offline Bash and OVA examples safe. A loopback fixture remains unsuitable for the production HTTP client.
 - Link the plan and record actual checks in [migration tracking](tracking.md). Keep full-project qualification pending until the professor reports results.
 

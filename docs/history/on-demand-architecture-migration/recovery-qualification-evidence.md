@@ -55,4 +55,4 @@ Recovery verifies frozen-plan digest, project identity, exact recorded approval 
 
 Cancellation records unfinished nodes and keeps staging/evidence. Explicit inactive cleanup validates runtime ownership and file types before removing staging/verified disposable resources. Historical status, snapshots, expedients, raw streams, grades and originals remain available. Historical sources and deployment assets are outside the active workspace and release; daemon, VirtualBox and legacy-only entry paths are rejected.
 
-See [operator instructions](../../deploy/ON_DEMAND.md) and [migration tracking](tracking.md).
+See [operator instructions](../../../deploy/ON_DEMAND.md) and [migration tracking](tracking.md).

@@ -66,8 +66,8 @@ Open `runs/<run-id>/<student-id>.yaml` and inspect `evaluation`. The
 plain YAML summary when both plain and prefixed summaries exist. A completed
 test means the collector ran. HTML 404 responses from the frontend have
 `json: null` and fail REST checks. Inspect `effective_url`, `status` and
-`json_valid` in captured stdout. Correct a target and start a new run after
-checking test data; regrading cannot change recorded responses.
+`json_valid` in captured stdout. Correct a target, check the
+test data and use `thot run retry`; regrading cannot change recorded responses.
 
 ## Reading the grade
 

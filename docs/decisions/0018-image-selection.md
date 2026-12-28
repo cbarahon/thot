@@ -1,6 +1,6 @@
 # ADR 0018: Choose the Platform Image for Each Run
 
-**Accepted and implemented in Sprint 7.** It applies decision D8 of the [December 2026 architecture review](../architecture-review-2026-12.md#d8-how-should-baselines-be-supplied).
+**Status:** current, implemented in December 2026. It applies decision D8 of the [December 2026 architecture review](../architecture-review-2026-12.md#d8-how-should-baselines-be-supplied).
 
 ## Context
 

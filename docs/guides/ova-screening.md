@@ -1,17 +1,16 @@
-# OVA screening
+# Assessing submitted virtual machines
 
-The [OVA screening example](../../examples/ova-screening-kvm-debian/README.md)
-imports a student's OVA into guest-local libvirt, starts and stops the virtual
-machine, and removes it. It reports the import and lifecycle checks as a mark
-out of ten. A running VM does not establish that the operating system booted. In the target workflow, the import test also reads the OVA manifest and applies its network configuration; sandbox networking is otherwise enabled by default unless the professor restricts it.
+The [OVA screening example](../../examples/ova-screening-kvm-debian/README.md) assesses a virtual machine that the student exports as an OVA file. It imports the machine, examines its disks, starts it, saves pictures of the screen and deletes it. All this happens inside a Debian VM, so the student's machine never runs directly on your computer.
 
-The host needs KVM, libvirt and enough storage for the input, extracted disk and
-converted image. Preparation installs Debian guestfs, OCR, libvirt, QEMU and
-firmware packages in the Debian guest. The example uses native `libvirt/*` operations; the separate
-`VirtualBox/*` operations require a prepared VirtualBox installation.
+**State: experimental.** One real submission has been assessed from start to end. Recovery after an interruption and isolation have not been tested with a large OVA.
 
-A clean 0.1.58 installation passed all four operations for two students using
-an 8.49 GB local OVA; the test host's available memory dropped below 2 GiB.
-Drive intake and the guest OS boot were not verified in that run. See the
-[professor guide](professor.md) for installation and project setup and the
-[project guide](creating_project.md) for the operation parameters.
+You need:
+
+- **Nested virtualization**, because the student's machine runs inside another one. It is normally active on a physical computer.
+- **The Debian profile.** See [the VM](creating_project.md#the-vm).
+- **Permission to share files with the VM.** Add `allow_sharing: true` to `host` in `/etc/thot/system.yaml`. The file is then not copied a second time.
+- **Disk space.** The original, its extracted disk and the converted one can exist together. The example reserves 80 GiB for files of up to 25 GiB.
+
+A machine that starts is not necessarily a working system. The example saves pictures, and you decide with `thot review`.
+
+The [list of tests](../reference/tests-reference.md) describes the `libvirt/*`, `ova/*` and `libguestfs/*` operations. The `VirtualBox/*` operations are planned for `v1.0.0` and do not work yet.

@@ -1,6 +1,6 @@
 # ADR 0015 · Instance-owned local deliveries
 
-Accepted for the on-demand architecture on 2026-12-12.
+**Status:** current. Accepted on 2026-12-12.
 
 ## Context
 
