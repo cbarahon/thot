@@ -32,6 +32,20 @@ pub(crate) struct Status {
     pub attention: Option<Attention>,
 }
 
+/// Retries of the run, the oldest first.
+#[derive(Deserialize)]
+struct Retries {
+    schema_version: String,
+    retries: Vec<Retry>,
+}
+
+/// One use of `thot run retry`.
+#[derive(Deserialize)]
+pub(crate) struct Retry {
+    pub started_at: DateTime<Utc>,
+    pub run_finished_at: DateTime<Utc>,
+}
+
 /// Students of a completed run whose results are incomplete.
 #[derive(Deserialize)]
 pub(crate) struct Attention {
@@ -151,6 +165,7 @@ pub(crate) struct Run {
     pub assessment: Value,
     pub rules: Value,
     pub students: Vec<Student>,
+    pub retries: Vec<Retry>,
 }
 
 /// Discover valid run directories under the project containing `cwd`, newest first.
@@ -303,6 +318,17 @@ impl Run {
             None => None,
         };
 
+        let retries: Option<Retries> = yaml(&path, Path::new("retries.yaml"))?;
+        if let Some(saved) = &retries
+            && saved.schema_version != "thot.retries/v1"
+        {
+            return Err(format!(
+                "{}: unsupported format",
+                path.join("retries.yaml").display()
+            )
+            .into());
+        }
+
         let mut students = Vec::new();
         for entry in fs::read_dir(&path)? {
             let entry = entry?;
@@ -310,7 +336,7 @@ impl Run {
             let Some(filename) = name
                 .to_str()
                 .and_then(|name| name.strip_suffix(".yaml"))
-                .filter(|name| *name != "status")
+                .filter(|name| !["status", "retries"].contains(name))
             else {
                 continue;
             };
@@ -373,6 +399,7 @@ impl Run {
             assessment: evaluation["definition"].clone(),
             rules: evaluation["rules"].clone(),
             students,
+            retries: retries.map(|saved| saved.retries).unwrap_or_default(),
         })
     }
 
@@ -416,12 +443,24 @@ impl Run {
 }
 
 impl Student {
-    /// Return the last committed attempt for workflow node `id`.
+    /// Return the attempt that gives the result of workflow node `id`: the last one that was
+    /// not lost because of the infrastructure, or the last one if all were.
     pub(crate) fn latest(&self, id: &str) -> Option<&Attempt> {
         self.tests
             .get(id)?
             .iter()
-            .max_by_key(|attempt| attempt.number)
+            .max_by_key(|attempt| (!attempt.without_result(), attempt.number))
+    }
+
+    /// Return the number of the last attempt of workflow node `id`, or 0.
+    pub(crate) fn last_number(&self, id: &str) -> u32 {
+        self.tests
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|attempt| attempt.number)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Display a delivery's captured name or a suitable label from its saved assignment.
@@ -452,6 +491,16 @@ impl Student {
 }
 
 impl Attempt {
+    /// Tell whether the infrastructure or a cancellation prevented the result.
+    fn without_result(&self) -> bool {
+        thot_core::run_files::without_result(
+            &self.outcome,
+            self.reason_code,
+            self.runner_signal,
+            self.runner_exit_code,
+        )
+    }
+
     /// Translate the operational outcome and process code into a legacy report status.
     ///
     /// `error` means that the infrastructure prevented the result. Everything else, including

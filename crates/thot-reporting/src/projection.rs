@@ -47,7 +47,7 @@ impl Run {
         self.columns("tests").into_iter().filter_map(|id| {
             let attempt = student.latest(&id);
             let running = self.status.active() && student.nodes.get(&id).is_some_and(|node|
-                node.started_at.is_some() && attempt.is_none_or(|attempt| node.attempt > attempt.number)
+                node.started_at.is_some() && node.attempt > student.last_number(&id)
             );
             let node = self.node(&id);
             if attempt.is_none() && !running {

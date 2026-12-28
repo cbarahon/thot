@@ -1031,3 +1031,39 @@ fn attention_is_the_same_after_recovery() {
         before
     );
 }
+
+#[test]
+fn retry_executes_only_the_tests_that_it_was_asked_for() {
+    let mut class = Class::new(&["acquire", "acquire-again"]);
+    assert_eq!(
+        class.execute(Provider::default()),
+        Ok(RunOutcome::Completed)
+    );
+    assert_eq!(class.count("create"), 5);
+    let now = Utc::now();
+    let retries = serde_json::json!({"schema_version":"thot.retries/v1", "retries":[{
+        "started_at":now, "run_finished_at":now, "steps":[{
+            "student":"student-01", "test":"acquire", "after":1, "reason":{"kind":"requested"}
+        }]
+    }]});
+    let file = class.run().join("retries.yaml");
+    fs::write(file, serde_yaml::to_string(&retries).unwrap()).unwrap();
+
+    // The good result is kept when the new attempt gives none.
+    let result = class.execute(Provider {
+        unavailable: Some("student-01"),
+        ..Provider::default()
+    });
+    assert_eq!(result, Ok(RunOutcome::Completed));
+    assert_eq!(class.count("create"), 6);
+    let repeated: Vec<_> = class
+        .outcomes()
+        .into_iter()
+        .filter(|outcome| (outcome.0.as_str(), outcome.1.as_str()) == ("student-01", "acquire"))
+        .map(|outcome| outcome.2)
+        .collect();
+    assert_eq!(repeated, ["completed", "platform_error"]);
+    assert_eq!(class.outcomes().len(), 11);
+    let attention = control::final_state(result, &class.run()).2.unwrap();
+    assert_eq!(attention.students, 0);
+}

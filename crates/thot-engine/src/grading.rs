@@ -4,7 +4,6 @@
 use crate::{
     planning::evaluation::{Check, Evaluation, Mark, Predicate},
     sandbox_repository::on_demand::{self as repository, Attempt, Expedient, Stream},
-    sandbox_requirements::infrastructure_outcome,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -158,6 +157,53 @@ pub fn plan_digests(run: &Path) -> Result<(String, String)> {
     ))
 }
 
+/// Return the manual reviews saved for a student.
+pub(crate) fn reviews(student: &Expedient) -> Result<BTreeMap<String, ReviewRecord>> {
+    if student.evaluation.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    serde_yaml::from_value::<StudentEvaluation>(student.evaluation.clone())
+        .map(|evaluation| evaluation.reviews)
+        .map_err(|error| error.to_string())
+}
+
+/// Start a new evaluation that keeps only the manual reviews.
+///
+/// # Parameters
+/// - `student`: student to evaluate.
+/// - `digests`: digests of the execution plan and of the evaluation rules.
+/// - `reviews`: reviews that are still valid.
+pub(crate) fn only_reviews(
+    student: &str,
+    digests: (&str, &str),
+    reviews: BTreeMap<String, ReviewRecord>,
+) -> StudentEvaluation {
+    StudentEvaluation {
+        schema_version: "thot.evaluation/v1".into(),
+        execution_plan_digest: digests.0.into(),
+        evaluation_plan_digest: digests.1.into(),
+        student_id: student.into(),
+        missing_deliveries: Vec::new(),
+        reviews,
+        checks: BTreeMap::new(),
+        marks: BTreeMap::new(),
+        rubrics: BTreeMap::new(),
+        grades: BTreeMap::new(),
+    }
+}
+
+/// Tell whether a review was made after every result that it uses.
+pub(crate) fn review_is_current(
+    student: &Expedient,
+    tests: &[String],
+    review: &ReviewRecord,
+) -> bool {
+    tests
+        .iter()
+        .filter_map(|test| latest(student, test))
+        .all(|attempt| attempt.finished_at <= review.reviewed_at)
+}
+
 /// Only complete expedient references participate. Orphan stream files are ignored.
 pub fn evaluate_run(run: &Path) -> Result<Vec<StudentEvaluation>> {
     evaluate_run_mode(run, true, None)
@@ -271,10 +317,17 @@ fn evaluate(
                 .map_err(|e| e.to_string())?,
         )
     };
-    let reviews = previous
+    let mut reviews = previous
         .as_ref()
         .map(|evaluation| evaluation.reviews.clone())
         .unwrap_or_default();
+    // A retry can give new results after the review, which then has to be made again.
+    reviews.retain(|id, review| {
+        rules
+            .checks
+            .get(id)
+            .is_none_or(|rule| review_is_current(student, &rule.tests, review))
+    });
     let same_evaluation_plan = previous
         .as_ref()
         .is_some_and(|evaluation| evaluation.evaluation_plan_digest == evaluation_digest);
@@ -613,7 +666,7 @@ fn not_met(reason: impl Into<String>) -> ValueResult {
     result
 }
 fn latest<'a>(student: &'a Expedient, test: &str) -> Option<&'a Attempt> {
-    student.tests.get(test)?.iter().max_by_key(|a| a.number)
+    crate::recovery::latest_attempt(student, test)
 }
 fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence {
     Evidence {
@@ -897,13 +950,7 @@ enum Cause {
 ///
 /// Uses how the test itself ended, never the code of a program that the test executed.
 pub(crate) fn reports_infrastructure(attempt: &Attempt) -> bool {
-    let ended = matches!(attempt.outcome.as_str(), "completed" | "test_error");
-    ended
-        && (attempt.runner_signal.is_some()
-            || attempt
-                .runner_exit_code
-                .is_some_and(|code| RESERVED_EXIT_CODES.contains(&code)))
-        || infrastructure_outcome(&attempt.outcome, attempt.reason_code)
+    attempt.outcome != "blocked" && crate::retry::no_result(attempt)
 }
 
 /// Tell whether the test produced a result that checks can judge.

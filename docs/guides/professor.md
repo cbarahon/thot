@@ -156,6 +156,35 @@ Thot lists the changes it accepts. If a change makes the saved results invalid,
 such as different test parameters, it lists every reason and changes nothing.
 [See what is accepted](../configuration.md#regrade-a-saved-run).
 
+### Complete a run
+
+Suppose that the disk was full during Ana's last test, Bo delivered late, and you
+have added a test. You do not have to repeat the class:
+
+```sh
+thot run retry --plan     # show what would be executed, and why
+thot run retry            # execute it and grade the run again
+```
+
+Only the missing tests are executed, with the tests that they require. A long
+test that has finished is not repeated.
+
+| You want to | Use |
+| --- | --- |
+| Start again, or use another instance or platform | `thot run` |
+| Finish a run, or add students, tests or late submissions | `thot run retry` |
+| Apply new checks, marks or emails, without executing tests | `thot run checks` |
+
+If a student's program failed because of a problem of the computer, Thot may not
+notice, because the program ended normally. Repeat that test yourself:
+
+```sh
+thot run retry --student ana --test compile
+```
+
+Each retry uses a new VM, so list in `requires` every test that another one
+needs. [See all the rules](../configuration.md#complete-a-saved-run).
+
 You can move or copy the project when no run is active. Its finished runs keep
 working in the new folder.
 
@@ -173,6 +202,9 @@ line.
 | `completed`, with attention | Some results are missing because of a technical problem | 3 |
 | `failed` | The class could not be processed, for example because the project is not valid or the VM image could not be prepared | 1 |
 | `cancelled` | You stopped the run or refused its authorization | 1 |
+
+`thot run retry` completes any of them, unless the run ended before Thot saved its
+plan, for example because the project was not valid.
 
 For example, if Ana's VM does not start, the other students are still assessed
 and the run ends as `completed` with this message:

@@ -777,12 +777,12 @@ For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rub
 
 `thot run checks` compares the current project with the project of the run. Saved results are used only if they still answer the same question.
 
-| Refused: start a new run | Accepted and recorded |
+| Refused | Accepted and recorded |
 | --- | --- |
 | Another project or instance ID | Project moved to another folder (nothing to record) |
 | Another submission for a student with results | Name or email changed |
 | Operation, parameters, flags or requirements of a test changed | Test name, description, filters or `retries` changed |
-| New test | Test removed; its saved results are kept |
+| New test (use `thot run retry`) | Test removed; its saved results are kept |
 | `timeout_seconds` changed, if the test timed out for a student | `timeout_seconds` changed, if no student reached it |
 | `stdout_bytes` or `stderr_bytes` changed, if a saved output was cut or is longer than the new limit | Output limit changed, if no saved output is affected |
 | A property given to a test changed, for a student with results of that test | Property used only for grading, or not used, changed |
@@ -792,7 +792,7 @@ If something is refused, Thot lists every reason and changes nothing. For exampl
 
 ```text
 the saved results cannot be graded with the current project:
-  tests.divide.parameters: the saved results were obtained with another value; start a new run to use it
+  tests.divide.parameters: the saved results were obtained with another value; use thot run retry --test divide
 The run was not changed.
 ```
 
@@ -807,9 +807,37 @@ Changes since the run that do not affect its saved results:
 - A student who left the roster no longer appears. The results are kept, and appear again if the student returns to the roster.
 - A run made with `--student` is graded only for the students who were chosen.
 - Reports use the names and emails of the last regrading. Test names and filters stay as they were in the run.
-- A cancelled run cannot be regraded.
+- A cancelled run cannot be regraded, because some tests were not run. Complete it with `thot run retry`.
 
 Each regrading saves the students it used in `evaluation-revisions/<id>/roster.yaml` and the accepted changes in `changes.yaml`. The second file names the changed fields but never contains the old or new values.
+
+#### Complete a saved run
+
+`thot run retry [RUN_ID]` executes only what a finished run lacks and grades it again. Use `--plan` to see the list without running anything.
+
+| Thot finds | It executes, for that student |
+| --- | --- |
+| A test without a result because of the infrastructure, an interruption or a cancellation | That test and the tests it requires |
+| A new test in the project | The same |
+| A new student | Every test |
+| A new or changed submission | Every test; the old results are removed first |
+| A test given with `--test ID` | That test and the tests it requires, even if it has a result |
+
+`--student ID` limits the retry to one student; repeat it for more. A failed check, a test that used all its time, cut output and a pending review are results, so they are not repeated.
+
+- **`requires` must be complete.** Each retry uses a new VM. Thot repeats only what `requires` names, and what those tests require. For example, if `run-tests` needs the program built by `compile` but does not say `requires: [compile]`, the retry does not build it and the test fails. A value passed with `from_result` is taken from the saved result, so its test is not repeated.
+- **Current project.** The retry uses the project as it is now. If a test changed, Thot warns that its saved results come from the old version and continues; repeat it with `--test`. The run cannot change to another project, instance or platform.
+- **Image.** The image of the run is used again, unless the project now asks for another address or digest.
+- **Failed or cancelled run.** If every test already has a result, nothing is executed: the run is graded and becomes `completed`.
+- **Lost results.** A result lost because of the infrastructure never replaces a good one.
+- **Submissions.** Thot compares size, date and, if necessary, content. The same content with a new date repeats nothing. If the source is not available, the results are kept and Thot shows a warning. A file replaced by another with the same size and date is not detected.
+- **Students.** A student who left the project keeps the results. A run made with `--student` keeps its students, plus those added with `--student`.
+- **Reviews.** A manual review is requested again if a test that it uses has a new result, or if its definition changed.
+- **Interrupted run.** If a run stopped and cannot continue by itself, for example because the disk was full, free some space and use `thot run retry`: the run continues where it was.
+- **Paused VM.** If the disk fills up while a VM is working, the VM is paused and does not start again by itself. If the run does not advance after you free some space, use `thot cancel` and then `thot run retry`.
+- **Before it starts.** Until the tests start, the run does not change. If the retry is cancelled, refused or not possible, the run stays as it was, and `thot status` shows the reason in `retry_error`.
+
+The run keeps its ID and date. `retries.yaml`, in the run folder, records each retry: its dates, what was executed and why, and the warnings.
 
 ### Rubrics, grades and reports
 

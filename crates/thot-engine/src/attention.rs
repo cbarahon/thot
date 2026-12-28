@@ -66,9 +66,9 @@ impl std::fmt::Display for Attention {
 
 /// List the tests of one student whose result is missing or pending.
 ///
-/// Only the last attempt of each test counts. A failed check, a test that used all its time,
-/// a missing submission and a test blocked by an earlier one do not count: the earlier test
-/// is listed when it is at fault.
+/// Only the result of each test counts: its last attempt that was not lost. A failed check, a
+/// test that used all its time, a missing submission and a test blocked by an earlier one do not
+/// count: the earlier test is listed when it is at fault.
 ///
 /// # Parameters
 /// - `plan`: frozen plan containing the ordered `nodes`.
@@ -117,6 +117,10 @@ pub(crate) fn run_attention(run: &Path) -> Result<Attention> {
         .as_array()
         .ok_or("frozen students missing")?
     {
+        // Nothing more is executed for a student who left the project.
+        if student[crate::retry::LEFT_PROJECT] == true {
+            continue;
+        }
         let id = student["student_id"].as_str().ok_or("student ID missing")?;
         let record = students
             .get(id)

@@ -72,7 +72,17 @@ pub(crate) fn runs(runs: impl Iterator<Item = crate::Result<Run>>) -> crate::Res
             } else {
                 parse_time(visible_finished_at.as_deref()?)?
             };
-            Some((end - start).num_milliseconds().max(0) as u64)
+            // The time between the end of the run and a retry is not work.
+            let idle: i64 = run
+                .retries
+                .iter()
+                .map(|retry| {
+                    let from = parse_time(&retry.run_finished_at.to_rfc3339())?.max(start);
+                    let to = parse_time(&retry.started_at.to_rfc3339())?;
+                    Some((to - from).num_milliseconds().max(0))
+                })
+                .sum::<Option<i64>>()?;
+            Some(((end - start).num_milliseconds() - idle).max(0) as u64)
         });
         let mut run_report = json!({
             "run_id": run_id,
@@ -86,6 +96,8 @@ pub(crate) fn runs(runs: impl Iterator<Item = crate::Result<Run>>) -> crate::Res
             "started_at": started_at,
             "finished_at": visible_finished_at,
             "duration_ms": duration_ms,
+            // Null means that `thot run retry` was not used.
+            "last_retry_at": run.retries.last().map(|retry| retry.started_at.to_rfc3339()),
             "tests_pending": counts.pending,
             "tests_running": counts.running,
             "tests_finished": counts.finished,

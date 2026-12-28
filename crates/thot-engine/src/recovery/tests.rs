@@ -14,8 +14,8 @@ use std::os::unix::fs::PermissionsExt;
 fn resume_rebuilds_committed_import_for_outstanding_descendant() {
     let plan = serde_json::json!({"nodes":[
         {"id":"import","operation":"libvirt/import_ova","requires":[]},
-        {"id":"inventory","operation":"ova/inspect_disks","requires":["import"]},
-        {"id":"root","operation":"libguestfs/linux_rootfs_info","requires":["inventory"]}
+        {"id":"inventory","operation":"ova/inspect_disks","requires":[{"test":"import"}]},
+        {"id":"root","operation":"libguestfs/linux_rootfs_info","requires":[{"test":"inventory"}]}
     ]});
     let now = Utc::now();
     let student = Expedient {
@@ -62,7 +62,7 @@ fn resume_rebuilds_committed_import_for_outstanding_descendant() {
         evaluation: serde_yaml::Value::Null,
     };
     assert_eq!(
-        resume_steps(&plan, &student).unwrap(),
+        resume_steps(&plan, "student-01", Some(&student), None).unwrap(),
         vec![
             ResumeStep::RebuildWorkspace,
             ResumeStep::Execute,
@@ -76,7 +76,7 @@ fn resume_rebuilds_committed_import_for_outstanding_descendant() {
 fn resume_reuses_import_when_no_dependent_work_remains() {
     let plan = serde_json::json!({"nodes":[
         {"id":"import","operation":"libvirt/import_ova","requires":[]},
-        {"id":"inventory","operation":"ova/inspect_disks","requires":["import"]}
+        {"id":"inventory","operation":"ova/inspect_disks","requires":[{"test":"import"}]}
     ]});
     let mut student = Expedient {
         nodes: Default::default(),
@@ -124,7 +124,7 @@ fn resume_reuses_import_when_no_dependent_work_remains() {
         );
     }
     assert_eq!(
-        resume_steps(&plan, &student).unwrap(),
+        resume_steps(&plan, "student-01", Some(&student), None).unwrap(),
         vec![ResumeStep::Reuse; 2]
     );
 }

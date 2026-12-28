@@ -313,7 +313,7 @@ pub fn prepare_reevaluation(
         .as_str()
         .ok_or("saved run provider identity is missing")?;
     if source.profile.value["kind"].as_str() != Some(provider_id) {
-        return Err("current project provider differs from the terminal run; start a new run to change providers".into());
+        return Err("current project provider differs from the terminal run; use thot run to change providers".into());
     }
     let operations: BTreeMap<String, Operation> =
         serde_json::from_value(frozen_plan["operations"].clone())
@@ -950,7 +950,7 @@ pub(crate) fn plan_files(plan: &JsonValue) -> Result<Vec<FileReference>> {
 ///
 /// # Parameters
 /// - `plan`: frozen plan.
-fn saved_image(plan: &JsonValue) -> Result<ResolvedImage> {
+pub(crate) fn saved_image(plan: &JsonValue) -> Result<ResolvedImage> {
     if let Some(image) = plan.get("image") {
         return serde_json::from_value(image.clone())
             .map_err(|error| format!("the image saved in the plan is invalid: {error}"));

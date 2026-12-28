@@ -26,7 +26,7 @@ The first run downloads the latest official Alpine image and prepares an immutab
 Run these commands from a project directory or a directory inside it. Report
 commands use the newest saved run by default. Supply its run ID to report an
 earlier run. Reports read the frozen plans, student expedients, and saved
-evidence directly. After `thot run checks`, they use the new evaluation saved
+evidence directly. After `thot run checks` or `thot run retry`, they use the new results saved
 in the same run.
 
 | Command | Output |

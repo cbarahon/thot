@@ -435,5 +435,5 @@ fn cancelled_run_is_not_graded_again() {
     let run = writer.path().to_owned();
     drop(writer);
     let error = regrade(&fixture, &run).unwrap_err();
-    assert!(error.contains("start a new run"), "{error}");
+    assert!(error.contains("use thot run retry"), "{error}");
 }
