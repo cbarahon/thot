@@ -118,7 +118,7 @@ The table below is mandatory for internal tests and recommended for external one
 | 4 | Unsupported or malformed input prevents measurement |
 | 6 | The measurement reached the test's own deadline, for example an HTTP request. For internal tests, Thot records it as `timed_out` |
 
-Internal tests no longer use 5, 7, 8, 9 and 10, because they did not say who was responsible. Use instead 101 for a missing dependency, 106 for permissions, 107 or 108 for resources, 114 for output that cannot be stored and 115 for an unexpected error of the test.
+Internal tests no longer use 5, 7, 8, 9 and 10, because they did not say who was responsible. Use instead 101 for a missing dependency, 106 for permissions, 107 or 108 for resources, 114 for output that cannot be stored and 115 when the test itself crashed.
 
 ### Reserved infrastructure codes
 
@@ -140,10 +140,17 @@ Use a specific code below when a known environment problem prevents the measurem
 | 112 | Infrastructure I/O failure | Filesystem, device and share health |
 | 113 | Required infrastructure operation timed out | Service health and operation deadline |
 | 114 | Required artifact storage unavailable | Attempt output mount and writability |
-| 115 | The test itself failed unexpectedly | Report the defect with the diagnosis and stderr |
+| 115 | The test crashed | Correct the test, or report the defect with its stderr |
 | 116–119 | Reserved for future assignments | Leave unused |
 
 Internal tests must use assigned codes only. External programs must avoid 101–119 unless they mean an infrastructure problem.
+
+**Crashes.** A test that crashes is a defect of the test, not of the student, so the result stays pending with the reason `test_crash`. Internal tests turn every crash into code 115. Thot cannot do this for external tests, because each language has its own code:
+
+- A crash in Rust returns 101. Thot reads it as a missing program: the result stays pending, but the explanation is wrong.
+- A crash in Python and most other languages returns 1. Thot reads it as an ordinary result, so the student can lose points.
+
+Catch unexpected errors in your main function and return 115. The [external test guide](tests/develop-extern.md#report-a-crash) has an example.
 
 A test stopped by a signal has crashed and is treated as code 115. Thot records launch failures and time limits separately, without inventing an exit code.
 
@@ -151,7 +158,7 @@ These rules apply to the test, not to a program that the test runs. `bash/run` e
 
 When a workflow test is blocked, its diagnosis names the required earlier test that did not complete successfully or the required delivery that is unavailable. A blocked test was not launched. Its checks are not met if a result of the student blocked it, and pending if the infrastructure did.
 
-For a reserved code, the instructor sees **probable infrastructure error**, the original exit code, its meaning, the affected test and attempt, and available stderr. All checks on that test stay pending, except an `exit_code` check that expects exactly that number.
+For a reserved code, the instructor sees **probable infrastructure error** (**the test crashed** for 115), the original exit code, its meaning, the affected test and attempt, and available stderr. All checks on that test stay pending, except an `exit_code` check that expects exactly that number.
 
 ### Reliability and repeatability
 
@@ -181,7 +188,7 @@ Override these integers directly on the node or set inherited values under `test
 | Setting | Fallback | Range and meaning |
 | --- | ---: | --- |
 | `timeout_seconds` | 60 | 1–86,400 seconds that the test may run on each attempt. See [time limits](../configuration.md#time-limits-and-cut-output) |
-| `retries` | 0 | 0–10 additional attempts for retryable failures |
+| `retries` | 0 | 0–10 additional attempts for retryable failures. Must be 0 while an [imported VM](../configuration.md#retries) is needed |
 | `stdout_bytes` | 16,384 | 1–67,108,864 bytes of standard output |
 | `stderr_bytes` | 16,384 | 1–67,108,864 bytes of standard error |
 

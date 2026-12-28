@@ -16,64 +16,16 @@ pub enum ReasonCode {
     StudentInputUnavailable,
     RetryableTransport,
     ConfirmedNotDelivered,
-    /// Only in old records: an external test ended with a reserved code.
-    ExternalStatusReview,
     TestFailure,
     InfrastructureFailure,
     /// The test itself used all its time. This is a result, judged by the checks.
     TestTimeout,
     /// A VM start, a copy or an answer took too long. The result stays pending.
-    /// Records written before the two kinds were separated say `timed_out`.
-    #[serde(alias = "timed_out")]
     InfrastructureTimeout,
+    /// The test program itself crashed. The result stays pending: it is a defect of the test.
+    TestCrash,
     Cancelled,
     Interrupted,
-}
-
-/// Interpret diagnostics from persisted records written before reason codes existed.
-///
-/// New records must set a reason code at the point where the outcome is known. This
-/// adapter is only for legacy evidence that has no `reason_code` field.
-pub fn legacy_reason_code(outcome: &str, diagnostic: Option<&str>) -> Option<ReasonCode> {
-    match outcome {
-        "missing" | "not_delivered" => Some(ReasonCode::ConfirmedNotDelivered),
-        "timed_out" => Some(ReasonCode::InfrastructureTimeout),
-        "cancelled" => Some(ReasonCode::Cancelled),
-        "interrupted" => Some(ReasonCode::Interrupted),
-        "invalid_input" if diagnostic.is_some_and(|message| message.contains("student input")) => {
-            Some(ReasonCode::StudentInputUnavailable)
-        }
-        "completed"
-            if diagnostic.is_some_and(|message| message.starts_with("external status ")) =>
-        {
-            Some(ReasonCode::ExternalStatusReview)
-        }
-        "test_error" => Some(ReasonCode::TestFailure),
-        "platform_error"
-            if diagnostic.is_some_and(|message| {
-                [
-                    "agent transport:",
-                    "Resource temporarily unavailable",
-                    "Connection reset",
-                    "Connection refused",
-                    "Broken pipe",
-                    "frame I/O error: failed to fill whole buffer",
-                    "Input/output error",
-                    "guest agent did not connect over VSOCK",
-                    "502 Bad Gateway",
-                    "503 Service Unavailable",
-                ]
-                .iter()
-                .any(|marker| message.contains(marker))
-            }) =>
-        {
-            Some(ReasonCode::RetryableTransport)
-        }
-        "platform_error" | "inaccessible" | "contract_error" => {
-            Some(ReasonCode::InfrastructureFailure)
-        }
-        _ => None,
-    }
 }
 
 /// Format of `status.yaml`. Version 3 belongs to runs whose YAML files only refer to other files.

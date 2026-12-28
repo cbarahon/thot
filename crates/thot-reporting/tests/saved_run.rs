@@ -416,6 +416,7 @@ fn missing_input_is_visible_without_revealing_unused_properties() {
     saved["properties"] = json!({"unused":"private-value"});
     let attempt = &mut saved["tests"]["inventory"][1];
     attempt["outcome"] = json!("invalid_input");
+    attempt["reason_code"] = json!("student_input_unavailable");
     attempt["process_diagnostic"] = json!("missing student input api_ip for base_url");
     write_yaml(&path, &saved);
     let matrix = fixture.json(&["expedients", "--json"]);
@@ -493,7 +494,7 @@ fn time_limits_and_cut_output_are_normal_results() {
     assert_eq!(marker(limit), "Timeout");
     assert_eq!(marker(json!({"stdout": cut})), "Ok (output cut)");
     let infrastructure =
-        json!({"outcome": "timed_out", "reason_code": "timed_out", "exit_code": null});
+        json!({"outcome": "timed_out", "reason_code": "infrastructure_timeout", "exit_code": null});
     assert_eq!(marker(infrastructure), "X");
     assert_eq!(
         marker(json!({"exit_code": 104, "runner_exit_code": 104})),

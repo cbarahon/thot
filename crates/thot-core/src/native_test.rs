@@ -430,6 +430,8 @@ impl ChildResult {
 
 /// Codes with which a test says that the infrastructure prevented its measurement.
 pub const RESERVED_EXIT_CODES: std::ops::RangeInclusive<i32> = 101..=119;
+/// Reserved code with which a test says that it crashed.
+pub const TEST_CRASH_EXIT_CODE: i32 = 115;
 
 /// Diagnostic meanings of the assigned exit codes.
 ///
@@ -460,7 +462,7 @@ pub fn standalone_exit_meaning(code: i32) -> Option<&'static str> {
         112 => "infrastructure I/O failure",
         113 => "required infrastructure operation timed out",
         114 => "required artifact storage unavailable",
-        115 => "the test itself failed unexpectedly",
+        TEST_CRASH_EXIT_CODE => "the test crashed",
         _ => return None,
     })
 }

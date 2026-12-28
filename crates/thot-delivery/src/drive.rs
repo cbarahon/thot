@@ -1,6 +1,7 @@
 //! Purpose: Authenticate to Google Drive and acquire assigned files into private Thot staging.
 //! Author: Carlos; created 2026-12-13; last edited 2026-12-13.
 
+use crate::{Stop, Stoppable, Stopped};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -86,8 +87,10 @@ pub enum FailureKind {
     Operational,
     /// Local staging failed or violated its limits.
     Staging,
-    /// The request was cancelled or exceeded its deadline.
+    /// The request exceeded its deadline.
     TimedOut,
+    /// The run was cancelled during the request.
+    Cancelled,
 }
 
 /// Failure details without OAuth tokens or request headers.
@@ -97,6 +100,79 @@ pub struct Failure {
     pub kind: FailureKind,
     /// Redacted diagnostic suitable for the run record.
     pub reason: String,
+    /// The same request can work later, for example after a lost connection.
+    #[serde(default)]
+    transient: bool,
+}
+
+impl Failure {
+    /// Tell whether trying again can help.
+    pub fn retryable(&self) -> bool {
+        self.transient
+    }
+}
+
+impl From<Stopped> for Failure {
+    fn from(stopped: Stopped) -> Self {
+        let kind = match stopped {
+            Stopped::Cancelled => FailureKind::Cancelled,
+            Stopped::TimedOut => FailureKind::TimedOut,
+        };
+        failure(kind, stopped.to_string())
+    }
+}
+
+/// How often a download looks at its cancellation signal while it waits for Google.
+const STOP_CHECK: Duration = Duration::from_millis(50);
+
+/// Wait for a value from the thread that talks to Google, or until the download has to stop.
+///
+/// # Parameters
+/// - `stop`: time limit and cancellation signal.
+/// - `values`: channel filled by that thread.
+fn wait<T>(stop: &Stop, values: &Receiver<Result<T, Failure>>) -> Result<Option<T>, Failure> {
+    loop {
+        stop.check()?;
+        match values.recv_timeout(STOP_CHECK) {
+            Ok(value) => return value.map(Some),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
+/// Do a blocking request in its own thread, so that cancelling does not wait for it.
+///
+/// A request that is abandoned ends by itself at its own time limit and changes nothing.
+///
+/// # Parameters
+/// - `stop`: time limit and cancellation signal.
+/// - `request`: blocking work.
+fn interruptible<T: Send + 'static>(
+    stop: &Stop,
+    request: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    let (sender, receiver) = sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = sender.send(request());
+    });
+    wait(stop, &receiver)?.ok_or_else(|| {
+        failure(
+            FailureKind::Operational,
+            "the Google Drive request ended without an answer",
+        )
+    })
+}
+
+/// Classify a request that got no usable answer from Google.
+///
+/// # Parameters
+/// - `error`: failure of the HTTP client.
+fn lost(error: impl std::fmt::Display) -> Failure {
+    Failure {
+        transient: true,
+        ..failure(FailureKind::Operational, error.to_string())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +186,7 @@ struct Credentials {
 }
 
 /// Host-side authorization state. Access tokens are never serialized into run data.
+#[derive(Clone)]
 pub struct HostAuth {
     credentials: Credentials,
     client: Client,
@@ -342,7 +419,10 @@ impl HostAuth {
                     ("grant_type", "refresh_token"),
                 ])
                 .send()
-                .map_err(|error| failure(FailureKind::Authorization, error.to_string()))?;
+                .map_err(lost)?;
+            if temporary(response.status().as_u16()) {
+                return Err(checked_response(response).expect_err("unsuccessful response"));
+            }
             if response.status().is_success() {
                 let token: TokenResponse = response.json().map_err(|_| {
                     failure(
@@ -422,7 +502,7 @@ impl HostAuth {
 /// - `folder`: validated folder identity.
 /// - `auth`: host credentials, refreshed before requests when required.
 pub fn list(folder: &DriveFolder, auth: &mut HostAuth) -> Result<Vec<DeliveryInfo>, Failure> {
-    list_files(folder, auth, None, None)?
+    list_files(folder, auth, None)?
         .into_iter()
         .filter(|file| ordinary_file(&file.mime_type))
         .map(|file| file.info())
@@ -434,24 +514,19 @@ pub fn list(folder: &DriveFolder, auth: &mut HostAuth) -> Result<Vec<DeliveryInf
 /// # Parameters
 /// - `folder`: validated Drive folder identity.
 /// - `auth`: refreshed host-side authorization state.
+/// - `stop`: time limit and cancellation signal, when there is one.
 fn list_files(
     folder: &DriveFolder,
     auth: &mut HostAuth,
-    deadline: Option<Instant>,
-    cancel: Option<&AtomicBool>,
+    stop: Option<&Stop>,
 ) -> Result<Vec<DriveFile>, Failure> {
     let token = auth.access_token()?;
     let mut page_token: Option<String> = None;
     let mut files = Vec::new();
     let mut seen_tokens = std::collections::BTreeSet::new();
     loop {
-        if cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst))
-            || deadline.is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err(failure(
-                FailureKind::TimedOut,
-                "Drive metadata request was cancelled or expired",
-            ));
+        if let Some(stop) = stop {
+            stop.check()?;
         }
         let mut url = auth
             .drive_base
@@ -473,19 +548,10 @@ fn list_files(
             }
         }
         let mut request = auth.client.get(url).bearer_auth(&token);
-        if let Some(deadline) = deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(failure(
-                    FailureKind::TimedOut,
-                    "Drive metadata request exceeded its deadline",
-                ));
-            }
-            request = request.timeout(remaining);
+        if let Some(stop) = stop {
+            request = request.timeout(stop.deadline.saturating_duration_since(Instant::now()));
         }
-        let response = request
-            .send()
-            .map_err(|error| failure(FailureKind::Operational, error.to_string()))?;
+        let response = request.send().map_err(lost)?;
         let response = checked_response(response)?;
         let page: FilePage = response.json().map_err(|_| {
             failure(
@@ -524,19 +590,26 @@ fn list_files(
 /// - `assignment`: frozen file ID and optional expected name.
 /// - `destination`: run-scoped path published only after verification.
 /// - `limits`: frozen intake limits.
-/// - `deadline`: absolute download deadline.
-/// - `cancel`: run cancellation signal.
+/// - `stop`: time limit and cancellation signal.
 /// - `auth`: host authorization; credentials never leave this function's host-side client.
 pub fn download(
     folder: &DriveFolder,
     assignment: &AssignedDriveFile,
     destination: &Path,
     limits: &thot_core::DeliveryLimits,
-    deadline: Instant,
-    cancel: &AtomicBool,
+    stop: &Stop,
     auth: &mut HostAuth,
 ) -> Result<Receipt, Failure> {
-    let file = list_files(folder, auth, Some(deadline), Some(cancel))?
+    let (files, token, authorized) = interruptible(stop, {
+        let (folder, mut auth, stop) = (folder.clone(), auth.clone(), stop.clone());
+        move || {
+            let files = list_files(&folder, &mut auth, Some(&stop))?;
+            let token = auth.access_token()?;
+            Ok((files, token, auth))
+        }
+    })?;
+    *auth = authorized;
+    let file = files
         .into_iter()
         .find(|file| file.id == assignment.id)
         .ok_or_else(|| {
@@ -580,7 +653,6 @@ pub fn download(
     fs::create_dir_all(parent).map_err(io_failure)?;
     let temporary = parent.join(format!(".partial-{}", uuid::Uuid::new_v4()));
     let result = (|| {
-        let token = auth.access_token()?;
         let url = if let Some(revision) = &metadata.revision {
             auth.drive_base
                 .join(&format!(
@@ -598,21 +670,33 @@ pub fn download(
                 .expect("validated Drive API URL")
                 .to_string()
         };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || cancel.load(Ordering::SeqCst) {
-            return Err(failure(
-                FailureKind::TimedOut,
-                "Drive download was cancelled or expired",
-            ));
-        }
-        let response = auth
+        let request = auth
             .client
             .get(url)
             .bearer_auth(token)
-            .timeout(remaining)
-            .send()
-            .map_err(|error| failure(FailureKind::Operational, error.to_string()))?;
-        let mut response = checked_response(response)?;
+            .timeout(stop.deadline.saturating_duration_since(Instant::now()));
+        let mut response = interruptible(stop, move || {
+            checked_response(request.send().map_err(lost)?)
+        })?;
+        // The thread ends when the content ends, or when nobody receives it any more.
+        let (sender, chunks) = sync_channel(4);
+        std::thread::spawn(move || {
+            loop {
+                let mut chunk = vec![0u8; 64 * 1024];
+                let part = match response.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(count) => {
+                        chunk.truncate(count);
+                        Ok(chunk)
+                    }
+                    Err(error) => Err(lost(error)),
+                };
+                let failed = part.is_err();
+                if sender.send(part).is_err() || failed {
+                    return;
+                }
+            }
+        });
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -621,35 +705,16 @@ pub fn download(
             .map_err(io_failure)?;
         let mut digest = Sha256::new();
         let mut bytes = 0u64;
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err(failure(
-                    FailureKind::TimedOut,
-                    "Drive download was cancelled",
-                ));
-            }
-            if Instant::now() >= deadline {
-                return Err(failure(
-                    FailureKind::TimedOut,
-                    "Drive download exceeded its deadline",
-                ));
-            }
-            let read = response
-                .read(&mut buffer)
-                .map_err(|error| failure(FailureKind::Operational, error.to_string()))?;
-            if read == 0 {
-                break;
-            }
-            bytes = bytes.saturating_add(read as u64);
+        while let Some(chunk) = wait(stop, &chunks)? {
+            bytes = bytes.saturating_add(chunk.len() as u64);
             if bytes > limits.max_bytes || bytes > metadata.size_bytes {
                 return Err(failure(
                     FailureKind::InvalidInput,
                     "Drive response exceeded its declared or configured size",
                 ));
             }
-            output.write_all(&buffer[..read]).map_err(io_failure)?;
-            digest.update(&buffer[..read]);
+            output.write_all(&chunk).map_err(io_failure)?;
+            digest.update(&chunk);
         }
         if bytes != metadata.size_bytes {
             return Err(failure(
@@ -664,7 +729,10 @@ pub fn download(
             .map_err(io_failure)?;
         let mut verify = Sha256::new();
         std::io::copy(
-            &mut File::open(&temporary).map_err(io_failure)?,
+            &mut Stoppable {
+                input: File::open(&temporary).map_err(io_failure)?,
+                stop,
+            },
             &mut verify,
         )
         .map_err(io_failure)?;
@@ -706,15 +774,28 @@ fn checked_response(response: Response) -> Result<Response, Failure> {
     let _ = response
         .take(MAX_ERROR_BYTES as u64)
         .read_to_string(&mut body);
-    let kind = if status.as_u16() == 401 || status.as_u16() == 403 {
+    let busy = temporary(status.as_u16()) || body.contains("ateLimitExceeded");
+    let kind = if busy {
+        FailureKind::Operational
+    } else if status.as_u16() == 401 || status.as_u16() == 403 {
         FailureKind::Authorization
     } else {
         FailureKind::Operational
     };
-    Err(failure(
-        kind,
-        format!("Google Drive returned {status}: {body}"),
-    ))
+    Err(Failure {
+        transient: busy,
+        ..failure(kind, format!("Google Drive returned {status}: {body}"))
+    })
+}
+
+/// Tell whether an HTTP status means that Google can answer later.
+///
+/// Drive also reports too many requests as 403, with a reason in the body.
+///
+/// # Parameters
+/// - `status`: HTTP status code.
+fn temporary(status: u16) -> bool {
+    status == 429 || status >= 500
 }
 
 /// Determine whether Drive metadata describes a downloadable ordinary file.
@@ -903,7 +984,10 @@ fn epoch() -> u64 {
 /// # Parameters
 /// - `error`: operating-system error without request or token context.
 fn io_failure(error: std::io::Error) -> Failure {
-    failure(FailureKind::Staging, error.to_string())
+    match Stopped::in_error(&error) {
+        Some(stopped) => stopped.into(),
+        None => failure(FailureKind::Staging, error.to_string()),
+    }
 }
 
 /// Construct a classified Drive error without including credentials.
@@ -915,12 +999,21 @@ fn failure(kind: FailureKind, reason: impl AsRef<str>) -> Failure {
     Failure {
         kind,
         reason: reason.as_ref().into(),
+        transient: false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    fn stop() -> Stop {
+        Stop::after(Duration::from_secs(5), Arc::new(AtomicBool::new(false)))
+    }
 
     /// Create a host auth session with a local mock endpoint and an in-memory bearer token.
     ///
@@ -1012,8 +1105,7 @@ mod tests {
                 max_bytes,
                 max_files: 1,
             },
-            Instant::now() + Duration::from_secs(5),
-            &AtomicBool::new(false),
+            &stop(),
             &mut mock_auth(Url::parse(&format!("http://{address}/drive/v3/")).unwrap()),
         );
         server.join().unwrap();
@@ -1141,8 +1233,7 @@ mod tests {
                     max_bytes: 32,
                     max_files: 1,
                 },
-                Instant::now() + Duration::from_secs(5),
-                &AtomicBool::new(false),
+                &stop(),
                 &mut mock_auth(Url::parse(&format!("http://{address}/drive/v3/")).unwrap()),
             );
             server.join().unwrap();
@@ -1210,8 +1301,7 @@ mod tests {
             &assignment,
             &destination,
             &limits,
-            Instant::now() + Duration::from_secs(5),
-            &AtomicBool::new(false),
+            &stop(),
             &mut auth,
         )
         .unwrap();
@@ -1223,13 +1313,94 @@ mod tests {
                 &assignment,
                 &destination,
                 &limits,
-                Instant::now() + Duration::from_secs(5),
-                &AtomicBool::new(false),
+                &stop(),
                 &mut auth
             )
             .is_err()
         );
         server.join().unwrap();
         fs::remove_dir_all(temporary).unwrap();
+    }
+
+    #[test]
+    fn only_answers_that_can_change_later_are_retryable() {
+        for (status, body, retryable) in [
+            (429, "slow down", true),
+            (503, "unavailable", true),
+            (403, "userRateLimitExceeded", true),
+            (403, "forbidden", false),
+            (404, "not found", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = serve(listener, vec![(status, body.into())]);
+            let folder = DriveFolder {
+                id: "FOLDER".into(),
+                url: String::new(),
+            };
+            let error = list(
+                &folder,
+                &mut mock_auth(Url::parse(&format!("http://{address}/drive/v3/")).unwrap()),
+            )
+            .unwrap_err();
+            server.join().unwrap();
+            assert_eq!(error.retryable(), retryable, "{status} {body}");
+        }
+    }
+
+    /// Google accepts the request and then sends nothing more.
+    #[test]
+    fn cancel_interrupts_a_drive_download_that_receives_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let file = serde_json::json!({"id":"FILE1","name":"a","size":"1000000","mimeType":"application/octet-stream","parents":["FOLDER"],"version":"1"});
+        let server = serve(
+            listener.try_clone().unwrap(),
+            vec![(200, serde_json::json!({"files":[file]}).to_string())],
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let signal = cancel.clone();
+        let silent = std::thread::spawn(move || {
+            server.join().unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nstart"
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            signal.store(true, Ordering::SeqCst);
+            stream
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let error = download(
+            &DriveFolder {
+                id: "FOLDER".into(),
+                url: String::new(),
+            },
+            &AssignedDriveFile {
+                id: "FILE1".into(),
+                name: None,
+            },
+            &directory.path().join("staged"),
+            &thot_core::DeliveryLimits {
+                max_bytes: 2_000_000,
+                max_files: 1,
+            },
+            &Stop::after(Duration::from_secs(60), cancel),
+            &mut mock_auth(Url::parse(&format!("http://{address}/drive/v3/")).unwrap()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+        drop(silent.join().unwrap());
     }
 }

@@ -604,10 +604,27 @@ For example, given an executable declaring `h`, `c` and an integer `min_lines`, 
 | `tests[].requires` | O `[]` | List of prerequisites, all must hold |
 | `tests[].filter_jsonpath`, `tests[].filter_grep` | O each absent | Select the part of the output worth reading. Thot saves it in `stdout.filtered`, next to the complete output, and the student file refers to both. Each accepts one expression |
 | `timeout_seconds` | O 60 | Maximum time that the test itself may run on each attempt. See [time limits](#time-limits-and-cut-output). For `delivery/acquire` and `delivery/transfer`, it limits that step |
-| `retries` | O 0 | 0–10 additional attempts for retryable operational failures. Keep attempt history |
+| `retries` | O 0 | 0–10 additional attempts after a lost connection. See [retries](#retries). Keep attempt history |
 | `stdout_bytes`, `stderr_bytes` | O each 16384 | 1–67108864 bytes per captured stream. The first part is saved and the rest is discarded; the program continues. Reported separately for each |
 
 The four timeout, retry and stream-limit properties are legal in `settings.test`, `platforms[].test` and directly on each test. A catalog operation may supply its own timeout and retry fallback before configuration layers are applied. A configured release-wide value therefore overrides that fallback. Capture bounded raw streams separately. Derived filters operate on captured data and produce YAML views. A failed filter records a processing diagnostic. Preserve original evidence.
+
+#### Retries
+
+Thot repeats a test only when a new attempt can help:
+
+- **Tests:** the connection with the VM was lost, or the VM did not start.
+- **`delivery/acquire`:** the source failed for a moment, for example Google Drive was busy or a network folder disconnected.
+
+A wrong answer, an error of the test or a time limit is never repeated.
+
+A repeated test starts in a new VM. A VM imported earlier with `libvirt/import_ova` is lost with the old one, so `retries` must be 0 in every later test while the imported VM is still needed. `delivery/acquire` is the exception, because repeating it keeps the VM. `thot validate` reports the problem and where the value comes from:
+
+```text
+platforms[0].tests[4] (check_boot): retries must be 0 because a retry removes the VM imported by "import_vm". The value 2 comes from /home/ana/course/project.yaml.
+```
+
+If the value comes from settings shared by all tests, write `retries: 0` in the tests after the import. The import itself can have retries.
 
 #### Time limits and cut output
 
@@ -727,7 +744,7 @@ Thot saves what tests produce and does not judge it; checks do. A failure of the
 | Required test could not finish because of the infrastructure | Pending |
 | Output is not valid JSON or text | Not met |
 | Test ends with codes 1–100, or 120–255 | Judged by the check, as any other result |
-| Test ends with a reserved code, 101–119, or is stopped by a signal | Pending, and the student needs attention |
+| Test ends with a reserved code, 101–119, or is stopped by a signal | Pending, and the student needs attention. A crash of the test has the reason `test_crash` |
 | Same, but the check expects exactly that code | Met |
 | The program run by `bash/run` ends with any code or is stopped by a signal | Judged by the check |
 | Missing submission | Pending; see `not_delivered_mark` |

@@ -232,12 +232,14 @@ fn execution_result(
     task: &ExecuteTaskRequest,
     result: Result<ExecuteTaskResult, Box<dyn std::error::Error>>,
 ) -> ExecuteTaskResult {
-    result.unwrap_or_else(|error| {
-        executor::early_result(
+    let context = "guest task executor failed: ";
+    result.unwrap_or_else(|error| match error.downcast_ref::<std::io::Error>() {
+        Some(error) => executor::start_failure(task, context, error),
+        None => executor::early_result(
             task,
             ExecutionStatus::PlatformError,
-            &format!("guest task executor failed: {error}"),
-        )
+            &format!("{context}{error}"),
+        ),
     })
 }
 /// Compare secret bytes without data dependent early exit.

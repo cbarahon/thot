@@ -15,7 +15,7 @@ use std::{
     fs,
     path::Path,
 };
-use thot_core::{native_test::RESERVED_EXIT_CODES, run_files::legacy_reason_code};
+use thot_core::native_test::RESERVED_EXIT_CODES;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,9 +620,7 @@ fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence 
         test: test.into(),
         attempt: attempt.number,
         outcome: attempt.outcome.clone(),
-        reason_code: attempt.reason_code.or_else(|| {
-            legacy_reason_code(&attempt.outcome, attempt.process_diagnostic.as_deref())
-        }),
+        reason_code: attempt.reason_code,
         exit_code: attempt.exit_code,
         runner_exit_code: attempt.runner_exit_code,
         signal: attempt.signal,
@@ -905,12 +903,7 @@ pub(crate) fn reports_infrastructure(attempt: &Attempt) -> bool {
             || attempt
                 .runner_exit_code
                 .is_some_and(|code| RESERVED_EXIT_CODES.contains(&code)))
-        || infrastructure_outcome(
-            &attempt.outcome,
-            attempt.reason_code.or_else(|| {
-                legacy_reason_code(&attempt.outcome, attempt.process_diagnostic.as_deref())
-            }),
-        )
+        || infrastructure_outcome(&attempt.outcome, attempt.reason_code)
 }
 
 /// Tell whether the test produced a result that checks can judge.

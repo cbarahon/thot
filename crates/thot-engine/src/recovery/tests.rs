@@ -213,14 +213,15 @@ fn interrupted_acquisition_reuses_verified_bytes_and_exhausts_recovery_budget() 
         )
         .unwrap();
     let acquired = writer
-        .acquire(
-            "student-01",
-            "acquire-script",
-            "script",
-            "submissions",
-            1,
-            1000,
-        )
+        .acquire(&crate::sandbox_repository::on_demand::AcquireRequest {
+            student: "student-01",
+            test: "acquire-script",
+            delivery: "script",
+            source: "submissions",
+            attempt: 1,
+            timeout_ms: 1000,
+            cancel: Default::default(),
+        })
         .unwrap();
     writer.unfinished("interrupted", false).unwrap();
     let checkpoint = history(writer.path()).unwrap();

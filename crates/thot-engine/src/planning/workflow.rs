@@ -448,7 +448,51 @@ pub(super) fn compile(
             origins: effective.origins,
         });
     }
+    reject_unrestorable_retries(&nodes)?;
     Ok(nodes)
+}
+
+/// Reject retries that would remove an imported VM which is still needed.
+///
+/// A retry starts a new platform VM, and the VM imported by an earlier test is inside the old
+/// one. An acquisition is different: its retry keeps the platform VM.
+///
+/// # Parameters
+/// - `nodes`: compiled tests in execution order.
+fn reject_unrestorable_retries(nodes: &[Node]) -> Result<()> {
+    const IMPORT: &str = "libvirt/import_ova";
+    let Some(first) = nodes.iter().position(|node| node.operation == IMPORT) else {
+        return Ok(());
+    };
+    let uses_import = |node: &Node| {
+        node.operation != IMPORT
+            && (node.operation.starts_with("libvirt/")
+                || node.parameters.contains_key("imported_vm"))
+    };
+    for (index, node) in nodes.iter().enumerate().skip(first + 1) {
+        let retries = node.settings["retries"].as_u64().unwrap_or(0);
+        if retries == 0
+            || node.operation == "delivery/acquire"
+            || !nodes[index..].iter().any(uses_import)
+        {
+            continue;
+        }
+        let import = nodes[..index]
+            .iter()
+            .rfind(|node| node.operation == IMPORT)
+            .map_or("", |node| &node.id);
+        let origin = node
+            .origins
+            .get("retries")
+            .map(|file| format!(" The value {retries} comes from {}.", file.display()))
+            .unwrap_or_default();
+        return Err(format!(
+            "platforms[0].tests[{index}] ({}): retries must be 0 because a retry removes the VM \
+             imported by {import:?}.{origin}",
+            node.id
+        ));
+    }
+    Ok(())
 }
 
 fn validate_standalone_bindings(
@@ -888,7 +932,7 @@ mod result_binding_tests {
     use super::*;
     use std::path::Path;
 
-    fn requirement_node(operation: &str) -> Node {
+    pub(super) fn requirement_node(operation: &str) -> Node {
         Node {
             id: "network-test".into(),
             name: None,
@@ -1126,5 +1170,62 @@ mod student_selector_tests {
                 Binding::StudentProperty(ref property) if property == "input"
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::{result_binding_tests::requirement_node, *};
+
+    /// Tests of a workflow that imports a VM, uses it and ends with a test that does not.
+    fn import_workflow() -> Vec<Node> {
+        let mut nodes: Vec<_> = [
+            "libvirt/import_ova",
+            "delivery/acquire",
+            "stats/yaml_extract",
+            "libvirt/start_vm",
+            "network/nmap",
+        ]
+        .into_iter()
+        .map(requirement_node)
+        .collect();
+        for (node, id) in
+            nodes
+                .iter_mut()
+                .zip(["import_vm", "get_file", "read", "check_boot", "scan"])
+        {
+            node.id = id.into();
+            node.settings = serde_yaml::from_str("retries: 0").unwrap();
+        }
+        nodes
+    }
+
+    #[test]
+    fn inherited_retry_after_import_is_rejected_with_its_origin() {
+        for (index, id) in [(2, "read"), (3, "check_boot")] {
+            let mut nodes = import_workflow();
+            nodes[index].settings = serde_yaml::from_str("retries: 2").unwrap();
+            nodes[index]
+                .origins
+                .insert("retries".into(), "/course/project.yaml".into());
+            assert_eq!(
+                reject_unrestorable_retries(&nodes).unwrap_err(),
+                format!(
+                    "platforms[0].tests[{index}] ({id}): retries must be 0 because a retry \
+                     removes the VM imported by \"import_vm\". The value 2 comes from \
+                     /course/project.yaml."
+                )
+            );
+        }
+    }
+
+    /// The import itself can be repeated, and so can a test when nothing needs the VM any more.
+    #[test]
+    fn acquire_retry_after_import_is_allowed() {
+        let mut nodes = import_workflow();
+        for index in [0, 1, 4] {
+            nodes[index].settings = serde_yaml::from_str("retries: 2").unwrap();
+        }
+        assert_eq!(reject_unrestorable_retries(&nodes), Ok(()));
     }
 }

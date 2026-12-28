@@ -10,6 +10,7 @@ use std::{
     process::Command,
 };
 use thot_core::sandbox_contracts::{ProviderKind, provider::*};
+use thot_core::sandbox_protocol::StepError;
 
 /// Debian guest provider using an unprivileged host libvirt session.
 pub struct DebianProvider;
@@ -153,7 +154,7 @@ impl SandboxProvider for DebianProvider {
         baseline: &Baseline,
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,
-    ) -> Result<Box<dyn Guest>, String> {
+    ) -> Result<Box<dyn Guest>, StepError> {
         thot_provider_kvm::guest::create(config, baseline, request, ownership)
     }
 

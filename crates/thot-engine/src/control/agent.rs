@@ -1,8 +1,11 @@
 //! Purpose: Verify and supervise the user agent and its installed engine binary.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
-use super::*;
-use crate::sandbox_repository::on_demand::{RunWriter, State};
+use super::{
+    downloads::{Answer, Downloads},
+    *,
+};
+use crate::sandbox_repository::on_demand::{AcquireRequest, RunWriter, State};
 use std::{
     os::{
         fd::AsRawFd,
@@ -192,6 +195,7 @@ pub fn request(
 struct Owned {
     metadata: Active,
     writer: RunWriter,
+    downloads: Downloads,
     child: Option<Child>,
     _lock: Option<File>,
     spawned_at: Option<Instant>,
@@ -283,6 +287,7 @@ fn recover(
         return Ok(Some(Owned {
             metadata,
             writer,
+            downloads: Downloads::default(),
             child: None,
             _lock: None,
             spawned_at: None,
@@ -405,6 +410,7 @@ pub fn agent_main(engine: &Path) -> Result<()> {
         .map_err(|error| error.to_string())?;
     loop {
         if let Some(current) = &mut owned {
+            current.downloads.collect(&mut current.writer);
             if current.metadata.endpoint.is_none()
                 && current
                     .spawned_at
@@ -429,6 +435,7 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                     != Some(&current.metadata.start_identity)
             };
             if exited {
+                current.downloads.stop();
                 let terminal = current.writer.status().state.terminal();
                 let run = current.metadata.run.clone();
                 // Release the agent's inherited lock description before checking for recovery.
@@ -500,7 +507,9 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                         )?;
                         let metadata = current.metadata.clone();
                         owned = Some(current);
-                        return serde_json::to_value(metadata).map_err(|error| error.to_string());
+                        return serde_json::to_value(metadata)
+                            .map(Answer::Now)
+                            .map_err(|error| error.to_string());
                     }
                     let current = owned.as_mut().ok_or("no active run")?;
                     match command {
@@ -545,9 +554,21 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                             attempt,
                             timeout_ms,
                         } if run_id == current.metadata.run_id => {
-                            return current
-                                .writer
-                                .acquire(&student, &test, &delivery, &source, attempt, timeout_ms);
+                            return current.downloads.start(
+                                &mut current.writer,
+                                AcquireRequest {
+                                    student: &student,
+                                    test: &test,
+                                    delivery: &delivery,
+                                    source: &source,
+                                    attempt,
+                                    timeout_ms,
+                                    cancel: Default::default(),
+                                },
+                            );
+                        }
+                        Command::CancelAcquire { run_id } if run_id == current.metadata.run_id => {
+                            current.downloads.cancel();
                         }
                         Command::Release {
                             run_id,
@@ -561,7 +582,9 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                                 .writer
                                 .release(&student, &test, &delivery, attempt, acquisition_attempt)
                                 .and_then(|ack| {
-                                    serde_json::to_value(ack).map_err(|error| error.to_string())
+                                    serde_json::to_value(ack)
+                                        .map(Answer::Now)
+                                        .map_err(|error| error.to_string())
                                 });
                         }
                         Command::Unfinished {
@@ -593,10 +616,21 @@ pub fn agent_main(engine: &Path) -> Result<()> {
                         }
                         _ => return Err("command does not match the active run".into()),
                     }
-                    Ok(serde_json::json!({"acknowledged":true}))
+                    Ok(Answer::Now(serde_json::json!({"acknowledged":true})))
                 })();
-                let response =
-                    result.unwrap_or_else(|error: String| serde_json::json!({"error":error}));
+                let response = match result {
+                    Ok(Answer::Now(response)) => response,
+                    Ok(Answer::Later(download)) => {
+                        if let Some(current) = &mut owned {
+                            current.downloads.answer_to(download, stream);
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        let error: String = error;
+                        serde_json::json!({"error":error})
+                    }
+                };
                 let _ = serde_json::to_writer(&mut stream, &response);
                 if owned.is_none() && response.get("error").is_some() {
                     cleanup(&runtime, &state)?;
@@ -682,6 +716,7 @@ fn spawn(
     Ok(Owned {
         metadata,
         writer,
+        downloads: Downloads::default(),
         child: Some(child),
         _lock: Some(lock),
         spawned_at: Some(Instant::now()),

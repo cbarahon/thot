@@ -24,16 +24,18 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use thot_core::run_files::{FileReference, ReasonCode, legacy_reason_code};
+use thot_core::run_files::{FileReference, ReasonCode};
 use thot_core::{
     native_test::{
         AttemptKey, CHILD_RESULT_ROLE, CaptureOptions, ChildResult, RESERVED_EXIT_CODES,
-        TestRequest, standalone_exit_meaning,
+        TEST_CRASH_EXIT_CODE, TestRequest, standalone_exit_meaning,
     },
     sandbox_contracts::{PlatformCapability, provider::*},
     sandbox_protocol::*,
 };
 type Result<T> = std::result::Result<T, String>;
+/// Result of a step that talks to the VM, with the cause of its failure.
+type StepResult<T> = std::result::Result<T, StepError>;
 pub struct Running {
     pub cancel: Arc<AtomicBool>,
     pub channel: Arc<Mutex<Option<File>>>,
@@ -254,12 +256,7 @@ pub fn execute(
                         attempts
                             .iter()
                             .filter(|attempt| {
-                                attempt.reason_code.or_else(|| {
-                                    legacy_reason_code(
-                                        &attempt.outcome,
-                                        attempt.process_diagnostic.as_deref(),
-                                    )
-                                }) == Some(ReasonCode::RetryableTransport)
+                                attempt.reason_code == Some(ReasonCode::RetryableTransport)
                             })
                             .count() as u32
                     })
@@ -307,7 +304,7 @@ pub fn execute(
                             "blocked".to_owned()
                         }
                     } else {
-                        let action = (|| -> Result<()> {
+                        let action = (|| -> StepResult<()> {
                             let native_bindings = if matches!(
                                 source["operations"][operation]["implementation"].as_str(),
                                 Some("native" | "external")
@@ -430,11 +427,8 @@ pub fn execute(
                                             delivery: delivery.into(),
                                             source: source_id.into(),
                                         },
-                                    )
-                                    .map_err(|error| error.to_string())?;
-                                    match read_frame::<_, AgentResponse>(session.channel())
-                                        .map_err(|error| error.to_string())?
-                                    {
+                                    )?;
+                                    match read_frame::<_, AgentResponse>(session.channel())? {
                                         AgentResponse::AcquisitionRequested {
                                             task_id,
                                             run_id,
@@ -465,7 +459,7 @@ pub fn execute(
                                         verify_retained_delivery(retained, deadline)?;
                                         retained.clone()
                                     } else {
-                                        control::durable_rpc(
+                                        control::acquire_rpc(
                                             &runtime,
                                             &Command::Acquire {
                                                 run_id: active.run_id.clone(),
@@ -480,6 +474,7 @@ pub fn execute(
                                                     .max(1)
                                                     as u64,
                                             },
+                                            &running.cancel,
                                         )?
                                     };
                                     if result["available"] == true
@@ -512,12 +507,7 @@ pub fn execute(
                                             .as_bytes()
                                             .to_vec();
                                     }
-                                    if result["reason"] == "acquisition timed out" {
-                                        observation.outcome = Some("timed_out".into());
-                                    }
-                                    observation.retryable = result["reason"]
-                                        .as_str()
-                                        .is_some_and(retryable_transport_diagnostic);
+                                    observation.retryable = result["retryable"] == true;
                                     if observation.retryable {
                                         observation.reason_code =
                                             Some(ReasonCode::RetryableTransport);
@@ -673,14 +663,11 @@ pub fn execute(
                                     write_frame(
                                         session.channel(),
                                         &AgentRequest::ExecuteTaskWithProgress(task),
-                                    )
-                                    .map_err(|error| error.to_string())?;
+                                    )?;
                                     deadline = answer_deadline(&limits);
                                     let result = loop {
                                         socket_deadline(session.channel(), remaining(deadline)?)?;
-                                        match read_frame::<_, AgentResponse>(session.channel())
-                                            .map_err(|error| error.to_string())?
-                                        {
+                                        match read_frame::<_, AgentResponse>(session.channel())? {
                                             AgentResponse::TaskProgress { .. } => {}
                                             AgentResponse::ExecuteTaskResult(result) => {
                                                 break result;
@@ -728,7 +715,7 @@ pub fn execute(
                                     }
                                     if result.platform_error {
                                         observation.retryable =
-                                            retryable_transport_diagnostic(&result.diagnostics);
+                                            result.failure == Some(FailureKind::Transport);
                                         if observation.retryable {
                                             observation.reason_code =
                                                 Some(ReasonCode::RetryableTransport);
@@ -936,14 +923,11 @@ pub fn execute(
                                     write_frame(
                                         session.channel(),
                                         &AgentRequest::ExecuteTaskWithProgress(task),
-                                    )
-                                    .map_err(|error| error.to_string())?;
+                                    )?;
                                     deadline = answer_deadline(&limits);
                                     let result = loop {
                                         socket_deadline(session.channel(), remaining(deadline)?)?;
-                                        match read_frame::<_, AgentResponse>(session.channel())
-                                            .map_err(|error| error.to_string())?
-                                        {
+                                        match read_frame::<_, AgentResponse>(session.channel())? {
                                             AgentResponse::TaskProgress { task_id, .. }
                                                 if task_id == test => {}
                                             AgentResponse::ExecuteTaskResult(result) => {
@@ -985,7 +969,7 @@ pub fn execute(
                                     observation.process_diagnostic = diagnostic;
                                     observation.reason_code = reason_code;
                                     observation.retryable = result.platform_error
-                                        && retryable_transport_diagnostic(&result.diagnostics);
+                                        && result.failure == Some(FailureKind::Transport);
                                     if observation.retryable {
                                         observation.reason_code =
                                             Some(ReasonCode::RetryableTransport);
@@ -1086,12 +1070,11 @@ pub fn execute(
                             }
                             Ok(()) => observation.outcome.clone().unwrap_or("completed".into()),
                             Err(error) => {
-                                observation.retryable = retryable_transport_diagnostic(&error);
-                                if observation.retryable {
-                                    observation.reason_code = Some(ReasonCode::RetryableTransport);
-                                }
-                                let timed_out = vm_ready && Instant::now() >= deadline
-                                    || error.starts_with("input transfer deadline exceeded");
+                                let cancelled = running.cancel.load(Ordering::SeqCst);
+                                let timed_out = error.kind == FailureKind::Timeout
+                                    || vm_ready && Instant::now() >= deadline;
+                                observation.retryable =
+                                    error.retryable() && !cancelled && !timed_out;
                                 // Without the whole answer there is no result to judge.
                                 observation.exit_code = None;
                                 observation.signal = None;
@@ -1099,19 +1082,23 @@ pub fn execute(
                                 observation.runner_signal = None;
                                 if observation.standalone {
                                     observation.artifacts.clear();
-                                    observation.process_diagnostic = Some(error);
+                                    observation.process_diagnostic = Some(error.message);
                                 } else {
-                                    observation.stderr = error.into_bytes();
+                                    observation.stderr = error.message.into_bytes();
                                 }
-                                if running.cancel.load(Ordering::SeqCst) {
+                                if cancelled {
+                                    observation.reason_code = Some(ReasonCode::Cancelled);
                                     "cancelled".into()
                                 } else if timed_out {
                                     observation.reason_code =
                                         Some(ReasonCode::InfrastructureTimeout);
                                     "timed_out".into()
                                 } else {
-                                    observation.reason_code =
-                                        Some(ReasonCode::InfrastructureFailure);
+                                    observation.reason_code = Some(if observation.retryable {
+                                        ReasonCode::RetryableTransport
+                                    } else {
+                                        ReasonCode::InfrastructureFailure
+                                    });
                                     "platform_error".into()
                                 }
                             }
@@ -1139,7 +1126,7 @@ pub fn execute(
                             }
                         }
                     }
-                    let retry = outcome == "platform_error"
+                    let retry = matches!(outcome.as_str(), "platform_error" | "inaccessible")
                         && observation.retryable
                         && attempt - start_attempt < retries
                         && !running.cancel.load(Ordering::SeqCst);
@@ -1475,7 +1462,7 @@ fn pull_native_outputs(
     specs: &[thot_core::native_test::OutputSpec],
     deadline: Instant,
     standalone: bool,
-) -> Result<Vec<ArtifactCommit>> {
+) -> StepResult<Vec<ArtifactCommit>> {
     manifest
         .validate()
         .map_err(|error| format!("invalid native output manifest: {error}"))?;
@@ -1504,11 +1491,8 @@ fn pull_native_outputs(
                         spec.max_bytes
                     },
                 },
-            )
-            .map_err(|error| error.to_string())?;
-            match read_frame::<_, AgentResponse>(session.channel())
-                .map_err(|error| error.to_string())?
-            {
+            )?;
+            match read_frame::<_, AgentResponse>(session.channel())? {
                 AgentResponse::OutputChunk {
                     output_id: response_id,
                     path,
@@ -1533,7 +1517,7 @@ fn pull_native_outputs(
                         break;
                     }
                 }
-                AgentResponse::ProtocolError(error) => return Err(error.error_message),
+                AgentResponse::ProtocolError(error) => return Err(error.error_message.into()),
                 _ => return Err("unexpected native output response".into()),
             }
         }
@@ -1579,7 +1563,7 @@ fn native_parameters(
     bindings: &Value,
     operation: &Value,
     context: NativeParameterContext<'_>,
-) -> Result<serde_json::Map<String, Value>> {
+) -> StepResult<serde_json::Map<String, Value>> {
     let object = bindings.as_object().ok_or("node parameters are missing")?;
     let mut parameters = serde_json::Map::new();
     for (name, binding) in object {
@@ -1614,9 +1598,9 @@ fn native_parameters(
                 if let Some(limit) = operation["parameters"][name]["max_bytes"].as_u64()
                     && acquired["bytes"].as_u64().is_some_and(|size| size > limit)
                 {
-                    return Err(format!(
-                        "file delivery {delivery} exceeds the limit for {name}"
-                    ));
+                    return Err(
+                        format!("file delivery {delivery} exceeds the limit for {name}").into(),
+                    );
                 }
                 if operation["id"] == "bash/run" && context.transferred.contains_key(delivery) {
                     verify_retained_delivery(
@@ -1695,9 +1679,9 @@ fn native_parameters(
                 Value::String(path)
             }
             _ => {
-                return Err(format!(
-                    "native parameter {name} uses unsupported binding {kind}"
-                ));
+                return Err(
+                    format!("native parameter {name} uses unsupported binding {kind}").into(),
+                );
             }
         };
         parameters.insert(name.clone(), resolved);
@@ -1830,7 +1814,7 @@ fn publish_acquired_delivery(
     delivery: &str,
     deadline: Instant,
     transfer_timeout: u64,
-) -> Result<String> {
+) -> StepResult<String> {
     let input = VerifiedInput {
         staged_path: PathBuf::from(
             acquired["path"]
@@ -2724,7 +2708,7 @@ fn pull_capture(
     capture: &CaptureReference,
     stderr: bool,
     deadline: Instant,
-) -> Result<Vec<u8>> {
+) -> StepResult<Vec<u8>> {
     let expected = if stderr {
         capture.stderr_bytes
     } else {
@@ -2740,11 +2724,8 @@ fn pull_capture(
                 stderr,
                 offset: bytes.len() as u64,
             },
-        )
-        .map_err(|error| error.to_string())?;
-        match read_frame::<_, AgentResponse>(session.channel())
-            .map_err(|error| error.to_string())?
-        {
+        )?;
+        match read_frame::<_, AgentResponse>(session.channel())? {
             AgentResponse::CaptureChunk {
                 bytes: chunk,
                 complete,
@@ -2771,15 +2752,6 @@ fn pull_capture(
         return Err("raw capture digest mismatch".into());
     }
     Ok(bytes)
-}
-
-fn retryable_transport_diagnostic(error: &str) -> bool {
-    legacy_reason_code("platform_error", Some(error)) == Some(ReasonCode::RetryableTransport)
-}
-
-#[cfg(test)]
-fn retryable(error: &str) -> bool {
-    retryable_transport_diagnostic(error)
 }
 
 /// Code with which an internal test says that its own time limit expired.
@@ -2820,7 +2792,7 @@ fn standalone_outcome(
         return (
             "platform_error",
             Some(format!("the test crashed: stopped by signal {signal}")),
-            Some(ReasonCode::InfrastructureFailure),
+            Some(ReasonCode::TestCrash),
         );
     }
     let Some(code) = result.exit_code else {
@@ -2830,6 +2802,15 @@ fn standalone_outcome(
             Some(ReasonCode::InfrastructureFailure),
         );
     };
+    if code == TEST_CRASH_EXIT_CODE {
+        let cause = standalone_exit_meaning(code).unwrap_or("reserved code");
+        // The test writes what happened in its error output, which is saved beside this text.
+        return (
+            "platform_error",
+            Some(format!("{cause} (code {code})")),
+            Some(ReasonCode::TestCrash),
+        );
+    }
     if RESERVED_EXIT_CODES.contains(&code) {
         let cause = standalone_exit_meaning(code).unwrap_or("reserved code");
         return (
@@ -3087,20 +3068,6 @@ mod tests {
             .is_some()
         );
     }
-    #[test]
-    fn retry_only_transport_failures_and_never_student_status_or_integrity_errors() {
-        assert!(retryable("agent transport: Connection reset"));
-        for reason in [
-            "exit 75",
-            "exit 99",
-            "retained delivery digest mismatch",
-            "missing",
-            "invalid input",
-            "permission denied",
-        ] {
-            assert!(!retryable(reason));
-        }
-    }
 }
 
 fn verify_retained_delivery(acquired: &Value, deadline: Instant) -> Result<File> {
@@ -3151,7 +3118,7 @@ fn stage_delivery(
     is_directory: bool,
     max_bytes: u64,
     max_files: u64,
-) -> Result<String> {
+) -> StepResult<String> {
     let deadline = deadline.min(Instant::now() + Duration::from_secs(transfer_timeout_seconds));
     let mut file = verify_retained_delivery(acquired, deadline)?;
     file.rewind().map_err(|error| error.to_string())?;
@@ -3182,10 +3149,8 @@ fn stage_delivery(
             max_bytes,
             max_files,
         });
-        write_frame(session.channel(), &request).map_err(|error| error.to_string())?;
-        match read_frame::<_, AgentResponse>(session.channel())
-            .map_err(|error| error.to_string())?
-        {
+        write_frame(session.channel(), &request)?;
+        match read_frame::<_, AgentResponse>(session.channel())? {
             AgentResponse::DirectoryInputStaged { path, sha256 }
                 if path == target && sha256 == hash => {}
             _ => return Err("guest did not acknowledge the verified directory input".into()),

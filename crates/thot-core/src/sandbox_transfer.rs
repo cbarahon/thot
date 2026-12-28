@@ -13,9 +13,12 @@ pub fn negotiate_modules(
     offer: ModuleOffer,
     blobs: &BTreeMap<String, Vec<u8>>,
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<(), StepError> {
     if Instant::now() >= deadline {
-        return Err("module negotiation deadline exceeded".into());
+        return Err(StepError::new(
+            FailureKind::Timeout,
+            "module negotiation deadline exceeded",
+        ));
     }
     socket_deadline(
         stream,
@@ -39,9 +42,8 @@ pub fn negotiate_modules(
         }
     }
     let digest = offer.digest().map_err(|error| error.to_string())?;
-    write_frame(stream, &AgentRequest::OfferModules(offer.clone()))
-        .map_err(|error| error.to_string())?;
-    let missing = match read_frame(stream).map_err(|error| error.to_string())? {
+    write_frame(stream, &AgentRequest::OfferModules(offer.clone()))?;
+    let missing = match read_frame(stream)? {
         AgentResponse::ModuleNeed {
             plan_sha256,
             missing,
@@ -74,9 +76,8 @@ pub fn negotiate_modules(
         &AgentRequest::SealModules {
             plan_sha256: digest.clone(),
         },
-    )
-    .map_err(|error| error.to_string())?;
-    match read_frame::<_, AgentResponse>(stream).map_err(|error| error.to_string())? {
+    )?;
+    match read_frame::<_, AgentResponse>(stream)? {
         AgentResponse::ModulesReady { plan_sha256 } if plan_sha256 == digest => Ok(()),
         _ => Err("guest did not seal the native module plan".into()),
     }
@@ -88,15 +89,16 @@ pub fn stage_stream(
     file_size: u64,
     digest: &str,
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<(), StepError> {
     let mut buffer = vec![0u8; 64 * 1024];
     let transfer_id = uuid::Uuid::new_v4().to_string();
     let mut chunk_index = 0u64;
     let mut sent = 0u64;
     loop {
         if Instant::now() >= deadline {
-            return Err(format!(
-                "input transfer deadline exceeded while staging {destination}"
+            return Err(StepError::new(
+                FailureKind::Timeout,
+                format!("input transfer deadline exceeded while staging {destination}"),
             ));
         }
         socket_deadline(
@@ -124,8 +126,8 @@ pub fn stage_stream(
             bytes: buffer[..count].to_vec(),
         };
         let task_id = request.task_id.clone();
-        write_frame(stream, &AgentRequest::StageFileChunk(request)).map_err(|e| e.to_string())?;
-        let response: AgentResponse = read_frame(stream).map_err(|e| e.to_string())?;
+        write_frame(stream, &AgentRequest::StageFileChunk(request))?;
+        let response: AgentResponse = read_frame(stream)?;
         match response {
             AgentResponse::StageFileChunkResult(r)
                 if r.task_id == task_id
@@ -139,9 +141,7 @@ pub fn stage_stream(
         }
     }
     if sent != file_size {
-        return Err(format!(
-            "staged input `{destination}` changed size during transfer"
-        ));
+        return Err(format!("staged input `{destination}` changed size during transfer").into());
     }
     Ok(())
 }

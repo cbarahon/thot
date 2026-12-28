@@ -96,7 +96,7 @@ impl SandboxProvider for ProviderRegistry {
         baseline: &Baseline,
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,
-    ) -> Result<Box<dyn Guest>, String> {
+    ) -> Result<Box<dyn Guest>, thot_core::sandbox_protocol::StepError> {
         config.validate()?;
         provider_for(config.kind)?.create_student(config, baseline, request, ownership)
     }

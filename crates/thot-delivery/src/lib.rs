@@ -6,11 +6,86 @@ use std::{
     io::Read,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 pub mod confined;
 pub mod drive;
 pub mod inventory;
 pub mod matching;
+
+/// Time limit of a download, and the signal with which another thread stops it.
+#[derive(Debug, Clone)]
+pub struct Stop {
+    pub deadline: Instant,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Why a download stopped before its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    Cancelled,
+    TimedOut,
+}
+
+impl Stop {
+    /// Start counting the time of a download now.
+    ///
+    /// # Parameters
+    /// - `limit`: longest time that the download may take.
+    /// - `cancel`: signal shared with the thread that can cancel it.
+    pub fn after(limit: Duration, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            deadline: Instant::now() + limit,
+            cancel,
+        }
+    }
+
+    /// Fail if the download has to stop now.
+    pub fn check(&self) -> Result<(), Stopped> {
+        if self.cancel.load(Ordering::SeqCst) {
+            Err(Stopped::Cancelled)
+        } else if Instant::now() >= self.deadline {
+            Err(Stopped::TimedOut)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Cancelled => "the download was cancelled",
+            Self::TimedOut => "acquisition timed out",
+        })
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl Stopped {
+    /// Tell whether an I/O error only says that the download had to stop.
+    pub(crate) fn in_error(error: &std::io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
+    }
+}
+
+/// Reader that fails as soon as the download has to stop.
+pub(crate) struct Stoppable<'a, R> {
+    pub(crate) input: R,
+    pub(crate) stop: &'a Stop,
+}
+
+impl<R: std::io::Read> std::io::Read for Stoppable<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.stop.check().map_err(std::io::Error::other)?;
+        self.input.read(buffer)
+    }
+}
 
 /// Byte-count and digest identity for a published run-scoped staged file.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]

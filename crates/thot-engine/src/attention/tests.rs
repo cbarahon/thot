@@ -74,10 +74,16 @@ fn infrastructure_faults_and_absent_results_need_attention() {
     let ana = student(&[
         ("vm", &[("platform_error", Some("retryable_transport"), 1)]),
         ("old-record", &[("inaccessible", None, 1)]),
-        // The name used before the two kinds of timeout were separated.
-        ("slow", &[("timed_out", Some("timed_out"), 124)]),
+        (
+            "slow",
+            &[("timed_out", Some("infrastructure_timeout"), 124)],
+        ),
+        ("broken", &[("platform_error", Some("test_crash"), 1)]),
     ]);
-    let items = needs_attention(&plan(&["vm", "old-record", "slow", "never-run"]), &ana);
+    let items = needs_attention(
+        &plan(&["vm", "old-record", "slow", "broken", "never-run"]),
+        &ana,
+    );
     assert_eq!(
         items
             .iter()
@@ -87,6 +93,7 @@ fn infrastructure_faults_and_absent_results_need_attention() {
             ("vm", ReasonCode::RetryableTransport),
             ("old-record", ReasonCode::InfrastructureFailure),
             ("slow", ReasonCode::InfrastructureTimeout),
+            ("broken", ReasonCode::TestCrash),
             ("never-run", ReasonCode::InfrastructureFailure),
         ]
     );

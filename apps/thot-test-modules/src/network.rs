@@ -13,6 +13,10 @@ use thot_test_logic::network::{
 use thot_test_sdk::standalone;
 
 fn main() -> std::process::ExitCode {
+    standalone::guard(run_main)
+}
+
+fn run_main() -> std::process::ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = run(&args);
     match result {

@@ -361,8 +361,21 @@ pub async fn engine_main(
             cancel: Default::default(),
             channel: Arc::new(std::sync::Mutex::new(None)),
         });
+        // A download belongs to the local agent, so it has to be told separately. This has its
+        // own thread because the agent may be restarting.
+        let cancel = {
+            let (running, runtime) = (running.clone(), runtime.clone());
+            let run_id = bootstrap.active.run_id.clone();
+            move || {
+                running.cancel();
+                let (runtime, run_id) = (runtime.clone(), run_id.clone());
+                std::thread::spawn(move || {
+                    let _ = durable_rpc(&runtime, &Command::CancelAcquire { run_id });
+                });
+            }
+        };
         if actions.try_recv().is_ok() {
-            running.cancel();
+            cancel();
         }
         let worker_running = running.clone();
         let updates = server.clone();
@@ -431,7 +444,7 @@ pub async fn engine_main(
         let result: Result<_> = loop {
             tokio::select! {
                 result=&mut work=>break result.map_err(|error|error.to_string())?,
-                action=actions.recv()=>{if action.is_some(){running.cancel();}}
+                action=actions.recv()=>{if action.is_some(){cancel();}}
             }
         };
         let (runtime, _, _) = paths()?;

@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::Command,
 };
-use thot_core::sandbox_contracts::provider::*;
+use thot_core::{sandbox_contracts::provider::*, sandbox_protocol::StepError};
 pub use thot_provider_kvm::transfer;
 pub(crate) use thot_provider_kvm::{check_space, hash, sync, text, verify_agent, write};
 pub struct AlpineProvider;
@@ -178,7 +178,7 @@ impl SandboxProvider for AlpineProvider {
         baseline: &Baseline,
         request: &StudentEnvironment,
         ownership: &mut dyn Ownership,
-    ) -> Result<Box<dyn Guest>, String> {
+    ) -> Result<Box<dyn Guest>, StepError> {
         thot_provider_kvm::guest::create(config, baseline, request, ownership)
     }
 }

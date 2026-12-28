@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use thot_core::native_test::RESERVED_EXIT_CODES;
 use thot_core::run_files::{
     RUN_PLAN_SCHEMA, ReasonCode, STATUS_SCHEMA, decode_id, encode_id, execution_plan_digest,
-    legacy_reason_code, require_supported_schema, student_expedient_filename, valid_run_id,
+    require_supported_schema, student_expedient_filename, valid_run_id,
 };
 
 use crate::Result;
@@ -452,18 +452,12 @@ impl Student {
 }
 
 impl Attempt {
-    /// Return the typed reason, adapting diagnostics only for legacy records.
-    pub(crate) fn reason_code(&self) -> Option<ReasonCode> {
-        self.reason_code
-            .or_else(|| legacy_reason_code(&self.outcome, self.process_diagnostic.as_deref()))
-    }
-
     /// Translate the operational outcome and process code into a legacy report status.
     ///
     /// `error` means that the infrastructure prevented the result. Everything else, including
     /// a test that used all its time, is a normal result.
     pub(crate) fn status(&self) -> &str {
-        let reason_code = self.reason_code();
+        let reason_code = self.reason_code;
         // The test itself crashed or ended with a reserved code, in records of any version.
         let unusable = self.runner_signal.is_some()
             || self

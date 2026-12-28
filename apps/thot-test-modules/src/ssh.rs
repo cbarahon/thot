@@ -14,6 +14,10 @@ const CREDENTIAL_ROOT: &str = "/etc/thot/credentials";
 const TRUST_ROOT: &str = "/etc/thot/ssh/known_hosts";
 
 fn main() -> std::process::ExitCode {
+    standalone::guard(run_main)
+}
+
+fn run_main() -> std::process::ExitCode {
     match run(&std::env::args().skip(1).collect::<Vec<_>>()) {
         Ok((code, out, err)) => {
             print!("{out}");

@@ -11,7 +11,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 type Result<T> = std::result::Result<T, String>;
 
@@ -163,6 +163,197 @@ pub struct Availability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_error: Option<String>,
     pub reason: Option<String>,
+    /// Whether trying again could help when the delivery is not available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retryable: bool,
+}
+
+/// One delivery that the engine asks for during its acquisition test.
+#[derive(Debug, Clone)]
+pub struct AcquireRequest<'a> {
+    /// Student of the frozen roster.
+    pub student: &'a str,
+    /// Active `delivery/acquire` test.
+    pub test: &'a str,
+    /// Logical delivery named by that test.
+    pub delivery: &'a str,
+    /// Source named by the student's frozen assignment.
+    pub source: &'a str,
+    pub attempt: u32,
+    /// Time that remains for the test.
+    pub timeout_ms: u64,
+    /// Signal that stops the download.
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Next step for a request that agrees with the frozen plan.
+pub(crate) enum Acquisition {
+    /// The answer was already saved.
+    Known(serde_json::Value),
+    Download(Box<Download>),
+}
+
+/// Place that contains an assigned delivery.
+enum Origin {
+    Local {
+        project: PathBuf,
+        source_directory: String,
+        directory: bool,
+    },
+    Drive {
+        folder_url: String,
+        file_id: String,
+    },
+}
+
+/// Complete description of a download. It runs without access to the run's records.
+pub(crate) struct Download {
+    student: String,
+    delivery: String,
+    origin: Origin,
+    path: PathBuf,
+    limits: thot_core::DeliveryLimits,
+    stop: thot_delivery::Stop,
+    record: Availability,
+}
+
+/// Result of a download, ready to be saved.
+pub(crate) struct Downloaded {
+    student: String,
+    delivery: String,
+    record: Option<Availability>,
+    answer: serde_json::Value,
+}
+
+/// Answer for the engine when a delivery could not be obtained.
+fn unavailable(outcome: &str, reason: &str, retryable: bool) -> serde_json::Value {
+    serde_json::json!({
+        "available":false,"outcome":outcome,"reason":reason,"retryable":retryable
+    })
+}
+
+impl Download {
+    /// Copy the delivery into the run. Nothing else in the run changes.
+    pub(crate) fn run(self) -> Result<Downloaded> {
+        use thot_delivery::{confined::Outcome, drive};
+        let mut record = self.record;
+        let failure = match self.origin {
+            Origin::Local {
+                project,
+                source_directory,
+                directory,
+            } => {
+                let local =
+                    thot_delivery::LocalFilesystemAgent::with_limits(&project, ".", &self.limits)
+                        .map_err(|error| error.to_string())?;
+                let result = if directory {
+                    local.acquire_directory_assignment(
+                        &record.group,
+                        &source_directory,
+                        &record.locator,
+                        &self.path,
+                        &self.stop,
+                    )
+                } else {
+                    local.acquire_assignment(
+                        &record.group,
+                        &source_directory,
+                        &record.locator,
+                        &self.path,
+                        &self.stop,
+                    )
+                };
+                match result {
+                    Ok((bytes, digest)) => {
+                        record.bytes = Some(bytes);
+                        record.sha256 = Some(digest);
+                        None
+                    }
+                    Err(error) => {
+                        record.name = None;
+                        let outcome = match error.outcome {
+                            Outcome::Missing => "missing",
+                            Outcome::InvalidInput => "invalid_input",
+                            Outcome::Inaccessible => "inaccessible",
+                            Outcome::PlatformError => "platform_error",
+                            Outcome::TimedOut => "timed_out",
+                            Outcome::Cancelled => "cancelled",
+                        };
+                        let retryable = error.retryable();
+                        Some((outcome, error.reason, retryable))
+                    }
+                }
+            }
+            Origin::Drive {
+                folder_url,
+                file_id,
+            } => {
+                let folder = drive::parse_folder_url(&folder_url).map_err(|error| error.reason)?;
+                let assigned = drive::AssignedDriveFile {
+                    id: file_id.clone(),
+                    name: record.name.clone(),
+                };
+                let mut auth = drive::HostAuth::load(false).map_err(|error| error.reason)?;
+                record.provider_id = Some(file_id);
+                match drive::download(
+                    &folder,
+                    &assigned,
+                    &self.path,
+                    &self.limits,
+                    &self.stop,
+                    &mut auth,
+                ) {
+                    Ok(receipt) => {
+                        record.bytes = Some(receipt.bytes);
+                        record.sha256 = Some(receipt.sha256);
+                        record.provider_id = Some(receipt.info.provider_id);
+                        record.name = Some(receipt.info.name);
+                        record.revision = receipt.info.revision;
+                        record.created_at = receipt.info.created_at;
+                        record.modified_at = receipt.info.modified_at;
+                        record.mime_type = Some(receipt.info.mime_type);
+                        record.source_checksum = receipt.info.source_checksum;
+                        None
+                    }
+                    Err(error) => {
+                        let outcome = match error.kind {
+                            drive::FailureKind::Missing => "missing",
+                            drive::FailureKind::InvalidInput => "invalid_input",
+                            drive::FailureKind::Authorization => "authorization",
+                            drive::FailureKind::Operational | drive::FailureKind::Staging => {
+                                "platform_error"
+                            }
+                            drive::FailureKind::TimedOut => "timed_out",
+                            drive::FailureKind::Cancelled => "cancelled",
+                        };
+                        let retryable = error.retryable();
+                        Some((outcome, error.reason, retryable))
+                    }
+                }
+            }
+        };
+        let answer = match &failure {
+            None => {
+                record.available = true;
+                serde_json::json!({
+                    "available":true,"attempt":record.attempt,"bytes":record.bytes,
+                    "sha256":record.sha256,"path":self.path
+                })
+            }
+            Some((outcome, reason, retryable)) => {
+                record.reason = Some(format!("{outcome}: {reason}"));
+                record.retryable = *retryable;
+                unavailable(outcome, reason, *retryable)
+            }
+        };
+        let cancelled = failure.is_some_and(|(outcome, ..)| outcome == "cancelled");
+        Ok(Downloaded {
+            student: self.student,
+            delivery: self.delivery,
+            record: (!cancelled).then_some(record),
+            answer,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1229,24 +1420,31 @@ impl RunWriter {
     }
     /// Acquire or replay a delivery only for the active frozen workflow attempt.
     ///
+    /// The local agent does the same three steps separately, because the download can be long.
+    ///
     /// # Parameters
-    /// - `student`: student identity from the frozen roster.
-    /// - `test`: active `delivery/acquire` node ID.
-    /// - `delivery`: logical delivery ID from the node parameters.
-    /// - `source`: source ID from the frozen student assignment.
-    /// - `attempt`: current acquisition attempt number.
-    /// - `timeout_ms`: remaining node budget for this host operation.
-    #[allow(clippy::too_many_arguments)] // Explicit IDs are checked against the frozen assignment.
-    pub fn acquire(
-        &mut self,
-        student: &str,
-        test: &str,
-        delivery: &str,
-        source: &str,
-        attempt: u32,
-        timeout_ms: u64,
-    ) -> Result<serde_json::Value> {
-        use thot_delivery::confined::{Failure, Outcome};
+    /// - `request`: assigned delivery and limits of the download.
+    pub fn acquire(&mut self, request: &AcquireRequest) -> Result<serde_json::Value> {
+        match self.begin_acquisition(request)? {
+            Acquisition::Known(answer) => Ok(answer),
+            Acquisition::Download(download) => self.finish_acquisition(download.run()?),
+        }
+    }
+
+    /// Compare a request with the frozen plan, and return its answer if it is already saved.
+    ///
+    /// # Parameters
+    /// - `request`: assigned delivery and limits of the download.
+    pub(crate) fn begin_acquisition(&mut self, request: &AcquireRequest) -> Result<Acquisition> {
+        let AcquireRequest {
+            student,
+            test,
+            delivery,
+            source,
+            attempt,
+            timeout_ms,
+            ref cancel,
+        } = *request;
         let plan = self.load()?.plan.clone();
         let plan = &plan["plan"];
         let expedient = self.student(student)?;
@@ -1306,9 +1504,9 @@ impl RunWriter {
                         .ok_or("retained acquisition digest missing")?,
                 };
                 thot_delivery::verify_staged(&path, &expected)?;
-                return Ok(
+                return Ok(Acquisition::Known(
                     serde_json::json!({"available":true,"attempt":attempt,"bytes":expected.bytes,"sha256":expected.sha256,"path":path}),
-                );
+                ));
             }
             let (outcome, reason) = record
                 .reason
@@ -1316,7 +1514,11 @@ impl RunWriter {
                 .unwrap_or("platform_error: acquisition failed")
                 .split_once(": ")
                 .unwrap_or(("platform_error", "acquisition failed"));
-            return Ok(serde_json::json!({"available":false,"outcome":outcome,"reason":reason}));
+            return Ok(Acquisition::Known(unavailable(
+                outcome,
+                reason,
+                record.retryable,
+            )));
         }
         let delivery_limits = thot_core::DeliveryLimits {
             max_bytes: limits["max_bytes"]
@@ -1326,179 +1528,78 @@ impl RunWriter {
                 .as_u64()
                 .ok_or("delivery max_files missing")? as usize,
         };
-        let (
-            available,
-            digest,
-            byte_count,
-            provider_id,
-            display_name,
-            revision,
-            created_at,
-            modified_at,
-            mime_type,
-            source_checksum,
-            reason,
-            response,
-        ) = match source_kind {
-            "local" => {
-                let source_directory = assignment["source_directory"]
+        let origin = match source_kind {
+            "local" => Origin::Local {
+                project: self.project()?,
+                source_directory: assignment["source_directory"]
                     .as_str()
-                    .ok_or("frozen local source directory missing")?;
-                let local = thot_delivery::LocalFilesystemAgent::with_limits(
-                    &self.project()?,
-                    ".",
-                    &delivery_limits,
-                )
-                .map_err(|error| error.to_string())?;
-                let acquisition = if plan["deliveries"][delivery]["kind"] == "directory" {
-                    local.acquire_directory_assignment(
-                        group,
-                        source_directory,
-                        locator,
-                        &path,
-                        std::time::Duration::from_millis(timeout_ms),
-                    )
-                } else {
-                    local.acquire_assignment(
-                        group,
-                        source_directory,
-                        locator,
-                        &path,
-                        std::time::Duration::from_millis(timeout_ms),
-                    )
-                };
-                match acquisition {
-                    Ok((bytes, hash)) => (
-                        true,
-                        Some(hash.clone()),
-                        Some(bytes),
-                        None,
-                        assignment["name"].as_str().map(str::to_owned),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        serde_json::json!({"available":true,"attempt":attempt,"bytes":bytes,"sha256":hash,"path":path}),
-                    ),
-                    Err(Failure { outcome, reason }) => {
-                        let kind = match outcome {
-                            Outcome::Missing => "missing",
-                            Outcome::InvalidInput => "invalid_input",
-                            Outcome::Inaccessible => "inaccessible",
-                            Outcome::PlatformError => "platform_error",
-                        };
-                        (
-                            false,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            Some(format!("{kind}: {reason}")),
-                            serde_json::json!({"available":false,"outcome":kind,"reason":reason}),
-                        )
-                    }
-                }
-            }
-            "gdrive" => {
+                    .ok_or("frozen local source directory missing")?
+                    .into(),
+                directory: plan["deliveries"][delivery]["kind"] == "directory",
+            },
+            _ => {
                 if plan["deliveries"][delivery]["kind"] == "directory" {
                     return Err("directory deliveries currently require a local source".into());
                 }
-                let folder_url = source_config["folder_url"]
-                    .as_str()
-                    .ok_or("frozen Drive folder URL missing")?;
-                let folder = thot_delivery::drive::parse_folder_url(folder_url)
-                    .map_err(|error| error.reason)?;
-                let file_id = locator
-                    .strip_prefix("gdrive:")
-                    .ok_or("frozen Drive locator is invalid")?;
-                let assigned = thot_delivery::drive::AssignedDriveFile {
-                    id: file_id.into(),
-                    name: assignment["name"].as_str().map(str::to_owned),
-                };
-                let mut auth =
-                    thot_delivery::drive::HostAuth::load(false).map_err(|error| error.reason)?;
-                match thot_delivery::drive::download(
-                    &folder,
-                    &assigned,
-                    &path,
-                    &delivery_limits,
-                    std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms),
-                    &std::sync::atomic::AtomicBool::new(false),
-                    &mut auth,
-                ) {
-                    Ok(receipt) => (
-                        true,
-                        Some(receipt.sha256.clone()),
-                        Some(receipt.bytes),
-                        Some(receipt.info.provider_id.clone()),
-                        Some(receipt.info.name.clone()),
-                        receipt.info.revision.clone(),
-                        receipt.info.created_at.clone(),
-                        receipt.info.modified_at.clone(),
-                        Some(receipt.info.mime_type.clone()),
-                        receipt.info.source_checksum.clone(),
-                        None,
-                        serde_json::json!({"available":true,"attempt":attempt,"bytes":receipt.bytes,"sha256":receipt.sha256,"path":path}),
-                    ),
-                    Err(error) => {
-                        let kind = match error.kind {
-                            thot_delivery::drive::FailureKind::Missing => "missing",
-                            thot_delivery::drive::FailureKind::InvalidInput => "invalid_input",
-                            thot_delivery::drive::FailureKind::Authorization => "authorization",
-                            thot_delivery::drive::FailureKind::Operational
-                            | thot_delivery::drive::FailureKind::Staging => "platform_error",
-                            thot_delivery::drive::FailureKind::TimedOut => "timed_out",
-                        };
-                        (
-                            false,
-                            None,
-                            None,
-                            Some(file_id.into()),
-                            assigned.name,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            Some(format!("{kind}: {}", error.reason)),
-                            serde_json::json!({"available":false,"outcome":kind,"reason":error.reason}),
-                        )
-                    }
+                Origin::Drive {
+                    folder_url: source_config["folder_url"]
+                        .as_str()
+                        .ok_or("frozen Drive folder URL missing")?
+                        .into(),
+                    file_id: locator
+                        .strip_prefix("gdrive:")
+                        .ok_or("frozen Drive locator is invalid")?
+                        .into(),
                 }
             }
-            _ => return Err("unsupported frozen source kind".into()),
         };
-        self.record_availability(
-            student,
-            delivery,
-            Availability {
+        Ok(Acquisition::Download(Box::new(Download {
+            student: student.into(),
+            delivery: delivery.into(),
+            origin,
+            path,
+            limits: delivery_limits,
+            stop: thot_delivery::Stop::after(
+                std::time::Duration::from_millis(timeout_ms),
+                cancel.clone(),
+            ),
+            record: Availability {
                 group: group.into(),
                 source: source.into(),
                 locator: locator.into(),
                 attempt,
-                available,
-                sha256: digest,
-                provider_id,
-                name: display_name,
-                revision,
-                bytes: byte_count,
-                created_at,
-                modified_at,
-                mime_type,
-                source_checksum,
+                available: false,
+                sha256: None,
+                provider_id: None,
+                name: assignment["name"].as_str().map(str::to_owned),
+                revision: None,
+                bytes: None,
+                created_at: None,
+                modified_at: None,
+                mime_type: None,
+                source_checksum: None,
                 released: false,
                 release_error: None,
-                reason,
+                reason: None,
+                retryable: false,
             },
-        )?;
-        Ok(response)
+        })))
+    }
+
+    /// Save the result of a download and return the answer for the engine.
+    ///
+    /// A cancelled download is not saved, because it says nothing about the delivery.
+    ///
+    /// # Parameters
+    /// - `downloaded`: result of the thread that did the download.
+    pub(crate) fn finish_acquisition(
+        &mut self,
+        downloaded: Downloaded,
+    ) -> Result<serde_json::Value> {
+        if let Some(record) = downloaded.record {
+            self.record_availability(&downloaded.student, &downloaded.delivery, record)?;
+        }
+        Ok(downloaded.answer)
     }
 
     /// Remove one verified staging copy after its frozen workflow release node.
@@ -2338,6 +2439,52 @@ pub(crate) fn test_reserve(project: &Path) -> Result<RunWriter> {
     RunWriter::reserve(project, Some("demo"), Utc::now())
 }
 
+/// Create a running run with one acquisition test, for tests of the local agent.
+///
+/// # Parameters
+/// - `project`: folder that contains `instances/demo/deliveries/work.bin`.
+/// - `student`: only student of the run, who delivered that file.
+#[cfg(test)]
+pub(crate) fn running_for_test(project: &Path, student: &str) -> RunWriter {
+    let mut writer = test_reserve(project).unwrap();
+    writer.transition(State::Validating, None, None).unwrap();
+    let plan = serde_json::json!({"plan":{
+        "group":"demo",
+        "nodes":[{
+            "id":"get","operation":"delivery/acquire",
+            "parameters":{"delivery":{"delivery_id":"work"}},
+            "settings":{"timeout_seconds":60}
+        }],
+        "sources":{"submissions":{"kind":"local","path":"deliveries"}},
+        "settings":{"delivery":{"max_bytes":1u64 << 36,"max_files":1}},
+        "evaluation":{}
+    }});
+    writer.yaml("snapshots/effective-plan.yaml", &plan).unwrap();
+    writer
+        .yaml(
+            "snapshots/evaluation-plan.yaml",
+            &crate::planning::evaluation_plan_snapshot(&plan).unwrap(),
+        )
+        .unwrap();
+    directory(&writer.path.join(encode_id(student))).unwrap();
+    writer
+        .yaml(
+            &format!("{}.yaml", encode_id(student)),
+            &serde_json::json!({"student": {"student_id": student}}),
+        )
+        .unwrap();
+    let mut expedient = Expedient::without_results(student);
+    expedient.assignment = serde_yaml::to_value(serde_json::json!({"work":{
+        "source":"submissions","source_directory":"deliveries","locator":"file:work.bin"
+    }}))
+    .unwrap();
+    writer
+        .yaml(&format!("{}/runtime.yaml", encode_id(student)), &expedient)
+        .unwrap();
+    writer.transition(State::Running, None, None).unwrap();
+    writer
+}
+
 fn writer_lock(path: &Path) -> Result<File> {
     let file = io(OpenOptions::new()
         .create(true)
@@ -3042,6 +3189,24 @@ mod tests {
         }
     }
 
+    fn request<'a>(
+        student: &'a str,
+        delivery: &'a str,
+        source: &'a str,
+        attempt: u32,
+        timeout_ms: u64,
+    ) -> AcquireRequest<'a> {
+        AcquireRequest {
+            student,
+            test: "acquire-script",
+            delivery,
+            source,
+            attempt,
+            timeout_ms,
+            cancel: Arc::default(),
+        }
+    }
+
     /// Verify that a lost release acknowledgment is replayed without touching the original.
     #[test]
     fn acquisition_matches_active_frozen_identity_and_replays_retained_bytes() {
@@ -3065,7 +3230,7 @@ mod tests {
         writer.yaml(&name, &expedient).unwrap();
         assert!(
             writer
-                .acquire(&student, "acquire-script", "script", "submissions", 1, 1000)
+                .acquire(&request(&student, "script", "submissions", 1, 1000))
                 .is_err()
         );
         writer
@@ -3087,23 +3252,23 @@ mod tests {
         ] {
             assert!(
                 writer
-                    .acquire(&student, "acquire-script", delivery, source, attempt, 1000)
+                    .acquire(&request(&student, delivery, source, attempt, 1000))
                     .is_err()
             );
         }
         assert!(
             writer
-                .acquire(&student, "acquire-script", "script", "submissions", 1, 3000)
+                .acquire(&request(&student, "script", "submissions", 1, 3000))
                 .is_err()
         );
         let result = writer
-            .acquire(&student, "acquire-script", "script", "submissions", 1, 1000)
+            .acquire(&request(&student, "script", "submissions", 1, 1000))
             .unwrap();
         assert_eq!(result["available"], true);
         fs::write(original, b"replacement").unwrap();
         assert_eq!(
             writer
-                .acquire(&student, "acquire-script", "script", "submissions", 1, 1000)
+                .acquire(&request(&student, "script", "submissions", 1, 1000))
                 .unwrap(),
             result
         );

@@ -12,6 +12,10 @@ const MAX_RESULTS_BYTES: u64 = 16 * 1024 * 1024;
 const STAGED_INPUT: &str = "results file from Thot: ";
 
 fn main() -> ExitCode {
+    standalone::guard(run_main)
+}
+
+fn run_main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(operation) = args.next() else {
         standalone::diagnostic("invalid_invocation", "missing operation ID");

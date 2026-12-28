@@ -6,6 +6,24 @@ Use the [same CLI as internal tests](../tests-reference.md#standalone-cli-contra
 
 For example, to adapt the Python program below, replace its argument-count condition with `if len(args) != 2 or args[0] != "--input":` and open `args[1]`. Run `./count-lines --input "$PWD/two lines"`. This accepts filenames beginning with a dash. For additional switches, implement only those explicitly declared and test each both present and absent. With standalone dispatch, the agent invokes the verified program directly and collects its streams and declared artifacts.
 
+## Report a crash
+
+An unexpected error in your program must not cost points to the student. Python returns 1 when it crashes, and Thot judges 1 as an ordinary result. Catch the error and return 115, which means that the test crashed:
+
+```python
+import sys, traceback
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except Exception:
+        traceback.print_exc()  # Goes to stderr, which Thot saves.
+        code = 115
+    sys.exit(code)
+```
+
+In Rust, `thot_test_sdk::standalone::guard` does the same. Without it, a crash returns 101, which Thot reads as a missing program.
+
 ## Legacy SDK integration
 
 [Tests reference](../tests-reference.md) · [External configuration and status](extern.md) · [Rust integration](develop-rust.md)
