@@ -2,7 +2,6 @@
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
 
 use super::*;
-use base64::Engine;
 use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
 use std::path::PathBuf;
 use thot_core::sandbox_contracts::provider::{
@@ -654,10 +653,6 @@ pub fn create(
             .and_then(|mut file| file.read_exact(&mut random))
             .map_err(|error| error.to_string())?;
         let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let agent = fs::read(&config.agent).map_err(|error| error.to_string())?;
-        if format!("{:x}", Sha256::digest(&agent)) != config.agent_sha256 {
-            return Err("guest agent changed before session setup".into());
-        }
         let mut files = vec![
             serde_json::json!({"path":"/etc/thot-agent-token","permissions":"0400","content":token}),
         ];
@@ -683,12 +678,8 @@ pub fn create(
                 // the per-run environment file, avoiding a blocking cycle.
             }
             thot_core::sandbox_contracts::ProviderKind::KvmAlpine => {
-                files.push(serde_json::json!({
-                    "path":"/usr/local/bin/thot-agent",
-                    "permissions":"0755",
-                    "encoding":"b64",
-                    "content":base64::engine::general_purpose::STANDARD.encode(agent)
-                }));
+                // The baseline already has the agent. cloud-init takes many seconds to
+                // read a file of that size from the seed.
                 commands.push(serde_json::json!([
                     "/usr/local/bin/thot-agent",
                     "2",
@@ -761,7 +752,8 @@ pub fn create(
             fs::remove_file(network_path).map_err(|e| e.to_string())?;
         }
         sync(&directory)?;
-        let disk = format!("{},format=qcow2", guest.overlay().display());
+        // Without a bus, `--osinfo generic` gives an emulated IDE disk, which starts more slowly.
+        let disk = format!("{},format=qcow2,bus=virtio", guest.overlay().display());
         let seed = format!("{},device=cdrom", seed_path.display());
         let memory_backing = "source.type=memfd,access.mode=shared";
         let filesystem = guest.share_directory.as_ref().map(|path| {
@@ -815,6 +807,7 @@ pub fn create(
             "--transient",
             "--wait=0",
         ];
+        args.extend(video_arguments(config.kind));
         if let Some(filesystem) = &filesystem {
             args.extend([
                 "--memorybacking",
@@ -861,6 +854,7 @@ pub fn create(
                 expected_peer_cid: "2".into(),
                 nonce: nonce.clone(),
                 secret: token,
+                wait_for_network: needs_internet(&config.guest_network),
             }),
         )?;
         match read_frame::<_, AgentResponse>(&mut stream)? {
@@ -872,10 +866,8 @@ pub fn create(
                         .contains(&ALPINE_PROTOCOL_VERSION)
                     && response.native_target.as_deref() == Some(ALPINE_NATIVE_TARGET) =>
             {
-                if matches!(
-                    config.guest_network,
-                    thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
-                ) && response.guest_network_ready != Some(true)
+                if needs_internet(&config.guest_network)
+                    && response.guest_network_ready != Some(true)
                 {
                     return Err("Internet-enabled guest did not obtain DHCP, a default route, and DNS before agent startup".into());
                 }
@@ -933,6 +925,31 @@ pub fn create(
                 _ => Err(error),
             }
         }
+    }
+}
+
+/// Tell whether a guest must have Internet access before its first test.
+///
+/// The others have no default route, so waiting for one would lose 30 seconds per student.
+///
+/// # Parameters
+/// - `network`: network mode of the student guest.
+fn needs_internet(network: &thot_core::sandbox_contracts::provider::GuestNetwork) -> bool {
+    use thot_core::sandbox_contracts::provider::GuestNetwork;
+    matches!(network, GuestNetwork::UserNat)
+}
+
+/// Give Debian a video card, although nothing shows its screen.
+///
+/// The GRUB of its image uses a graphical terminal. Without a video card, a VM with a virtio
+/// disk restarts again and again before Linux starts.
+///
+/// # Parameters
+/// - `kind`: provider of the student guest.
+fn video_arguments(kind: thot_core::sandbox_contracts::ProviderKind) -> &'static [&'static str] {
+    match kind {
+        thot_core::sandbox_contracts::ProviderKind::KvmDebian => &["--video", "vga"],
+        _ => &[],
     }
 }
 
@@ -1232,6 +1249,23 @@ mod recovery_tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn debian_guests_have_the_video_card_that_their_boot_loader_needs() {
+        use thot_core::sandbox_contracts::ProviderKind;
+        assert_eq!(video_arguments(ProviderKind::KvmDebian), ["--video", "vga"]);
+        assert!(video_arguments(ProviderKind::KvmAlpine).is_empty());
+    }
+
+    #[test]
+    fn only_guests_with_internet_access_wait_for_it() {
+        use thot_core::sandbox_contracts::provider::GuestNetwork;
+        assert!(needs_internet(&GuestNetwork::UserNat));
+        assert!(!needs_internet(&GuestNetwork::Disabled));
+        assert!(!needs_internet(&GuestNetwork::Isolated {
+            name: "lab".into()
+        }));
     }
 
     #[test]

@@ -41,7 +41,7 @@ pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "preparation_scripts":config.preparation_scripts.iter().map(|script|(&script.path,&script.content.sha256,script.timeout_seconds)).collect::<Vec<_>>(),
         "build":config.build,"agent_protocol":thot_core::sandbox_protocol::ALPINE_PROTOCOL_VERSION,
         "native_abi":thot_core::native_test::PROCESS_ABI,"target":thot_core::sandbox_protocol::ALPINE_NATIVE_TARGET,
-        "boot_policy":POLICY,"preparation_revision":4
+        "boot_policy":POLICY,"preparation_revision":5
     });
     Ok(format!(
         "{:x}",
@@ -288,6 +288,12 @@ fn build(
     run(config, "guestfish", &resize)?;
     let policy = build.join("kernel.sh");
     write(&policy, POLICY.as_bytes())?;
+    // Copy the agent before checking it, so that the image gets exactly the checked file.
+    let agent = build.join("agent");
+    fs::copy(&config.agent, &agent).map_err(|error| error.to_string())?;
+    if hash(&agent, false)? != config.agent_sha256 {
+        return Err("guest agent changed during preparation".into());
+    }
     // `apk` of the image checks the signature of each package with the keys of the image.
     let setup = format!(
         "set -eu; mkdir -p /var/lib/thot-preparation; {}; apk add --no-cache {} {}; {SETUP}",
@@ -306,6 +312,14 @@ fn build(
             "upload",
             text(&policy)?,
             "/tmp/thot-kernel.sh",
+            ":",
+            "upload",
+            text(&agent)?,
+            "/usr/local/bin/thot-agent",
+            ":",
+            "chmod",
+            "0755",
+            "/usr/local/bin/thot-agent",
             ":",
             "sh",
             &setup,

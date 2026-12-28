@@ -3,6 +3,7 @@
 use std::{env, fs};
 use thot_core::sandbox_protocol::*;
 
+/// Wait up to 30 seconds for a default route and a name server.
 fn guest_network_ready() -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
@@ -82,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     secret: String::new(),
                     capabilities: executor::capabilities(),
                     native_target: Some(ALPINE_NATIVE_TARGET.into()),
-                    guest_network_ready: Some(guest_network_ready()),
+                    guest_network_ready: h.wait_for_network.then(guest_network_ready),
                 })
             }
             AgentRequest::AcquireDelivery {
