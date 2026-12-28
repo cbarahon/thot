@@ -210,8 +210,8 @@ pub async fn engine_main(
         let recovered = tokio::task::spawn_blocking(move || -> Result<_> {
             let value = crate::recovery::frozen(&run)?;
             crate::recovery::approved(&run, &value)?;
-            crate::recovery::verify_tools(&value, &catalog)?;
-            let configuration = planning::configuration_from_value(&value["plan"], &catalog)?;
+            crate::recovery::verify_tools(&value, &catalog, &run)?;
+            let configuration = planning::configuration_from_value(&value["plan"], &catalog, &run)?;
             Ok((value, configuration))
         })
         .await
@@ -263,7 +263,16 @@ pub async fn engine_main(
                 return Ok(());
             }
         };
-        let configuration = plan.provider_configuration(&installed.catalog)?;
+        // The local agent copies these files into the run when it saves the plan.
+        let run = bootstrap.active.run.clone();
+        let staged = run.join(crate::sandbox_repository::on_demand::STAGED_PLAN);
+        if let Err(error) = plan.stage_files(&staged) {
+            transition(&runtime, &server, State::Failed, Some(error), None).await?;
+            let _ = stop.send(());
+            let _ = service.await;
+            return Ok(());
+        }
+        let mut configuration = plan.provider_configuration(&installed.catalog, &staged)?;
         let (_, _, cache) = paths()?;
         let preflight_provider = provider.clone();
         let preflight_configuration = configuration.clone();
@@ -287,6 +296,7 @@ pub async fn engine_main(
             },
         )
         .await?;
+        configuration.files = run;
         let value = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
         {
             let mut current = server.status.lock().await;

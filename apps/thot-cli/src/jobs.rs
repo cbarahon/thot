@@ -454,7 +454,7 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
     let root = thot_core::on_demand::discover(Path::new("."), false)?;
     let run = repository::select(&root, args.first().map(String::as_str))?;
     let (runtime, _, cache) = control::paths()?;
-    let writer = repository::RunWriter::reopen(&run, &cache, &runtime)?;
+    let mut writer = repository::RunWriter::reopen(&run, &cache, &runtime)?;
     writer.require_regradable()?;
     // The run is read where it is now, so a project can be moved between runs.
     let project = writer.project()?;

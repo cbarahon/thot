@@ -5,16 +5,19 @@ use crate::{
     sandbox_repository::on_demand::{self as repository, Expedient},
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
-use thot_core::sandbox_contracts::{
-    planning::{Binary, verify_binary},
-    provider::*,
+use thot_core::{
+    run_files::FileReference,
+    sandbox_contracts::{
+        planning::{Binary, verify_binary},
+        provider::*,
+    },
+    sandbox_protocol::MAX_NATIVE_MODULE_BYTES,
 };
 type Result<T> = std::result::Result<T, String>;
 #[derive(Default)]
@@ -237,23 +240,26 @@ pub fn approved(run: &Path, frozen: &Value) -> Result<()> {
 /// # Parameters
 /// - `frozen`: validated frozen plan envelope containing binary identities.
 /// - `catalog`: folder with the installed programs.
-pub fn verify_tools(frozen: &Value, catalog: &Path) -> Result<()> {
+/// - `run`: folder that contains the files named in the plan.
+pub fn verify_tools(frozen: &Value, catalog: &Path, run: &Path) -> Result<()> {
     let operations = frozen["plan"]["operations"]
         .as_object()
         .ok_or("operations missing")?;
     for (id, operation) in operations {
         if let Some(payload) = operation.get("project_executable") {
-            let bytes: Vec<u8> =
-                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+            let program: FileReference = serde_json::from_value(payload.clone())
+                .map_err(|error| format!("{id}: invalid frozen project executable: {error}"))?;
             if !id.starts_with("extern/")
                 || operation["interface"] != "single_v1"
                 || operation["implementation"] != "external"
-                || bytes.is_empty()
-                || bytes.len() > 1024 * 1024
-                || operation["binary"]["sha256"] != format!("{:x}", Sha256::digest(&bytes))
+                || program.bytes == 0
+                || operation["binary"]["sha256"] != program.sha256
             {
                 return Err(format!("{id}: invalid frozen project executable"));
             }
+            program
+                .read_verified(run, MAX_NATIVE_MODULE_BYTES)
+                .map_err(|error| format!("{id}: {error}"))?;
         }
     }
     for value in [
@@ -306,6 +312,7 @@ pub fn reconcile(
     let configuration = crate::planning::configuration_from_value(
         &frozen["plan"],
         &thot_core::on_demand::Installation::installed().catalog,
+        run,
     )?;
     let manifest: Value = serde_yaml::from_slice(
         &fs::read(run.join("runtime/ownership.yaml")).map_err(|e| e.to_string())?,
@@ -450,6 +457,7 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
     crate::planning::configuration_from_value(
         &frozen["plan"],
         &thot_core::on_demand::Installation::installed().catalog,
+        run,
     )?;
     // Keep recovery and cleanup behind the registry so dispatch always follows
     // the provider kind decoded from the digest-verified frozen plan.

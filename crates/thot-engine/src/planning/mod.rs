@@ -10,7 +10,8 @@ mod workflow;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::MetadataExt,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -18,7 +19,6 @@ use std::{
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use serde_yaml::Value;
-use sha2::{Digest, Sha256};
 use thot_core::{
     on_demand::{self, Document, Installation, RelativePath, Result, validate_effective},
     sandbox_contracts::planning::{InstallationCatalog, Operation, Platform, RiskCondition},
@@ -26,19 +26,26 @@ use thot_core::{
         ProviderKind,
         provider::{FrozenPreparationScript, GuestNetwork, ProviderSettings},
     },
+    sandbox_protocol::{MAX_NATIVE_MODULE_BYTES, MAX_NATIVE_PLAN_BYTES},
 };
 
+use thot_core::run_files::FileReference;
 pub(crate) use thot_core::run_files::{evaluation_plan_snapshot, execution_plan_digest};
 
 use evaluation::Evaluation;
 use inputs::{Delivery, Source, Student};
 use workflow::Node;
 
+/// Content of the files named in a plan, by their location in the run.
+type PlanFiles = BTreeMap<RelativePath, Vec<u8>>;
+
 #[derive(Debug, Serialize)]
 pub struct CompiledPlan {
     digest: String,
     evaluation_digest: String,
     plan: Plan,
+    #[serde(skip)]
+    files: PlanFiles,
 }
 
 /// Candidate evaluation compiled against contracts frozen in an existing run.
@@ -55,14 +62,41 @@ impl CompiledPlan {
     /// # Parameters
     /// - `self`: compiled immutable plan holding the selected profile and effective settings.
     /// - `catalog`: folder with the installed programs.
+    /// - `files`: folder that contains the files of the plan.
     pub fn provider_configuration(
         &self,
         catalog: &Path,
+        files: &Path,
     ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
         configuration_from_value(
             &serde_json::to_value(self).map_err(|error| error.to_string())?["plan"],
             catalog,
+            files,
         )
+    }
+    /// Write the project's programs and scripts used by the plan in a new private folder.
+    ///
+    /// # Parameters
+    /// - `directory`: folder to create. The same relative locations are used later in the run.
+    pub fn stage_files(&self, directory: &Path) -> Result<()> {
+        for (file, content) in &self.files {
+            let path = file.resolve(directory);
+            let folder = path.parent().ok_or("a file of the plan has no folder")?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(folder)
+                .and_then(|()| {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&path)
+                })
+                .and_then(|mut saved| saved.write_all(content))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Ok(())
     }
     pub fn digest(&self) -> &str {
         &self.digest
@@ -338,11 +372,9 @@ fn compile_resolved(
                 .map(|operation| (operation_id.clone(), operation))
         })
         .collect();
-    operations_for_provider.extend(external::compile(
-        &source.assessment.value,
-        &source.root,
-        provider_id,
-    )?);
+    let (external, mut files) =
+        external::compile(&source.assessment.value, &source.root, provider_id)?;
+    operations_for_provider.extend(external);
     let mut nodes = workflow::compile(
         &source.assessment,
         &source.settings,
@@ -354,7 +386,8 @@ fn compile_resolved(
     let guest_network = resolve_guest_network(&nodes, &source.settings)?;
     let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
     validate_effective(&source.settings, &source.profile)?;
-    let preparation_scripts = resolve_scripts(&source.root, install, &source.settings)?;
+    let (preparation_scripts, script_files) =
+        resolve_scripts(&source.root, install, &source.settings)?;
     for node in &mut nodes {
         node.origins = install
             .saved_origins(&source.root, std::mem::take(&mut node.origins))?
@@ -384,6 +417,19 @@ fn compile_resolved(
             )
         })
         .collect();
+    // Programs that no test uses are not saved with the run.
+    let used: BTreeSet<_> = operations
+        .values()
+        .filter_map(|operation| Some(&operation.project_executable.as_ref()?.file))
+        .collect();
+    files.retain(|file, _| used.contains(file));
+    if files.values().map(Vec::len).sum::<usize>() as u64 > MAX_NATIVE_PLAN_BYTES {
+        return Err(format!(
+            "extern: the programs used by the tests are larger than {} MiB in total",
+            MAX_NATIVE_PLAN_BYTES / 1024 / 1024
+        ));
+    }
+    files.extend(script_files);
     let risks = platform
         .risks
         .iter()
@@ -456,10 +502,11 @@ fn compile_resolved(
         digest,
         evaluation_digest,
         plan,
+        files,
     })
 }
 
-/// Resolve preparation scripts, verify their pins, and freeze bytes and provenance.
+/// Resolve preparation scripts, verify their pins, and describe them for the plan.
 ///
 /// Project-authored files must remain below `definition/`; installed built-ins
 /// are resolved below the supplied native asset directory. Symlink components
@@ -469,15 +516,19 @@ fn compile_resolved(
 /// - `root`: canonical project directory.
 /// - `install`: installed folders; the native one contains the built-in scripts.
 /// - `settings`: effective settings document with origin information.
-pub fn resolve_scripts(
+///
+/// # Returns
+/// The scripts, and the content of the files that they refer to.
+fn resolve_scripts(
     root: &Path,
     install: &Installation,
     settings: &Document,
-) -> Result<Vec<FrozenPreparationScript>> {
+) -> Result<(Vec<FrozenPreparationScript>, PlanFiles)> {
     let declared = settings.value["platform"]["preparation"]["scripts"]
         .as_sequence()
         .ok_or("platform.preparation.scripts must resolve to a list")?;
     let mut result = Vec::with_capacity(declared.len());
+    let mut files = PlanFiles::new();
     for (index, script) in declared.iter().enumerate() {
         let location = format!("platform.preparation.scripts[{index}]");
         let origin = settings
@@ -545,10 +596,24 @@ pub fn resolve_scripts(
                 target.display()
             ));
         }
+        if metadata.len() > MAX_NATIVE_MODULE_BYTES {
+            return Err(format!(
+                "{}: a script can have at most {} MiB",
+                target.display(),
+                MAX_NATIVE_MODULE_BYTES / 1024 / 1024
+            ));
+        }
         let bytes = fs::read(&target).map_err(|error| format!("{}: {error}", target.display()))?;
-        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("script name is not UTF-8")?;
+        // The number keeps apart two scripts with the same name.
+        let saved = RelativePath::try_from(format!("files/preparation/{}-{name}", index + 1))?;
+        let content = FileReference::new(saved.clone(), &bytes);
+        files.insert(saved, bytes);
         if let Some(expected) = script["sha256"].as_str()
-            && expected != digest
+            && expected != content.sha256
         {
             return Err(format!(
                 "{}: SHA-256 does not match the declared script pin",
@@ -572,13 +637,12 @@ pub fn resolve_scripts(
             .expect("one origin was given");
         result.push(FrozenPreparationScript {
             path: relative.to_owned(),
-            sha256: digest,
             timeout_seconds,
-            bytes,
+            content,
             origin: saved_origin,
         });
     }
-    Ok(result)
+    Ok((result, files))
 }
 
 fn id<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
@@ -801,14 +865,47 @@ pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
     Ok(())
 }
 
+/// List the files that a saved plan refers to.
+///
+/// # Parameters
+/// - `plan`: frozen plan.
+pub(crate) fn plan_files(plan: &JsonValue) -> Result<Vec<FileReference>> {
+    let programs = plan["operations"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, operation)| operation.get("project_executable"));
+    let scripts = plan["preparation_scripts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|script| &script["content"]);
+    programs
+        .chain(scripts)
+        .map(|reference| {
+            let reference: FileReference = serde_json::from_value(reference.clone())
+                .map_err(|error| format!("the plan has an invalid file reference: {error}"))?;
+            if !reference.file.as_str().starts_with("files/") {
+                return Err(format!(
+                    "{}: a file of the plan must be below files/",
+                    reference.file.as_str()
+                ));
+            }
+            Ok(reference)
+        })
+        .collect()
+}
+
 /// Build provider configuration from a frozen plan or verified recovery snapshot.
 ///
 /// # Parameters
 /// - `plan`: serialized immutable plan containing the selected profile and settings.
 /// - `catalog`: folder with the installed programs. It is never read from the saved plan.
+/// - `files`: folder that contains the files named in the plan, normally the run.
 pub fn configuration_from_value(
     plan: &serde_json::Value,
     catalog: &Path,
+    files: &Path,
 ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
     require_dispatchable_interfaces(plan)?;
     let profile = &plan["profile"];
@@ -961,7 +1058,8 @@ pub fn configuration_from_value(
                 })
                 .unwrap_or_default(),
             preparation_scripts: serde_json::from_value(plan["preparation_scripts"].clone())
-                .unwrap_or_default(),
+                .map_err(|error| format!("saved preparation scripts are invalid: {error}"))?,
+            files: files.to_owned(),
         },
     )
 }

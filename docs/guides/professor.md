@@ -123,6 +123,25 @@ Use the IDs of the roster. An unknown or repeated ID is refused before a run is
 created. The new run contains only these students, and `thot run checks` keeps
 the same selection.
 
+### Read what a test printed
+
+Each student has a file in the run folder, for example
+`runs/<run ID>/ana.yaml`. It gives the result of each test and names the files
+with its output:
+
+```yaml
+- id: compile
+  outcome: completed
+  diagnosis: test exited with code 1
+  exit_code: 1
+  stdout: id-ana/id-compile/stdout
+  stderr: id-ana/id-compile/stderr
+```
+
+Paths start in the run folder. The student PDF from `thot report grades --all`
+includes the output, so you do not have to open the files one by one.
+[See all the fields](../reference/student-expedient-reference.md).
+
 ### Correct a mistake after a run
 
 A finished run can be graded again without running the tests. Correct the

@@ -24,7 +24,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use thot_core::run_files::{ReasonCode, legacy_reason_code};
+use thot_core::run_files::{FileReference, ReasonCode, legacy_reason_code};
 use thot_core::{
     native_test::{
         AttemptKey, CHILD_RESULT_ROLE, CaptureOptions, ChildResult, RESERVED_EXIT_CODES,
@@ -593,6 +593,7 @@ pub fn execute(
                                         let bundle = native_module_offer(
                                             source,
                                             &catalog,
+                                            &active.run,
                                             &active.run_id,
                                             id,
                                         )?;
@@ -745,6 +746,7 @@ pub fn execute(
                                         let bundle = native_module_offer(
                                             source,
                                             &catalog,
+                                            &active.run,
                                             &active.run_id,
                                             id,
                                         )?;
@@ -1333,11 +1335,13 @@ struct NativeModuleBundle {
 /// # Parameters
 /// - `plan`: immutable run plan containing nodes and verified catalog operations.
 /// - `catalog`: folder with the installed programs.
+/// - `run`: run folder, which contains the programs of the project.
 /// - `run_id`: active run identity bound into the guest module offer.
 /// - `unit_id`: student unit identity bound into the guest module offer.
 fn native_module_offer(
     plan: &Value,
     catalog: &Path,
+    run: &Path,
     run_id: &str,
     unit_id: &str,
 ) -> Result<NativeModuleBundle> {
@@ -1359,14 +1363,15 @@ fn native_module_offer(
         let digest = binary["sha256"].as_str().ok_or("module digest missing")?;
         let external = operation["implementation"] == "external";
         let blob: Vec<u8> = if external {
-            serde_json::from_value(operation["project_executable"].clone())
+            serde_json::from_value::<FileReference>(operation["project_executable"].clone())
                 .map_err(|error| error.to_string())?
+                .read_verified(run, MAX_NATIVE_MODULE_BYTES)?
         } else {
             let path = catalog.join(package);
             let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
             if metadata.file_type().is_symlink()
                 || !metadata.is_file()
-                || metadata.len() > 32 * 1024 * 1024
+                || metadata.len() > MAX_NATIVE_MODULE_BYTES
             {
                 return Err(format!(
                     "native module {package} is not a bounded regular file"
@@ -2595,7 +2600,8 @@ mod native_dispatch_tests {
             ]
         });
 
-        let bundle = native_module_offer(&plan, &directory, "run-1", "student-1").unwrap();
+        let bundle =
+            native_module_offer(&plan, &directory, &directory, "run-1", "student-1").unwrap();
 
         assert_eq!(bundle.offer.operations.len(), 3);
         assert_eq!(bundle.blobs.len(), 2);

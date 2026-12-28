@@ -273,7 +273,7 @@ fn frozen_identity_and_exact_approval_are_required() {
     let f = Fixture::new();
     let writer = writer(&f);
     let mut plan = frozen(writer.path()).unwrap();
-    verify_tools(&plan, f.catalog()).unwrap();
+    verify_tools(&plan, f.catalog(), writer.path()).unwrap();
     approved(writer.path(), &plan).unwrap();
     plan["plan"]["risks"] = serde_json::json!(["student-network"]);
     assert!(approved(writer.path(), &plan).is_err());

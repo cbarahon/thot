@@ -1375,6 +1375,7 @@ mod recovery_tests {
             allow_sharing: false,
             network_mappings: Default::default(),
             preparation_scripts: Vec::new(),
+            files: Default::default(),
         };
         let mut wrong_provider = resource.clone();
         wrong_provider.provider = Some(thot_core::sandbox_contracts::ProviderKind::KvmDebian);

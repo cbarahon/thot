@@ -12,7 +12,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::on_demand::{Result, standalone::Interface, validate_id};
+use crate::{
+    on_demand::{Result, standalone::Interface, validate_id},
+    run_files::FileReference,
+};
 
 const VERSION: u32 = 1;
 
@@ -54,7 +57,8 @@ pub struct Operation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_executable: Option<Vec<u8>>,
+    /// Program of the project, for an external test.
+    pub project_executable: Option<FileReference>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub standalone_outputs: BTreeMap<String, crate::native_test::StandaloneOutput>,
 }

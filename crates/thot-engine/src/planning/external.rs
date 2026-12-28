@@ -11,14 +11,17 @@ use std::{
 
 use serde::Deserialize;
 use serde_yaml::Value;
-use sha2::{Digest, Sha256};
 use thot_core::{
     native_test::{StandaloneOutput, standalone_transfer_specs},
-    on_demand::{Result, standalone, validate_id, validate_local_path},
+    on_demand::{RelativePath, Result, standalone, validate_id, validate_local_path},
+    run_files::FileReference,
     sandbox_contracts::planning::{
         Binary, Operation, Parameter, ParameterKind, validate_parameter,
     },
+    sandbox_protocol::MAX_NATIVE_MODULE_BYTES,
 };
+
+use super::PlanFiles;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,17 +36,27 @@ struct Declaration {
     outputs: BTreeMap<String, StandaloneOutput>,
 }
 
+/// Read the programs of the project and describe the operations that run them.
+///
+/// # Parameters
+/// - `assessment`: assessment with an optional `extern` section.
+/// - `root`: project folder.
+/// - `provider`: selected platform kind.
+///
+/// # Returns
+/// The operations, and the content of the files that they refer to.
 pub(super) fn compile(
     assessment: &Value,
     root: &Path,
     provider: &str,
-) -> Result<BTreeMap<String, Operation>> {
+) -> Result<(BTreeMap<String, Operation>, PlanFiles)> {
+    let mut files = PlanFiles::new();
     let Some(value) = assessment.get("extern") else {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), files));
     };
     let declarations: BTreeMap<String, Declaration> =
         serde_yaml::from_value(value.clone()).map_err(|error| format!("extern: {error}"))?;
-    declarations
+    let operations = declarations
         .into_iter()
         .map(|(id, declaration)| {
             let field = format!("extern.{id}");
@@ -58,7 +71,10 @@ pub(super) fn compile(
             }
             standalone_transfer_specs(&declaration.outputs)?;
             let bytes = executable(root, &declaration.path)?;
-            let sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let saved = RelativePath::try_from(format!("files/extern/{id}"))?;
+            let program = FileReference::new(saved.clone(), &bytes);
+            files.insert(saved, bytes);
+            let sha256 = program.sha256.clone();
             if declaration
                 .sha256
                 .is_some_and(|expected| expected != sha256)
@@ -89,16 +105,16 @@ pub(super) fn compile(
                     risks: Vec::new(),
                     interface: Some(standalone::Interface::SingleV1),
                     flags: declaration.flags,
-                    project_executable: Some(bytes),
+                    project_executable: Some(program),
                     standalone_outputs: declaration.outputs,
                 },
             ))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((operations, files))
 }
 
 fn executable(root: &Path, path: &str) -> Result<Vec<u8>> {
-    const LIMIT: u64 = 1024 * 1024;
     validate_local_path(path, "extern path")?;
     if !path.starts_with("definition/extern/") {
         return Err("extern path must be below definition/extern/".into());
@@ -135,11 +151,11 @@ fn executable(root: &Path, path: &str) -> Result<Vec<u8>> {
         return Err(format!("{path}: expected a regular executable"));
     }
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1)
+    file.take(MAX_NATIVE_MODULE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("{path}: {error}"))?;
-    if bytes.is_empty() || bytes.len() as u64 > LIMIT {
-        return Err(format!("{path}: executable size must be 1 byte to 1 MiB"));
+    if bytes.is_empty() || bytes.len() as u64 > MAX_NATIVE_MODULE_BYTES {
+        return Err(format!("{path}: executable size must be 1 byte to 32 MiB"));
     }
     Ok(bytes)
 }
@@ -147,6 +163,7 @@ fn executable(root: &Path, path: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::{
         fs,
         os::unix::{ffi::OsStrExt, fs::PermissionsExt},
@@ -179,7 +196,10 @@ mod tests {
         assert!(executable(&root, "definition/extern/plain").is_err());
 
         let large = root.join("definition/extern/large");
-        fs::write(&large, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        File::create(&large)
+            .unwrap()
+            .set_len(MAX_NATIVE_MODULE_BYTES + 1)
+            .unwrap();
         fs::set_permissions(&large, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(executable(&root, "definition/extern/large").is_err());
 

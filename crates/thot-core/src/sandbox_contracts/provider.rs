@@ -3,9 +3,10 @@
 //! Provider implementations own disposable resources; the engine owns scheduling and persistence.
 use super::PlatformCapability;
 use super::ProviderKind;
-use crate::on_demand::RelativePath;
+use crate::{
+    on_demand::RelativePath, run_files::FileReference, sandbox_protocol::MAX_NATIVE_MODULE_BYTES,
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -37,6 +38,8 @@ pub struct ProviderConfiguration {
     pub allow_sharing: bool,
     pub network_mappings: BTreeMap<String, String>,
     pub preparation_scripts: Vec<FrozenPreparationScript>,
+    /// Folder that contains the scripts: the run, or the staged plan before it is saved.
+    pub files: PathBuf,
 }
 
 /// Resolved outer guest network. Internet mode uses a per-QEMU userspace NAT stack.
@@ -56,13 +59,12 @@ pub enum ProviderSettings {
     Debian { nested_libvirt: bool },
 }
 
-/// Preparation script bytes and their validated source identity frozen into a plan.
+/// A preparation script, saved with the run and named in its plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrozenPreparationScript {
     pub path: String,
-    pub sha256: String,
     pub timeout_seconds: u32,
-    pub bytes: Vec<u8>,
+    pub content: FileReference,
     /// File that asked for the script. See `Installation::saved_origins`.
     pub origin: RelativePath,
 }
@@ -77,6 +79,14 @@ pub struct PreparationContext {
 }
 
 impl ProviderConfiguration {
+    /// Read a preparation script and check that it is the one in the plan.
+    pub fn script(&self, script: &FrozenPreparationScript) -> Result<Vec<u8>, String> {
+        script
+            .content
+            .read_verified(&self.files, MAX_NATIVE_MODULE_BYTES)
+            .map_err(|error| format!("preparation script {}: {error}", script.path))
+    }
+
     /// Validate shared image identity, resource limits, deadlines, and provider-specific pairing.
     ///
     /// # Parameters
@@ -112,14 +122,13 @@ impl ProviderConfiguration {
             return Err("invalid provider firmware, input mode, or sharing authorization".into());
         }
         for script in &self.preparation_scripts {
-            if script.timeout_seconds == 0
-                || format!("{:x}", Sha256::digest(&script.bytes)) != script.sha256
-            {
+            if script.timeout_seconds == 0 {
                 return Err(format!(
-                    "preparation script {} failed its frozen identity check",
+                    "preparation script {} has no time to run",
                     script.path
                 ));
             }
+            self.script(script)?;
         }
         match (&self.kind, &self.provider_settings) {
             (ProviderKind::KvmAlpine, ProviderSettings::Alpine { no_kvmapf: true }) => {}

@@ -5,12 +5,16 @@ use std::{
     collections::BTreeMap,
     fs,
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
-use thot_core::sandbox_contracts::{ProviderKind, provider::*};
+use thot_core::{
+    on_demand::RelativePath,
+    run_files::FileReference,
+    sandbox_contracts::{ProviderKind, provider::*},
+};
 use thot_provider_debian::DebianProvider;
 
 struct RecordedOwnership {
@@ -84,6 +88,8 @@ fn run_session_qualification() -> Result<(), String> {
         "../../../examples/ova-screening-kvm-debian/definition/extern/preparation/prepare-disk-inspection.sh"
     )
     .to_vec();
+    let run_id = format!("host-smoke-{}", uuid::Uuid::new_v4().simple());
+    let run = cache.join("qualification-runs").join(&run_id);
     let config = ProviderConfiguration {
         kind: ProviderKind::KvmDebian,
         provider_settings: ProviderSettings::Debian {
@@ -115,17 +121,21 @@ fn run_session_qualification() -> Result<(), String> {
         allow_sharing: true,
         network_mappings: BTreeMap::new(),
                 preparation_scripts: vec![
-            frozen_script("builtin/debian-libvirt.sh", 180, builtin),
-            frozen_script("definition/extern/preparation/prepare-disk-inspection.sh", 600, smoke),
+            frozen_script(&run, "builtin/debian-libvirt.sh", 180, &builtin)?,
+            frozen_script(
+                &run,
+                "definition/extern/preparation/prepare-disk-inspection.sh",
+                600,
+                &smoke,
+            )?,
         ],
+        files: run.clone(),
     };
     config.validate()?;
     let provider = DebianProvider;
     provider.preflight(&config, &cache)?;
 
-    let run_id = format!("host-smoke-{}", uuid::Uuid::new_v4().simple());
     println!("qualification run_id={run_id}");
-    let run = cache.join("qualification-runs").join(&run_id);
     let runtime = run.join("runtime");
     fs::create_dir_all(&runtime).map_err(|error| error.to_string())?;
     let context = PreparationContext {
@@ -270,21 +280,30 @@ fn run_session_qualification() -> Result<(), String> {
     Ok(())
 }
 
-/// Freeze a preparation script and calculate the digest used by the provider contract.
+/// Save a preparation script in the run and describe it as the plan does.
 ///
 /// # Parameters
+/// - `run`: folder that keeps the scripts.
 /// - `path`: stable script identity recorded in the preparation result.
 /// - `timeout_seconds`: maximum per-script execution duration.
-/// - `bytes`: exact script contents included in the baseline cache key.
-fn frozen_script(path: &str, timeout_seconds: u32, bytes: Vec<u8>) -> FrozenPreparationScript {
-    use sha2::Digest;
-    FrozenPreparationScript {
+/// - `content`: exact script contents included in the baseline cache key.
+fn frozen_script(
+    run: &Path,
+    path: &str,
+    timeout_seconds: u32,
+    content: &[u8],
+) -> Result<FrozenPreparationScript, String> {
+    let file: RelativePath = format!("files/{path}").try_into()?;
+    let saved = file.resolve(run);
+    fs::create_dir_all(saved.parent().ok_or("script path has no parent")?)
+        .and_then(|()| fs::write(&saved, content))
+        .map_err(|error| error.to_string())?;
+    Ok(FrozenPreparationScript {
         path: path.into(),
-        sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
         timeout_seconds,
-        bytes,
-        origin: path.to_owned().try_into().expect("relative script path"),
-    }
+        content: FileReference::new(file, content),
+        origin: path.to_owned().try_into()?,
+    })
 }
 
 /// Return the virtual capacity reported by `qemu-img` for an immutable baseline.

@@ -3,6 +3,7 @@
 
 use super::*;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -468,14 +469,14 @@ fn ova_example_compiles_its_native_workflow_and_result_bindings() {
     assert_eq!(offline.student_count(), 1);
     assert_eq!(
         offline
-            .provider_configuration(fixture.catalog())
+            .provider_configuration(fixture.catalog(), &fixture.root)
             .unwrap()
             .kind,
         ProviderKind::KvmDebian
     );
     assert_eq!(
         offline
-            .provider_configuration(fixture.catalog())
+            .provider_configuration(fixture.catalog(), &fixture.root)
             .unwrap()
             .disk_gib,
         80
@@ -573,7 +574,7 @@ fn platform_resolution_produces_provider_specific_startup_plans() {
     assert_eq!(alpine_validation.digest(), alpine_startup.digest());
     assert_eq!(
         alpine_validation
-            .provider_configuration(fixture.catalog())
+            .provider_configuration(fixture.catalog(), &fixture.root)
             .unwrap()
             .kind,
         ProviderKind::KvmAlpine
@@ -585,7 +586,7 @@ fn platform_resolution_produces_provider_specific_startup_plans() {
     assert_eq!(debian_validation.digest(), debian_startup.digest());
     assert_eq!(
         debian_validation
-            .provider_configuration(fixture.catalog())
+            .provider_configuration(fixture.catalog(), &fixture.root)
             .unwrap()
             .kind,
         ProviderKind::KvmDebian
@@ -616,10 +617,12 @@ fn preparation_scripts_are_pinned_and_confined_before_freezing() {
         catalog: root.join("catalog"),
         native: root.join("native"),
     };
-    let frozen = resolve_scripts(&root, &install, &settings).unwrap();
+    let (frozen, files) = resolve_scripts(&root, &install, &settings).unwrap();
     assert_eq!(frozen.len(), 1);
-    assert_eq!(frozen[0].bytes, script);
-    assert_eq!(frozen[0].sha256, digest);
+    let content = &frozen[0].content;
+    assert_eq!(content.file.as_str(), "files/preparation/1-setup.sh");
+    assert_eq!(files[&content.file], script);
+    assert_eq!(content.sha256, digest);
     assert_eq!(frozen[0].timeout_seconds, 600);
     assert_eq!(frozen[0].origin.as_str(), "definition/assessment.yaml");
     fs::write(&script_path, b"tampered").unwrap();
@@ -641,6 +644,24 @@ fn preparation_scripts_are_pinned_and_confined_before_freezing() {
             .contains("non-project layers")
     );
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn invalid_frozen_script_is_an_error() {
+    let fixture = Fixture::new();
+    let mut plan = serde_json::to_value(fixture.compile().unwrap()).unwrap()["plan"].take();
+    let configuration = |plan: &JsonValue| {
+        configuration_from_value(plan, fixture.catalog(), &fixture.root)
+            .map(|configuration| configuration.preparation_scripts.len())
+    };
+    assert_eq!(configuration(&plan), Ok(0));
+    // A script saved with its bytes, as older versions did, must not be skipped in silence.
+    plan["preparation_scripts"] = json!([{
+        "path":"definition/extern/setup.sh", "sha256":"0".repeat(64), "timeout_seconds":60,
+        "bytes":[35, 33], "origin":"definition/assessment.yaml"
+    }]);
+    let error = configuration(&plan).unwrap_err();
+    assert!(error.contains("preparation scripts are invalid"), "{error}");
 }
 
 #[test]
@@ -883,7 +904,9 @@ checks:
     );
     let frozen = serde_json::to_value(&compiled).unwrap();
     fs::write(&executable, b"changed after compilation").unwrap();
-    crate::recovery::verify_tools(&frozen, fixture.catalog()).unwrap();
+    let staged = fixture.root.join("staged");
+    compiled.stage_files(&staged).unwrap();
+    crate::recovery::verify_tools(&frozen, fixture.catalog(), &staged).unwrap();
     let plan = &frozen["plan"];
     let node = plan["nodes"].as_array().unwrap().last().unwrap();
     let operation = &plan["operations"]["extern/summary"];
@@ -892,7 +915,7 @@ checks:
         json!({"file_delivery":"script"})
     );
     assert!(require_dispatchable_interfaces(plan).is_ok());
-    crate::recovery::verify_tools(&frozen, fixture.catalog()).unwrap();
+    crate::recovery::verify_tools(&frozen, fixture.catalog(), &staged).unwrap();
     let parameters = json!({
         "input":"/work/answer file","label":["Part A","-draft"],"min_lines":2,"strict":false
     });
@@ -932,14 +955,14 @@ checks:
         ),
         (
             "/plan/operations/extern~1summary/project_executable",
-            json!([42]),
+            json!({"file":"files/extern/summary","sha256":"0".repeat(64),"bytes":1}),
         ),
     ] {
         let mut changed = frozen.clone();
         *changed.pointer_mut(field).unwrap() = replacement;
         assert_ne!(crate::recovery::execution_digest(&changed).unwrap(), digest);
         if field.ends_with("project_executable") || field.ends_with("interface") {
-            assert!(crate::recovery::verify_tools(&changed, fixture.catalog()).is_err());
+            assert!(crate::recovery::verify_tools(&changed, fixture.catalog(), &staged).is_err());
         }
     }
 

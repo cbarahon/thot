@@ -1,13 +1,13 @@
 //! Shared identities and digests for Thot's persisted run format.
 //! Author: Carlos; extracted for independent reporting by Codex on 2026-12-15.
 
-use std::path::Path;
+use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
-use crate::on_demand::Result;
+use crate::on_demand::{RelativePath, Result};
 
 /// Stable machine-readable reason attached to an observation or assessment evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,10 +76,90 @@ pub fn legacy_reason_code(outcome: &str, diagnostic: Option<&str>) -> Option<Rea
     }
 }
 
-/// Format of `status.yaml`. Version 2 saves no location of the project.
-pub const STATUS_SCHEMA: &str = "thot.status/v2";
-/// Format of `snapshots/effective-plan.yaml`. Version 3 saves no location of the project.
-pub const RUN_PLAN_SCHEMA: &str = "thot.run-plan/v3";
+/// Format of `status.yaml`. Version 3 belongs to runs whose YAML files only refer to other files.
+pub const STATUS_SCHEMA: &str = "thot.status/v3";
+/// Format of `snapshots/effective-plan.yaml`. Version 4 refers to the project's programs.
+pub const RUN_PLAN_SCHEMA: &str = "thot.run-plan/v4";
+
+/// A file of a run, named in its plan instead of being copied into it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileReference {
+    /// Location below the run folder, such as `files/extern/check_network`.
+    pub file: RelativePath,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+impl FileReference {
+    /// Describe the present content of a file.
+    ///
+    /// # Parameters
+    /// - `file`: location below the run folder.
+    /// - `content`: bytes that the file has or will have.
+    pub fn new(file: RelativePath, content: &[u8]) -> Self {
+        Self {
+            file,
+            sha256: format!("{:x}", Sha256::digest(content)),
+            bytes: content.len() as u64,
+        }
+    }
+
+    /// Read the file and check that it did not change since the plan was made.
+    ///
+    /// # Parameters
+    /// - `run`: folder that contains the file now.
+    /// - `limit`: largest size accepted.
+    pub fn read_verified(&self, run: &Path, limit: u64) -> Result<Vec<u8>> {
+        let file = self.file.as_str();
+        if self.bytes > limit {
+            return Err(format!("{file}: larger than {limit} bytes"));
+        }
+        read_verified(run, file, self.bytes, &self.sha256)
+            .map_err(|error| format!("{file}: {error}"))
+    }
+}
+
+/// Read a saved file and check its size and digest. Links are refused.
+///
+/// # Parameters
+/// - `root`: folder that contains the file.
+/// - `relative`: location below `root`.
+/// - `bytes`: expected size.
+/// - `sha256`: expected digest.
+pub fn read_verified(root: &Path, relative: &str, bytes: u64, sha256: &str) -> Result<Vec<u8>> {
+    crate::on_demand::validate_local_path(relative, "saved file")?;
+    let mut path = root.to_path_buf();
+    for part in relative.split('/') {
+        path.push(part);
+        if std::fs::symlink_metadata(&path)
+            .map_err(|error| error.to_string())?
+            .is_symlink()
+        {
+            return Err("symlink in the path of a saved file".into());
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    if !file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("not a regular file".into());
+    }
+    let mut content = Vec::new();
+    file.take(bytes.saturating_add(1))
+        .read_to_end(&mut content)
+        .map_err(|error| error.to_string())?;
+    if content.len() as u64 != bytes || format!("{:x}", Sha256::digest(&content)) != sha256 {
+        return Err("the file changed after it was saved (digest or size mismatch)".into());
+    }
+    Ok(content)
+}
 
 /// Refuse a run saved in the format of another version of Thot.
 ///
@@ -279,6 +359,36 @@ pub fn valid_run_id(id: &str) -> bool {
             && id[24..]
                 .parse::<u64>()
                 .is_ok_and(|suffix| suffix.to_string() == id[24..])
+}
+
+#[cfg(test)]
+mod file_reference_tests {
+    use super::FileReference;
+    use std::fs;
+
+    #[test]
+    fn changed_reference_file_is_rejected() {
+        let run = std::env::temp_dir().join(format!("thot-reference-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(run.join("files/extern")).unwrap();
+        let path = run.join("files/extern/check");
+        fs::write(&path, b"#!/bin/sh\n").unwrap();
+        let name = "files/extern/check".to_owned().try_into().unwrap();
+        let reference = FileReference::new(name, b"#!/bin/sh\n");
+        assert_eq!(reference.read_verified(&run, 100).unwrap(), b"#!/bin/sh\n");
+        assert!(reference.read_verified(&run, 5).is_err());
+
+        for changed in [&b"#!/bin/zh\n"[..], b"#!/bin/sh\n\n", b""] {
+            fs::write(&path, changed).unwrap();
+            let error = reference.read_verified(&run, 100).unwrap_err();
+            assert!(error.starts_with("files/extern/check: "), "{error}");
+            assert!(error.contains("changed after it was saved"), "{error}");
+        }
+        fs::write(run.join("other"), b"#!/bin/sh\n").unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(run.join("other"), &path).unwrap();
+        assert!(reference.read_verified(&run, 100).is_err());
+        fs::remove_dir_all(run).unwrap();
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 use super::*;
 use crate::grading::State;
 use serde_json::json;
+use thot_core::run_files::FileReference;
 
 /// What the fake guest does when it is asked to run a test.
 #[derive(Clone, Default)]
@@ -108,12 +109,17 @@ fn prints_42(test: &str) -> Value {
 
 /// Freeze a run of one student with the given tests and checks.
 fn class(nodes: Vec<Value>, checks: Value) -> Class {
+    class_with_program(nodes, checks, b"#!/bin/sh\n")
+}
+/// Freeze the same run with a given program for both test operations.
+fn class_with_program(nodes: Vec<Value>, checks: Value, program: &[u8]) -> Class {
     let fixture = crate::planning::tests::Fixture::new();
     fixture.configure_standalone_bash();
     let mut plan =
         serde_json::to_value(fixture.compile_for(&["student-01".into()]).unwrap()).unwrap();
-    let program = b"#!/bin/sh\n";
-    let digest = format!("{:x}", Sha256::digest(program));
+    let file = "files/extern/probe";
+    let reference = FileReference::new(file.to_owned().try_into().unwrap(), program);
+    let digest = &reference.sha256;
     fs::write(fixture.catalog().join("probe"), program).unwrap();
     for (id, implementation) in [(EXTERNAL, "external"), (INTERNAL, "native")] {
         plan["plan"]["operations"][id] = json!({
@@ -123,8 +129,8 @@ fn class(nodes: Vec<Value>, checks: Value) -> Class {
             "binary":{"package":"probe","build":"1","sha256":digest},
         });
     }
-    plan["plan"]["operations"][EXTERNAL]["project_executable"] = json!(program);
-    Class::with(fixture, plan, nodes, checks)
+    plan["plan"]["operations"][EXTERNAL]["project_executable"] = json!(reference);
+    Class::with(fixture, plan, nodes, checks, &[(file, program)])
 }
 
 /// Run the class and return the values of its checks. An empty value is pending.
@@ -166,6 +172,71 @@ fn student_file(class: &Class, test: &str) -> serde_yaml::Value {
         .find(|item| item["id"] == test)
         .unwrap()
         .clone()
+}
+
+/// Return the YAML files below a folder.
+fn yaml_files(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .flat_map(|path| {
+            if path.is_dir() {
+                yaml_files(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "yaml")
+        })
+        .collect()
+}
+
+#[test]
+fn plan_and_student_yaml_contain_no_file_bytes() {
+    let mut filtered = node("calculate", EXTERNAL, &[]);
+    filtered["filter_grep"] = json!("^kept");
+    let mut class = class_with_program(
+        vec![filtered],
+        json!({"zero":exit_code("calculate", 0)}),
+        b"#!/bin/sh\n# MARK-PROGRAM\n",
+    );
+    grade(&mut class, |_| prints(3, b"MARK-OUTPUT\nkept line\n"));
+
+    let files = yaml_files(&class.run());
+    assert!(files.len() > 8, "{files:?}");
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("MARK-"), "{}", path.display());
+        // Bytes written as a list of numbers.
+        assert!(!text.contains("- 35\n"), "{}", path.display());
+    }
+    let test = student_file(&class, "calculate");
+    assert_eq!(test["diagnosis"], "test exited with code 3");
+    let read = |field: &str| fs::read(class.run().join(test[field].as_str().unwrap())).unwrap();
+    assert_eq!(test["stdout"], "id-student-01/id-calculate/stdout");
+    assert_eq!(read("stdout"), b"MARK-OUTPUT\nkept line\n");
+    assert_eq!(read("stdout_filtered"), b"kept line");
+    assert_eq!(read("stderr"), b"");
+}
+
+#[test]
+fn two_megabyte_executable_runs_from_its_reference() {
+    let mut program = b"#!/bin/sh\n".to_vec();
+    program.resize(2 * 1024 * 1024, b'#');
+    let mut class = class_with_program(
+        vec![node("calculate", EXTERNAL, &[])],
+        json!({"zero":exit_code("calculate", 0)}),
+        &program,
+    );
+    // The fake guest checks the program that it receives.
+    assert_eq!(grade(&mut class, |_| exits(0))["zero"], Some(1.0));
+    let run = class.run();
+    assert_eq!(fs::read(run.join("files/extern/probe")).unwrap(), program);
+    assert!(!run.join("runtime/staging/plan").exists());
+    let plan = fs::metadata(run.join("snapshots/effective-plan.yaml")).unwrap();
+    assert!(plan.len() < 100_000, "{} bytes", plan.len());
 }
 
 #[test]

@@ -76,7 +76,7 @@ fn run(fixture: &Fixture, edit: impl Fn(&mut AttemptCommit)) -> PathBuf {
 
 /// Grade the run again with the current project, as `thot run checks` does.
 fn regrade(fixture: &Fixture, run: &Path) -> Result<ChangeReport> {
-    let writer = RunWriter::reopen_for_test(run)?;
+    let mut writer = RunWriter::reopen_for_test(run)?;
     writer.require_regradable()?;
     let candidate = prepare_reevaluation(
         &writer.project()?,
@@ -400,10 +400,10 @@ fn older_run_format_is_refused_with_instructions() {
     for (file, version, older) in [
         (
             "snapshots/effective-plan.yaml",
+            "run-plan/v4",
             "run-plan/v3",
-            "run-plan/v2",
         ),
-        ("status.yaml", "status/v2", "status/v1"),
+        ("status.yaml", "status/v3", "status/v2"),
     ] {
         let path = run.join(file);
         let saved = fs::read_to_string(&path).unwrap();

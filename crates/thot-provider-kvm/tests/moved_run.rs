@@ -115,6 +115,7 @@ fn cleanup_after_a_move_removes_only_owned_resources() {
         allow_sharing: false,
         network_mappings: Default::default(),
         preparation_scripts: vec![],
+        files: Default::default(),
     };
     let mut journal = Journal::default();
     thot_provider_kvm::guest::reconcile(&configuration, &resource, &run, &cache, &mut journal)

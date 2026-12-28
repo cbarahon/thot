@@ -36,7 +36,7 @@ platforms:
 
 ## Declaration fields
 
-Under `extern.<id>`, supply a project-relative executable `path` inside `definition/extern/`. An optional `sha256` pins expected content. The planner always computes a digest when freezing the plan. Use a regular executable of 1 byte to 1 MiB. Every component of the path must be free of symbolic links. Both `parameters` and `outputs` default to empty maps.
+Under `extern.<id>`, supply a project-relative executable `path` inside `definition/extern/`. An optional `sha256` pins expected content. The planner always computes a digest when freezing the plan. Use a regular executable of 1 byte to 32 MiB; all the programs used by the tests can have 128 MiB in total. Each run keeps its own copy in `files/extern/<id>`, so changing the program later does not affect it. Every component of the path must be free of symbolic links. Both `parameters` and `outputs` default to empty maps.
 
 | Parameter property | Meaning and limits |
 | --- | --- |
