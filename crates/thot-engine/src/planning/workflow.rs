@@ -1,74 +1,19 @@
 //! Purpose: Compile workflow nodes into typed, provider-resolved executable operations.
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
 use serde_yaml::Value;
 use thot_core::{
-    on_demand::{Document, Result, keys, list, map, standalone, string, validate_test_settings},
+    on_demand::{
+        Document, Result,
+        frozen::{Binding, Delivery, DeliveryKind, Node, Requirement, ResultSelector},
+        keys, list, map, standalone, string, validate_test_settings,
+    },
     sandbox_contracts::planning::{Cardinality, Operation, ParameterKind},
 };
 
-use super::{id, inputs::Delivery};
-
-#[derive(Debug, Serialize)]
-pub(super) struct Node {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filter_jsonpath: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filter_grep: Option<String>,
-    pub operation: String,
-    parameters: BTreeMap<String, Binding>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    flags: Vec<String>,
-    requires: Vec<Requirement>,
-    pub(super) settings: Value,
-    pub(super) origins: BTreeMap<String, PathBuf>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Binding {
-    DeliveryId(String),
-    FileDelivery(String),
-    DirectoryDelivery(String),
-    Text(Vec<String>),
-    Integer(i64),
-    Boolean(bool),
-    Scalar(Value),
-    Json(serde_json::Value),
-    List(Vec<serde_json::Value>),
-    FromResult(ResultSelector),
-    StudentProperty(String),
-}
-
-#[derive(Debug, Serialize)]
-struct ResultSelector {
-    test: String,
-    field: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    jsonpath: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    regex: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    group: Option<u32>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Requirement {
-    Test(String),
-    Delivery(String),
-}
+use super::id;
 
 /// Compile ordered assessment nodes against provider-resolved operation contracts.
 ///
@@ -444,7 +389,8 @@ pub(super) fn compile(
             parameters,
             flags,
             requires,
-            settings: effective.value,
+            settings: serde_yaml::from_value(effective.value)
+                .map_err(|error| format!("{field}: {error}"))?,
             origins: effective.origins,
         });
     }
@@ -470,7 +416,7 @@ fn reject_unrestorable_retries(nodes: &[Node]) -> Result<()> {
                 || node.parameters.contains_key("imported_vm"))
     };
     for (index, node) in nodes.iter().enumerate().skip(first + 1) {
-        let retries = node.settings["retries"].as_u64().unwrap_or(0);
+        let retries = node.settings.retries;
         if retries == 0
             || node.operation == "delivery/acquire"
             || !nodes[index..].iter().any(uses_import)
@@ -533,8 +479,7 @@ fn validate_standalone_bindings(
             let value = match binding {
                 Binding::Text(values) if many => serde_json::json!(values),
                 Binding::Text(values) => serde_json::json!(values[0]),
-                Binding::Scalar(value) => serde_json::json!(value),
-                Binding::Json(value) => value.clone(),
+                Binding::Scalar(value) | Binding::Json(value) => value.clone(),
                 Binding::List(values) => serde_json::json!(values),
                 Binding::Integer(value) => serde_json::json!(value),
                 Binding::Boolean(value) => serde_json::json!(value),
@@ -635,10 +580,7 @@ fn bind(
                 match bind(item, &item_spec, &item_field, deliveries)? {
                     Binding::Integer(value) => Ok(serde_json::json!(value)),
                     Binding::Boolean(value) => Ok(serde_json::json!(value)),
-                    Binding::Scalar(value) => {
-                        serde_json::to_value(value).map_err(|error| error.to_string())
-                    }
-                    Binding::Json(value) => Ok(value),
+                    Binding::Scalar(value) | Binding::Json(value) => Ok(value),
                     _ => Err(format!("{item_field}: expected a literal list item")),
                 }
             })
@@ -654,8 +596,10 @@ fn bind(
             let delivery =
                 delivery(&value["delivery"], &format!("{field}.delivery"), deliveries)?.to_owned();
             match (spec.kind, deliveries[&delivery].kind) {
-                (ParameterKind::File, "file") => Ok(Binding::FileDelivery(delivery)),
-                (ParameterKind::Directory, "directory") => Ok(Binding::DirectoryDelivery(delivery)),
+                (ParameterKind::File, DeliveryKind::File) => Ok(Binding::FileDelivery(delivery)),
+                (ParameterKind::Directory, DeliveryKind::Directory) => {
+                    Ok(Binding::DirectoryDelivery(delivery))
+                }
                 _ => Err(format!(
                     "{field}: delivery kind does not match the parameter"
                 )),
@@ -694,7 +638,9 @@ fn bind(
             if !value.is_string() && !value.is_bool() && !value.is_number() {
                 return Err(format!("{field}: expected a scalar value"));
             }
-            Ok(Binding::Scalar(value.clone()))
+            serde_json::to_value(value)
+                .map(Binding::Scalar)
+                .map_err(|error| format!("{field}: {error}"))
         }
         _ => Err(format!("{field}: unsupported kind/cardinality combination")),
     }
@@ -931,6 +877,7 @@ fn text(value: &Value, field: &str) -> Result<String> {
 mod result_binding_tests {
     use super::*;
     use std::path::Path;
+    use thot_core::on_demand::frozen::TestSettings;
 
     pub(super) fn requirement_node(operation: &str) -> Node {
         Node {
@@ -943,7 +890,12 @@ mod result_binding_tests {
             parameters: BTreeMap::new(),
             flags: Vec::new(),
             requires: Vec::new(),
-            settings: Value::Null,
+            settings: TestSettings {
+                timeout_seconds: 30,
+                retries: 0,
+                stdout_bytes: 1024,
+                stderr_bytes: 1024,
+            },
             origins: BTreeMap::new(),
         }
     }
@@ -1160,7 +1112,7 @@ mod retry_tests {
                 .zip(["import_vm", "get_file", "read", "check_boot", "scan"])
         {
             node.id = id.into();
-            node.settings = serde_yaml::from_str("retries: 0").unwrap();
+            node.settings.retries = 0;
         }
         nodes
     }
@@ -1169,7 +1121,7 @@ mod retry_tests {
     fn inherited_retry_after_import_is_rejected_with_its_origin() {
         for (index, id) in [(2, "read"), (3, "check_boot")] {
             let mut nodes = import_workflow();
-            nodes[index].settings = serde_yaml::from_str("retries: 2").unwrap();
+            nodes[index].settings.retries = 2;
             nodes[index]
                 .origins
                 .insert("retries".into(), "/course/project.yaml".into());
@@ -1189,7 +1141,7 @@ mod retry_tests {
     fn acquire_retry_after_import_is_allowed() {
         let mut nodes = import_workflow();
         for index in [0, 1, 4] {
-            nodes[index].settings = serde_yaml::from_str("retries: 2").unwrap();
+            nodes[index].settings.retries = 2;
         }
         assert_eq!(reject_unrestorable_retries(&nodes), Ok(()));
     }

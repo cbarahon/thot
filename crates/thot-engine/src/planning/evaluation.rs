@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
-use thot_core::on_demand::{Result, keys, list, map, string};
+use thot_core::on_demand::{Result, frozen::Node, keys, list, map, string};
 
-use super::{id, workflow::Node};
+use super::id;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Evaluation {

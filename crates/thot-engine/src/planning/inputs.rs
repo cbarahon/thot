@@ -7,56 +7,14 @@ use std::{
     path::Path,
 };
 
-use serde::Serialize;
 use serde_yaml::{Mapping, Value};
 use thot_core::on_demand::{
-    ResolvedProject, Result, keys, list, map, string, validate_label, validate_local_path,
+    ResolvedProject, Result,
+    frozen::{Assignment, Delivery, DeliveryKind, Source, Student},
+    keys, list, map, string, validate_label, validate_local_path,
 };
 
 use super::id;
-
-/// A typed source frozen from the selected instance document.
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Source {
-    /// Local original tree confined to the selected instance.
-    Local { path: String },
-    /// Drive folder selected by its canonical HTTPS URL.
-    Drive { folder_url: String },
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct Delivery {
-    pub(super) kind: &'static str,
-    required: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct Student {
-    student_id: String,
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    properties: BTreeMap<String, String>,
-    assignments: BTreeMap<String, Assignment>,
-}
-
-impl Student {
-    pub(super) fn id(&self) -> &str {
-        &self.student_id
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct Assignment {
-    source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_directory: Option<String>,
-    locator: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-}
 
 /// Validate and type the logical file deliveries declared by an assessment.
 ///
@@ -75,8 +33,8 @@ pub(super) fn deliveries(assessment: &Value) -> Result<BTreeMap<String, Delivery
         let path = format!("deliveries.{name}");
         keys(value, &path, &["kind", "required"])?;
         let kind = match value["kind"].as_str() {
-            Some("file") => "file",
-            Some("directory") => "directory",
+            Some("file") => DeliveryKind::File,
+            Some("directory") => DeliveryKind::Directory,
             _ => return Err(format!("{path}.kind: expected file or directory")),
         };
         let required = value
@@ -115,7 +73,7 @@ pub(super) fn select_students(
 ) -> Result<Vec<Student>> {
     let mut ids = BTreeSet::new();
     for id in wanted {
-        if !students.iter().any(|student| student.id() == id) {
+        if !students.iter().any(|student| &student.student_id == id) {
             return Err(format!("student {id:?} is not in the roster"));
         }
         if !ids.insert(id.as_str()) {
@@ -123,7 +81,7 @@ pub(super) fn select_students(
         }
     }
     if !ids.is_empty() {
-        students.retain(|student| ids.contains(student.id()));
+        students.retain(|student| ids.contains(student.student_id.as_str()));
     }
     Ok(students)
 }
@@ -242,6 +200,7 @@ pub(super) fn read_students(
             email,
             properties,
             assignments: BTreeMap::new(),
+            left_project: false,
         });
     }
 
@@ -331,14 +290,14 @@ pub(super) fn read_students(
                         relative,
                         deliveries
                             .get(resource)
-                            .is_some_and(|delivery| delivery.kind == "directory"),
+                            .is_some_and(|delivery| delivery.kind == DeliveryKind::Directory),
                         &format!("{field}.locator"),
                     )?;
                 }
                 Some("gdrive") => {
                     if deliveries
                         .get(resource)
-                        .is_some_and(|delivery| delivery.kind == "directory")
+                        .is_some_and(|delivery| delivery.kind == DeliveryKind::Directory)
                     {
                         return Err(format!(
                             "{field}: directory deliveries currently require a local source"

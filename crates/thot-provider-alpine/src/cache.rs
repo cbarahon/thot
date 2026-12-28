@@ -12,6 +12,7 @@ use std::{
     sync::atomic::AtomicBool,
     time::{Duration, Instant, SystemTime},
 };
+use thot_provider_kvm::resources::KvmBaseline;
 const POLICY: &str = include_str!("../../../deploy/native/alpine-kernel-policy.sh");
 /// Programs that Thot itself needs in the guest.
 const BASE_PACKAGES: [&str; 3] = ["bash", "busybox-suid", "cloud-init"];
@@ -153,11 +154,11 @@ pub(super) fn prepare(
     let lease = File::open(target.join("lease")).map_err(|error| error.to_string())?;
     lease.lock_shared().map_err(|error| error.to_string())?;
     thot_provider_kvm::images::record_prepared(&root, &config.image)?;
-    Ok(Baseline {
-        key,
+    let baseline = KvmBaseline {
         disk: target.join("baseline.qcow2"),
         lease,
-    })
+    };
+    Ok(baseline.shared(key))
 }
 pub(super) fn verify(directory: &Path, key: &str) -> Result<(), String> {
     if fs::symlink_metadata(directory)

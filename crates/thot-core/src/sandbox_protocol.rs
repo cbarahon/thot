@@ -517,7 +517,10 @@ pub const ALPINE_VIRTIOFS_PROTOCOL_VERSION: u32 = 4;
 pub const ALPINE_STUDENT_INPUTS_PROTOCOL_VERSION: u32 = 6;
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 
-pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, data: &T) -> Result<(), ProtocolError> {
+pub fn write_frame<W: Write + ?Sized, T: Serialize>(
+    writer: &mut W,
+    data: &T,
+) -> Result<(), ProtocolError> {
     let frame = serde_json::to_vec(data).map_err(ProtocolError::InvalidJson)?;
     if frame.is_empty() || frame.len() > MAX_FRAME_BYTES {
         return Err(ProtocolError::OversizedFrame);
@@ -528,7 +531,9 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, data: &T) -> Result<(
     Ok(())
 }
 
-pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> Result<T, ProtocolError> {
+pub fn read_frame<R: Read + ?Sized, T: DeserializeOwned>(
+    reader: &mut R,
+) -> Result<T, ProtocolError> {
     let mut buffer = [0; 4];
     reader.read_exact(&mut buffer)?;
     let frame_size = u32::from_be_bytes(buffer);

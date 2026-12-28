@@ -348,11 +348,12 @@ fn recover(
     }
     if writer.status().state == State::Running {
         let frozen = crate::recovery::frozen(&metadata.run)?;
-        let limit = frozen["plan"]["settings"]["supervisor"]["restart_attempts"]
-            .as_u64()
-            .unwrap_or(u64::from(supervisor_settings()?.0)) as u32;
+        let limit = match frozen.plan.settings.supervisor.restart_attempts {
+            Some(limit) => limit,
+            None => supervisor_settings()?.0,
+        };
         let exhausted = writer.recovery_restart(limit)?;
-        let students = crate::recovery::selection(&frozen["plan"])?;
+        let students = frozen.plan.selection.clone();
         return spawn(
             engine, writer, lock, timeout, runtime, state, None, students, None, true, exhausted,
         )

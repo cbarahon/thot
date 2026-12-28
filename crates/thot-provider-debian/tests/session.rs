@@ -16,6 +16,7 @@ use thot_core::{
     sandbox_contracts::{ProviderKind, provider::*},
 };
 use thot_provider_debian::DebianProvider;
+use thot_provider_kvm::resources::{KvmBaseline, KvmResource};
 
 struct RecordedOwnership {
     resources: Vec<OwnedResource>,
@@ -159,7 +160,8 @@ fn run_session_qualification() -> Result<(), String> {
     }
     let cold_key = cold.key.clone();
     let preparation = fs::read(
-        cold.disk
+        cold.details::<KvmBaseline>()?
+            .disk
             .parent()
             .ok_or("cold baseline cache path has no parent")?
             .join("preparation.json"),
@@ -176,7 +178,7 @@ fn run_session_qualification() -> Result<(), String> {
     if versions.is_empty() || scripts.len() != 2 {
         return Err("preparation record is missing package versions or script results".into());
     }
-    verify_baseline_sanitation(&cold.disk)?;
+    verify_baseline_sanitation(&cold.details::<KvmBaseline>()?.disk)?;
     println!(
         "cold baseline key={} disk_gib={} installed_packages={} script_statuses={:?}",
         cold.key,
@@ -208,13 +210,14 @@ fn run_session_qualification() -> Result<(), String> {
         .find(|resource| resource.student_id == request.student_id)
         .cloned()
         .ok_or("guest ownership was not journaled")?;
+    let owned: KvmResource = resource.details()?;
     let inspection = (|| {
         if !guest.capabilities().iter().any(|capability| {
             capability.id == "module.native-args-context" && capability.version >= 1
         }) {
             return Err("Debian guest authenticated without native module capability".to_owned());
         }
-        if fs::metadata(resource.seed.resolve(&run))
+        if fs::metadata(owned.seed.resolve(&run))
             .map_err(|error| error.to_string())?
             .len()
             > 512 * 1024
@@ -253,7 +256,7 @@ fn run_session_qualification() -> Result<(), String> {
     {
         return Err("provider did not acknowledge owned guest cleanup".into());
     }
-    if resource
+    if owned
         .overlay
         .resolve(&run)
         .parent()
@@ -264,7 +267,7 @@ fn run_session_qualification() -> Result<(), String> {
     }
     let lease_record = cache
         .join("debian/leases")
-        .join(&resource.cache_key)
+        .join(&owned.cache_key)
         .join(format!("{}.json", resource.uuid));
     if lease_record.exists() {
         return Err("guest cleanup left its per-guest cache lease behind".into());
@@ -276,7 +279,7 @@ fn run_session_qualification() -> Result<(), String> {
     if !domains.status.success()
         || String::from_utf8_lossy(&domains.stdout)
             .lines()
-            .any(|domain| domain.trim() == resource.domain)
+            .any(|domain| domain.trim() == owned.domain)
     {
         return Err("guest cleanup left its libvirt domain behind".into());
     }
@@ -328,7 +331,7 @@ fn frozen_script(
 fn baseline_virtual_size(baseline: &Baseline) -> Result<u64, String> {
     let output = Command::new("qemu-img")
         .args(["info", "--output=json"])
-        .arg(&baseline.disk)
+        .arg(&baseline.details::<KvmBaseline>()?.disk)
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {

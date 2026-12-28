@@ -12,11 +12,11 @@ use std::os::unix::fs::PermissionsExt;
 /// Verify that recovery reimports a committed VM when unfinished dependent work needs it.
 #[test]
 fn resume_rebuilds_committed_import_for_outstanding_descendant() {
-    let plan = serde_json::json!({"nodes":[
+    let nodes = crate::test_plan::nodes(serde_json::json!([
         {"id":"import","operation":"libvirt/import_ova","requires":[]},
         {"id":"inventory","operation":"ova/inspect_disks","requires":[{"test":"import"}]},
         {"id":"root","operation":"libguestfs/linux_rootfs_info","requires":[{"test":"inventory"}]}
-    ]});
+    ]));
     let now = Utc::now();
     let student = Expedient {
         nodes: Default::default(),
@@ -62,7 +62,7 @@ fn resume_rebuilds_committed_import_for_outstanding_descendant() {
         evaluation: serde_yaml::Value::Null,
     };
     assert_eq!(
-        resume_steps(&plan, "student-01", Some(&student), None).unwrap(),
+        resume_steps(&nodes, "student-01", Some(&student), None).unwrap(),
         vec![
             ResumeStep::RebuildWorkspace,
             ResumeStep::Execute,
@@ -74,10 +74,10 @@ fn resume_rebuilds_committed_import_for_outstanding_descendant() {
 /// Verify that a completed import remains reusable when all dependent work is committed.
 #[test]
 fn resume_reuses_import_when_no_dependent_work_remains() {
-    let plan = serde_json::json!({"nodes":[
+    let nodes = crate::test_plan::nodes(serde_json::json!([
         {"id":"import","operation":"libvirt/import_ova","requires":[]},
         {"id":"inventory","operation":"ova/inspect_disks","requires":[{"test":"import"}]}
-    ]});
+    ]));
     let mut student = Expedient {
         nodes: Default::default(),
         schema_version: "thot.expedient/v1".into(),
@@ -124,7 +124,7 @@ fn resume_reuses_import_when_no_dependent_work_remains() {
         );
     }
     assert_eq!(
-        resume_steps(&plan, "student-01", Some(&student), None).unwrap(),
+        resume_steps(&nodes, "student-01", Some(&student), None).unwrap(),
         vec![ResumeStep::Reuse; 2]
     );
 }
@@ -274,17 +274,22 @@ fn cleanup_removes_empty_share_parent_and_preserves_nonempty_directory() {
 fn frozen_identity_and_exact_approval_are_required() {
     let f = Fixture::new();
     let writer = writer(&f);
-    let mut plan = frozen(writer.path()).unwrap();
-    verify_tools(&plan, f.catalog(), writer.path()).unwrap();
-    approved(writer.path(), &plan).unwrap();
-    plan["plan"]["risks"] = serde_json::json!(["student-network"]);
+    let saved = frozen(writer.path()).unwrap();
+    let asking = |risk: &str| {
+        let mut document = saved.document().clone();
+        document["plan"]["risks"] = serde_json::json!([risk]);
+        SavedPlan::new(document).unwrap()
+    };
+    verify_tools(&saved.plan, f.catalog(), writer.path()).unwrap();
+    approved(writer.path(), &saved).unwrap();
+    let plan = asking("student-network");
     assert!(approved(writer.path(), &plan).is_err());
     let path = writer.path().join("snapshots/approvals.yaml");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let mut approval = control::Authorization {
         version: 1,
         run_id: writer.status().run_id.clone(),
-        digest: plan["digest"].as_str().unwrap().into(),
+        digest: plan.digest().into(),
         risks: vec!["student-network".into()],
         approve: false,
     };
@@ -293,7 +298,7 @@ fn frozen_identity_and_exact_approval_are_required() {
     approval.approve = true;
     fs::write(&path, serde_yaml::to_string(&approval).unwrap()).unwrap();
     approved(writer.path(), &plan).unwrap();
-    plan["plan"]["risks"] = serde_json::json!(["student-internet"]);
+    let plan = asking("student-internet");
     assert!(approved(writer.path(), &plan).is_err());
     approval.risks = vec!["student-internet".into()];
     fs::write(&path, serde_yaml::to_string(&approval).unwrap()).unwrap();
@@ -303,7 +308,7 @@ fn frozen_identity_and_exact_approval_are_required() {
     assert!(approved(writer.path(), &plan).is_err());
     let path = writer.path().join("snapshots/effective-plan.yaml");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(path, serde_yaml::to_string(&plan).unwrap()).unwrap();
+    fs::write(path, serde_yaml::to_string(plan.document()).unwrap()).unwrap();
     assert!(frozen(writer.path()).unwrap_err().contains("digest"));
 }
 /// Commit a synthetic observation for repository and recovery tests.
@@ -394,9 +399,10 @@ fn restarted_engine_keeps_the_student_selection() {
 
     // A restarted engine reads only what was saved.
     let plan = frozen(&run).unwrap();
-    assert_eq!(selection(&plan["plan"]).unwrap(), chosen);
-    assert_eq!(plan["plan"]["students"].as_array().unwrap().len(), 1);
+    assert_eq!(plan.plan.selection, chosen);
+    assert_eq!(plan.plan.students.len(), 1);
     let students = history(&run).unwrap().students;
     assert_eq!(students.into_keys().collect::<Vec<_>>(), chosen);
-    assert!(selection(&serde_json::json!({})).unwrap().is_empty());
+    let whole_class = crate::test_plan::plan(serde_json::json!({}));
+    assert!(whole_class.selection.is_empty());
 }

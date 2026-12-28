@@ -1,10 +1,32 @@
 //! Fault injection across the scheduler, wire protocol and local-agent RPC boundary.
 //! Author: Carlos; created 2026-12-12; last edited by Codex on 2026-12-16.
 use super::*;
+mod other_provider;
+mod recording;
 mod results;
+use super::{
+    handlers::programs::{native_parameters, output_collection_deadline, test_limits},
+    observation::{pull_capture, pull_native_outputs, standalone_outcome},
+    session::close_guest_for_release,
+    transfer::{stage_delivery, verify_retained_delivery},
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
     io::Write,
-    os::unix::net::{UnixListener, UnixStream},
+    os::{
+        fd::AsRawFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    path::Path,
+};
+use thot_core::{
+    on_demand::frozen::SavedPlan,
+    run_files::ReasonCode,
+    sandbox_contracts::{PlatformCapability, provider::*},
+    sandbox_protocol::*,
 };
 
 #[test]
@@ -91,7 +113,6 @@ fn directory_delivery_wire_transfers_archive_before_guest_extraction() {
 }
 #[derive(Default)]
 struct Provider {
-    root: PathBuf,
     /// Student whose guest never starts.
     unavailable: Option<&'static str>,
     /// Cause for which the first start fails. The later ones work.
@@ -116,7 +137,7 @@ struct Session {
     events: Arc<Mutex<Vec<String>>>,
 }
 impl Guest for Session {
-    fn channel(&mut self) -> &mut File {
+    fn channel(&mut self) -> &mut dyn Channel {
         &mut self.socket
     }
     fn capabilities(&self) -> &[PlatformCapability] {
@@ -215,11 +236,7 @@ impl SandboxProvider for Provider {
         if let Some(error) = self.prepare_error {
             return Err(error.into());
         }
-        Ok(Baseline {
-            key: "baseline".into(),
-            disk: self.root.join("disk"),
-            lease: File::open("/dev/null").unwrap(),
-        })
+        Ok(Baseline::new("baseline".into(), ()))
     }
     /// Create a socket-backed guest double for the scheduler test.
     ///
@@ -384,27 +401,21 @@ fn operational_retry_is_retained_and_missing_work_blocks_only_its_dependents() {
     let plan = serde_json::json!({"plan":{"settings":{"runtime":{"transfer_timeout_seconds":10}},"students":[{"student_id":"student","assignments":{"script":{"source":"submissions"}}}],"nodes":[node("acquire",serde_json::json!([])),node("independent",serde_json::json!([])),node("blocked",serde_json::json!([{"test":"independent"}]))]}});
     let config = configuration(&root);
     let active = active(&root, "run_test");
-    let running = Arc::new(Running {
-        cancel: Default::default(),
-        channel: Default::default(),
-    });
     let provider = Arc::new(Provider {
-        root: root.clone(),
         events: events.clone(),
         ..Provider::default()
     });
-    let outcome = execute(
-        plan,
+    let run = Run {
+        plan: crate::test_plan::saved(plan).plan,
         provider,
-        config,
-        root.join("catalog"),
+        configuration: config,
+        catalog: root.join("catalog"),
         active,
-        root.clone(),
-        root.clone(),
-        running,
-        crate::recovery::History::default(),
-        |_| {},
-    );
+        runtime: root.clone(),
+        cache: root.clone(),
+        running: Arc::default(),
+    };
+    let outcome = execute(&run, &History::default(), |_| {});
     assert_eq!(outcome, Ok(RunOutcome::Completed));
     broker.join().unwrap();
     assert_eq!(
@@ -514,47 +525,80 @@ fn failed_detach_does_not_prevent_verified_guest_removal() {
 /// Reuse the host receipt and republish the same file when an import retries in another guest.
 #[test]
 fn shared_delivery_is_republished_for_a_replacement_guest() {
-    let (left, _right) = UnixStream::pair().unwrap();
+    let root = PathBuf::from("/unused");
     let events = Arc::new(Mutex::new(Vec::new()));
-    let mut guest = Session {
-        socket: File::from(std::os::fd::OwnedFd::from(left)),
-        peer: None,
-        copy_delay: None,
-        fail_unmount: false,
-        fail_close: false,
-        events: events.clone(),
-    };
-    let available = BTreeMap::from([(
-        "ova".into(),
-        serde_json::json!({
-            "available":true, "path":"/staging/attempt-1", "bytes":42, "sha256":"receipt-digest",
-            "guest_path":"/retired-guest/ova"
+    let plan = crate::test_plan::plan(serde_json::json!({
+        "deliveries":{"ova":{"kind":"file","required":true}},
+        "students":[{"student_id":"student-01"}],
+        "operations":{"ova/import":{"parameters":{"ova":{"kind":"file","required":true}}}},
+        "nodes":[{"id":"import","operation":"ova/import"}]
+    }));
+    let run = Run {
+        plan: Arc::new(plan),
+        provider: Arc::new(Provider {
+            events: events.clone(),
+            ..Provider::default()
         }),
-    )]);
-    let bindings = serde_json::json!({"ova":{"file_delivery":"ova"}});
-    let mut transferred = BTreeMap::new();
+        configuration: ProviderConfiguration {
+            input_mode: "share".into(),
+            ..configuration(&root)
+        },
+        catalog: root.clone(),
+        active: active(&root, "run_test"),
+        runtime: root.clone(),
+        cache: root.clone(),
+        running: Arc::default(),
+    };
+    let student = &run.plan.students[0];
+    let history = History::default();
+    let mut evidence = Evidence {
+        available: BTreeMap::from([(
+            "ova".into(),
+            serde_json::json!({
+                "available":true, "path":"/staging/attempt-1", "bytes":42,
+                "sha256":"receipt-digest", "guest_path":"/retired-guest/ova"
+            }),
+        )]),
+        ..Evidence::default()
+    };
+    let step = Scheduler::new(&run.plan, student, &history)
+        .unwrap()
+        .next(&mut evidence)
+        .unwrap()
+        .unwrap();
+    let baseline = run.prepare().unwrap();
+    let mut session = super::session::Session::new(&run, student, Some(&baseline));
+    let deadline = Instant::now() + Duration::from_secs(2);
     for replace_session in [false, false, true] {
         if replace_session {
-            transferred.clear();
+            session.close().unwrap();
         }
-        let parameters = native_parameters(
-            &bindings,
-            &Value::Null,
-            NativeParameterContext {
-                available: &available,
-                transferred: &mut transferred,
-                session: &mut guest,
-                deadline: Instant::now() + Duration::from_secs(2),
-                transfer_timeout: 2,
-                input_mode: "share",
-                max_delivery_bytes: 64 * 1024 * 1024,
-                max_delivery_files: 1024,
+        session.open(deadline).unwrap();
+        let mut context = StepContext {
+            run: &run,
+            student,
+            previous: None,
+            step: &step,
+            session: &mut session,
+            evidence: &mut evidence,
+            values: ResolvedBindings {
+                parameters: crate::test_plan::bindings(
+                    serde_json::json!({"ova":{"file_delivery":"ova"}}),
+                ),
+                ..ResolvedBindings::default()
             },
-        )
-        .unwrap();
+            deadline,
+        };
+        let parameters = native_parameters(&mut context).unwrap();
         assert_eq!(parameters["ova"], "/verified/mounted.ova");
     }
-    assert_eq!(events.lock().unwrap().as_slice(), ["publish", "publish"]);
+    session.close().unwrap();
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [
+            "prepare", "create", "publish", "close", "create", "publish", "close"
+        ]
+    );
 }
 
 #[test]
@@ -779,6 +823,7 @@ impl Class {
         use crate::sandbox_repository::on_demand::{STAGED_PLAN, State, test_reserve};
         plan["plan"]["nodes"] = nodes.into();
         plan["plan"]["evaluation"] = serde_json::json!({"checks":checks,"rubrics":{},"grades":{}});
+        let mut plan = crate::test_plan::document(plan);
         plan["digest"] = crate::planning::execution_plan_digest(&plan)
             .unwrap()
             .into();
@@ -803,8 +848,16 @@ impl Class {
     fn run(&self) -> PathBuf {
         self.writer.as_ref().unwrap().path().to_owned()
     }
+    fn saved(&self) -> SavedPlan {
+        SavedPlan::new(self.plan.clone()).unwrap()
+    }
     /// Execute what is pending, saving each result as the local agent does.
     fn execute(&mut self, provider: Provider) -> Result<RunOutcome> {
+        let events = self.events.clone();
+        self.execute_with(Arc::new(Provider { events, ..provider }))
+    }
+    /// Do the same with any platform.
+    fn execute_with(&mut self, provider: Arc<dyn SandboxProvider>) -> Result<RunOutcome> {
         let runtime = self.fixture.root.clone();
         let run = self.run();
         let socket = runtime.join("agent.sock");
@@ -842,25 +895,18 @@ impl Class {
                 }
             }
         });
-        let result = execute(
-            self.plan.clone(),
-            Arc::new(Provider {
-                root: runtime.clone(),
-                events: self.events.clone(),
-                ..provider
-            }),
-            configuration(&runtime),
-            self.fixture.catalog().to_owned(),
-            active(&run, &run_id),
-            runtime.clone(),
-            runtime.clone(),
-            Arc::new(Running {
-                cancel: Default::default(),
-                channel: Default::default(),
-            }),
-            crate::recovery::history(&run).unwrap(),
-            |_| {},
-        );
+        let history = crate::recovery::history(&run).unwrap();
+        let run = Run {
+            plan: self.saved().plan,
+            provider,
+            configuration: configuration(&runtime),
+            catalog: self.fixture.catalog().to_owned(),
+            active: active(&run, &run_id),
+            runtime: runtime.clone(),
+            cache: runtime.clone(),
+            running: Arc::default(),
+        };
+        let result = execute(&run, &history, |_| {});
         control::rpc(
             &runtime,
             &Command::Ready {

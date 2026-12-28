@@ -12,3 +12,5 @@ pub mod retry;
 pub mod rubrics;
 pub mod sandbox_repository;
 pub mod sandbox_requirements;
+#[cfg(test)]
+pub(crate) mod test_plan;

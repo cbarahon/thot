@@ -70,7 +70,7 @@ fn review_check_remains_pending_until_an_explicit_review_record_exists() {
 
     let result = check(
         Path::new("/unused"),
-        &Value::Null,
+        &crate::test_plan::plan(serde_json::json!({})),
         &student,
         &Value::Null,
         &rule,
@@ -88,7 +88,7 @@ fn review_check_remains_pending_until_an_explicit_review_record_exists() {
     };
     let result = check(
         Path::new("/unused"),
-        &Value::Null,
+        &crate::test_plan::plan(serde_json::json!({})),
         &student,
         &Value::Null,
         &rule,
@@ -182,7 +182,7 @@ fn formula_mark_calculates_relative_error_from_test_json() {
 
     let result = formula_mark(
         &run,
-        &Value::Null,
+        &crate::test_plan::plan(serde_json::json!({})),
         &student,
         &serde_json::Value::Null,
         &rule,
@@ -307,7 +307,7 @@ fn terminal_run_publishes_a_complete_evaluation_revision() {
     let candidate = fixture.compile().unwrap();
     let frozen_plan = crate::recovery::frozen(writer.path()).unwrap();
     let candidate_json = serde_json::to_value(&candidate).unwrap();
-    let mut frozen_projection = frozen_plan["plan"].clone();
+    let mut frozen_projection = frozen_plan.document()["plan"].clone();
     let mut candidate_projection = candidate_json["plan"].clone();
     for projection in [&mut frozen_projection, &mut candidate_projection] {
         projection.as_object_mut().unwrap().remove("evaluation");
@@ -332,7 +332,7 @@ fn terminal_run_publishes_a_complete_evaluation_revision() {
         candidate_projection["nodes"]
     );
     assert_eq!(
-        crate::planning::execution_plan_digest(&frozen_plan).unwrap(),
+        crate::planning::execution_plan_digest(frozen_plan.document()).unwrap(),
         crate::planning::execution_plan_digest(&candidate_json).unwrap(),
         "evaluation-only assessment edits must not alter execution identity"
     );
@@ -970,7 +970,9 @@ fn old_external_result_with_a_reserved_code_is_pending_unless_it_is_expected() {
         .find(|item| item.student_id == "student-01")
         .unwrap();
     student.tests.get_mut("divide").unwrap()[0].runner_exit_code = Some(101);
-    let plan = serde_json::json!({"nodes":[{"id":"divide","operation":"extern/example"}]});
+    let plan = crate::test_plan::plan(
+        serde_json::json!({"nodes":[{"id":"divide","operation":"extern/example"}]}),
+    );
     let regex = Predicate::Regex {
         field: "stdout".into(),
         pattern: regex::Regex::new("^4").unwrap(),
@@ -1025,7 +1027,13 @@ fn unreadable_output_gives_zero_in_a_formula_mark() {
         "values":{"n":{"test":"divide","jsonpath":"$.n"}}
     }))
     .unwrap();
-    let mark = formula_mark(writer.path(), &Value::Null, &student, &Value::Null, &rule);
+    let mark = formula_mark(
+        writer.path(),
+        &crate::test_plan::plan(serde_json::json!({})),
+        &student,
+        &Value::Null,
+        &rule,
+    );
     assert_eq!((mark.state, mark.value), (State::Resolved, Some(0.0)));
 }
 

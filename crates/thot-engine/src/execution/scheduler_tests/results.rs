@@ -655,7 +655,7 @@ fn student_program_can_return_any_code() {
             "standalone":true, "process_diagnostic":null, "runner_exit_code":0,
             "runner_signal":null, "child_result":child,
             "artifacts":[{
-                "role":CHILD_RESULT_ROLE, "source_path":thot_core::native_test::CHILD_RESULT_PATH,
+                "role":thot_core::native_test::CHILD_RESULT_ROLE, "source_path":thot_core::native_test::CHILD_RESULT_PATH,
                 "bytes":serde_json::to_vec(&child).unwrap()
             }]
         });

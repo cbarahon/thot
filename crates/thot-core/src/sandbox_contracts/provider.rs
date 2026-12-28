@@ -8,12 +8,17 @@ use crate::{
     run_files::FileReference,
     sandbox_protocol::{MAX_NATIVE_MODULE_BYTES, StepError},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
 use std::{
+    any::Any,
     collections::BTreeMap,
     fs::File,
+    io::{self, Read, Write},
+    os::fd::AsRawFd,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
+    time::Instant,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,12 +196,32 @@ impl ProviderConfiguration {
     }
 }
 
+/// A prepared system from which the guests of a run start.
 pub struct Baseline {
+    /// Identity of its content.
     pub key: String,
-    pub disk: PathBuf,
-    /// Holding this file's shared lock leases the cache entry until the last guest closes.
-    pub lease: File,
+    details: Box<dyn Any + Send + Sync>,
 }
+
+impl Baseline {
+    /// # Parameters
+    /// - `key`: identity of its content.
+    /// - `details`: what the provider needs to start a guest. Only the provider reads it.
+    pub fn new(key: String, details: impl Any + Send + Sync) -> Self {
+        Self {
+            key,
+            details: Box::new(details),
+        }
+    }
+
+    /// Return what the provider saved, or an error if another provider prepared the system.
+    pub fn details<T: Any>(&self) -> Result<&T, String> {
+        self.details
+            .downcast_ref()
+            .ok_or_else(|| "the prepared system belongs to another provider".into())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudentEnvironment {
     #[serde(skip)]
@@ -231,6 +256,7 @@ pub struct GuestInput {
     /// Digest acknowledged by the guest agent.
     pub sha256: String,
 }
+/// Record of a guest, saved before it is created so that it can always be removed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OwnedResource {
     pub run_id: String,
@@ -240,32 +266,90 @@ pub struct OwnedResource {
     pub platform_id: String,
     #[serde(default)]
     pub provider: Option<ProviderKind>,
-    #[serde(default)]
-    pub share_identity: Option<String>,
     pub student_id: String,
-    pub domain: String,
     pub uuid: String,
-    /// Disk of the VM, relative to the run.
-    pub overlay: RelativePath,
-    /// Shared base disk, relative to the cache.
-    pub baseline: RelativePath,
-    pub cache_key: String,
-    /// Record that the base disk is in use, relative to the cache.
-    pub cache_lease: RelativePath,
-    /// First-start data of the VM, relative to the run.
-    pub seed: RelativePath,
     pub state: String,
+    /// Fields that only the provider knows, saved beside the others.
+    #[serde(flatten)]
+    pub details: Map<String, Value>,
 }
+
+impl OwnedResource {
+    /// Read the fields of the provider.
+    pub fn details<T: DeserializeOwned>(&self) -> Result<T, String> {
+        T::deserialize(&self.details)
+            .map_err(|error| format!("the record of the guest is not valid: {error}"))
+    }
+
+    /// Write the fields of a provider as `details` keeps them.
+    pub fn fields(details: &impl Serialize) -> Result<Map<String, Value>, String> {
+        match serde_json::to_value(details) {
+            Ok(Value::Object(fields)) => Ok(fields),
+            Ok(_) => Err("the record of the guest needs named fields".into()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
 pub trait Ownership {
     /// A durable acknowledgment is required before creating or destroying resources.
     fn commit(&mut self, resource: &OwnedResource) -> Result<(), String>;
 }
+/// Connection with the agent of a guest, whatever carries it.
+pub trait Channel: Read + Write + Send {
+    /// Make the next reads and writes fail when `deadline` passes.
+    fn set_deadline(&mut self, deadline: Instant) -> io::Result<()>;
+    /// Return a handle with which another thread can end the connection.
+    fn closer(&self) -> io::Result<Box<dyn Disconnect>>;
+}
+
+/// Ends a connection. A read in progress then fails at once.
+pub trait Disconnect: Send {
+    fn disconnect(&self);
+}
+
+/// A connected socket, such as the VSOCK of a virtual machine.
+impl Channel for File {
+    fn set_deadline(&mut self, deadline: Instant) -> io::Result<()> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let seconds = left.as_millis().div_ceil(1000).max(1);
+        let timeout = libc::timeval {
+            tv_sec: seconds.min(u128::from(u32::MAX)) as libc::time_t,
+            tv_usec: 0,
+        };
+        for option in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+            // SAFETY: the pointer and the size describe `timeout`, which outlives the call.
+            let result = unsafe {
+                libc::setsockopt(
+                    self.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&raw const timeout).cast(),
+                    std::mem::size_of_val(&timeout) as libc::socklen_t,
+                )
+            };
+            if result != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    fn closer(&self) -> io::Result<Box<dyn Disconnect>> {
+        Ok(Box::new(self.try_clone()?))
+    }
+}
+
+impl Disconnect for File {
+    fn disconnect(&self) {
+        // SAFETY: the descriptor belongs to `self`. A closed connection only gives an error.
+        unsafe { libc::shutdown(self.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+}
+
 pub trait Guest: Send {
-    /// Return the authenticated VSOCK protocol stream.
-    ///
-    /// # Parameters
-    /// - `self`: active guest session.
-    fn channel(&mut self) -> &mut File;
+    /// Return the authenticated connection with the agent of the guest.
+    fn channel(&mut self) -> &mut dyn Channel;
     /// Return platform capabilities authenticated during guest handshake.
     ///
     /// # Parameters
@@ -353,6 +437,20 @@ pub trait SandboxProvider: Send + Sync {
         context: &PreparationContext,
         ownership: &mut dyn Ownership,
     ) -> Result<Baseline, String>;
+    /// Check the fields of a guest that only this provider knows, before they are saved.
+    ///
+    /// The engine has already checked the run, the student and the UUID.
+    ///
+    /// # Parameters
+    /// - `_resource`: record that is going to be saved.
+    /// - `_previous`: record of the same guest saved before, if there is one.
+    fn verify_ownership(
+        &self,
+        _resource: &OwnedResource,
+        _previous: Option<&OwnedResource>,
+    ) -> Result<(), String> {
+        Err("provider does not check the ownership of guests".into())
+    }
     /// Reconcile only the exact manifest-owned resource; never infer ownership from a name alone.
     ///
     /// # Parameters

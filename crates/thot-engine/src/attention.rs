@@ -2,8 +2,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use thot_core::run_files::ReasonCode;
+use thot_core::{on_demand::frozen::Node, run_files::ReasonCode};
 
 use crate::{grading::reports_infrastructure, recovery, sandbox_repository::on_demand::Expedient};
 
@@ -71,14 +70,12 @@ impl std::fmt::Display for Attention {
 /// count: the earlier test is listed when it is at fault.
 ///
 /// # Parameters
-/// - `plan`: frozen plan containing the ordered `nodes`.
+/// - `nodes`: tests of the plan, in order.
 /// - `student`: saved results of the student.
-pub(crate) fn needs_attention(plan: &Value, student: &Expedient) -> Vec<AttentionItem> {
-    plan["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|node| node["id"].as_str())
+pub(crate) fn needs_attention(nodes: &[Node], student: &Expedient) -> Vec<AttentionItem> {
+    nodes
+        .iter()
+        .map(|node| node.id.as_str())
         .filter_map(|test| {
             let reason_code = match recovery::latest_attempt(student, test) {
                 None => ReasonCode::InfrastructureFailure,
@@ -110,22 +107,18 @@ pub(crate) fn needs_attention(plan: &Value, student: &Expedient) -> Vec<Attentio
 /// - `run`: run directory containing the frozen plan and the student results.
 pub(crate) fn run_attention(run: &Path) -> Result<Attention> {
     let frozen = recovery::frozen(run)?;
-    let plan = &frozen["plan"];
     let students: BTreeMap<_, _> = recovery::history(run)?.students;
     let mut items = Vec::new();
-    for student in plan["students"]
-        .as_array()
-        .ok_or("frozen students missing")?
-    {
+    for student in &frozen.plan.students {
         // Nothing more is executed for a student who left the project.
-        if student[crate::retry::LEFT_PROJECT] == true {
+        if student.left_project {
             continue;
         }
-        let id = student["student_id"].as_str().ok_or("student ID missing")?;
+        let id = &student.student_id;
         let record = students
             .get(id)
             .ok_or_else(|| format!("saved results of student {id} are missing"))?;
-        items.extend(needs_attention(plan, record));
+        items.extend(needs_attention(&frozen.plan.nodes, record));
     }
     Ok(Attention::new(items))
 }

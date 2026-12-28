@@ -69,6 +69,13 @@ pub struct Operation {
     pub standalone_outputs: BTreeMap<String, crate::native_test::StandaloneOutput>,
 }
 
+impl Operation {
+    /// Tell whether a test program does it in the guest. Thot does the other ones itself.
+    pub fn is_program(&self) -> bool {
+        matches!(self.implementation.as_str(), "native" | "external")
+    }
+}
+
 /// A catalog implementation selected for one installed provider kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

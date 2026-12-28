@@ -189,6 +189,18 @@ impl SandboxProvider for DebianProvider {
     ) -> Result<(), String> {
         thot_provider_kvm::guest::reconcile(config, resource, run, cache, ownership)
     }
+    /// Check the paths of a Debian guest before they are saved.
+    ///
+    /// # Parameters
+    /// - `resource`: record that is going to be saved.
+    /// - `previous`: record of the same guest saved before, if there is one.
+    fn verify_ownership(
+        &self,
+        resource: &OwnedResource,
+        previous: Option<&OwnedResource>,
+    ) -> Result<(), String> {
+        thot_provider_kvm::resources::verify_ownership(resource, previous)
+    }
 }
 
 /// Run a host command with the configured deadline and the user libvirt URI.

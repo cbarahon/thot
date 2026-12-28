@@ -20,13 +20,19 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use serde_yaml::Value;
 use thot_core::{
-    on_demand::{self, Document, Installation, RelativePath, Result, validate_effective},
-    sandbox_contracts::planning::{InstallationCatalog, Operation, Platform, RiskCondition},
+    on_demand::{
+        self, Document, Installation, RelativePath, Result,
+        frozen::{Binding, Delivery, DeliveryKind, FrozenPlan, Node, SavedPlan, Source, Student},
+        validate_effective,
+    },
+    sandbox_contracts::planning::{
+        InstallationCatalog, Operation, ParameterKind, Platform, RiskCondition,
+    },
     sandbox_contracts::{
         ProviderKind,
         provider::{
-            FrozenPreparationScript, GuestNetwork, ImageRequest, ImageSource, ProviderSettings,
-            ResolvedImage,
+            FrozenPreparationScript, GuestNetwork, ImageRequest, ImageSource,
+            ProviderConfiguration, ProviderSettings, ResolvedImage,
         },
     },
     sandbox_protocol::{MAX_NATIVE_MODULE_BYTES, MAX_NATIVE_PLAN_BYTES},
@@ -36,8 +42,6 @@ use thot_core::run_files::FileReference;
 pub(crate) use thot_core::run_files::{evaluation_plan_snapshot, execution_plan_digest};
 
 use evaluation::Evaluation;
-use inputs::{Delivery, Source, Student};
-use workflow::Node;
 
 /// Content of the files named in a plan, by their location in the run.
 type PlanFiles = BTreeMap<RelativePath, Vec<u8>>;
@@ -70,12 +74,12 @@ impl CompiledPlan {
         &self,
         catalog: &Path,
         files: &Path,
-    ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
-        configuration_from_value(
-            &serde_json::to_value(self).map_err(|error| error.to_string())?["plan"],
-            catalog,
-            files,
-        )
+    ) -> Result<ProviderConfiguration> {
+        provider_configuration(&self.saved()?.plan, catalog, files)
+    }
+    /// Return the plan as it is read again from a run.
+    pub fn saved(&self) -> Result<SavedPlan> {
+        SavedPlan::new(serde_json::to_value(self).map_err(|error| error.to_string())?)
     }
     /// Write the project's programs and scripts used by the plan in a new private folder.
     ///
@@ -173,8 +177,9 @@ impl CompiledPlan {
     /// Every attempt may have to start the VM again, and has the full time of the test. The
     /// seconds needed to copy files, save results and remove the VM are not included.
     pub fn longest_student_time(&self) -> Duration {
-        let seconds = |value: &Value| value.as_u64().unwrap_or_default();
-        let boot = seconds(&self.plan.settings["runtime"]["guest_boot_timeout_seconds"]);
+        let boot = self.plan.settings["runtime"]["guest_boot_timeout_seconds"]
+            .as_u64()
+            .unwrap_or_default();
         Duration::from_secs(
             self.plan
                 .nodes
@@ -185,8 +190,8 @@ impl CompiledPlan {
                     } else {
                         boot
                     };
-                    let attempts = seconds(&node.settings["retries"]) + 1;
-                    attempts * (boot + seconds(&node.settings["timeout_seconds"]))
+                    let attempts = u64::from(node.settings.retries) + 1;
+                    attempts * (boot + node.settings.timeout_seconds)
                 })
                 .sum(),
         )
@@ -302,35 +307,27 @@ pub fn prepare_reevaluation(
     explicit: bool,
     group: Option<&str>,
     install: &Installation,
-    frozen: &JsonValue,
+    frozen: &SavedPlan,
 ) -> Result<ReevaluationCandidate> {
     let source = on_demand::resolve_candidate(path, explicit, group, install, None)?;
-    let frozen_plan = frozen
-        .get("plan")
-        .filter(|value| value.is_object())
-        .ok_or("saved run plan is missing")?;
-    let provider_id = frozen_plan["profile"]["kind"]
-        .as_str()
-        .ok_or("saved run provider identity is missing")?;
+    let frozen_plan = &frozen.document()["plan"];
+    let provider_id = frozen.plan.profile.kind.as_str();
     if source.profile.value["kind"].as_str() != Some(provider_id) {
         return Err("current project provider differs from the terminal run; use thot run to change providers".into());
     }
-    let operations: BTreeMap<String, Operation> =
-        serde_json::from_value(frozen_plan["operations"].clone())
-            .map_err(|error| format!("saved run operation contracts are invalid: {error}"))?;
     let deliveries = inputs::deliveries(&source.assessment.value)?;
     let (students, sources) = inputs::students(&source, &deliveries)?;
     // A run of some students is graded for those that are still in the roster.
-    let selected = crate::recovery::selection(frozen_plan)?;
+    let selected = &frozen.plan.selection;
     let students = students
         .into_iter()
-        .filter(|student| selected.is_empty() || selected.iter().any(|id| id == student.id()))
+        .filter(|student| selected.is_empty() || selected.contains(&student.student_id))
         .collect::<Vec<_>>();
     let nodes = workflow::compile(
         &source.assessment,
         &source.settings,
         &deliveries,
-        &operations,
+        &frozen.plan.operations,
         provider_id,
     )
     .map_err(|error| {
@@ -365,11 +362,11 @@ pub fn prepare_reevaluation(
     plan["nodes"] = serde_json::to_value(nodes).map_err(|error| error.to_string())?;
     plan["evaluation"] = serde_json::to_value(evaluation).map_err(|error| error.to_string())?;
 
-    let envelope = serde_json::json!({"schema_version": frozen["schema_version"], "digest": frozen["digest"], "plan": plan});
+    let envelope = serde_json::json!({"schema_version": frozen.document()["schema_version"], "digest": frozen.digest(), "plan": plan});
     let evaluation_digest = evaluation_plan_snapshot(&envelope)?.digest;
     let plan = envelope["plan"].clone();
     Ok(ReevaluationCandidate {
-        digest: frozen["digest"].as_str().unwrap_or_default().to_owned(),
+        digest: frozen.digest().to_owned(),
         evaluation_digest,
         plan,
     })
@@ -412,7 +409,7 @@ fn compile_resolved(
     } else {
         students
             .iter()
-            .map(|student| student.id().to_owned())
+            .map(|student| student.student_id.clone())
             .collect()
     };
 
@@ -863,46 +860,44 @@ pub(crate) mod tests;
 ///
 /// Directory delivery currently means a local directory copied through the transfer
 /// channel and extracted for an operation that declares a directory parameter.
-pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
-    let nodes = plan["nodes"].as_array().ok_or("frozen nodes missing")?;
-    for node in nodes {
-        let parameters = node["parameters"]
-            .as_object()
-            .ok_or("frozen node parameters missing")?;
-        for (parameter, binding) in parameters {
-            let Some(delivery) = binding["directory_delivery"].as_str() else {
+pub(crate) fn require_dispatchable_interfaces(plan: &FrozenPlan) -> Result<()> {
+    for node in &plan.nodes {
+        for (parameter, binding) in &node.parameters {
+            let Binding::DirectoryDelivery(delivery) = binding else {
                 continue;
             };
-            if plan["settings"]["platform"]["input_mode"] != "transfer" {
+            if plan.settings.platform.input_mode != "transfer" {
                 return Err(format!(
                     "directory delivery {delivery:?} requires transfer input mode"
                 ));
             }
-            if plan["deliveries"][delivery]["kind"] != "directory" {
+            if plan
+                .deliveries
+                .get(delivery)
+                .is_none_or(|role| role.kind != DeliveryKind::Directory)
+            {
                 return Err(format!(
                     "directory delivery binding {delivery:?} does not name a directory role"
                 ));
             }
-            let operation = node["operation"]
-                .as_str()
-                .and_then(|operation| plan["operations"].get(operation))
-                .ok_or("frozen operation missing for directory binding")?;
-            if operation["parameters"][parameter]["kind"] != "directory" {
+            if plan
+                .operation(node)?
+                .parameters
+                .get(parameter)
+                .is_none_or(|parameter| parameter.kind != ParameterKind::Directory)
+            {
                 return Err(format!(
                     "directory delivery binding {delivery:?} requires an operation directory parameter"
                 ));
             }
-            for student in plan["students"]
-                .as_array()
-                .ok_or("frozen students missing")?
-            {
-                let Some(assignment) = student["assignments"].get(delivery) else {
+            for student in &plan.students {
+                let Some(assignment) = student.assignments.get(delivery) else {
                     continue;
                 };
-                let source = assignment["source"]
-                    .as_str()
-                    .ok_or("assignment source missing")?;
-                if plan["sources"][source]["kind"] != "local" {
+                if !matches!(
+                    plan.sources.get(&assignment.source),
+                    Some(Source::Local { .. })
+                ) {
                     return Err(format!(
                         "directory delivery {delivery:?} currently requires a local source"
                     ));
@@ -914,25 +909,18 @@ pub(crate) fn require_dispatchable_interfaces(plan: &JsonValue) -> Result<()> {
 }
 
 /// List the files that a saved plan refers to.
-///
-/// # Parameters
-/// - `plan`: frozen plan.
-pub(crate) fn plan_files(plan: &JsonValue) -> Result<Vec<FileReference>> {
-    let programs = plan["operations"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(_, operation)| operation.get("project_executable"));
-    let scripts = plan["preparation_scripts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|script| &script["content"]);
+pub(crate) fn plan_files(plan: &FrozenPlan) -> Result<Vec<&FileReference>> {
+    let programs = plan
+        .operations
+        .values()
+        .filter_map(|operation| operation.project_executable.as_ref());
+    let scripts = plan
+        .preparation_scripts
+        .iter()
+        .map(|script| &script.content);
     programs
         .chain(scripts)
         .map(|reference| {
-            let reference: FileReference = serde_json::from_value(reference.clone())
-                .map_err(|error| format!("the plan has an invalid file reference: {error}"))?;
             if !reference.file.as_str().starts_with("files/") {
                 return Err(format!(
                     "{}: a file of the plan must be below files/",
@@ -947,20 +935,16 @@ pub(crate) fn plan_files(plan: &JsonValue) -> Result<Vec<FileReference>> {
 /// Read the image that a saved plan uses.
 ///
 /// Plans saved before images were chosen for each run have it in their profile.
-///
-/// # Parameters
-/// - `plan`: frozen plan.
-pub(crate) fn saved_image(plan: &JsonValue) -> Result<ResolvedImage> {
-    if let Some(image) = plan.get("image") {
-        return serde_json::from_value(image.clone())
-            .map_err(|error| format!("the image saved in the plan is invalid: {error}"));
+pub(crate) fn saved_image(plan: &FrozenPlan) -> Result<ResolvedImage> {
+    if let Some(image) = &plan.image {
+        return Ok(image.clone());
     }
-    let image = &plan["profile"]["image"];
-    match ["url", "sha512", "release"].map(|field| image[field].as_str()) {
-        [Some(url), Some(sha512), Some(version)] => Ok(ResolvedImage {
-            url: url.into(),
-            version: version.into(),
-            sha512: sha512.into(),
+    let image = &plan.profile.image;
+    match (&image.url, &image.sha512, &image.release) {
+        (Some(url), Some(sha512), Some(version)) => Ok(ResolvedImage {
+            url: url.clone(),
+            version: version.clone(),
+            sha512: sha512.clone(),
             source: ImageSource::ProjectUrl,
             notice: None,
         }),
@@ -968,174 +952,123 @@ pub(crate) fn saved_image(plan: &JsonValue) -> Result<ResolvedImage> {
     }
 }
 
+/// Return the guest network of a plan, after checking that it agrees with the settings.
+fn saved_guest_network(plan: &FrozenPlan) -> Result<GuestNetwork> {
+    let network = &plan.settings.platform.network;
+    let policy = network.student_tests.as_deref();
+    let named = network
+        .default
+        .as_deref()
+        .filter(|name| *name != "disconnected");
+    let uses_network = plan
+        .nodes
+        .iter()
+        .any(|node| is_network_operation(&node.operation));
+    let Some(saved) = &plan.guest_network else {
+        // Historical plans predate the frozen field. Reconstruct only their legacy
+        // disconnected or named isolated behavior from the frozen settings.
+        return match policy {
+            Some("internet") => Err(
+                "historical plan has an Internet request but no frozen guest network mode".into(),
+            ),
+            Some("allow") if uses_network => named
+                .map(|name| GuestNetwork::Isolated { name: name.into() })
+                .ok_or_else(|| {
+                    "historical network workflow has no configured isolated network".into()
+                }),
+            _ => Ok(GuestNetwork::Disabled),
+        };
+    };
+    match (saved, policy.unwrap_or("deny")) {
+        (GuestNetwork::UserNat, "internet") => {
+            if named.is_some()
+                || plan.settings.host.allow_internet == Some(false)
+                || plan.nodes.iter().any(|node| {
+                    matches!(
+                        node.operation.as_str(),
+                        "network/nmap" | "ssh/get_host_info"
+                    )
+                })
+            {
+                return Err(
+                    "frozen Internet network mode conflicts with settings or workflow".into(),
+                );
+            }
+        }
+        (GuestNetwork::Isolated { name }, "allow") => {
+            if network.default.as_ref() != Some(name) || !uses_network {
+                return Err(
+                    "frozen isolated network mode conflicts with settings or workflow".into(),
+                );
+            }
+        }
+        (GuestNetwork::Disabled, "deny" | "allow") if !uses_network => {}
+        _ => return Err("frozen guest network mode conflicts with settings".into()),
+    }
+    Ok(saved.clone())
+}
+
 /// Build provider configuration from a frozen plan or verified recovery snapshot.
 ///
 /// # Parameters
-/// - `plan`: serialized immutable plan containing the selected profile and settings.
+/// - `plan`: immutable plan containing the selected profile and settings.
 /// - `catalog`: folder with the installed programs. It is never read from the saved plan.
 /// - `files`: folder that contains the files named in the plan, normally the run.
-pub fn configuration_from_value(
-    plan: &serde_json::Value,
+pub fn provider_configuration(
+    plan: &FrozenPlan,
     catalog: &Path,
     files: &Path,
-) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
+) -> Result<ProviderConfiguration> {
     require_dispatchable_interfaces(plan)?;
-    let profile = &plan["profile"];
-    let settings = &plan["settings"];
-    let guest_network = if !plan["guest_network"].is_null() {
-        serde_json::from_value::<GuestNetwork>(plan["guest_network"].clone())
-            .map_err(|_| "frozen guest network mode is invalid")?
-    } else {
-        // Historical plans predate the frozen field. Reconstruct only their legacy
-        // disconnected or named isolated behavior from the frozen settings.
-        if settings["platform"]["network"]["student_tests"].as_str() == Some("internet") {
-            return Err(
-                "historical plan has an Internet request but no frozen guest network mode".into(),
-            );
-        }
-        let legacy_network_operation = plan["nodes"].as_array().is_some_and(|nodes| {
-            nodes
-                .iter()
-                .any(|node| node["operation"].as_str().is_some_and(is_network_operation))
-        });
-        if settings["platform"]["network"]["student_tests"].as_str() == Some("allow")
-            && legacy_network_operation
-        {
-            let name = settings["platform"]["network"]["default"]
-                .as_str()
-                .filter(|name| *name != "disconnected")
-                .ok_or("historical network workflow has no configured isolated network")?;
-            GuestNetwork::Isolated { name: name.into() }
-        } else {
-            GuestNetwork::Disabled
-        }
-    };
-    if !plan["guest_network"].is_null() {
-        let nodes = plan["nodes"]
-            .as_array()
-            .ok_or("frozen workflow nodes are invalid")?;
-        let effective = settings["platform"]["network"]["student_tests"]
-            .as_str()
-            .unwrap_or("deny");
-        match (&guest_network, effective) {
-            (GuestNetwork::UserNat, "internet") => {
-                if settings["platform"]["network"]["default"]
-                    .as_str()
-                    .is_some_and(|name| name != "disconnected")
-                    || settings["host"]["allow_internet"] == false
-                    || nodes.iter().any(|node| {
-                        matches!(
-                            node["operation"].as_str(),
-                            Some("network/nmap" | "ssh/get_host_info")
-                        )
-                    })
-                {
-                    return Err(
-                        "frozen Internet network mode conflicts with settings or workflow".into(),
-                    );
-                }
-            }
-            (GuestNetwork::Isolated { name }, "allow") => {
-                if settings["platform"]["network"]["default"].as_str() != Some(name)
-                    || !nodes
-                        .iter()
-                        .any(|node| node["operation"].as_str().is_some_and(is_network_operation))
-                {
-                    return Err(
-                        "frozen isolated network mode conflicts with settings or workflow".into(),
-                    );
-                }
-            }
-            (GuestNetwork::Disabled, "deny" | "allow")
-                if !nodes
-                    .iter()
-                    .any(|node| node["operation"].as_str().is_some_and(is_network_operation)) => {}
-            _ => return Err("frozen guest network mode conflicts with settings".into()),
-        }
-    }
+    let guest_network = saved_guest_network(plan)?;
     let image = saved_image(plan)?;
-    let resources = &settings["platform"]["resources"];
-    let mut packages: Vec<String> = profile
-        .get("template_packages")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|value| value.as_str().unwrap().to_owned())
-        .collect();
-    packages.extend(
-        settings["platform"]["preparation"]["packages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_str().unwrap().to_owned()),
-    );
-    if let Some(added) = plan.get("test_packages") {
-        packages.extend(
-            serde_json::from_value::<BTreeSet<String>>(added.clone())
-                .map_err(|error| format!("saved test packages are invalid: {error}"))?,
-        );
-    }
-    let kind_id = profile["kind"]
-        .as_str()
-        .ok_or("frozen provider kind missing")?;
-    let kind = ProviderKind::from_id(kind_id).map_err(|error| error.to_string())?;
+    let settings = &plan.settings;
+    let platform = &settings.platform;
+    let kind = ProviderKind::from_id(&plan.profile.kind).map_err(|error| error.to_string())?;
     let provider_settings = match kind {
         ProviderKind::KvmAlpine => ProviderSettings::Alpine { no_kvmapf: true },
         ProviderKind::KvmDebian => ProviderSettings::Debian {
             nested_libvirt: true,
         },
-        _ => return Err(format!("provider {kind_id} has no qualified configuration")),
+        _ => {
+            return Err(format!(
+                "provider {} has no qualified configuration",
+                plan.profile.kind
+            ));
+        }
     };
-    Ok(
-        thot_core::sandbox_contracts::provider::ProviderConfiguration {
-            kind,
-            provider_settings,
-            image,
-            cpus: resources["cpus"].as_u64().unwrap() as u32,
-            memory_mib: resources["memory_mib"].as_u64().unwrap() as u32,
-            disk_gib: resources["disk_gib"].as_u64().unwrap() as u32,
-            packages,
-            agent: catalog.join(
-                plan["platform"]["agent"]["package"]
-                    .as_str()
-                    .ok_or("frozen agent package missing")?,
-            ),
-            agent_sha256: plan["platform"]["agent"]["sha256"]
-                .as_str()
-                .ok_or("frozen agent identity missing")?
-                .into(),
-            build: plan["platform"]["provider"]["build"]
-                .as_str()
-                .ok_or("frozen build missing")?
-                .into(),
-            host_timeout_seconds: settings["runtime"]["host_command_timeout_seconds"]
-                .as_u64()
-                .unwrap() as u32,
-            preparation_timeout_seconds: settings["platform"]["preparation"]["timeout_seconds"]
-                .as_u64()
-                .unwrap() as u32,
-            guest_boot_timeout_seconds: settings["runtime"]["guest_boot_timeout_seconds"]
-                .as_u64()
-                .unwrap() as u32,
-            guest_network,
-            firmware: profile["firmware"].as_str().unwrap_or("bios").into(),
-            input_mode: settings["platform"]["input_mode"]
-                .as_str()
-                .unwrap_or("transfer")
-                .into(),
-            allow_sharing: settings["host"]["allow_sharing"].as_bool().unwrap_or(false),
-            network_mappings: settings["platform"]["network"]["mappings"]
-                .as_object()
-                .map(|mappings| {
-                    mappings
-                        .iter()
-                        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            preparation_scripts: serde_json::from_value(plan["preparation_scripts"].clone())
-                .map_err(|error| format!("saved preparation scripts are invalid: {error}"))?,
-            files: files.to_owned(),
-        },
-    )
+    Ok(ProviderConfiguration {
+        kind,
+        provider_settings,
+        image,
+        cpus: platform.resources.cpus,
+        memory_mib: platform.resources.memory_mib,
+        disk_gib: platform.resources.disk_gib,
+        packages: [
+            &plan.profile.template_packages,
+            &platform.preparation.packages,
+            &plan.test_packages,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect(),
+        agent: catalog.join(&plan.platform.agent.package),
+        agent_sha256: plan.platform.agent.sha256.clone(),
+        build: plan.platform.provider.build.clone(),
+        host_timeout_seconds: settings.runtime.host_command_timeout_seconds,
+        preparation_timeout_seconds: platform.preparation.timeout_seconds,
+        guest_boot_timeout_seconds: settings.runtime.guest_boot_timeout_seconds,
+        guest_network,
+        firmware: plan
+            .profile
+            .firmware
+            .clone()
+            .unwrap_or_else(|| "bios".into()),
+        input_mode: platform.input_mode.clone(),
+        allow_sharing: settings.host.allow_sharing,
+        network_mappings: platform.network.mappings.clone(),
+        preparation_scripts: plan.preparation_scripts.clone(),
+        files: files.to_owned(),
+    })
 }

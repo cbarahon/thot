@@ -14,7 +14,10 @@ use std::{
     fs,
     path::Path,
 };
-use thot_core::native_test::RESERVED_EXIT_CODES;
+use thot_core::{
+    native_test::RESERVED_EXIT_CODES,
+    on_demand::frozen::{ACQUIRE, FrozenPlan},
+};
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,7 +152,7 @@ pub fn plan_digests(run: &Path) -> Result<(String, String)> {
     let frozen = crate::recovery::frozen(run)?;
     let evaluation = evaluation_plan(run)?;
     Ok((
-        crate::recovery::execution_digest(&frozen)?,
+        frozen.digest().to_owned(),
         evaluation["digest"]
             .as_str()
             .ok_or("evaluation plan digest missing")?
@@ -250,7 +253,7 @@ fn evaluate_run_mode(
     };
     let rules: Evaluation = serde_json::from_value(evaluation["rules"].clone())
         .map_err(|e| format!("frozen evaluation: {e}"))?;
-    let execution_digest = crate::recovery::execution_digest(&frozen)?;
+    let execution_digest = frozen.digest().to_owned();
     let evaluation_digest = evaluation["digest"]
         .as_str()
         .ok_or("evaluation plan digest missing")?;
@@ -271,7 +274,7 @@ fn evaluate_run_mode(
         }
         None => match repository::revision_roster(run, active.as_ref())? {
             Some(roster) => roster,
-            None => serde_json::from_value(frozen["plan"]["students"].clone())
+            None => serde_json::from_value(frozen.document()["plan"]["students"].clone())
                 .map_err(|error| format!("frozen students: {error}"))?,
         },
     };
@@ -287,7 +290,7 @@ fn evaluate_run_mode(
         .map(|(student, row)| {
             evaluate(
                 run,
-                &frozen["plan"],
+                &frozen.plan,
                 &execution_digest,
                 evaluation_digest,
                 &rules,
@@ -301,7 +304,7 @@ fn evaluate_run_mode(
 #[allow(clippy::too_many_arguments)]
 fn evaluate(
     run: &Path,
-    plan: &Value,
+    plan: &FrozenPlan,
     execution_digest: &str,
     evaluation_digest: &str,
     rules: &Evaluation,
@@ -443,13 +446,10 @@ fn evaluate(
         grades.insert(id.clone(), result);
     }
     let mut missing_deliveries = BTreeSet::new();
-    for node in plan["nodes"].as_array().ok_or("frozen nodes missing")? {
-        let Some(id) = node["id"].as_str() else {
-            continue;
-        };
-        if node["operation"] == "delivery/acquire"
-            && latest(student, id).is_some_and(|a| a.outcome == "missing")
-            && let Some(delivery) = node["parameters"]["delivery"]["delivery_id"].as_str()
+    for node in &plan.nodes {
+        if node.operation == ACQUIRE
+            && latest(student, &node.id).is_some_and(|attempt| attempt.outcome == "missing")
+            && let Some(delivery) = node.delivery()
         {
             missing_deliveries.insert(delivery.into());
         }
@@ -473,7 +473,7 @@ fn evaluate(
 /// Output that cannot be read gives 0. The mark is pending only without a usable result.
 fn formula_mark(
     run: &Path,
-    plan: &Value,
+    plan: &FrozenPlan,
     student: &Expedient,
     properties: &Value,
     rule: &Mark,
@@ -690,7 +690,7 @@ fn reference(test: &str, attempt: &Attempt, stream: Option<Stream>) -> Evidence 
 /// - `review`: saved instructor decision for this check, if one exists.
 fn check(
     run: &Path,
-    plan: &Value,
+    plan: &FrozenPlan,
     student: &Expedient,
     properties: &Value,
     rule: &Check,
@@ -972,7 +972,7 @@ fn has_result(attempt: &Attempt) -> bool {
 /// - `test`: test whose missing success must be explained.
 /// - `seen`: tests already being followed, to detect a cycle.
 fn blocking_cause(
-    plan: &Value,
+    plan: &FrozenPlan,
     student: &Expedient,
     test: &str,
     seen: &mut BTreeSet<String>,
@@ -981,8 +981,7 @@ fn blocking_cause(
     if !seen.insert(test.into()) {
         return infrastructure(format!("{test}: invalid frozen dependency cycle"));
     }
-    let nodes = plan["nodes"].as_array().map_or(&[][..], Vec::as_slice);
-    let node = nodes.iter().find(|node| node["id"] == test);
+    let node = plan.node(test);
     let cause = match latest(student, test) {
         None => infrastructure(format!("{test}: committed observation missing")),
         Some(attempt) if attempt.outcome == "missing" => Some((
@@ -999,11 +998,11 @@ fn blocking_cause(
                 }
             };
             if let Some(node) = node {
-                for dependency in crate::execution::required_tests(nodes, node) {
+                for dependency in node.required_tests(&plan.nodes) {
                     consider(blocking_cause(plan, student, dependency, seen));
                 }
                 // A source of values blocks a test only when the infrastructure lost it.
-                for source in crate::execution::value_sources(node) {
+                for source in node.value_sources() {
                     consider(
                         blocking_cause(plan, student, source, seen)
                             .filter(|(cause, _)| *cause == Cause::Infrastructure),
@@ -1030,8 +1029,8 @@ fn blocking_cause(
         }
         Some(attempt) => {
             let acquisition_reason = node
-                .filter(|node| node["operation"] == "delivery/acquire")
-                .and_then(|node| node["parameters"]["delivery"]["delivery_id"].as_str())
+                .filter(|node| node.operation == ACQUIRE)
+                .and_then(|node| node.delivery())
                 .and_then(|delivery| student.availability.get(delivery))
                 .and_then(|availability| availability.reason.as_deref());
             let reason = acquisition_reason
@@ -1049,7 +1048,7 @@ fn blocking_cause(
 
 /// Give the result of a check on a test that has no result of its own.
 fn causes(
-    plan: &Value,
+    plan: &FrozenPlan,
     student: &Expedient,
     test: &str,
     seen: &mut BTreeSet<String>,

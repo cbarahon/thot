@@ -727,8 +727,7 @@ fn planned_image(plan: &mut thot_engine::planning::CompiledPlan) -> String {
 
 /// Read the image of a run, once its plan has been saved.
 fn saved_image(run: &Path) -> Option<thot_core::sandbox_contracts::provider::ResolvedImage> {
-    let plan = thot_engine::recovery::frozen(run).ok()?;
-    serde_json::from_value(plan["plan"]["image"].clone()).ok()
+    thot_engine::recovery::frozen(run).ok()?.plan.image.clone()
 }
 
 /// List the prepared systems, with the space that they take and when they were last used.
