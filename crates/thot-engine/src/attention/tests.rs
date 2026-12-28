@@ -33,8 +33,8 @@ fn student(tests: &[(&str, &[SavedAttempt])]) -> Expedient {
     .unwrap()
 }
 
-fn plan(tests: &[&str]) -> Value {
-    json!({"nodes": tests.iter().map(|id| json!({"id":id})).collect::<Vec<_>>()})
+fn plan(tests: &[&str]) -> Vec<Node> {
+    crate::test_plan::nodes(tests.iter().map(|id| json!({ "id": id })).collect())
 }
 
 #[test]

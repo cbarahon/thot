@@ -17,6 +17,7 @@ use thot_core::{
         },
     },
 };
+use thot_provider_kvm::resources::KvmResource;
 
 #[derive(Default)]
 struct Journal(Vec<String>);
@@ -101,16 +102,19 @@ esac"#,
         project_id: "project".into(),
         platform_id: "alpine".into(),
         provider: Some(ProviderKind::KvmAlpine),
-        share_identity: None,
         student_id: "student".into(),
-        domain: format!("thot-{id}"),
         uuid: id.clone(),
-        overlay: saved(format!("runtime/overlays/{id}/disk.qcow2")),
-        baseline: saved(format!("alpine/{key}/baseline.qcow2")),
-        cache_key: key.clone(),
-        cache_lease: saved(format!("alpine/leases/{key}/{id}.json")),
-        seed: saved(format!("runtime/overlays/{id}/seed.iso")),
         state: "active".into(),
+        details: OwnedResource::fields(&KvmResource {
+            share_identity: None,
+            domain: format!("thot-{id}"),
+            overlay: saved(format!("runtime/overlays/{id}/disk.qcow2")),
+            baseline: saved(format!("alpine/{key}/baseline.qcow2")),
+            cache_key: key.clone(),
+            cache_lease: saved(format!("alpine/leases/{key}/{id}.json")),
+            seed: saved(format!("runtime/overlays/{id}/seed.iso")),
+        })
+        .unwrap(),
     };
     let before = root.join("before/runs/run_test");
     for (folder, file) in [(id.as_str(), "disk.qcow2"), ("not-owned", "keep")] {

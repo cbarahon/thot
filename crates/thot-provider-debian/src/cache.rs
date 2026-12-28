@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use thot_core::sandbox_contracts::provider::*;
+use thot_provider_kvm::resources::KvmBaseline;
 
 /// Cache schema for Debian image customization behavior that changes baseline bytes.
 const BASELINE_BUILDER_REVISION: &str = "debian-baseline-v8";
@@ -288,11 +289,11 @@ pub fn prepare(
         .map_err(|e| e.to_string())?;
     lease.lock_shared().map_err(|e| e.to_string())?;
     thot_provider_kvm::images::record_prepared(&root, &config.image)?;
-    Ok(Baseline {
-        key,
+    let baseline = KvmBaseline {
         disk: target.join("baseline.qcow2"),
         lease,
-    })
+    };
+    Ok(baseline.shared(key))
 }
 
 /// Verify that the Debian cache root is an owned, private directory.

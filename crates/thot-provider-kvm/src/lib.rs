@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod guest;
 pub mod images;
+pub mod resources;
 pub mod transfer;
 pub mod vsock;
 

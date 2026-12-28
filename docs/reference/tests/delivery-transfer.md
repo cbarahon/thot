@@ -1,6 +1,6 @@
 # `delivery/transfer`
 
-[Tests reference and shared settings](../tests-reference.md) · [Implementation](../../../crates/thot-engine/src/execution.rs)
+[Tests reference and shared settings](../tests-reference.md) · [Implementation](../../../crates/thot-engine/src/execution/handlers/deliveries.rs)
 
 Engine operation on `kvm-alpine` and `kvm-debian`.
 

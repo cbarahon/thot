@@ -180,7 +180,15 @@ impl Fixture {
     ) -> thot_core::sandbox_contracts::provider::ProviderConfiguration {
         let mut plan = serde_json::to_value(plan).unwrap()["plan"].take();
         plan["image"] = json!(test_image());
-        configuration_from_value(&plan, self.catalog(), &self.root).unwrap()
+        self.saved_configuration(&plan).unwrap()
+    }
+
+    /// Resolve the configuration of a saved plan.
+    fn saved_configuration(
+        &self,
+        plan: &JsonValue,
+    ) -> Result<thot_core::sandbox_contracts::provider::ProviderConfiguration> {
+        provider_configuration(&FrozenPlan::read(plan)?, self.catalog(), &self.root)
     }
 
     pub(crate) fn configure_standalone_bash(&self) {
@@ -476,8 +484,7 @@ fn resumed_run_keeps_its_image() {
     // A resumed run reads its image from the saved plan, whose digest protects it.
     let saved = serde_json::to_value(&plan).unwrap();
     assert_eq!(execution_plan_digest(&saved).unwrap(), plan.digest());
-    let resumed =
-        |plan: &JsonValue| configuration_from_value(plan, fixture.catalog(), &fixture.root);
+    let resumed = |plan: &JsonValue| fixture.saved_configuration(plan);
     assert_eq!(resumed(&saved["plan"]).unwrap().image, test_image());
     let mut changed = saved.clone();
     changed["plan"]["image"]["sha512"] = json!("b".repeat(128));
@@ -751,7 +758,8 @@ fn invalid_frozen_script_is_an_error() {
     let mut plan = serde_json::to_value(fixture.compile().unwrap()).unwrap()["plan"].take();
     plan["image"] = json!(test_image());
     let configuration = |plan: &JsonValue| {
-        configuration_from_value(plan, fixture.catalog(), &fixture.root)
+        fixture
+            .saved_configuration(plan)
             .map(|configuration| configuration.preparation_scripts.len())
     };
     assert_eq!(configuration(&plan), Ok(0));
@@ -761,7 +769,7 @@ fn invalid_frozen_script_is_an_error() {
         "bytes":[35, 33], "origin":"definition/assessment.yaml"
     }]);
     let error = configuration(&plan).unwrap_err();
-    assert!(error.contains("preparation scripts are invalid"), "{error}");
+    assert!(error.contains("the saved plan is not valid"), "{error}");
 }
 
 #[test]
@@ -821,10 +829,7 @@ fn precedence_origins_and_yaml_composition_are_enforced() {
     )
     .unwrap();
     let plan = fixture.compile().unwrap();
-    assert_eq!(
-        plan.plan.nodes[2].settings["timeout_seconds"].as_u64(),
-        Some(200)
-    );
+    assert_eq!(plan.plan.nodes[2].settings.timeout_seconds, 200);
     let origins = &plan.plan.nodes[2].origins;
     assert_eq!(
         origins["timeout_seconds"],
@@ -1003,25 +1008,25 @@ checks:
         "validation executed a project payload on the host"
     );
     let frozen = serde_json::to_value(&compiled).unwrap();
+    let typed = FrozenPlan::read(&frozen["plan"]).unwrap();
     fs::write(&executable, b"changed after compilation").unwrap();
     let staged = fixture.root.join("staged");
     compiled.stage_files(&staged).unwrap();
-    crate::recovery::verify_tools(&frozen, fixture.catalog(), &staged).unwrap();
+    crate::recovery::verify_tools(&typed, fixture.catalog(), &staged).unwrap();
     let plan = &frozen["plan"];
     let node = plan["nodes"].as_array().unwrap().last().unwrap();
-    let operation = &plan["operations"]["extern/summary"];
     assert_eq!(
         node["parameters"]["input"],
         json!({"file_delivery":"script"})
     );
-    assert!(require_dispatchable_interfaces(plan).is_ok());
-    crate::recovery::verify_tools(&frozen, fixture.catalog(), &staged).unwrap();
+    assert!(require_dispatchable_interfaces(&typed).is_ok());
+    crate::recovery::verify_tools(&typed, fixture.catalog(), &staged).unwrap();
     let parameters = json!({
         "input":"/work/answer file","label":["Part A","-draft"],"min_lines":2,"strict":false
     });
     let args = crate::execution::standalone_arguments(
-        operation,
-        node,
+        &typed.operations["extern/summary"],
+        &typed.nodes.last().unwrap().flags,
         parameters.as_object().unwrap(),
         &Default::default(),
         Some("/run/thot/outputs/attempts/run-student-01-count-lines-1"),
@@ -1046,7 +1051,7 @@ checks:
             "/run/thot/outputs/attempts/run-student-01-count-lines-1"
         ]
     );
-    let digest = crate::recovery::execution_digest(&frozen).unwrap();
+    let digest = execution_plan_digest(&frozen).unwrap();
     for (field, replacement) in [
         ("/plan/nodes/5/flags", json!(["c", "h"])),
         (
@@ -1060,9 +1065,10 @@ checks:
     ] {
         let mut changed = frozen.clone();
         *changed.pointer_mut(field).unwrap() = replacement;
-        assert_ne!(crate::recovery::execution_digest(&changed).unwrap(), digest);
+        assert_ne!(execution_plan_digest(&changed).unwrap(), digest);
+        let typed = FrozenPlan::read(&changed["plan"]).unwrap();
         if field.ends_with("project_executable") || field.ends_with("interface") {
-            assert!(crate::recovery::verify_tools(&changed, fixture.catalog(), &staged).is_err());
+            assert!(crate::recovery::verify_tools(&typed, fixture.catalog(), &staged).is_err());
         }
     }
 
@@ -1146,12 +1152,14 @@ checks:
     );
     assert_eq!(plan["deliveries"]["tree"]["kind"], "directory");
     assert_eq!(node["requires"], json!([{"test":"transfer-tree"}]));
-    assert!(require_dispatchable_interfaces(plan).is_ok());
+    let dispatchable =
+        |plan: &JsonValue| require_dispatchable_interfaces(&FrozenPlan::read(plan).unwrap());
+    assert!(dispatchable(plan).is_ok());
 
     let mut shared_input = plan.clone();
     shared_input["settings"]["platform"]["input_mode"] = json!("share");
     assert!(
-        require_dispatchable_interfaces(&shared_input)
+        dispatchable(&shared_input)
             .unwrap_err()
             .contains("transfer input mode")
     );
@@ -1161,9 +1169,10 @@ checks:
         .as_str()
         .unwrap()
         .to_owned();
-    drive_source["sources"][&source]["kind"] = json!("gdrive");
+    drive_source["sources"][&source] =
+        json!({"kind":"gdrive", "folder_url":"https://drive.google.com/drive/folders/example"});
     assert!(
-        require_dispatchable_interfaces(&drive_source)
+        dispatchable(&drive_source)
             .unwrap_err()
             .contains("local source")
     );
@@ -1172,18 +1181,18 @@ checks:
     wrong_parameter_kind["operations"]["extern/tree-reader"]["parameters"]["input"]["kind"] =
         json!("file");
     assert!(
-        require_dispatchable_interfaces(&wrong_parameter_kind)
+        dispatchable(&wrong_parameter_kind)
             .unwrap_err()
             .contains("operation directory parameter")
     );
 
     let mut unused_directory = plan.clone();
-    unused_directory["deliveries"]["unused-tree"] = json!({"kind":"directory"});
-    assert!(require_dispatchable_interfaces(&unused_directory).is_ok());
+    unused_directory["deliveries"]["unused-tree"] = json!({"kind":"directory", "required":false});
+    assert!(dispatchable(&unused_directory).is_ok());
 
     let args = crate::execution::standalone_arguments(
-        &plan["operations"]["extern/tree-reader"],
-        node,
+        &FrozenPlan::read(plan).unwrap().operations["extern/tree-reader"],
+        &[],
         &json!({"input":"/work/.thot/inputs/tree","label":"a folder"})
             .as_object()
             .unwrap()
@@ -1352,8 +1361,8 @@ checks:
         .unwrap();
     let parameters = json!({"boot_capture":true, "name":"demo vm"});
     let args = crate::execution::standalone_arguments(
-        &json!(boot),
-        &json!({}),
+        &boot,
+        &[],
         parameters.as_object().unwrap(),
         &Default::default(),
         Some("/work/output"),
@@ -1489,21 +1498,17 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
         )
         .unwrap();
     }
-    let frozen = serde_json::to_value(fixture.compile().unwrap()).unwrap();
-    let plan = &frozen["plan"];
-    let counts = plan["students"]
-        .as_array()
-        .unwrap()
+    let plan = fixture.compile().unwrap().saved().unwrap().plan;
+    let counts = plan
+        .students
         .iter()
         .map(|student| {
-            plan["nodes"]
-                .as_array()
-                .unwrap()
+            plan.nodes
                 .iter()
                 .filter(|node| {
                     crate::execution::student_bindings(
-                        &node["parameters"],
-                        &plan["operations"][node["operation"].as_str().unwrap()],
+                        &node.parameters,
+                        plan.operation(node).unwrap(),
                         student,
                     )
                     .is_ok()
@@ -1511,7 +1516,7 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
                 .count()
         })
         .collect::<Vec<_>>();
-    assert_eq!(counts, vec![16; plan["students"].as_array().unwrap().len()]);
+    assert_eq!(counts, vec![16; plan.students.len()]);
 }
 
 #[test]
@@ -1607,19 +1612,21 @@ fn unknown_student_is_rejected_before_a_run_is_created() {
 #[test]
 fn reevaluation_keeps_the_student_selection() {
     let fixture = Fixture::new();
-    let frozen = serde_json::to_value(
-        prepare_run(
-            &fixture.root,
-            true,
-            None,
-            &["student-03".to_owned()],
-            &fixture.install,
-        )
-        .unwrap(),
+    let frozen = prepare_run(
+        &fixture.root,
+        true,
+        None,
+        &["student-03".to_owned()],
+        &fixture.install,
     )
+    .unwrap()
+    .saved()
     .unwrap();
     let candidate =
         prepare_reevaluation(&fixture.root, true, None, &fixture.install, &frozen).unwrap();
     let candidate = serde_json::to_value(candidate).unwrap();
-    assert_eq!(candidate["plan"]["students"], frozen["plan"]["students"]);
+    assert_eq!(
+        candidate["plan"]["students"],
+        frozen.document()["plan"]["students"]
+    );
 }

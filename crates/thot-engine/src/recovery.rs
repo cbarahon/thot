@@ -13,11 +13,11 @@ use std::{
     path::Path,
 };
 use thot_core::{
-    run_files::FileReference,
-    sandbox_contracts::{
-        planning::{Binary, verify_binary},
-        provider::*,
+    on_demand::{
+        frozen::{FrozenPlan, Node, Requirement, SavedPlan},
+        standalone::Interface,
     },
+    sandbox_contracts::{planning::verify_binary, provider::*},
     sandbox_protocol::MAX_NATIVE_MODULE_BYTES,
 };
 type Result<T> = std::result::Result<T, String>;
@@ -47,7 +47,7 @@ pub enum ResumeStep {
 /// results are reused.
 ///
 /// # Parameters
-/// - `plan`: frozen plan object containing the ordered `nodes` array.
+/// - `nodes`: tests of the plan, in order.
 /// - `student_id`: student to execute.
 /// - `student`: saved results, if there are any.
 /// - `retry`: retry in progress, which limits the work to its steps.
@@ -55,44 +55,39 @@ pub enum ResumeStep {
 /// # Returns
 /// One step per plan node, in plan order.
 pub fn resume_steps(
-    plan: &Value,
+    nodes: &[Node],
     student_id: &str,
     student: Option<&Expedient>,
     retry: Option<&RetryRecord>,
 ) -> Result<Vec<ResumeStep>> {
-    let nodes = plan["nodes"]
-        .as_array()
-        .ok_or("frozen plan nodes missing")?;
     let asked = retry.map(|retry| asked_after(retry, student_id));
     let mut unfinished = BTreeSet::new();
     for node in nodes {
-        let id = node["id"].as_str().ok_or("frozen node ID missing")?;
         let after = match &asked {
             None => 0,
-            Some(asked) => match asked.get(id) {
+            Some(asked) => match asked.get(node.id.as_str()) {
                 Some(after) => *after,
                 None => continue,
             },
         };
         let finished = student
-            .and_then(|student| newest_attempt(student, id))
+            .and_then(|student| newest_attempt(student, &node.id))
             .is_some_and(|attempt| {
                 attempt.number > after
                     && !["interrupted", "cancelled"].contains(&attempt.outcome.as_str())
             });
         if !finished {
-            unfinished.insert(id.to_owned());
+            unfinished.insert(node.id.clone());
         }
     }
     let execute = crate::retry::with_required(nodes, &unfinished)?;
     Ok(nodes
         .iter()
         .map(|node| {
-            let id = node["id"].as_str().unwrap_or_default();
             let imported = || {
-                node["operation"] == "libvirt/import_ova"
+                crate::execution::workspace(&node.operation) == crate::execution::Workspace::Created
                     && student
-                        .and_then(|student| latest_attempt(student, id))
+                        .and_then(|student| latest_attempt(student, &node.id))
                         .is_some_and(|attempt| {
                             crate::sandbox_requirements::successful(
                                 &attempt.outcome,
@@ -100,7 +95,7 @@ pub fn resume_steps(
                             )
                         })
             };
-            if !execute.iter().any(|test| test == id) {
+            if !execute.contains(&node.id) {
                 ResumeStep::Reuse
             } else if imported() {
                 ResumeStep::RebuildWorkspace
@@ -122,53 +117,25 @@ pub(crate) fn asked_after<'a>(retry: &'a RetryRecord, student_id: &str) -> BTree
         .collect()
 }
 
-/// Determine whether a node depends directly or transitively on an earlier plan node.
+/// Tell whether a test requires another one, directly or through other tests.
 ///
 /// # Parameters
-/// - `candidate`: node index whose prerequisites are inspected.
-/// - `target`: node index being searched for in the dependency chain.
-/// - `nodes`: ordered frozen plan nodes.
-/// - `ids`: lookup from node identity to its plan index.
-fn depends_on(
-    candidate: usize,
-    target: usize,
-    nodes: &[Value],
-    ids: &BTreeMap<&str, usize>,
-) -> bool {
-    let Some(requirements) = nodes[candidate]["requires"].as_array() else {
+/// - `nodes`: tests of the plan, in order.
+/// - `candidate`: test whose `requires` are followed.
+/// - `target`: test to find.
+pub(crate) fn depends_on_node(nodes: &[Node], candidate: &str, target: &str) -> bool {
+    let position = |test: &str| nodes.iter().position(|node| node.id == test);
+    let Some(index) = position(candidate) else {
         return false;
     };
-    requirements.iter().any(|requirement| {
-        let dependency = requirement
-            .as_str()
-            .or_else(|| requirement.get("test").and_then(Value::as_str));
-        dependency
-            .and_then(|id| ids.get(id).copied())
-            .is_some_and(|index| {
-                index == target || (index < candidate && depends_on(index, target, nodes, ids))
-            })
+    nodes[index].requires.iter().any(|requirement| {
+        let Requirement::Test(test) = requirement else {
+            return false;
+        };
+        test == target && position(test).is_some()
+            || position(test).is_some_and(|earlier| earlier < index)
+                && depends_on_node(nodes, test, target)
     })
-}
-
-/// Determine whether a frozen node depends transitively on a named ancestor.
-///
-/// # Parameters
-/// - `nodes`: ordered workflow nodes from the frozen plan.
-/// - `candidate`: node identity whose prerequisite chain is inspected.
-/// - `target`: ancestor identity being searched for.
-pub(crate) fn depends_on_node(nodes: &[Value], candidate: &str, target: &str) -> bool {
-    let ids = nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, node)| node["id"].as_str().map(|id| (id, index)))
-        .collect::<BTreeMap<_, _>>();
-    let Some(candidate) = ids.get(candidate).copied() else {
-        return false;
-    };
-    let Some(target) = ids.get(target).copied() else {
-        return false;
-    };
-    depends_on(candidate, target, nodes, &ids)
 }
 
 /// Return the attempt that gives the result of a test: the newest one that was not lost.
@@ -218,19 +185,11 @@ pub fn history(run: &Path) -> Result<History> {
         retry: repository::retries(run)?.pop(),
     })
 }
-/// Return the normalized execution digest for a frozen execution plan.
-///
-/// # Parameters
-/// - `frozen`: frozen run-plan envelope.
-pub(crate) fn execution_digest(frozen: &Value) -> Result<String> {
-    crate::planning::execution_plan_digest(frozen)
-}
-
 /// Read and validate the run's immutable execution-plan snapshot.
 ///
 /// # Parameters
 /// - `run`: run directory containing the frozen plan snapshot.
-pub fn frozen(run: &Path) -> Result<Value> {
+pub fn frozen(run: &Path) -> Result<SavedPlan> {
     let value: Value = serde_yaml::from_slice(
         &fs::read(run.join("snapshots/effective-plan.yaml")).map_err(|e| e.to_string())?,
     )
@@ -240,45 +199,28 @@ pub fn frozen(run: &Path) -> Result<Value> {
         thot_core::run_files::RUN_PLAN_SCHEMA,
         run,
     )?;
-    if value["digest"].as_str() != Some(&execution_digest(&value)?) {
+    if value["digest"].as_str() != Some(&crate::planning::execution_plan_digest(&value)?) {
         return Err("frozen plan digest mismatch; retained evidence preserved".into());
     }
-    Ok(value)
-}
-/// Return the students chosen for a run. Empty means the whole class.
-///
-/// # Parameters
-/// - `plan`: frozen plan.
-pub(crate) fn selection(plan: &Value) -> Result<Vec<String>> {
-    match plan.get("selection") {
-        None => Ok(Vec::new()),
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|error| format!("frozen student selection is invalid: {error}")),
-    }
+    SavedPlan::new(value)
 }
 /// Verify that recorded approval matches the frozen run risks and digest.
 ///
 /// # Parameters
 /// - `run`: run directory containing approval and status records.
 /// - `frozen`: validated frozen plan envelope.
-pub fn approved(run: &Path, frozen: &Value) -> Result<()> {
-    let risks = frozen["plan"]["risks"]
-        .as_array()
-        .ok_or("frozen risks missing")?;
+pub fn approved(run: &Path, frozen: &SavedPlan) -> Result<()> {
+    let risks = &frozen.plan.risks;
     if !risks.is_empty() {
         let approval: control::Authorization = serde_yaml::from_slice(
             &fs::read(run.join("snapshots/approvals.yaml")).map_err(|e| e.to_string())?,
         )
         .map_err(|_| "run has no valid recorded approval")?;
-        let expected = risks
-            .iter()
-            .map(|r| r.as_str().unwrap_or("").to_owned())
-            .collect::<Vec<_>>();
         if !approval.approve
             || approval.version != 1
             || approval.run_id != repository::read_status(run)?.run_id
-            || Some(approval.digest.as_str()) != frozen["digest"].as_str()
-            || approval.risks != expected
+            || approval.digest != frozen.digest()
+            || approval.risks != *risks
         {
             return Err("unapproved frozen plan cannot resume".into());
         }
@@ -288,44 +230,34 @@ pub fn approved(run: &Path, frozen: &Value) -> Result<()> {
 /// Check every frozen engine, provider, agent, and operation binary against its digest.
 ///
 /// # Parameters
-/// - `frozen`: validated frozen plan envelope containing binary identities.
+/// - `plan`: plan containing binary identities.
 /// - `catalog`: folder with the installed programs.
 /// - `run`: folder that contains the files named in the plan.
-pub fn verify_tools(frozen: &Value, catalog: &Path, run: &Path) -> Result<()> {
-    let operations = frozen["plan"]["operations"]
-        .as_object()
-        .ok_or("operations missing")?;
-    for (id, operation) in operations {
-        if let Some(payload) = operation.get("project_executable") {
-            let program: FileReference = serde_json::from_value(payload.clone())
-                .map_err(|error| format!("{id}: invalid frozen project executable: {error}"))?;
-            if !id.starts_with("extern/")
-                || operation["interface"] != "single_v1"
-                || operation["implementation"] != "external"
-                || program.bytes == 0
-                || operation["binary"]["sha256"] != program.sha256
-            {
-                return Err(format!("{id}: invalid frozen project executable"));
-            }
-            program
-                .read_verified(run, MAX_NATIVE_MODULE_BYTES)
-                .map_err(|error| format!("{id}: {error}"))?;
+pub fn verify_tools(plan: &FrozenPlan, catalog: &Path, run: &Path) -> Result<()> {
+    let mut installed = vec![
+        &plan.platform.engine,
+        &plan.platform.provider,
+        &plan.platform.agent,
+    ];
+    for (id, operation) in &plan.operations {
+        let Some(program) = &operation.project_executable else {
+            installed.push(&operation.binary);
+            continue;
+        };
+        if !id.starts_with("extern/")
+            || operation.interface != Some(Interface::SingleV1)
+            || operation.implementation != "external"
+            || program.bytes == 0
+            || operation.binary.sha256 != program.sha256
+        {
+            return Err(format!("{id}: invalid frozen project executable"));
         }
+        program
+            .read_verified(run, MAX_NATIVE_MODULE_BYTES)
+            .map_err(|error| format!("{id}: {error}"))?;
     }
-    for value in [
-        frozen["plan"]["platform"]["engine"].clone(),
-        frozen["plan"]["platform"]["provider"].clone(),
-        frozen["plan"]["platform"]["agent"].clone(),
-    ]
-    .into_iter()
-    .chain(
-        operations
-            .values()
-            .filter(|operation| operation.get("project_executable").is_none())
-            .map(|o| o["binary"].clone()),
-    ) {
-        let binary: Binary = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        verify_binary(catalog, &binary)?;
+    for binary in installed {
+        verify_binary(catalog, binary)?;
     }
     Ok(())
 }
@@ -359,8 +291,8 @@ pub fn reconcile(
 ) -> Result<()> {
     verify_runtime(run)?;
     let frozen = frozen(run)?;
-    let configuration = crate::planning::configuration_from_value(
-        &frozen["plan"],
+    let configuration = crate::planning::provider_configuration(
+        &frozen.plan,
         &thot_core::on_demand::Installation::installed().catalog,
         run,
     )?;
@@ -380,11 +312,11 @@ pub fn reconcile(
     {
         let resource: OwnedResource =
             serde_json::from_value(resource.clone()).map_err(|e| e.to_string())?;
-        if !frozen["plan"]["students"]
-            .as_array()
-            .unwrap()
+        if !frozen
+            .plan
+            .students
             .iter()
-            .any(|s| s["student_id"] == resource.student_id)
+            .any(|student| student.student_id == resource.student_id)
         {
             return Err("resource student is not in the frozen roster; preserved".into());
         }
@@ -504,8 +436,8 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
         .map_err(|_| "an assessment is active; cancel or wait before cleanup")?;
     verify_runtime(run)?;
     let frozen = frozen(run)?;
-    crate::planning::configuration_from_value(
-        &frozen["plan"],
+    crate::planning::provider_configuration(
+        &frozen.plan,
         &thot_core::on_demand::Installation::installed().catalog,
         run,
     )?;

@@ -100,6 +100,21 @@ impl SandboxProvider for ProviderRegistry {
         provider_for(config.kind)?.reconcile(config, resource, run, cache, ownership)
     }
 
+    /// Check a record with the provider that created the guest.
+    ///
+    /// # Parameters
+    /// - `resource`: record that is going to be saved.
+    /// - `previous`: record of the same guest saved before, if there is one.
+    fn verify_ownership(
+        &self,
+        resource: &OwnedResource,
+        previous: Option<&OwnedResource>,
+    ) -> Result<(), String> {
+        // Runs saved before the provider was recorded only used Alpine.
+        let kind = resource.provider.unwrap_or(ProviderKind::KvmAlpine);
+        provider_for(kind)?.verify_ownership(resource, previous)
+    }
+
     /// Create a student guest using the selected provider.
     ///
     /// # Parameters
@@ -193,16 +208,10 @@ mod tests {
             project_id: "project".into(),
             platform_id: "debian".into(),
             provider: Some(ProviderKind::KvmAlpine),
-            share_identity: None,
             student_id: "student".into(),
-            domain: "domain".into(),
             uuid: "uuid".into(),
-            overlay: "unused/overlay".to_owned().try_into().unwrap(),
-            baseline: "unused/baseline".to_owned().try_into().unwrap(),
-            cache_key: "cache".into(),
-            cache_lease: "unused/lease".to_owned().try_into().unwrap(),
-            seed: "unused/seed".to_owned().try_into().unwrap(),
             state: "active".into(),
+            details: Default::default(),
         };
 
         let error = ProviderRegistry

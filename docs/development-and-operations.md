@@ -32,6 +32,24 @@ dev/check_walkthrough.sh --kvm   # the complete guide
 
 Run it after changing a command or the guide.
 
+### Change the engine
+
+The [architecture](architecture.md#2-parts) lists the modules of the engine.
+
+**A test records its behaviour.** `recorded_behaviour_does_not_change` runs small classes with a simulated VM: every kind of operation and every kind of failure. It compares the messages sent to the VM, the saved results and the grades with [`recorded.txt`](../crates/thot-engine/src/execution/scheduler_tests/recorded.txt). If it fails, the change affects what professors see. When that is intended, write the file again and review the difference before the commit:
+
+```sh
+THOT_RECORD=1 cargo test -p thot-engine recorded_behaviour
+git diff crates/thot-engine/src/execution/scheduler_tests/recorded.txt
+```
+
+**To add an operation** that is not a normal test program, write an `OperationHandler` in `execution/handlers/` and choose it in the function `handler`. Test programs need no change there.
+
+**To add a platform**, implement `SandboxProvider` and `Guest` in its own crate, add its name and settings to `ProviderKind` and `ProviderSettings` in `thot-core`, and choose it in `providers.rs`. The scheduler does not change. [`other_provider.rs`](../crates/thot-engine/src/execution/scheduler_tests/other_provider.rs) is a small example without disks or sockets.
+
+- Save each guest with `Ownership::commit` before creating it, so that it can be deleted after an interruption. The fields that only the platform knows go in `OwnedResource::details`, and `verify_ownership` checks them.
+- Everything that is needed to start a guest from the prepared system goes in `Baseline::new`.
+
 ## Install a local build
 
 Use this to try a version that is not published. The programs that run inside the VMs are built separately, because they must not depend on the libraries of the VM.

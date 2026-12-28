@@ -65,17 +65,16 @@ impl World {
     /// Execute what is pending, up to `limit` tests.
     fn execute(&mut self, limit: usize, results: impl Fn(&str, &str) -> (&'static str, i32)) {
         let frozen = crate::recovery::frozen(&self.run).unwrap();
-        let plan = &frozen["plan"];
-        let nodes = items(&plan["nodes"]);
+        let nodes = &frozen.plan.nodes;
         let history = history(&self.run).unwrap();
         let mut executed = 0;
-        for row in items(&plan["students"]) {
-            let id = row["student_id"].as_str().unwrap();
-            if row[LEFT_PROJECT] == true {
+        for row in &frozen.plan.students {
+            let id = row.student_id.as_str();
+            if row.left_project {
                 continue;
             }
             let steps =
-                resume_steps(plan, id, history.students.get(id), history.retry.as_ref()).unwrap();
+                resume_steps(nodes, id, history.students.get(id), history.retry.as_ref()).unwrap();
             for (node, step) in nodes.iter().zip(steps) {
                 if step == ResumeStep::Reuse {
                     continue;
@@ -91,15 +90,15 @@ impl World {
 
     fn execute_test(
         &mut self,
-        nodes: &[Value],
-        node: &Value,
+        nodes: &[Node],
+        node: &Node,
         student: &str,
         results: &impl Fn(&str, &str) -> (&'static str, i32),
     ) {
-        let test = node["id"].as_str().unwrap();
+        let test = node.id.as_str();
         let known = self.student(student);
         let number = newest_attempt(&known, test).map_or(1, |attempt| attempt.number + 1);
-        let stopped = required_tests(nodes, node).find(|source| {
+        let stopped = node.required_tests(nodes).find(|source| {
             latest_attempt(&known, source)
                 .is_none_or(|result| result.outcome != "completed" || result.exit_code != Some(0))
         });
@@ -122,7 +121,7 @@ impl World {
                 reason_code = Some(ReasonCode::InfrastructureFailure);
             }
             ("blocked".to_owned(), None)
-        } else if node["operation"] == "delivery/acquire" {
+        } else if node.operation == "delivery/acquire" {
             let answer = self
                 .writer()
                 .acquire(&AcquireRequest {
@@ -141,7 +140,7 @@ impl World {
                 (answer["outcome"].as_str().unwrap().to_owned(), Some(1))
             }
         } else {
-            if node["operation"] == "delivery/release" {
+            if node.operation == "delivery/release" {
                 let attempt = known.availability["script"].attempt;
                 self.writer()
                     .release(student, test, "script", number, attempt)
@@ -216,7 +215,11 @@ impl World {
             .stage_files(&staged)
             .unwrap();
         self.writer()
-            .reopen_for_retry(prepared.envelope, prepared.plan.clone(), None)
+            .reopen_for_retry(
+                prepared.saved.document().clone(),
+                prepared.plan.clone(),
+                None,
+            )
             .unwrap();
         prepared.plan
     }
@@ -616,7 +619,7 @@ fn interrupted_change_is_applied_when_the_run_is_opened() {
         .stage_files(&staged)
         .unwrap();
     let pending = serde_json::json!({
-        "plan": prepared.envelope,
+        "plan": prepared.saved.document(),
         "record": RetryRecord {
             started_at: Utc::now(),
             run_finished_at: Utc::now(),

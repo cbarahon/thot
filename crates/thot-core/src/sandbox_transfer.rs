@@ -1,15 +1,14 @@
 //! Verified module negotiation and digest-checked streaming reused by delivery transfer.
-use crate::sandbox_protocol::*;
+use crate::{sandbox_contracts::provider::Channel, sandbox_protocol::*};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
     io::Read,
     time::Instant,
 };
 
 pub fn negotiate_modules(
-    stream: &mut File,
+    stream: &mut dyn Channel,
     offer: ModuleOffer,
     blobs: &BTreeMap<String, Vec<u8>>,
     deadline: Instant,
@@ -20,15 +19,9 @@ pub fn negotiate_modules(
             "module negotiation deadline exceeded",
         ));
     }
-    socket_deadline(
-        stream,
-        deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .div_ceil(1000)
-            .max(1)
-            .min(u128::from(u32::MAX)) as u32,
-    )?;
+    stream
+        .set_deadline(deadline)
+        .map_err(|error| error.to_string())?;
     for operation in &offer.operations {
         crate::sandbox_contracts::validate_sha256(&operation.executable_sha256)
             .map_err(|error| error.to_string())?;
@@ -83,7 +76,7 @@ pub fn negotiate_modules(
     }
 }
 pub fn stage_stream(
-    stream: &mut std::fs::File,
+    stream: &mut dyn Channel,
     mut input: impl Read,
     destination: &str,
     file_size: u64,
@@ -101,15 +94,9 @@ pub fn stage_stream(
                 format!("input transfer deadline exceeded while staging {destination}"),
             ));
         }
-        socket_deadline(
-            stream,
-            deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .div_ceil(1000)
-                .max(1)
-                .min(u128::from(u32::MAX)) as u32,
-        )?;
+        stream
+            .set_deadline(deadline)
+            .map_err(|error| error.to_string())?;
         let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
         if count == 0 && (file_size != 0 || chunk_index > 0) {
             break;
@@ -142,29 +129,6 @@ pub fn stage_stream(
     }
     if sent != file_size {
         return Err(format!("staged input `{destination}` changed size during transfer").into());
-    }
-    Ok(())
-}
-
-fn socket_deadline(file: &File, seconds: u32) -> Result<(), String> {
-    use std::os::fd::AsRawFd;
-    let timeout = libc::timeval {
-        tv_sec: seconds.into(),
-        tv_usec: 0,
-    };
-    for option in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-        if unsafe {
-            libc::setsockopt(
-                file.as_raw_fd(),
-                libc::SOL_SOCKET,
-                option,
-                (&timeout as *const libc::timeval).cast(),
-                std::mem::size_of_val(&timeout) as _,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
     }
     Ok(())
 }

@@ -40,6 +40,23 @@ flowchart LR
 | Internal tests | `apps/thot-test-modules` | Programs for the [tests included in Thot](reference/tests-reference.md) |
 | Reports | `crates/thot-reporting` | Reads saved runs and creates tables, CSV, YAML, JSON and PDF. It needs neither the engine nor the project definition |
 
+**Inside the engine**
+
+The order of the tests is separate from the work of each one:
+
+| Module of `crates/thot-engine/src` | What it does |
+| --- | --- |
+| `planning/` | Checks the project and writes the plan. The type of a saved plan is `FrozenPlan`, in `thot-core` |
+| `execution.rs` | Prepares the platform, goes through the students and finishes |
+| `execution/scheduler.rs` | Chooses the next test: order, `requires`, retries, and what to repeat after an interruption |
+| `execution/handlers/` | Does each kind of operation: submissions, Bash and test programs |
+| `execution/session.rs`, `transfer.rs` | Start, replace and delete the VM of a student, and copy files to it |
+| `execution/observation.rs`, `values.rs` | Turn what happened into the saved result, and pass values from one test to another |
+| `sandbox_repository/on_demand/` | Writes the files of a run |
+| `grading.rs`, `recovery.rs`, `retry.rs` | Calculate grades, continue an interrupted run and complete a finished one |
+
+The engine does not know how a platform works. It only uses the contracts `SandboxProvider`, `Guest` and `Channel` of `thot-core`. Each platform keeps its own data, such as the paths of its disks, and checks it before it is saved.
+
 **Platforms**
 
 | Platform | Situation |

@@ -10,7 +10,10 @@ use axum::{
     routing::{get, post},
 };
 use std::{io, sync::Arc, time::Duration};
-use thot_core::sandbox_contracts::provider::{ImageRequest, ProviderConfiguration, ResolvedImage};
+use thot_core::{
+    on_demand::frozen::SavedPlan,
+    sandbox_contracts::provider::{ImageRequest, ProviderConfiguration, ResolvedImage},
+};
 use tokio::sync::{Mutex, mpsc};
 
 struct Server {
@@ -164,7 +167,7 @@ async fn start_retry(
     provider: Arc<dyn thot_core::sandbox_contracts::provider::SandboxProvider>,
     server: &Server,
     actions: &mut mpsc::Receiver<Action>,
-) -> std::result::Result<(Value, ProviderConfiguration), Stopped> {
+) -> std::result::Result<(SavedPlan, ProviderConfiguration), Stopped> {
     let (runtime, _, cache) = paths()?;
     let installed = thot_core::on_demand::Installation::installed();
     let project = active.project.clone();
@@ -200,20 +203,16 @@ async fn start_retry(
         .run
         .join(crate::sandbox_repository::on_demand::STAGED_PLAN);
     compiled.stage_files(&staged)?;
-    let mut configuration = planning::configuration_from_value(
-        &prepared.envelope["plan"],
-        &installed.catalog,
-        &staged,
-    )?;
+    let mut configuration =
+        planning::provider_configuration(&prepared.saved.plan, &installed.catalog, &staged)?;
     let checked = configuration.clone();
     tokio::task::spawn_blocking(move || provider.preflight(&checked, &cache))
         .await
         .map_err(|error| error.to_string())??;
-    let warnings: Vec<String> = serde_json::from_value(prepared.envelope["plan"]["risks"].clone())
-        .map_err(|error| error.to_string())?;
+    let warnings = prepared.saved.plan.risks.clone();
     {
         let mut current = server.status.lock().await;
-        current.digest = prepared.envelope["digest"].as_str().map(str::to_owned);
+        current.digest = Some(prepared.saved.digest().to_owned());
         current.warnings = warnings.clone();
     }
     let mut approval = None;
@@ -231,14 +230,14 @@ async fn start_retry(
         &runtime,
         Command::ApplyRetry {
             run_id: active.run_id.clone(),
-            plan: prepared.envelope.clone(),
+            plan: prepared.saved.document().clone(),
             retry: prepared.plan,
             approval,
         },
     )
     .await?;
     configuration.files = active.run.clone();
-    Ok((prepared.envelope, configuration))
+    Ok((prepared.saved, configuration))
 }
 
 /// Retries preserve the terminal notification until the agent acknowledges its durable write.
@@ -360,20 +359,20 @@ pub async fn engine_main(
     )
     .await?;
     let installed = thot_core::on_demand::Installation::installed();
-    let (value, configuration, cache) = if bootstrap.resume {
+    let (saved, configuration, cache) = if bootstrap.resume {
         let catalog = installed.catalog.clone();
         let run = bootstrap.active.run.clone();
         let recovered = tokio::task::spawn_blocking(move || -> Result<_> {
-            let value = crate::recovery::frozen(&run)?;
-            crate::recovery::approved(&run, &value)?;
-            crate::recovery::verify_tools(&value, &catalog, &run)?;
-            let configuration = planning::configuration_from_value(&value["plan"], &catalog, &run)?;
-            Ok((value, configuration))
+            let saved = crate::recovery::frozen(&run)?;
+            crate::recovery::approved(&run, &saved)?;
+            crate::recovery::verify_tools(&saved.plan, &catalog, &run)?;
+            let configuration = planning::provider_configuration(&saved.plan, &catalog, &run)?;
+            Ok((saved, configuration))
         })
         .await
         .map_err(|e| e.to_string())?;
-        let (value, configuration) = match recovered {
-            Ok(value) => value,
+        let (saved, configuration) = match recovered {
+            Ok(recovered) => recovered,
             Err(error) => {
                 transition(
                     &runtime,
@@ -390,12 +389,11 @@ pub async fn engine_main(
         };
         {
             let mut status = server.status.lock().await;
-            status.digest = value["digest"].as_str().map(str::to_owned);
-            status.warnings = serde_json::from_value(value["plan"]["risks"].clone())
-                .map_err(|e| e.to_string())?;
+            status.digest = Some(saved.digest().to_owned());
+            status.warnings = saved.plan.risks.clone();
         }
         let (_, _, cache) = paths()?;
-        (value, configuration, cache)
+        (saved, configuration, cache)
     } else if let Some(request) = bootstrap.retry.clone() {
         transition(&runtime, &server, State::Validating, None, None).await?;
         let started = start_retry(
@@ -409,7 +407,7 @@ pub async fn engine_main(
         )
         .await;
         match started {
-            Ok((value, configuration)) => (value, configuration, paths()?.2),
+            Ok((saved, configuration)) => (saved, configuration, paths()?.2),
             Err(stopped) => {
                 let (state, error) = match stopped {
                     Stopped::Cancelled => (State::Cancelled, None),
@@ -492,12 +490,11 @@ pub async fn engine_main(
         )
         .await?;
         configuration.files = run;
-        let value = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+        let saved = plan.saved()?;
         {
             let mut current = server.status.lock().await;
             current.digest = Some(plan.digest().into());
-            current.warnings = serde_json::from_value(value["plan"]["risks"].clone())
-                .map_err(|error| error.to_string())?;
+            current.warnings = saved.plan.risks.clone();
         }
         let warnings = server.status.lock().await.warnings.clone();
         if !warnings.is_empty() {
@@ -546,17 +543,14 @@ pub async fn engine_main(
                 }
             }
         }
-        (value, configuration, cache)
+        (saved, configuration, cache)
     };
     // A retry has already changed the run, so it is cancelled like a run in progress.
     if !bootstrap.resume && bootstrap.retry.is_none() && actions.try_recv().is_ok() {
         transition(&runtime, &server, State::Cancelled, None, None).await?;
     } else {
         transition(&runtime, &server, State::Running, None, None).await?;
-        let running = Arc::new(crate::execution::Running {
-            cancel: Default::default(),
-            channel: Arc::new(std::sync::Mutex::new(None)),
-        });
+        let running = Arc::new(crate::execution::Running::default());
         // A download belongs to the local agent, so it has to be told separately. This has its
         // own thread because the agent may be restarting.
         let cancel = {
@@ -603,18 +597,18 @@ pub async fn engine_main(
             let history = crate::recovery::history(&run)?;
             updates.status.blocking_lock().progress = history.committed;
             let result = crate::execution::execute(
-                value,
-                provider,
-                configuration,
-                installed.catalog,
-                bootstrap.active,
-                runtime.clone(),
-                cache,
-                worker_running,
-                history,
-                move |progress| {
-                    updates.status.blocking_lock().progress = progress;
+                &crate::execution::Run {
+                    plan: saved.plan,
+                    provider,
+                    configuration,
+                    catalog: installed.catalog,
+                    active: bootstrap.active,
+                    runtime: runtime.clone(),
+                    cache,
+                    running: worker_running,
                 },
+                &history,
+                |progress| updates.status.blocking_lock().progress = progress,
             );
             if matches!(result, Ok(RunOutcome::Cancelled)) {
                 durable_rpc(

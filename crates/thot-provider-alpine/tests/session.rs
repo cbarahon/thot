@@ -10,6 +10,7 @@ use std::{
 
 use thot_core::sandbox_contracts::{ProviderKind, provider::*};
 use thot_provider_alpine::AlpineProvider;
+use thot_provider_kvm::resources::KvmResource;
 
 #[derive(Default)]
 struct Journal(Vec<OwnedResource>);
@@ -36,9 +37,10 @@ fn names(command: &str) -> Vec<String> {
 }
 
 fn assert_removed(resource: &OwnedResource, run: &Path) {
-    assert!(!names("list").contains(&resource.domain));
+    let owned: KvmResource = resource.details().unwrap();
+    assert!(!names("list").contains(&owned.domain));
     assert!(!names("pool-list").contains(&resource.uuid));
-    assert!(!resource.overlay.resolve(run).parent().unwrap().exists());
+    assert!(!owned.overlay.resolve(run).parent().unwrap().exists());
 }
 
 /// Run with `cargo test -p thot-provider-alpine --test session -- --ignored --nocapture`.
@@ -120,7 +122,8 @@ fn closed_and_interrupted_guests_leave_no_vm_or_storage_pool() {
     let (interrupted, second) = start("interrupted", &mut journal);
     closed.close(&mut journal).unwrap();
     assert_removed(&first, &run);
-    assert!(names("list").contains(&second.domain));
+    let domain = second.details::<KvmResource>().unwrap().domain;
+    assert!(names("list").contains(&domain));
 
     // As after a crash: the VM stops, but its files and its pool remain.
     drop(interrupted);

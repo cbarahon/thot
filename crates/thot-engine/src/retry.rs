@@ -16,22 +16,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thot_core::{
     DeliveryLimits,
+    on_demand::frozen::{
+        ACQUIRE, DeliveryKind, FrozenPlan, Node, RELEASE, SavedPlan, Source, Student, TRANSFER,
+    },
     run_files::ReasonCode,
     sandbox_contracts::provider::{ImageRequest, ImageSource, ResolvedImage},
 };
 use thot_delivery::{Stop, Submission, SubmissionInfo, SubmissionState};
 
 use crate::{
-    execution::{required_tests, student_bindings, value_sources},
+    execution::student_bindings,
     planning::{CompiledPlan, execution_plan_digest, reevaluation},
     recovery::{latest_attempt, newest_attempt},
     sandbox_repository::on_demand::{Attempt, Availability, Expedient, State},
 };
 
 type Result<T> = std::result::Result<T, String>;
-
-/// Mark, in the plan of a retry, of a student who is no longer in the project.
-pub(crate) const LEFT_PROJECT: &str = "left_project";
 
 /// Answer when there is nothing to execute.
 pub const COMPLETE: &str = "the run is already complete";
@@ -144,7 +144,7 @@ pub struct RetryRecord {
 /// A retry that is ready to start.
 pub struct Prepared {
     /// Plan for the whole run, as it will be saved.
-    pub envelope: Value,
+    pub saved: SavedPlan,
     pub plan: RetryPlan,
     /// Image to use again. Without it, one has to be chosen.
     pub image: Option<ResolvedImage>,
@@ -161,9 +161,11 @@ impl Prepared {
 
     /// Put the image in the plan, which changes its digest.
     pub fn set_image(&mut self, image: &ResolvedImage) -> Result<()> {
-        self.envelope["plan"]["image"] =
+        let mut document = self.saved.document().clone();
+        document["plan"]["image"] =
             serde_json::to_value(image).map_err(|error| error.to_string())?;
-        self.envelope["digest"] = execution_plan_digest(&self.envelope)?.into();
+        document["digest"] = execution_plan_digest(&document)?.into();
+        self.saved = SavedPlan::new(document)?;
         Ok(())
     }
 }
@@ -193,26 +195,20 @@ pub fn prepare(
     let frozen = crate::recovery::frozen(run)?;
     let compiled = serde_json::to_value(project).map_err(|error| error.to_string())?;
     let evidence = crate::sandbox_repository::on_demand::expedients(run)?;
-    let (envelope, mut warnings) = merged_plan(&frozen, &compiled, students)?;
-    let submissions = ProjectSubmissions::new(run, &envelope["plan"], cancel)?;
-    let mut plan = plan_retry(
-        &frozen["plan"],
-        &envelope["plan"],
-        &evidence,
-        students,
-        tests,
-        &submissions,
-    )?;
+    let (merged, mut warnings) = merged_plan(frozen.document(), &compiled, students)?;
+    let merged = SavedPlan::new(merged)?;
+    let submissions = ProjectSubmissions::new(run, merged.plan.clone(), cancel)?;
+    let mut plan = plan_retry(&frozen, &merged, &evidence, students, tests, &submissions)?;
     warnings.append(&mut plan.warnings);
-    warnings.extend(repeated_reviews(run, &envelope, &evidence, &plan)?);
+    warnings.extend(repeated_reviews(run, merged.document(), &evidence, &plan)?);
     plan.warnings = warnings;
-    let image = same_image(&frozen["plan"], &project.image_request())?;
+    let image = same_image(&frozen.plan, &project.image_request())?;
     let status = crate::sandbox_repository::on_demand::read_status(run)?;
     let state = status
         .before_retry
         .map_or(status.state, |ended| ended.state);
     let mut prepared = Prepared {
-        envelope,
+        saved: merged,
         plan,
         image: None,
         ended_well: state == State::Completed,
@@ -227,7 +223,7 @@ pub fn prepare(
 /// Return the image of the run, unless the project now asks for another one.
 ///
 /// The whole class is then tested with the same system, even if a newer one was published.
-fn same_image(frozen: &Value, request: &ImageRequest) -> Result<Option<ResolvedImage>> {
+fn same_image(frozen: &FrozenPlan, request: &ImageRequest) -> Result<Option<ResolvedImage>> {
     let mut image = crate::planning::saved_image(frozen)?;
     let same = match request.url {
         Some(url) => url == image.url && request.sha512.is_none_or(|sha512| sha512 == image.sha512),
@@ -271,7 +267,7 @@ fn merged_plan(
             ));
         }
     }
-    let selection = crate::recovery::selection(old)?;
+    let whole_run = items(&old["selection"]).is_empty();
     let current: Vec<Value> = items(&plan["students"]).to_vec();
     for id in chosen {
         if !current.iter().any(|student| student["student_id"] == *id) {
@@ -284,7 +280,7 @@ fn merged_plan(
             .any(|known| known["student_id"] == student["student_id"])
     };
     // A run of chosen students stays limited to them, unless the professor adds others.
-    let whole_class = selection.is_empty() && chosen.is_empty();
+    let whole_class = whole_run && chosen.is_empty();
     let mut students: Vec<Value> = current
         .iter()
         .filter(|student| {
@@ -303,10 +299,10 @@ fn merged_plan(
         let mut student = student.clone();
         left.push(text(&student, "student_id")?.to_owned());
         student["assignments"] = serde_json::json!({});
-        student[LEFT_PROJECT] = true.into();
+        student["left_project"] = true.into();
         students.push(student);
     }
-    if !selection.is_empty() {
+    if !whole_run {
         plan["selection"] = students
             .iter()
             .map(|student| student["student_id"].clone())
@@ -336,27 +332,32 @@ fn merged_plan(
 /// - `tests`: tests to repeat even if they have a result.
 /// - `submissions`: where to look at the submissions.
 pub fn plan_retry(
-    frozen: &Value,
-    current: &Value,
+    frozen: &SavedPlan,
+    current: &SavedPlan,
     evidence: &[Expedient],
     students: &[String],
     tests: &[String],
     submissions: &dyn SubmissionInfo,
 ) -> Result<RetryPlan> {
-    let nodes = items(&current["nodes"]);
+    let nodes = &current.plan.nodes;
     for test in tests {
-        if !nodes.iter().any(|node| node["id"] == *test) {
+        if current.plan.node(test).is_none() {
             return Err(format!("test {test:?} is not in the project"));
         }
     }
     let mut retry = RetryPlan {
-        warnings: reevaluation::changed_tests(frozen, current, evidence)?,
+        warnings: reevaluation::changed_tests(
+            &frozen.document()["plan"],
+            &current.document()["plan"],
+            evidence,
+        )?,
         ..RetryPlan::default()
     };
+    let (frozen, current) = (&*frozen.plan, &*current.plan);
     let mut unavailable: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for student in items(&current["students"]) {
-        let id = text(student, "student_id")?;
-        if student[LEFT_PROJECT] == true
+    for student in &current.students {
+        let id = student.student_id.as_str();
+        if student.left_project
             || !students.is_empty() && !students.iter().any(|chosen| chosen == id)
         {
             continue;
@@ -368,7 +369,7 @@ pub fn plan_retry(
         let Some(known) = known else {
             retry
                 .steps
-                .extend(all_tests(id, nodes, &Reason::NewStudent)?);
+                .extend(all_tests(id, nodes, &Reason::NewStudent));
             continue;
         };
         match compare_submissions(frozen, current, known, student, submissions) {
@@ -380,7 +381,7 @@ pub fn plan_retry(
                 retry.changed_submissions.insert(id.to_owned());
                 retry
                     .steps
-                    .extend(all_tests(id, nodes, &Reason::ChangedSubmission)?);
+                    .extend(all_tests(id, nodes, &Reason::ChangedSubmission));
                 continue;
             }
             Ok(Comparison::Same(dates)) => {
@@ -399,7 +400,7 @@ pub fn plan_retry(
         }
         add_blocked(nodes, known, &mut reasons)?;
         for node in nodes {
-            let test = text(node, "id")?;
+            let test = node.id.as_str();
             if let Some(reason) = reasons.remove(test) {
                 retry.steps.push(RetryStep {
                     student: id.to_owned(),
@@ -419,52 +420,46 @@ pub fn plan_retry(
     Ok(retry)
 }
 
-fn all_tests(student: &str, nodes: &[Value], reason: &Reason) -> Result<Vec<RetryStep>> {
+fn all_tests(student: &str, nodes: &[Node], reason: &Reason) -> Vec<RetryStep> {
     nodes
         .iter()
-        .map(|node| {
-            Ok(RetryStep {
-                student: student.to_owned(),
-                test: text(node, "id")?.to_owned(),
-                reason: reason.clone(),
-                after: 0,
-            })
+        .map(|node| RetryStep {
+            student: student.to_owned(),
+            test: node.id.clone(),
+            reason: reason.clone(),
+            after: 0,
         })
         .collect()
 }
 
 /// Find the tests of one student that have no result.
 fn missing_results(
-    frozen: &Value,
-    plan: &Value,
-    row: &Value,
+    frozen: &FrozenPlan,
+    plan: &FrozenPlan,
+    student: &Student,
     known: &Expedient,
 ) -> BTreeMap<String, Reason> {
-    let nodes = items(&plan["nodes"]);
     let mut missing: BTreeMap<String, Reason> = BTreeMap::new();
-    for node in nodes {
-        let Some(test) = node["id"].as_str() else {
-            continue;
-        };
-        let reason = match latest_attempt(known, test) {
-            None if items(&frozen["nodes"]).iter().any(|old| old["id"] == test) => {
-                Some(Reason::Pending)
-            }
+    for node in &plan.nodes {
+        let reason = match latest_attempt(known, &node.id) {
+            None if frozen.node(&node.id).is_some() => Some(Reason::Pending),
             None => Some(Reason::NewTest),
             Some(attempt) if attempt.reason_code == Some(ReasonCode::StudentInputUnavailable) => {
                 // The roster had no value for this test. It can run if the value is there now.
-                let operation = &plan["operations"][node["operation"].as_str().unwrap_or_default()];
-                student_bindings(&node["parameters"], operation, row)
+                plan.operation(node)
+                    .and_then(|operation| student_bindings(&node.parameters, operation, student))
                     .is_ok()
                     .then_some(Reason::Pending)
             }
             Some(attempt) => (no_result(attempt)
                 || attempt.outcome == "blocked"
-                    && dependencies(nodes, node).any(|source| missing.contains_key(source)))
+                    && node
+                        .sources(&plan.nodes)
+                        .any(|source| missing.contains_key(source)))
             .then_some(Reason::Pending),
         };
         if let Some(reason) = reason {
-            missing.insert(test.to_owned(), reason);
+            missing.insert(node.id.clone(), reason);
         }
     }
     missing
@@ -482,14 +477,9 @@ pub(crate) fn no_result(attempt: &Attempt) -> bool {
     )
 }
 
-/// Every earlier test that can stop `node`.
-fn dependencies<'a>(nodes: &'a [Value], node: &'a Value) -> impl Iterator<Item = &'a str> {
-    required_tests(nodes, node).chain(value_sources(node))
-}
-
 /// Add the tests needed by the chosen ones, and those that were waiting for a repeated test.
 fn add_blocked(
-    nodes: &[Value],
+    nodes: &[Node],
     known: &Expedient,
     reasons: &mut BTreeMap<String, Reason>,
 ) -> Result<()> {
@@ -503,7 +493,7 @@ fn add_blocked(
                     .find(|user| {
                         nodes
                             .iter()
-                            .find(|node| node["id"] == **user)
+                            .find(|node| node.id == **user)
                             .is_some_and(|node| needs(nodes, node).contains(&test.as_str()))
                     })
                     // A release has no user: it follows the download.
@@ -513,13 +503,15 @@ fn add_blocked(
             }
         }
         let blocked = nodes.iter().find_map(|node| {
-            let test = node["id"].as_str()?;
+            let test = node.id.as_str();
             if reasons.contains_key(test)
                 || latest_attempt(known, test).is_none_or(|attempt| attempt.outcome != "blocked")
             {
                 return None;
             }
-            let source = dependencies(nodes, node).find(|source| reasons.contains_key(*source))?;
+            let source = node
+                .sources(nodes)
+                .find(|source| reasons.contains_key(*source))?;
             Some((test.to_owned(), Reason::BlockedBy(source.to_owned())))
         });
         match blocked {
@@ -531,46 +523,30 @@ fn add_blocked(
 
 /// Tests that must run in the same VM before `node`: its `requires`, and the copies of the
 /// submissions that it uses. A value from `from_result` is taken from the saved result.
-fn needs<'a>(nodes: &'a [Value], node: &'a Value) -> Vec<&'a str> {
+fn needs<'a>(nodes: &'a [Node], node: &'a Node) -> Vec<&'a str> {
     // A release only removes the copy that is on this computer.
-    if node["operation"] == "delivery/release" {
+    if node.operation == RELEASE {
         return Vec::new();
     }
-    let mut needed: Vec<&str> = required_tests(nodes, node).collect();
-    let used = node["parameters"]
-        .as_object()
-        .into_iter()
-        .flat_map(|parameters| parameters.values())
-        .filter_map(|binding| {
-            binding["file_delivery"]
-                .as_str()
-                .or(binding["directory_delivery"].as_str())
-        });
-    for delivery in used {
-        needed.extend(delivery_tests(
-            nodes,
-            delivery,
-            &["delivery/acquire", "delivery/transfer"],
-        ));
+    let mut needed: Vec<&str> = node.required_tests(nodes).collect();
+    for delivery in node.used_deliveries() {
+        needed.extend(delivery_tests(nodes, delivery, &[ACQUIRE, TRANSFER]));
     }
     needed
 }
 
 /// List the tests that do one of these operations with a delivery.
 fn delivery_tests<'a>(
-    nodes: &'a [Value],
+    nodes: &'a [Node],
     delivery: &'a str,
     operations: &'a [&str],
 ) -> impl Iterator<Item = &'a str> {
     nodes
         .iter()
         .filter(move |node| {
-            node["parameters"]["delivery"]["delivery_id"] == delivery
-                && node["operation"]
-                    .as_str()
-                    .is_some_and(|operation| operations.contains(&operation))
+            node.delivery() == Some(delivery) && operations.contains(&node.operation.as_str())
         })
-        .filter_map(|node| node["id"].as_str())
+        .map(|node| node.id.as_str())
 }
 
 /// Add everything required, directly or indirectly, in list order.
@@ -580,7 +556,7 @@ fn delivery_tests<'a>(
 /// # Parameters
 /// - `nodes`: tests of the plan.
 /// - `wanted`: tests that have to run.
-pub(crate) fn with_required(nodes: &[Value], wanted: &BTreeSet<String>) -> Result<Vec<String>> {
+pub(crate) fn with_required(nodes: &[Node], wanted: &BTreeSet<String>) -> Result<Vec<String>> {
     let mut chosen: BTreeSet<&str> = BTreeSet::new();
     let mut waiting: Vec<&str> = wanted.iter().map(String::as_str).collect();
     while let Some(test) = waiting.pop() {
@@ -589,20 +565,19 @@ pub(crate) fn with_required(nodes: &[Value], wanted: &BTreeSet<String>) -> Resul
         }
         let node = nodes
             .iter()
-            .find(|node| node["id"] == test)
+            .find(|node| node.id == test)
             .ok_or_else(|| format!("test {test:?} is not in the plan"))?;
         waiting.extend(needs(nodes, node));
-        if node["operation"] == "delivery/acquire"
-            && let Some(delivery) = node["parameters"]["delivery"]["delivery_id"].as_str()
+        if node.operation == ACQUIRE
+            && let Some(delivery) = node.delivery()
         {
-            waiting.extend(delivery_tests(nodes, delivery, &["delivery/release"]));
+            waiting.extend(delivery_tests(nodes, delivery, &[RELEASE]));
         }
     }
     Ok(nodes
         .iter()
-        .filter_map(|node| node["id"].as_str())
-        .filter(|test| chosen.contains(test))
-        .map(str::to_owned)
+        .filter(|node| chosen.contains(node.id.as_str()))
+        .map(|node| node.id.clone())
         .collect())
 }
 
@@ -615,41 +590,39 @@ enum Comparison {
 
 /// Compare every submission that the run used. An error says why it is not possible.
 fn compare_submissions(
-    frozen: &Value,
-    current: &Value,
+    frozen: &FrozenPlan,
+    current: &FrozenPlan,
     known: &Expedient,
-    row: &Value,
+    student: &Student,
     submissions: &dyn SubmissionInfo,
 ) -> Result<Comparison> {
     let mut dates = Vec::new();
-    for (delivery, old_definition) in frozen["deliveries"].as_object().into_iter().flatten() {
-        let definition = &current["deliveries"][delivery];
-        let used = delivery_tests(items(&frozen["nodes"]), delivery, &["delivery/acquire"])
+    for (delivery, old_definition) in &frozen.deliveries {
+        let used = delivery_tests(&frozen.nodes, delivery, &[ACQUIRE])
             .next()
             .is_some();
-        if !used || definition.is_null() {
+        let Some(definition) = current.deliveries.get(delivery).filter(|_| used) else {
             continue;
-        }
+        };
         let old = serde_json::to_value(&known.assignment[delivery.as_str()])
             .map_err(|error| error.to_string())?;
-        let new = &row["assignments"][delivery];
         let record = known.availability.get(delivery);
         let had_copy = record.is_some_and(|record| record.available);
-        if new.is_null() {
+        let Some(new) = student.assignments.get(delivery) else {
             if had_copy {
                 return Err("it is no longer assigned to the student".into());
             }
             continue;
-        }
-        let same_place = old_definition["kind"] == definition["kind"]
-            && ["source", "source_directory", "locator"]
-                .iter()
-                .all(|field| old[field] == new[field]);
+        };
+        let same_place = old_definition.kind == definition.kind
+            && old["source"] == new.source
+            && old["locator"] == new.locator
+            && old["source_directory"].as_str() == new.source_directory.as_deref();
         let submission = Submission {
-            source: text(new, "source")?,
-            source_directory: new["source_directory"].as_str(),
-            locator: text(new, "locator")?,
-            directory: definition["kind"] == "directory",
+            source: &new.source,
+            source_directory: new.source_directory.as_deref(),
+            locator: &new.locator,
+            directory: definition.kind == DeliveryKind::Directory,
         };
         if !had_copy {
             let missing = record.is_none_or(|record| {
@@ -726,8 +699,7 @@ fn content(
 
 /// Submissions of the current project, in local folders or in Google Drive.
 struct ProjectSubmissions {
-    group: String,
-    sources: Value,
+    plan: Arc<FrozenPlan>,
     local: thot_delivery::LocalFilesystemAgent,
     cancel: Arc<AtomicBool>,
     /// Files of each Drive folder. One request serves the whole class.
@@ -735,21 +707,14 @@ struct ProjectSubmissions {
 }
 
 impl ProjectSubmissions {
-    fn new(run: &Path, plan: &Value, cancel: Arc<AtomicBool>) -> Result<Self> {
+    fn new(run: &Path, plan: Arc<FrozenPlan>, cancel: Arc<AtomicBool>) -> Result<Self> {
         let project: PathBuf = crate::sandbox_repository::on_demand::project_of(run)?;
-        let limits = &plan["settings"]["delivery"];
-        let limit = |name: &str| {
-            limits[name]
-                .as_u64()
-                .ok_or_else(|| format!("delivery {name} missing"))
-        };
         let limits = DeliveryLimits {
-            max_bytes: limit("max_bytes")?,
-            max_files: limit("max_files")? as usize,
+            max_bytes: plan.settings.delivery.max_bytes,
+            max_files: plan.settings.delivery.max_files as usize,
         };
         Ok(Self {
-            group: text(plan, "group")?.to_owned(),
-            sources: plan["sources"].clone(),
+            plan,
             local: thot_delivery::LocalFilesystemAgent::with_limits(&project, ".", &limits)?,
             cancel,
             drive: RefCell::default(),
@@ -761,7 +726,10 @@ impl ProjectSubmissions {
     }
 
     fn is_local(&self, submission: &Submission) -> bool {
-        self.sources[submission.source]["kind"] == "local"
+        matches!(
+            self.plan.sources.get(submission.source),
+            Some(Source::Local { .. })
+        )
     }
 
     fn drive_files(&self, source: &str) -> Result<Vec<thot_delivery::drive::DeliveryInfo>> {
@@ -770,7 +738,9 @@ impl ProjectSubmissions {
         folders
             .entry(source.to_owned())
             .or_insert_with(|| {
-                let url = text(&self.sources[source], "folder_url")?;
+                let Some(Source::Drive { folder_url: url }) = self.plan.sources.get(source) else {
+                    return Err(format!("source {source:?} is not a Drive folder"));
+                };
                 drive::parse_folder_url(url)
                     .and_then(|folder| drive::list(&folder, &mut drive::HostAuth::load(false)?))
                     .map_err(|error| error.reason)
@@ -785,7 +755,7 @@ impl SubmissionInfo for ProjectSubmissions {
         if self.is_local(submission) {
             return self
                 .local
-                .state(&self.group, submission, &self.stop())
+                .state(&self.plan.group, submission, &self.stop())
                 .map_err(|error| error.reason);
         }
         let id = submission.locator.strip_prefix("gdrive:");
@@ -805,7 +775,7 @@ impl SubmissionInfo for ProjectSubmissions {
             return Ok(None);
         }
         self.local
-            .sha256(&self.group, submission, &self.stop())
+            .sha256(&self.plan.group, submission, &self.stop())
             .map(Some)
             .map_err(|error| error.reason)
     }
