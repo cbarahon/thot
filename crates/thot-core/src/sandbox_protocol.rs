@@ -182,6 +182,9 @@ pub struct HandshakeRequest {
     pub expected_peer_cid: String,
     pub nonce: String,
     pub secret: String,
+    /// Whether the guest must have Internet access before it answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait_for_network: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,6 +198,7 @@ pub struct HandshakeResponse {
     pub capabilities: Vec<PlatformCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_target: Option<String>,
+    /// Result of `wait_for_network`, absent when the host did not ask for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_network_ready: Option<bool>,
 }
@@ -589,6 +593,7 @@ mod tests {
             expected_peer_cid: "peer789".to_string(),
             nonce: "nonce000".to_string(),
             secret: "secret111".to_string(),
+            wait_for_network: false,
         });
         let mut encoded = Vec::new();
         write_frame(&mut encoded, &request).unwrap();
@@ -613,6 +618,7 @@ mod tests {
                 expected_peer_cid: "peer-fixture".into(),
                 nonce: "nonce-fixture".into(),
                 secret: "secret-fixture".into(),
+                wait_for_network: false,
             });
             let mut frame = Vec::new();
             write_frame(&mut frame, &request).unwrap();
@@ -627,6 +633,20 @@ mod tests {
     }
 
     #[test]
+    fn handshake_waits_for_the_network_only_when_asked() {
+        let mut handshake = serde_json::json!({
+            "protocol_version": ALPINE_PROTOCOL_VERSION, "run_id": "run", "student_unit_id": "unit",
+            "expected_peer_cid": "2", "nonce": "nonce", "secret": "secret",
+        });
+        let request: HandshakeRequest = serde_json::from_value(handshake.clone()).unwrap();
+        assert!(!request.wait_for_network);
+        assert_eq!(serde_json::to_value(request).unwrap(), handshake);
+        handshake["wait_for_network"] = true.into();
+        let request: HandshakeRequest = serde_json::from_value(handshake).unwrap();
+        assert!(request.wait_for_network);
+    }
+
+    #[test]
     fn test_frame_boundary() {
         let request = AgentRequest::Handshake(HandshakeRequest {
             protocol_version: ALPINE_PROTOCOL_VERSION,
@@ -635,6 +655,7 @@ mod tests {
             expected_peer_cid: "peer789".to_string(),
             nonce: "nonce000".to_string(),
             secret: "secret111".to_string(),
+            wait_for_network: false,
         });
         let mut encoded = Vec::new();
         write_frame(&mut encoded, &request).unwrap();
