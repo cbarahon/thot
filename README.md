@@ -11,7 +11,7 @@ Thot helps professors to grade practical work. It takes the files that students 
 
 ## What works now
 
-The current version is `0.3.1`, a test version on the way to `v1.0.0`.
+The current version is `0.3.2`, a test version on the way to `v1.0.0`.
 
 | Feature | Situation |
 | --- | --- |
