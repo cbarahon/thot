@@ -1,748 +1,595 @@
 schema_version: thot.assessment/v1
-name: HandTime synthetic REST assessment
-settings:
-  delivery:
-    max_bytes: 1048576
-  runtime:
-    transfer_timeout_seconds: 60
+name: HandTime online shop
+# The addresses come from students.csv:
+#   web_url      the website, without a page: http://ec2-1-2-3-4.compute-1.amazonaws.com
+#   api_url      the base URL of the API contract, with /api/v1 at the end
+#   contact_url  the address before /contact
+extern:
+  read-catalogue:
+    path: definition/extern/read-catalogue
+    parameters:
+      catalogue: {kind: text, required: true}
+  check-amounts:
+    path: definition/extern/check-amounts
+    parameters:
+      document: {kind: text, required: true}
+      product: {kind: text, required: true}
+      price: {kind: text, required: true}
 platforms:
-- id: handtime
-  profile: alpine
-  platform:
-    resources:
-      cpus: 2
-      memory_mib: 2048
-      disk_gib: 12
-    network:
-      student_tests: internet
-  test:
-    timeout_seconds: 10
-    stdout_bytes: 131072
-    stderr_bytes: 8192
-  tests:
-  - id: home
-    parameters:
-      base_url: $.student.handtime_url
-      path: /
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: http/collect
-  - id: products-page
-    parameters:
-      base_url: $.student.handtime_url
-      path: /product.html
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: http/collect
-  - id: contact-page
-    parameters:
-      base_url: $.student.handtime_url
-      path: /contact.html
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: http/collect
-  - id: cart-page
-    parameters:
-      base_url: $.student.handtime_url
-      path: /cart.html
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: http/collect
-  - id: catalog
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/products
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      query:
-        limit: 1
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: catalog-page-two
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/products
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      query:
-        limit: 1
-        page: 2
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: catalog-filter
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/products
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      query:
-        q: thot-assessment-no-matching-product-8a60
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: product-detail
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/products
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      result_value:
-        from_result:
-          test: catalog
-          field: $.stdout
-          jsonpath: $.json.items[0].id
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - catalog
-    test: rest/request_from_result
-  - id: missing-product
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/products/thot-nonexistent-product
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: no-session
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/sessions/current
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: session-create
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/sessions
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: POST
-      session: shop
-      allowed_hosts:
-      - handtime.com
-      idempotency_key: session-shop
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: session-current
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/sessions/current
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      session: shop
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - session-create
-    test: rest/collect
-  - id: session-other
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/sessions
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: POST
-      session: other
-      allowed_hosts:
-      - handtime.com
-      idempotency_key: session-other
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: cart-add
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart/items
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: POST
-      body_format: json
-      body:
-        quantity: 1
-      session: shop
-      value_body_field: product_id
-      result_value:
-        from_result:
-          test: catalog
-          field: $.stdout
-          jsonpath: $.json.items[0].id
-      allowed_hosts:
-      - handtime.com
-      idempotency_key: cart-add
-    timeout_seconds: 10
-    requires:
-    - session-current
-    - catalog
-    test: rest/request_from_result
-  - id: cart-read
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      session: shop
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - cart-add
-    test: rest/collect
-  - id: cart-isolation
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      session: other
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - session-other
-    - cart-add
-    test: rest/collect
-  - id: cart-update
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart/items
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: PATCH
-      body_format: json
-      body:
-        quantity: 2
-      session: shop
-      result_value:
-        from_result:
-          test: catalog
-          field: $.stdout
-          jsonpath: $.json.items[0].id
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - cart-read
-    - catalog
-    test: rest/request_from_result
-  - id: cart-remove
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart/items
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: DELETE
-      session: shop
-      result_value:
-        from_result:
-          test: catalog
-          field: $.stdout
-          jsonpath: $.json.items[0].id
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - cart-update
-    - catalog
-    test: rest/request_from_result
-  - id: cart-empty
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      session: shop
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - cart-remove
-    test: rest/collect
-  - id: cart-refill
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart/items
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: POST
-      body_format: json
-      body:
-        quantity: 1
-      session: shop
-      value_body_field: product_id
-      result_value:
-        from_result:
-          test: catalog
-          field: $.stdout
-          jsonpath: $.json.items[0].id
-      allowed_hosts:
-      - handtime.com
-      idempotency_key: cart-refill
-    timeout_seconds: 10
-    requires:
-    - cart-empty
-    - catalog
-    test: rest/request_from_result
-  - id: order-create
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/orders
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: POST
-      body_format: json
-      body:
-        customer:
-          name: Thot Assessment
-          email: assessment@example.invalid
-        shipping_address:
-          line1: Assessment fixture
-          city: Barcelona
-          postal_code: 08001
-          country: ES
-      session: shop
-      allowed_hosts:
-      - handtime.com
-      idempotency_key: order-create
-    timeout_seconds: 10
-    requires:
-    - cart-refill
-    test: rest/collect
-  - id: order-read
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/orders
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      session: shop
-      result_value:
-        from_result:
-          test: order-create
-          field: $.stdout
-          jsonpath: $.json.order.id
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - order-create
-    test: rest/request_from_result
-  - id: cart-after-order
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      session: shop
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - order-create
-    test: rest/collect
-  - id: order-isolation
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/orders
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: GET
-      session: other
-      result_value:
-        from_result:
-          test: order-create
-          field: $.stdout
-          jsonpath: $.json.order.id
-      allowed_hosts:
-      - handtime.com
-    timeout_seconds: 10
-    requires:
-    - session-other
-    - order-create
-    test: rest/request_from_result
-  - id: contact-submit
-    parameters:
-      base_url: $.student.handtime_url
-      path: /contact
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: POST
-      body_format: json
-      body:
-        name: Thot Assessment
-        email: assessment@example.invalid
-        message: Synthetic assessment record
-      allowed_hosts:
-      - handtime.com
-      idempotency_key: contact-submit
-      session: shop
-    timeout_seconds: 10
-    requires: []
-    test: rest/collect
-  - id: cart-invalid-quantity
-    parameters:
-      base_url: $.student.handtime_url
-      path: /api/v1/cart/items
-      host_header: handtime.com
-      timeout_ms: 5000
-      max_body_bytes: 24000
-      method: POST
-      body_format: json
-      body:
-        quantity: 0
-      session: other
-      value_body_field: product_id
-      result_value:
-        from_result:
-          test: catalog
-          field: $.stdout
-          jsonpath: $.json.items[0].id
-      allowed_hosts:
-      - handtime.com
-      idempotency_key: cart-invalid-quantity
-    timeout_seconds: 10
-    requires:
-    - session-other
-    - catalog
-    test: rest/request_from_result
+  - id: handtime
+    profile: alpine
+    platform:
+      preparation: {packages: [python3]}
+      network: {student_tests: internet}
+    # The first request can be slow: Lambda has to start and connect to RDS.
+    test: {timeout_seconds: 30, retries: 0, stdout_bytes: 1048576}
+    tests:
+      # Website and contact form (phases 1 and 2)
+      - id: home
+        test: http/collect
+        parameters: {base_url: $.student.properties.web_url, path: /, timeout_ms: 20000, max_body_bytes: 262144}
+      - id: contact-page
+        test: http/collect
+        parameters: {base_url: $.student.properties.web_url, path: /contact.html, timeout_ms: 20000, max_body_bytes: 262144}
+      - id: contact-send
+        test: rest/collect
+        parameters:
+          base_url: $.student.properties.contact_url
+          path: /contact
+          timeout_ms: 20000
+          method: POST
+          body_format: json
+          body: {name: Thot Assessment, phone: "600000000", email: assessment@example.com, message: Test message from the assessment}
+      - id: contact-incomplete
+        test: rest/collect
+        parameters:
+          base_url: $.student.properties.contact_url
+          path: /contact
+          timeout_ms: 20000
+          method: POST
+          body_format: json
+          body: {name: Thot Assessment, phone: "600000000"}
+
+      # Catalogue (contract, section 3)
+      - id: catalogue
+        test: rest/collect
+        parameters: {base_url: $.student.properties.api_url, path: /products, timeout_ms: 20000}
+      # Reads the fields, and chooses the product that the next tests buy.
+      - id: product
+        test: extern/read-catalogue
+        requires: [catalogue]
+        parameters:
+          catalogue: {from_result: {test: catalogue, field: $.stdout, jsonpath: $.json}}
+      - id: catalogue-page
+        test: rest/collect
+        parameters: {base_url: $.student.properties.api_url, path: /products, query: {limit: 1, page: 2}, timeout_ms: 20000}
+      - id: catalogue-search
+        test: rest/collect
+        parameters: {base_url: $.student.properties.api_url, path: /products, query: {q: thot-no-such-product}, timeout_ms: 20000}
+      - id: catalogue-category
+        test: rest/collect
+        parameters: {base_url: $.student.properties.api_url, path: /products, query: {category: thot-no-such-category}, timeout_ms: 20000}
+      - id: product-detail
+        test: rest/request_from_result
+        requires: [product]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /products
+          timeout_ms: 20000
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      # Needs a catalogue: an API that does not exist also answers 404.
+      - id: product-missing
+        test: rest/collect
+        requires: [product]
+        parameters: {base_url: $.student.properties.api_url, path: /products/thot-no-such-product, timeout_ms: 20000}
+
+      # Sessions (section 4). "buyer" and "other" are two independent clients.
+      - id: session-none
+        test: rest/collect
+        parameters: {base_url: $.student.properties.api_url, path: /sessions/current, timeout_ms: 20000}
+      - id: session-create
+        test: rest/collect
+        parameters: {base_url: $.student.properties.api_url, path: /sessions, method: POST, session: buyer, timeout_ms: 20000}
+      - id: session-current
+        test: rest/collect
+        requires: [session-create]
+        parameters: {base_url: $.student.properties.api_url, path: /sessions/current, session: buyer, timeout_ms: 20000}
+      - id: session-other
+        test: rest/collect
+        parameters: {base_url: $.student.properties.api_url, path: /sessions, method: POST, session: other, timeout_ms: 20000}
+
+      # Cart (section 5)
+      - id: cart-add
+        test: rest/request_from_result
+        requires: [session-create, product]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: buyer
+          body_format: json
+          body: {quantity: 1}
+          value_body_field: product_id
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: cart-add-again
+        test: rest/request_from_result
+        requires: [cart-add]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: buyer
+          body_format: json
+          body: {quantity: 1}
+          value_body_field: product_id
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: cart-read
+        test: rest/collect
+        requires: [cart-add-again]
+        parameters: {base_url: $.student.properties.api_url, path: /cart, session: buyer, timeout_ms: 20000}
+      - id: cart-other
+        test: rest/collect
+        requires: [session-other, cart-read]
+        parameters: {base_url: $.student.properties.api_url, path: /cart, session: other, timeout_ms: 20000}
+      - id: cart-update
+        test: rest/request_from_result
+        requires: [cart-read]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: PATCH
+          session: buyer
+          body_format: json
+          body: {quantity: 3}
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: cart-updated
+        test: rest/collect
+        requires: [cart-update]
+        parameters: {base_url: $.student.properties.api_url, path: /cart, session: buyer, timeout_ms: 20000}
+      - id: cart-amounts
+        test: extern/check-amounts
+        requires: [cart-updated]
+        parameters:
+          document: {from_result: {test: cart-updated, field: $.stdout, jsonpath: $.json}}
+          product: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+          price: {from_result: {test: product, field: $.stdout, jsonpath: $.price}}
+      - id: cart-remove
+        test: rest/request_from_result
+        requires: [cart-updated]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: DELETE
+          session: buyer
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: cart-emptied
+        test: rest/collect
+        requires: [cart-remove]
+        parameters: {base_url: $.student.properties.api_url, path: /cart, session: buyer, timeout_ms: 20000}
+
+      # Orders (section 6)
+      - id: order-cart
+        test: rest/request_from_result
+        requires: [cart-emptied]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: buyer
+          body_format: json
+          body: {quantity: 2}
+          value_body_field: product_id
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: order-create
+        test: rest/collect
+        requires: [order-cart]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /orders
+          timeout_ms: 20000
+          method: POST
+          session: buyer
+          body_format: json
+          body:
+            customer: {name: Thot Assessment, email: assessment@example.com}
+            shipping_address: {line1: "Carrer Exemple, 10", city: Barcelona, postal_code: "08001", country: ES}
+      - id: order-amounts
+        test: extern/check-amounts
+        requires: [order-create]
+        parameters:
+          document: {from_result: {test: order-create, field: $.stdout, jsonpath: $.json.order}}
+          product: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+          price: {from_result: {test: product, field: $.stdout, jsonpath: $.price}}
+      - id: order-read
+        test: rest/request_from_result
+        requires: [order-create]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /orders
+          timeout_ms: 20000
+          session: buyer
+          result_value: {from_result: {test: order-create, field: $.stdout, jsonpath: $.json.order.id}}
+      - id: order-cart-after
+        test: rest/collect
+        requires: [order-create]
+        parameters: {base_url: $.student.properties.api_url, path: /cart, session: buyer, timeout_ms: 20000}
+      - id: order-other
+        test: rest/request_from_result
+        requires: [session-other, order-create]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /orders
+          timeout_ms: 20000
+          session: other
+          result_value: {from_result: {test: order-create, field: $.stdout, jsonpath: $.json.order.id}}
+
+      # Errors and validation (section 7). They use "other", so a wrongly accepted
+      # request cannot change the results of the buyer.
+      - id: order-empty
+        test: rest/collect
+        requires: [cart-other]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /orders
+          timeout_ms: 20000
+          method: POST
+          session: other
+          body_format: json
+          body:
+            customer: {name: Thot Assessment, email: assessment@example.com}
+            shipping_address: {line1: "Carrer Exemple, 10", city: Barcelona, postal_code: "08001", country: ES}
+      - id: quantity-zero
+        test: rest/request_from_result
+        requires: [session-other, product]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: other
+          body_format: json
+          body: {quantity: 0}
+          value_body_field: product_id
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: quantity-negative
+        test: rest/request_from_result
+        requires: [session-other, product]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: other
+          body_format: json
+          body: {quantity: -1}
+          value_body_field: product_id
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: quantity-excessive
+        test: rest/request_from_result
+        requires: [session-other, product]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: other
+          body_format: json
+          body: {quantity: 1000000}
+          value_body_field: product_id
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: cart-unknown-product
+        test: rest/collect
+        requires: [session-other, product]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: other
+          body_format: json
+          body: {product_id: thot-no-such-product, quantity: 1}
+      - id: order-incomplete-cart
+        test: rest/request_from_result
+        requires: [session-other, order-empty, product]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /cart/items
+          timeout_ms: 20000
+          method: POST
+          session: other
+          body_format: json
+          body: {quantity: 1}
+          value_body_field: product_id
+          result_value: {from_result: {test: product, field: $.stdout, jsonpath: $.id}}
+      - id: order-incomplete
+        test: rest/collect
+        requires: [order-incomplete-cart]
+        parameters:
+          base_url: $.student.properties.api_url
+          path: /orders
+          timeout_ms: 20000
+          method: POST
+          session: other
+          body_format: json
+          body: {customer: {name: Thot Assessment}}
+# The output of the HTTP and REST tests is one line of JSON with its keys in
+# alphabetical order: "json" is the answer and "status" is always the last one.
 checks:
   home:
-    name: Home
-    tests:
-    - home
+    name: The website is published
+    tests: [home]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"HandTime".*"status":200'
-  products-page:
-    name: Products Page
-    tests:
-    - products-page
-    operation: regex
-    parameters:
-      field: stdout
-      pattern: '"HandTime".*"status":200'
+    parameters: {pattern: '"body":"(?:[^"\\]|\\.)*(?i:handtime).*"status":200\}\s*$'}
   contact-page:
-    name: Contact Page
-    tests:
-    - contact-page
+    name: contact.html has the form
+    tests: [contact-page]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"HandTime".*"status":200'
-  cart-page:
-    name: Cart Page
-    tests:
-    - cart-page
+    parameters: {pattern: '"body":"(?:[^"\\]|\\.)*(?i:<form).*"status":200\}\s*$'}
+  contact-send:
+    name: A complete message is accepted, with a JSON answer
+    tests: [contact-send]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"HandTime".*"status":200'
-  catalog:
-    name: Catalog
-    tests:
-    - catalog
+    parameters: {pattern: '"json":\{".*"json_valid":true,"status":20[01]\}\s*$'}
+  contact-incomplete:
+    name: An incomplete message is refused, with a JSON answer
+    tests: [contact-incomplete]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"items".*"price".*"pagination".*"status":200'
-  catalog-page-two:
-    name: Catalog Page Two
-    tests:
-    - catalog-page-two
+    parameters: {pattern: '"json":\{".*"json_valid":true,"status":4(?:00|22)\}\s*$'}
+
+  catalogue-list:
+    name: The catalogue lists products and pagination
+    tests: [catalogue]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"page":2.*"status":200'
-  catalog-filter:
-    name: Catalog Filter
-    tests:
-    - catalog-filter
+    parameters: {pattern: '"json":\{.*"items":\[\{.*"pagination":\{[^{}]*"limit":20,[^{}]*"page":1,[^{}]*"total_items":[1-9][0-9]*,[^{}]*"total_pages":[1-9][0-9]*.*"status":200\}\s*$'}
+  catalogue-fields:
+    name: The products have the fields of the contract
+    tests: [product]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"total_items":0.*"status":200'
+    parameters: {pattern: '"fields_match": true'}
+  catalogue-page:
+    name: The second page has one product
+    tests: [catalogue-page]
+    operation: regex
+    parameters: {pattern: '"json":\{.*"items":\[\{[^{}]*\}\],"pagination":\{[^{}]*"limit":1,[^{}]*"page":2,.*"status":200\}\s*$'}
+  catalogue-search:
+    name: The text search filters products
+    tests: [catalogue-search]
+    operation: regex
+    parameters: {pattern: '"json":\{.*"items":\[\],"pagination":\{.*"total_items":0,.*"status":200\}\s*$'}
+  catalogue-category:
+    name: The category filters products
+    tests: [catalogue-category]
+    operation: regex
+    parameters: {pattern: '"json":\{.*"items":\[\],"pagination":\{.*"total_items":0,.*"status":200\}\s*$'}
   product-detail:
-    name: Product Detail
-    tests:
-    - product-detail
+    name: One product can be read
+    tests: [product-detail]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"currency":"EUR".*"id":"watch-classic".*"status":200'
-  missing-product:
-    name: Missing Product
-    tests:
-    - missing-product
+    parameters: {pattern: '"json":\{[^{}]*"id":"[^"]+"[^{}]*"name":"[^"]+"[^{}]*"price":.*"status":200\}\s*$'}
+  product-missing:
+    name: An unknown product gives 404
+    tests: [product-missing]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"code":"not_found".*"status":404'
-  no-session:
-    name: No Session
-    tests:
-    - no-session
-    operation: regex
-    parameters:
-      field: stdout
-      pattern: '"code":"session_required".*"status":401'
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":404\}\s*$'}
+
   session-create:
-    name: Session Create
-    tests:
-    - session-create
+    name: A session is created with its cookie
+    tests: [session-create]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"session".*"id".*"status":201'
+    parameters: {pattern: '"cookie_names_accepted":\[[^\]]*"handtime_session".*"json":\{"session":\{"created_at":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[^"]+(?:Z|[+-][0-9]{2}:?[0-9]{2})"[^{}]*"id":"[^"]+".*"status":201\}\s*$'}
   session-current:
-    name: Session Current
-    tests:
-    - session-current
+    name: The cookie identifies the session
+    tests: [session-current]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"session".*"id".*"status":200'
-  session-other:
-    name: Session Other
-    tests:
-    - session-other
+    parameters: {pattern: '"cookie_names_sent":\[[^\]]*"handtime_session".*"json":\{"session":\{[^{}]*"id":"[^"]+".*"status":200\}\s*$'}
+  session-none:
+    name: Without a cookie the API gives 401
+    tests: [session-none]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"session".*"id".*"status":201'
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":401\}\s*$'}
+  session-separate:
+    name: Another session has its own empty cart
+    tests: [cart-other]
+    operation: regex
+    parameters: {pattern: '"json":\{[^{}]*"items":\[\],[^{}]*"total":"0\.00",[^{}]*"total_items":0[,}].*"status":200\}\s*$'}
+
   cart-add:
-    name: Cart Add
-    tests:
-    - cart-add
+    name: A product is added
+    tests: [cart-add]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"quantity":1.*"status":201'
-  cart-read:
-    name: Cart Read
-    tests:
-    - cart-read
+    parameters: {pattern: '"json":\{"item":\{[^{}]*"product_id":"[^"]+","quantity":1[,}].*"status":201\}\s*$'}
+  cart-merge:
+    name: Adding it again increases the same line
+    tests: [cart-read]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"currency":"EUR".*"total_items":1.*"status":200'
-  cart-isolation:
-    name: Cart Isolation
-    tests:
-    - cart-isolation
-    operation: regex
-    parameters:
-      field: stdout
-      pattern: '"total_items":0.*"status":200'
+    parameters: {pattern: '"json":\{[^{}]*"items":\[\{[^{}]*"quantity":2,[^{}]*\}\][^{}]*"total_items":2[,}].*"status":200\}\s*$'}
   cart-update:
-    name: Cart Update
-    tests:
-    - cart-update
+    name: The new quantity replaces the old one
+    tests: [cart-updated]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"quantity":2.*"status":200'
+    parameters: {pattern: '"json":\{[^{}]*"items":\[\{[^{}]*"quantity":3,[^{}]*\}\][^{}]*"total_items":3[,}].*"status":200\}\s*$'}
+  cart-amounts:
+    name: The server calculates subtotals and total with the catalogue price
+    tests: [cart-amounts]
+    operation: regex
+    parameters: {pattern: '"amounts_match": true, "price_matches": true, "money_is_text": true'}
   cart-remove:
-    name: Cart Remove
-    tests:
-    - cart-remove
+    name: A product is removed, without a body in the answer
+    tests: [cart-remove]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"body_bytes":0.*"status":204'
-  cart-empty:
-    name: Cart Empty
-    tests:
-    - cart-empty
+    parameters: {pattern: '"body_bytes":0,.*"status":204\}\s*$'}
+  cart-emptied:
+    name: The empty cart has the format of the contract
+    tests: [cart-emptied]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"total":"0.00".*"total_items":0.*"status":200'
-  cart-refill:
-    name: Cart Refill
-    tests:
-    - cart-refill
-    operation: regex
-    parameters:
-      field: stdout
-      pattern: '"quantity":1.*"status":201'
+    parameters: {pattern: '"json":\{[^{}]*"items":\[\],[^{}]*"total":"0\.00",[^{}]*"total_items":0[,}].*"status":200\}\s*$'}
+
   order-create:
-    name: Order Create
-    tests:
-    - order-create
+    name: The cart becomes an order
+    tests: [order-create]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"order".*"id".*"items".*"quantity":1.*"status":201'
+    parameters: {pattern: '"json":\{.*"order":\{"created_at":"[^"]+","currency":"EUR".*"id":"[^"]+","items":\[\{.*"status":"created","total":.*"status":201\}\s*$'}
+  order-amounts:
+    name: The order keeps the catalogue price and right amounts
+    tests: [order-amounts]
+    operation: regex
+    parameters: {pattern: '"amounts_match": true, "price_matches": true, "money_is_text": true, "units": 2,'}
   order-read:
-    name: Order Read
-    tests:
-    - order-read
+    name: The buyer can read the order
+    tests: [order-read]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"order".*"id".*"status":200'
-  cart-after-order:
-    name: Cart After Order
-    tests:
-    - cart-after-order
+    parameters: {pattern: '"json":\{.*"order":\{.*"id":"[^"]+","items":\[\{.*"status":200\}\s*$'}
+  order-cart-after:
+    name: The order empties the cart
+    tests: [order-cart-after]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"total_items":0.*"status":200'
-  order-isolation:
-    name: Order Isolation
-    tests:
-    - order-isolation
+    parameters: {pattern: '"json":\{[^{}]*"items":\[\],[^{}]*"total":"0\.00",[^{}]*"total_items":0[,}].*"status":200\}\s*$'}
+  order-private:
+    name: Another session cannot read the order
+    tests: [order-other]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"code":"not_found".*"status":404'
-  contact-submit:
-    name: Contact Submit
-    tests:
-    - contact-submit
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":404\}\s*$'}
+
+  quantity-zero:
+    name: Quantity 0 is refused
+    tests: [quantity-zero]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"accepted":true.*"status":201'
-  cart-invalid-quantity:
-    name: Cart Invalid Quantity
-    tests:
-    - cart-invalid-quantity
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":4(?:00|22)\}\s*$'}
+  quantity-negative:
+    name: A negative quantity is refused
+    tests: [quantity-negative]
     operation: regex
-    parameters:
-      field: stdout
-      pattern: '"code":"invalid_quantity".*"status":422'
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":4(?:00|22)\}\s*$'}
+  quantity-excessive:
+    name: More units than the stock give 409
+    tests: [quantity-excessive]
+    operation: regex
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":409\}\s*$'}
+  cart-unknown-product:
+    name: An unknown product cannot be added
+    tests: [cart-unknown-product]
+    operation: regex
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":4(?:04|22)\}\s*$'}
+  order-empty:
+    name: An empty cart cannot be ordered
+    tests: [order-empty]
+    operation: regex
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":4(?:00|09|22)\}\s*$'}
+  order-incomplete:
+    name: An order without email and address is refused
+    tests: [order-incomplete]
+    operation: regex
+    parameters: {pattern: '"json":\{"error":\{"code":"[^"]+".*"message":"[^"]+".*"status":4(?:00|22)\}\s*$'}
+
+  # Answered by the professor with `thot review`. See review_worksheet.md.
+  review-shop:
+    name: The shop works in the browser
+    tests: []
+    operation: review
+    parameters: {prompt: "Can you browse the catalogue, fill the cart and confirm an order on the website, with clear messages when something fails?"}
+  review-database:
+    name: The data is stored in RDS
+    tests: []
+    operation: review
+    parameters: {prompt: "Does MySQL contain the contact message with its date, and the order with its lines, and does a price changed in MySQL appear in the catalogue?"}
+  review-infrastructure:
+    name: The infrastructure is right
+    tests: []
+    operation: review
+    parameters: {prompt: "Is there an Elastic IP, is RDS closed to the Internet, and do all operations go through API Gateway and Lambda?"}
+  review-monitoring:
+    name: CloudWatch shows the metrics and logs
+    tests: []
+    operation: review
+    parameters: {prompt: "Does the dashboard show API Gateway, Lambda and Nginx, do the Nginx logs arrive, and is port 9113 closed to the Internet?"}
+  review-documentation:
+    name: The documentation is complete
+    tests: []
+    operation: review
+    parameters: {prompt: "Does the document include the data model, endpoints, Lambda functions, tests and problems, without passwords or keys?"}
+  review-explanation:
+    name: The student can explain the solution
+    tests: []
+    operation: review
+    parameters: {prompt: "Can the student explain the path of a request, the sessions, and the difference between metrics and logs?"}
 rubrics:
-  handtime:
-    name: HandTime checks
+  contact:
+    name: Website and contact form
     calculation: weighted_sum
-    scale: 26
     criteria:
-    - input: home
-      weight: 1
-    - input: products-page
-      weight: 1
-    - input: contact-page
-      weight: 1
-    - input: cart-page
-      weight: 1
-    - input: catalog
-      weight: 1
-    - input: catalog-page-two
-      weight: 1
-    - input: catalog-filter
-      weight: 1
-    - input: product-detail
-      weight: 1
-    - input: missing-product
-      weight: 1
-    - input: no-session
-      weight: 1
-    - input: session-create
-      weight: 1
-    - input: session-current
-      weight: 1
-    - input: session-other
-      weight: 1
-    - input: cart-add
-      weight: 1
-    - input: cart-read
-      weight: 1
-    - input: cart-isolation
-      weight: 1
-    - input: cart-update
-      weight: 1
-    - input: cart-remove
-      weight: 1
-    - input: cart-empty
-      weight: 1
-    - input: cart-refill
-      weight: 1
-    - input: order-create
-      weight: 1
-    - input: order-read
-      weight: 1
-    - input: cart-after-order
-      weight: 1
-    - input: order-isolation
-      weight: 1
-    - input: contact-submit
-      weight: 1
-    - input: cart-invalid-quantity
-      weight: 1
+      - {input: home, weight: 1}
+      - {input: contact-page, weight: 1}
+      - {input: contact-send, weight: 5}
+      - {input: contact-incomplete, weight: 3}
+  catalogue:
+    name: Catalogue
+    calculation: weighted_sum
+    criteria:
+      - {input: catalogue-list, weight: 2}
+      - {input: catalogue-fields, weight: 2}
+      - {input: catalogue-page, weight: 1}
+      - {input: catalogue-search, weight: 1}
+      - {input: catalogue-category, weight: 1}
+      - {input: product-detail, weight: 2}
+      - {input: product-missing, weight: 1}
+  sessions:
+    name: Sessions
+    calculation: weighted_sum
+    criteria:
+      - {input: session-create, weight: 3}
+      - {input: session-current, weight: 3}
+      - {input: session-none, weight: 2}
+      - {input: session-separate, weight: 2}
+  cart:
+    name: Cart
+    calculation: weighted_sum
+    criteria:
+      - {input: cart-add, weight: 2}
+      - {input: cart-merge, weight: 1}
+      - {input: cart-update, weight: 2}
+      - {input: cart-amounts, weight: 3}
+      - {input: cart-remove, weight: 1}
+      - {input: cart-emptied, weight: 1}
+  orders:
+    name: Orders
+    calculation: weighted_sum
+    criteria:
+      - {input: order-create, weight: 3}
+      - {input: order-amounts, weight: 2}
+      - {input: order-read, weight: 2}
+      - {input: order-cart-after, weight: 1}
+      - {input: order-private, weight: 2}
+  errors:
+    name: Errors and validation
+    calculation: weighted_sum
+    criteria:
+      - {input: quantity-zero, weight: 1}
+      - {input: quantity-negative, weight: 1}
+      - {input: quantity-excessive, weight: 2}
+      - {input: cart-unknown-product, weight: 2}
+      - {input: order-empty, weight: 2}
+      - {input: order-incomplete, weight: 2}
+  reviews:
+    name: Reviewed by the professor
+    calculation: weighted_sum
+    criteria:
+      - {input: review-shop, weight: 3}
+      - {input: review-database, weight: 2}
+      - {input: review-infrastructure, weight: 1}
+      - {input: review-monitoring, weight: 2}
+      - {input: review-documentation, weight: 1}
+      - {input: review-explanation, weight: 1}
 grades:
+  # Calculated without the professor.
+  automatic:
+    rubrics: [contact, catalogue, sessions, cart, orders, errors]
+    weights: [10, 15, 10, 15, 20, 10]
+  # Pending until the six reviews are answered.
   final:
-    rubrics:
-    - handtime
+    rubrics: [contact, catalogue, sessions, cart, orders, errors, reviews]
+    weights: [10, 15, 10, 15, 20, 10, 20]

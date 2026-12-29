@@ -16,4 +16,4 @@ Captures the raw response as `response.body` (maximum 8 MiB) and redacted status
 
 When `session` is supplied, Thot passes a private `--session_dir` outside the attempt artifact directory. Session names are 1–64 ASCII letters, digits, hyphens or underscores. Named jars share cookies between HTTP operations in the same student's platform guest. Each jar is locked while in use, stored with mode 0600 under a private directory, capped at 128 cookie updates and 65,536 bytes, and removed with the disposable guest workspace. Direct callers must supply `--session_dir` with `--session` themselves.
 
-The HandTime fixture defaults to loopback port 8080, which production policy deliberately rejects. The operation tests use an injectable response transport for fixture cases; the host/address restrictions are not weakened to make a local listener reachable.
+To try a project without a real service, its server also needs a public address and a standard port. See the [invented HandTime shops](../../../examples/handtime/fixture/README.md). The unit tests of the operations use a simulated transport instead.
