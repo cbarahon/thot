@@ -174,6 +174,13 @@ def plan_catalogs(directory, version):
             "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "virtiofs.input/v1", "module.native-args-context/v1", "module.native-args-context/v2", "module.standalone-cli/v1", "network.tcp-connect/v1", "network.http-request/v1"],
             "risks": [{"id": "student-network", "when": "student_network_allowed"}, {"id": "student-internet", "when": "student_internet_allowed"}],
         },
+        # The same static agent works directly on the computer. The professor gets a warning
+        # instead of the approval of network risks: the tests use the network of the computer.
+        "local": {
+            "agent": binary("thot-debian-agent"),
+            "capabilities": ["delivery.acquire/v1", "delivery.release/v1", "delivery.transfer/v1", "module.native-args-context/v1", "module.native-args-context/v2", "module.standalone-cli/v1", "network.tcp-connect/v1", "network.http-request/v1"],
+            "risks": [],
+        },
     }
     operations = {}
 
@@ -236,7 +243,9 @@ def plan_catalogs(directory, version):
                 operations[operation].update(interface=contract["interface"], risks=contract["risks"],
                                              flags=contract.get("flags", []),
                                              packages=contract.get("packages", {}),
-                                             required_settings=contract.get("required_settings", []))
+                                             required_settings=contract.get("required_settings", []),
+                                             incompatible=contract.get("incompatible", {}),
+                                             notes=contract.get("notes", {}))
                 continue
             if operation not in spec.get("planner_outputs", {}):
                 continue

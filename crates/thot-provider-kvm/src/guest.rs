@@ -285,7 +285,8 @@ impl Guest for Environment {
                 }
             }
         }
-        crate::transfer::negotiate_modules(self.channel(), offer, blobs, deadline)
+        let folders = self.folders();
+        crate::transfer::negotiate_modules(self.channel(), offer, &folders, blobs, deadline)
     }
     /// Publish an immutable verified delivery into the private export and verify guest acknowledgment.
     ///
@@ -1021,6 +1022,8 @@ fn video_arguments(kind: thot_core::sandbox_contracts::ProviderKind) -> &'static
     }
 }
 
+const HOST_NETWORK: &str = "a virtual machine cannot use the network of the computer directly";
+
 fn network_argument(
     network: &thot_core::sandbox_contracts::provider::GuestNetwork,
 ) -> Result<String, String> {
@@ -1037,6 +1040,7 @@ fn network_argument(
             Ok(format!("network={name}"))
         }
         GuestNetwork::Isolated { .. } => Err("invalid isolated network name".into()),
+        GuestNetwork::Host => Err(HOST_NETWORK.into()),
     }
 }
 
@@ -1053,6 +1057,7 @@ fn validate_guest_network_xml(
     match network {
         GuestNetwork::Disabled if interfaces.is_empty() => Ok(()),
         GuestNetwork::Disabled => Err("offline student guest unexpectedly has a NIC".into()),
+        GuestNetwork::Host => Err(HOST_NETWORK.into()),
         GuestNetwork::UserNat if interfaces.len() == 1 => {
             let interface = interfaces[0];
             if interface.attribute("type") != Some("user")
@@ -1500,13 +1505,13 @@ mod recovery_tests {
             provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
                 no_kvmapf: true,
             },
-            image: thot_core::sandbox_contracts::provider::ResolvedImage {
+            image: Some(thot_core::sandbox_contracts::provider::ResolvedImage {
                 url: "https://example.invalid/image".into(),
                 version: "test".into(),
                 sha512: "b".repeat(128),
                 source: thot_core::sandbox_contracts::provider::ImageSource::ProjectUrl,
                 notice: None,
-            },
+            }),
             cpus: 1,
             memory_mib: 512,
             disk_gib: 8,

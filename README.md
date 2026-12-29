@@ -2,7 +2,7 @@
 
 Thot helps professors to grade practical work. It takes the files that students submit, runs the tests that the professor has defined inside disposable virtual machines, and calculates grades from the saved results.
 
-- **Student programs run in a virtual machine**, not on your computer. Each student gets a new one, which is deleted afterwards.
+- **Student programs run in a virtual machine**, not on your computer. Each student gets a new one, which is deleted afterwards. Tests that only read files can run without one.
 - **Results are ordinary files** in the project folder: text, YAML and PDF. There is no database.
 - **Nothing keeps running.** Thot starts when you use it and stops when the assessment ends.
 - **A technical problem never becomes a zero.** The result stays pending until you repeat the test.
@@ -11,18 +11,19 @@ Thot helps professors to grade practical work. It takes the files that students 
 
 ## What works now
 
-The current version is `0.2.1`, a test version on the way to `v1.0.0`.
+The current version is `0.3.1`, a test version on the way to `v1.0.0`.
 
 | Feature | Situation |
 | --- | --- |
 | Bash scripts and your own test programs on Alpine Linux (`kvm-alpine`) | Works; tested on a real computer |
 | Tests of submitted virtual machines, in OVA format, on Debian (`kvm-debian`) | Works; tested with few real submissions |
+| Tests directly on the computer (`local`), such as reading PDF files. Not for running student programs | Works; tested on a real computer. The administrator has to [allow it](docs/configuration.md#local-platform) |
 | HTTP and REST tests | Work with simulated services; not yet tested with real ones |
 | Submissions in local folders | Works |
 | Submissions in Google Drive | Works, but needs [your own Google client](docs/guides/google-drive-developer.md). Expired access and interrupted downloads are not yet tested |
 | Reports in the terminal, CSV, YAML, JSON and PDF, and grades for Moodle | Work |
 
-**Planned for `v1.0.0`:** tests directly on the computer (`local`), containers (`container`), virtual machines prepared by the professor (`kvm-custom`), VirtualBox tests, a web interface and signed releases. None of them can be used yet. The [sprint plan](docs/v1.0.0-sprint-plan.md) has the details.
+**Planned for `v1.0.0`:** containers (`container`), virtual machines prepared by the professor (`kvm-custom`), VirtualBox tests, a web interface and signed releases. None of them can be used yet. The [sprint plan](docs/v1.0.0-sprint-plan.md) has the details.
 
 ## A short example
 

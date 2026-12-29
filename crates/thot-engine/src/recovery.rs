@@ -473,7 +473,7 @@ pub fn cleanup_run(run: &Path) -> Result<()> {
     let runtime_dir = run.join("runtime");
     for entry in fs::read_dir(&runtime_dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if entry.file_name() == "shares" {
+        if entry.file_name() == "shares" || entry.file_name() == "local" {
             remove_empty_owned_directory(&entry.path())?;
             continue;
         }

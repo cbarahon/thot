@@ -61,7 +61,7 @@ The domain model explicitly distinguishes **project-specific runtime artifacts**
 
 ### 2.1. Platforms, Providers, Agents, and Helpers
 
-- **Sandbox Platform (`platforms[]`)**: Declares an isolated execution target (`kvm-alpine` or `kvm-debian`; `local`, `container` and `kvm-custom` are planned for `v1.0.0`) with resource limits, preparation steps, and tests. An assessment has exactly one. Its VMs have no network unless a test needs it and the assessment allows it.
+- **Sandbox Platform (`platforms[]`)**: Declares an isolated execution target (`kvm-alpine` or `kvm-debian`; `container` and `kvm-custom` are planned for `v1.0.0`), or `local`, which runs the tests on the computer without isolation, with resource limits, preparation steps, and tests. An assessment has exactly one. Its VMs have no network unless a test needs it and the assessment allows it.
 - **Platform Provider**: Host-side component managing environment lifecycle (baseline validation/preparation, disposable clone creation, input/output wiring, agent channel setup, result collection, and destruction).
 - **Provider configuration**: Frozen shared image, limits, deadlines, network, agent, input mode, and preparation settings paired with provider-specific configuration. The selected provider kind comes from the installed profile. Owned-resource records include project, platform, provider, run, student, and optional share identity so recovery can reconcile exact resources.
 - **Provider-qualified catalog**: A stable operation contract maps provider IDs to implementation, ABI, capability, and binary identity. Planning resolves one compatible implementation into the run plan; an absent or incompatible mapping rejects the plan before guest allocation.

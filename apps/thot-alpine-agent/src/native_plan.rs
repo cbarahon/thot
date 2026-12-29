@@ -1,3 +1,4 @@
+use crate::layout::layout;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -6,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use thot_core::{
+    guest_folders::remove_tree,
     native_test::{self, TestRequest},
     sandbox_contracts::PlatformCapability,
     sandbox_protocol::{
@@ -27,7 +29,7 @@ pub struct NativePlan {
 impl Default for NativePlan {
     fn default() -> Self {
         Self {
-            module_root: "/work/.thot/modules".into(),
+            module_root: layout().folders.modules(),
             offer: None,
             digest: String::new(),
             sealed: false,
@@ -131,7 +133,7 @@ impl NativePlan {
 
     pub fn check_chunk(&self, chunk: &StageFileChunkRequest) -> Result<(), &'static str> {
         let path = Path::new(&chunk.file_path);
-        if path.starts_with("/work/.thot/captures") {
+        if path.starts_with(layout().folders.captures()) {
             return Err("cannot stage captured streams");
         }
         if !path.starts_with(&self.module_root)
@@ -298,12 +300,12 @@ impl NativePlan {
         if let Some((output, capture)) = self.standalone_evidence.take() {
             if let Some(id) = output {
                 self.attempt_outputs.remove(&id);
-                crate::output::discard(&Path::new("/run/thot/outputs/attempts").join(id));
+                crate::output::discard(&layout().folders.outputs().join(id));
             }
             if let Some(id) = capture
                 && let Ok(path) = crate::capture::directory(&id)
             {
-                let _ = fs::remove_dir_all(path);
+                let _ = remove_tree(&path);
             }
         }
     }
@@ -375,7 +377,7 @@ fn check_argv(task: &ExecuteTaskRequest, entry: &OfferedOperation) -> Result<(),
         let id = output_attempt_id(&task.run_id, &task.student_unit_id, &task.task_id, attempt);
         let suffix = [
             "--output_dir".to_owned(),
-            format!("/run/thot/outputs/attempts/{id}"),
+            layout().folders.outputs().join(id).display().to_string(),
         ];
         pairs = pairs
             .strip_suffix(&suffix)
@@ -397,8 +399,11 @@ fn check_argv(task: &ExecuteTaskRequest, entry: &OfferedOperation) -> Result<(),
 ///
 /// # Parameters
 /// - `directory`: absolute ABI v2 output directory supplied in the native request.
-fn output_id(directory: &str) -> Option<&str> {
-    let id = directory.strip_prefix("/run/thot/outputs/attempts/")?;
+pub(crate) fn output_id(directory: &str) -> Option<&str> {
+    let id = Path::new(directory)
+        .strip_prefix(layout().folders.outputs())
+        .ok()?
+        .to_str()?;
     (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && !id.contains('/'))
         .then_some(id)
 }
@@ -476,7 +481,7 @@ mod tests {
         let mut plan = NativePlan::default();
         let mut chunk = StageFileChunkRequest {
             task_id: "transfer".into(),
-            file_path: entry.guest_path().display().to_string(),
+            file_path: entry.guest_path(&layout().folders).display().to_string(),
             total_size: entry.length,
             expected_sha256: entry.executable_sha256.clone(),
             chunk_index: 0,

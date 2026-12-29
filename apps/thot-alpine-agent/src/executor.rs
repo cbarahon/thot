@@ -1,5 +1,6 @@
 //! Purpose: Execute sealed Thot module requests under the guest's restricted student identity.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-14.
+use crate::layout::layout;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -14,6 +15,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 use thot_core::{
+    guest_folders::{ROOT_VARIABLE, remove_tree},
     native_test,
     sandbox_contracts::PlatformCapability,
     sandbox_protocol::{
@@ -36,7 +38,8 @@ pub(crate) fn extract_directory_input(
 ) -> Result<(String, String), String> {
     let archive_path = Path::new(&request.archive_path);
     let target_path = Path::new(&request.target_path);
-    let root = Path::new("/work/.thot/inputs");
+    let inputs = layout().folders.inputs();
+    let root = inputs.as_path();
     let valid_path = |path: &Path| {
         path.starts_with(root)
             && path
@@ -217,8 +220,9 @@ pub fn configure_provider(provider: &str) -> Result<(), String> {
         kind,
         thot_core::sandbox_contracts::ProviderKind::KvmAlpine
             | thot_core::sandbox_contracts::ProviderKind::KvmDebian
+            | thot_core::sandbox_contracts::ProviderKind::Local
     ) {
-        return Err("guest agent supports only Alpine and Debian KVM providers".into());
+        return Err("the agent does not support this platform".into());
     }
     GUEST_PROVIDER
         .set(kind)
@@ -248,6 +252,10 @@ pub fn execution_groups(
     capabilities: &[PlatformCapability],
 ) -> Result<Vec<libc::gid_t>, String> {
     let mut groups = Vec::new();
+    if layout().user.is_none() {
+        // A normal user keeps the groups that it already has.
+        return Ok(groups);
+    }
     let is_debian_provider =
         GUEST_PROVIDER.get() == Some(&thot_core::sandbox_contracts::ProviderKind::KvmDebian);
     for name in execution_group_names(is_debian_provider, operation, capabilities) {
@@ -297,6 +305,17 @@ fn execution_group_names(
         return &[];
     }
     &["kvm", "libvirt", "libvirt-qemu"]
+}
+
+/// Variables that keep the files of a test in the folder of its student, without a virtual machine.
+fn local_environment() -> Vec<(&'static str, PathBuf)> {
+    layout().root.as_ref().map_or_else(Vec::new, |root| {
+        vec![
+            (ROOT_VARIABLE, root.clone()),
+            ("TMPDIR", root.join("tmp")),
+            ("HOME", layout().folders.student()),
+        ]
+    })
 }
 
 /// Execute one validated task with bounded output and a locked guest identity.
@@ -403,12 +422,9 @@ pub async fn execute_task(
                 return Err("invalid raw capture limits".into());
             }
             let (id, directory) = crate::capture::prepare()?;
-            let working = std::path::Path::new("/work/student").join(&id);
+            let working = layout().folders.student().join(&id);
             fs::create_dir_all(&working)?;
-            let name = std::ffi::CString::new(working.as_os_str().as_encoded_bytes())?;
-            if unsafe { libc::chown(name.as_ptr(), 1001, 1001) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
+            crate::layout::give(&working)?;
             task.working_dir = working;
             options.directory = Some(directory);
             capture_options = Some((id, options.clone()));
@@ -427,7 +443,7 @@ pub async fn execute_task(
             let output_id = request
                 .output_dir
                 .as_deref()
-                .and_then(|directory| directory.strip_prefix("/run/thot/outputs/attempts/"))
+                .and_then(crate::native_plan::output_id)
                 .ok_or("native output directory is outside the Thot attempt root")?;
             crate::output::prepare(output_id)?;
         }
@@ -465,8 +481,8 @@ pub async fn execute_task(
         (args, None)
     };
     let cwd = task.working_dir.canonicalize()?;
-    if !cwd.starts_with("/work") || !cwd.is_dir() {
-        return Err("working directory is outside /work".into());
+    if !cwd.starts_with(&layout().folders.work) || !cwd.is_dir() {
+        return Err("working directory is outside the work folder".into());
     }
     let started = Instant::now();
     let mut command = Command::new(program);
@@ -475,6 +491,7 @@ pub async fn execute_task(
         .current_dir(cwd)
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .envs(local_environment())
         .stdin(if native {
             Stdio::piped()
         } else {
@@ -486,19 +503,11 @@ pub async fn execute_task(
     #[cfg(unix)]
     {
         command.process_group(0);
+        let user = layout().user;
         unsafe {
             command.as_std_mut().pre_exec(move || {
                 use_test_umask();
-                if libc::setgroups(supplementary_groups.len(), supplementary_groups.as_ptr()) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setgid(1001) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setuid(1001) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
+                crate::layout::become_user(user, &supplementary_groups)
             });
         }
     }
@@ -690,8 +699,8 @@ async fn execute_standalone(
         )?)
     };
     let cwd = task.working_dir.canonicalize()?;
-    if !cwd.starts_with("/work") || !cwd.is_dir() {
-        return Err("working directory is outside /work".into());
+    if !cwd.starts_with(&layout().folders.work) || !cwd.is_dir() {
+        return Err("working directory is outside the work folder".into());
     }
     let bash = entry.operation == "bash/run";
     let work_dir = if bash {
@@ -716,7 +725,8 @@ async fn execute_standalone(
                 .map_or(cwd.as_path(), |directory| directory.0.as_path()),
         )
         .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin");
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .envs(local_environment());
     command.process_group(0);
     let groups =
         execution_groups(&entry.operation, &entry.capabilities).map_err(io::Error::other)?;
@@ -737,6 +747,7 @@ async fn execute_standalone(
     }
     let memory = task.limits.memory_limit;
     let cpu = task.limits.cpu_time_limit;
+    let user = layout().user;
     unsafe {
         command.as_std_mut().pre_exec(move || {
             for (resource, value) in [(libc::RLIMIT_AS, memory), (libc::RLIMIT_CPU, cpu)] {
@@ -749,12 +760,7 @@ async fn execute_standalone(
                 }
             }
             use_test_umask();
-            if libc::setgroups(groups.len(), groups.as_ptr()) != 0
-                || libc::setgid(1001) != 0
-                || libc::setuid(1001) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            crate::layout::become_user(user, &groups)?;
             if libc::fcntl(progress_fd, libc::F_SETFD, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -863,17 +869,14 @@ impl StandaloneWorkDir {
         fs::create_dir(&path)?;
         let directory = Self(path);
         fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o700))?;
-        let name = std::ffi::CString::new(directory.0.as_os_str().as_encoded_bytes())?;
-        if unsafe { libc::chown(name.as_ptr(), 1001, 1001) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        crate::layout::give(&directory.0)?;
         Ok(directory)
     }
 }
 
 impl Drop for StandaloneWorkDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = remove_tree(&self.0);
     }
 }
 
@@ -1049,7 +1052,7 @@ fn validate_module_launch(
     module: &ModuleLaunch,
     module_args: &[String],
 ) -> Result<(PathBuf, Vec<String>), (ExecutionStatus, String)> {
-    validate_module_launch_at(module, module_args, Path::new("/work/.thot/modules"))
+    validate_module_launch_at(module, module_args, &layout().folders.modules())
 }
 
 /// Validate a module package, digest, path, and required guest capabilities.
@@ -1361,18 +1364,18 @@ impl StageStore {
         }
     }
 
-    /// Stage a chunk beneath the guest's `/work` directory.
+    /// Stage a chunk in the work folder of the guest.
     ///
     /// # Parameters
     /// - `chunk`: authenticated file chunk with ordered offset and expected digest.
     pub fn stage(&mut self, chunk: StageFileChunkRequest) -> io::Result<StageFileChunkResult> {
-        self.stage_at(chunk, Path::new("/work"))
+        self.stage_at(chunk, &layout().folders.work)
     }
     /// Stage and verify one chunk beneath an explicit root directory.
     ///
     /// # Parameters
     /// - `chunk`: chunk payload, file identity, offset, and completion marker.
-    /// - `root`: canonical parent directory that confines the staged destination.
+    /// - `root`: folder of the guest that has to contain the destination.
     fn stage_at(
         &mut self,
         chunk: StageFileChunkRequest,
@@ -1392,11 +1395,15 @@ impl StageStore {
                 "invalid file chunk limits or digest",
             ));
         }
+        let relative_path = Path::new(&chunk.file_path)
+            .strip_prefix(root)
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "file path must be below the work folder",
+                )
+            })?;
         let root = fs::canonicalize(root)?;
-        let relative = chunk.file_path.strip_prefix("/work/").ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "file path must be below /work")
-        })?;
-        let relative_path = Path::new(relative);
         if relative_path
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
@@ -1422,7 +1429,7 @@ impl StageStore {
             if !canonical_parent.starts_with(&root) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "file path escapes /work",
+                    "file path escapes the work folder",
                 ));
             }
             // Tests run as another account and must reach the file, whatever the umask is.
@@ -1674,7 +1681,7 @@ mod tests {
             }
             let chunk = StageFileChunkRequest {
                 task_id: format!("transfer-{folder}"),
-                file_path: format!("/work/.thot/{folder}/file"),
+                file_path: private.join("file").display().to_string(),
                 total_size: 3,
                 expected_sha256: format!("{:x}", Sha256::digest(b"abc")),
                 chunk_index: 0,
@@ -1713,7 +1720,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let chunk = StageFileChunkRequest {
             task_id: "transfer-1".into(),
-            file_path: "/work/script.sh".into(),
+            file_path: root.path().join("script.sh").display().to_string(),
             total_size: 6,
             expected_sha256: format!("{:x}", Sha256::digest(b"abcdef")),
             chunk_index: 0,

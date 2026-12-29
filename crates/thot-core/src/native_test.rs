@@ -134,7 +134,12 @@ impl TestRequest {
             let Some(directory) = self.output_dir.as_deref() else {
                 return Err("ABI v2 request must declare its output directory");
             };
-            let relative = directory.strip_prefix("/run/thot/outputs/attempts/");
+            // The agent checks that the folder is the one of its guest.
+            let relative = directory
+                .starts_with('/')
+                .then(|| directory.rsplit_once("/outputs/attempts/"))
+                .flatten()
+                .map(|(_, task)| task);
             if !relative.is_some_and(|task| {
                 !task.is_empty()
                     && task

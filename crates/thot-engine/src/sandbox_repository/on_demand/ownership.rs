@@ -1,7 +1,7 @@
 //! Record of the guests of a run. Each provider checks its own fields.
 use super::*;
 
-/// Refuse a run that left a virtual machine behind.
+/// Refuse a run that left something of a student behind.
 ///
 /// # Parameters
 /// - `run`: folder of a finished run.
@@ -13,7 +13,7 @@ pub(crate) fn require_no_resources(run: &Path) -> Result<()> {
     {
         let id = read_status(run)?.run_id;
         return Err(format!(
-            "a virtual machine of run {id} was not removed; use thot cleanup {id} first"
+            "the environment of a student of run {id} was not removed; use thot cleanup {id} first"
         ));
     }
     Ok(())

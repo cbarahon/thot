@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
   "crates/thot-core", "crates/thot-provider-alpine", "crates/thot-test-sdk",
-  "crates/thot-provider-kvm", "crates/thot-provider-debian",
+  "crates/thot-provider-kvm", "crates/thot-provider-debian", "crates/thot-provider-local",
   "crates/thot-engine", "crates/thot-delivery", "apps/thot-cli",
   "apps/thot-alpine-agent", "apps/thot-test-modules",
   "crates/thot-reporting",
@@ -12,7 +12,7 @@ exclude = ["retired"]
 
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 

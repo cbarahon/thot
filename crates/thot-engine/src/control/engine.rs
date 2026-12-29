@@ -193,7 +193,7 @@ async fn start_retry(
     if prepared.nothing_to_do() {
         return Err(Stopped::Failed(crate::retry::COMPLETE.into()));
     }
-    if prepared.image.is_none() {
+    if compiled.provider_kind()?.uses_image() && prepared.image.is_none() {
         let image = choose_image(&compiled, &cache, actions)
             .await?
             .ok_or(Stopped::Cancelled)?;
@@ -444,8 +444,16 @@ pub async fn engine_main(
         };
         // The plan keeps this image, so the whole class and a resumed run use the same one.
         let (_, _, cache) = paths()?;
-        match choose_image(&plan, &cache, &mut actions).await {
-            Ok(Some(image)) => plan.set_image(image)?,
+        let image = if plan.provider_kind()?.uses_image() {
+            choose_image(&plan, &cache, &mut actions)
+                .await
+                .map(|image| image.map(Some))
+        } else {
+            Ok(Some(None))
+        };
+        match image {
+            Ok(Some(None)) => {}
+            Ok(Some(Some(image))) => plan.set_image(image)?,
             outcome => {
                 let (state, error) = match outcome {
                     Err(error) => (State::Failed, Some(error)),

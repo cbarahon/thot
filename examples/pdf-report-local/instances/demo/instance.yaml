@@ -1,0 +1,15 @@
+schema_version: thot.instance/v1
+group_id: demo
+sources:
+  submissions: {kind: local}
+students:
+  - {student_id: "student-01", name: Ada Example}
+  - {student_id: "student-02", name: Ben Example}
+  - {student_id: "student-03", name: Cy Example}
+assignments:
+  - student_id: "student-01"
+    resources: {report: {source: submissions, locator: "file:student-01/report.pdf"}}
+  - student_id: "student-02"
+    resources: {report: {source: submissions, locator: "file:student-02/report.pdf"}}
+  - student_id: "student-03"
+    resources: {report: {source: submissions, locator: "file:student-03/report.pdf"}}

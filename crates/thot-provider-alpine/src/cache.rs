@@ -34,7 +34,7 @@ struct Manifest {
 /// - `config`: resolved provider configuration whose inputs define baseline identity.
 pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
     let identity = serde_json::json!({
-        "image": config.image.sha512,
+        "image": config.image()?.sha512,
         "disk_gib":config.disk_gib,"packages":config.packages,"agent":config.agent_sha256,
         "provider":config.kind,"provider_settings":config.provider_settings,
         "firmware":config.firmware,"input_mode":config.input_mode,
@@ -153,7 +153,7 @@ pub(super) fn prepare(
     verify(&target, &key)?;
     let lease = File::open(target.join("lease")).map_err(|error| error.to_string())?;
     lease.lock_shared().map_err(|error| error.to_string())?;
-    thot_provider_kvm::images::record_prepared(&root, &config.image)?;
+    thot_provider_kvm::images::record_prepared(&root, config.image()?)?;
     let baseline = KvmBaseline {
         disk: target.join("baseline.qcow2"),
         lease,
@@ -241,7 +241,7 @@ fn build(
     let build = directory.join("work");
     fs::create_dir(&build).map_err(|error| error.to_string())?;
     let image = build.join("image.qcow2");
-    thot_provider_kvm::images::obtain(root, &config.image, &image, deadline, cancel)?;
+    thot_provider_kvm::images::obtain(root, config.image()?, &image, deadline, cancel)?;
     let baseline = directory.join("baseline.qcow2");
     run(
         config,
@@ -341,9 +341,9 @@ fn build(
         write(&directory.join(host), output.as_bytes())?;
     }
     let record = serde_json::json!({
-        "release": config.image.version,
-        "image_url": config.image.url,
-        "image_sha512": config.image.sha512,
+        "release": config.image()?.version,
+        "image_url": config.image()?.url,
+        "image_sha512": config.image()?.sha512,
         "packages": config.packages,
         "boot_policy": "no-kvmapf",
         "build": config.build,
@@ -370,13 +370,13 @@ mod tests {
             provider_settings: thot_core::sandbox_contracts::provider::ProviderSettings::Alpine {
                 no_kvmapf: true,
             },
-            image: ResolvedImage {
+            image: Some(ResolvedImage {
                 url: "https://example.invalid/image.qcow2".into(),
                 version: "3.24.1".into(),
                 sha512: "a".repeat(128),
                 source: ImageSource::ProjectUrl,
                 notice: None,
-            },
+            }),
             cpus: 1,
             memory_mib: 512,
             disk_gib: 8,
@@ -421,7 +421,7 @@ mod tests {
         for change in 0..4 {
             let mut changed = config.clone();
             match change {
-                0 => changed.image.sha512 = "b".repeat(128),
+                0 => changed.image.as_mut().unwrap().sha512 = "b".repeat(128),
                 1 => changed.packages.push("gawk".into()),
                 2 => changed.agent_sha256 = "b".repeat(64),
                 _ => changed.build = "new".into(),
@@ -430,9 +430,9 @@ mod tests {
         }
         // The same image gives the same baseline, wherever it comes from.
         let mut moved = config.clone();
-        moved.image.url = "https://example.invalid/copy.qcow2".into();
-        moved.image.source = ImageSource::LastPrepared;
-        moved.image.notice = Some("offline".into());
+        moved.image.as_mut().unwrap().url = "https://example.invalid/copy.qcow2".into();
+        moved.image.as_mut().unwrap().source = ImageSource::LastPrepared;
+        moved.image.as_mut().unwrap().notice = Some("offline".into());
         assert_eq!(expected, key(&moved).unwrap());
         fs::remove_dir_all(root).unwrap();
     }

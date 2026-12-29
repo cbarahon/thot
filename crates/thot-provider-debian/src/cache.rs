@@ -37,7 +37,7 @@ pub fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "builder": BASELINE_BUILDER_REVISION,
         "kind": config.kind,
         "provider": config.provider_settings,
-        "image": config.image.sha512,
+        "image": config.image()?.sha512,
         "cpus": config.cpus,
         "memory_mib": config.memory_mib,
         "disk_gib": config.disk_gib,
@@ -138,7 +138,7 @@ pub fn prepare(
             let image = build.join("source.qcow2");
             thot_provider_kvm::images::obtain(
                 &root,
-                &config.image,
+                config.image()?,
                 &image,
                 deadline,
                 &context.cancel,
@@ -288,7 +288,7 @@ pub fn prepare(
         .open(target.join("lease"))
         .map_err(|e| e.to_string())?;
     lease.lock_shared().map_err(|e| e.to_string())?;
-    thot_provider_kvm::images::record_prepared(&root, &config.image)?;
+    thot_provider_kvm::images::record_prepared(&root, config.image()?)?;
     let baseline = KvmBaseline {
         disk: target.join("baseline.qcow2"),
         lease,
@@ -460,13 +460,13 @@ mod tests {
             provider_settings: ProviderSettings::Debian {
                 nested_libvirt: true,
             },
-            image: ResolvedImage {
+            image: Some(ResolvedImage {
                 url: "https://example.invalid/debian.qcow2".into(),
                 version: "13-trixie-test".into(),
                 sha512: "a".repeat(128),
                 source: ImageSource::ProjectUrl,
                 notice: None,
-            },
+            }),
             cpus: 2,
             memory_mib: 4096,
             disk_gib: 80,
@@ -500,11 +500,16 @@ mod tests {
             );
         };
         let mut changed = original.clone();
-        changed.image.url.push_str(".changed");
-        changed.image.source = ImageSource::LastPrepared;
+        changed.image.as_mut().unwrap().url.push_str(".changed");
+        changed.image.as_mut().unwrap().source = ImageSource::LastPrepared;
         // The same image gives the same baseline, wherever it comes from.
         assert_eq!(original_key, key(&changed).unwrap());
-        changed.image.sha512.replace_range(..1, "c");
+        changed
+            .image
+            .as_mut()
+            .unwrap()
+            .sha512
+            .replace_range(..1, "c");
         assert_changed("image digest", &changed);
         let mut changed = original.clone();
         changed.packages.push("libhivex-bin".into());

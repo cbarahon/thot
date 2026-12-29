@@ -1,0 +1,9 @@
+schema_version: thot.platform/v1
+kind: local
+# The tests run directly on this computer, with your account. See docs/configuration.md.
+settings:
+  platform:
+    # Memory and processors for all the processes of a student. disk_gib must be free before each
+    # student, but it does not limit what the tests write.
+    resources: {cpus: 1, memory_mib: 1024, disk_gib: 1}
+  test: {timeout_seconds: 60}

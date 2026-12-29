@@ -53,6 +53,8 @@ pub struct CompiledPlan {
     plan: Plan,
     #[serde(skip)]
     files: PlanFiles,
+    #[serde(skip)]
+    notes: Vec<String>,
 }
 
 /// Candidate evaluation compiled against contracts frozen in an existing run.
@@ -150,6 +152,22 @@ impl CompiledPlan {
         let seconds = &self.plan.settings["platform"]["preparation"]["timeout_seconds"];
         Duration::from_secs(seconds.as_u64().unwrap_or_default())
     }
+    /// Every package that the tests need on a platform that does not prepare its own system.
+    pub fn needed_packages(&self) -> BTreeSet<String> {
+        let packages = &self.plan.settings["platform"]["preparation"]["packages"];
+        packages
+            .as_sequence()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .chain(self.plan.test_packages.iter().cloned())
+            .collect()
+    }
+    /// What the professor should know about these tests on this platform.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
     pub fn digest(&self) -> &str {
         &self.digest
     }
@@ -179,6 +197,7 @@ impl CompiledPlan {
     pub fn longest_student_time(&self) -> Duration {
         let boot = self.plan.settings["runtime"]["guest_boot_timeout_seconds"]
             .as_u64()
+            .filter(|_| self.provider_kind().is_ok_and(ProviderKind::uses_image))
             .unwrap_or_default();
         Duration::from_secs(
             self.plan
@@ -401,6 +420,7 @@ fn compile_resolved(
     let platform = catalog.platforms.get(provider_id).ok_or_else(|| {
         format!("platforms[0].profile: provider {provider_id} is not installed or qualified")
     })?;
+    require_compatible_tests(&source.assessment, catalog, provider_id)?;
     let deliveries = inputs::deliveries(&source.assessment.value)?;
     let (students, sources) = inputs::students(&source, &deliveries)?;
     let students = inputs::select_students(students, wanted)?;
@@ -433,8 +453,13 @@ fn compile_resolved(
         &operations_for_provider,
         provider_id,
     )?;
-    validate_operation_requirements(&nodes, &operations_for_provider, &source.settings)?;
-    let guest_network = resolve_guest_network(&nodes, &source.settings)?;
+    validate_operation_requirements(
+        provider_kind,
+        &nodes,
+        &operations_for_provider,
+        &source.settings,
+    )?;
+    let guest_network = resolve_guest_network(provider_kind, &nodes, &source.settings)?;
     let evaluation = evaluation::compile(&source.assessment.value, &nodes)?;
     validate_effective(&source.settings, &source.profile)?;
     let (preparation_scripts, script_files) =
@@ -446,12 +471,13 @@ fn compile_resolved(
             .map(|(field, origin)| (field, origin.as_str().into()))
             .collect();
     }
-    if !source
-        .profile
-        .value
-        .as_mapping()
-        .unwrap()
-        .contains_key("firmware")
+    if provider_kind.uses_image()
+        && !source
+            .profile
+            .value
+            .as_mapping()
+            .unwrap()
+            .contains_key("firmware")
     {
         source.profile.value["firmware"] = Value::from("bios");
         source
@@ -472,20 +498,16 @@ fn compile_resolved(
         &source.profile.value["template_packages"],
         &source.settings.value["platform"]["preparation"]["packages"],
     ];
-    let test_packages = required_packages(
-        &nodes,
-        &operations,
-        provider_kind.id().trim_start_matches("kvm-"),
-    )
-    .into_iter()
-    .filter(|package| {
-        !listed
-            .iter()
-            .filter_map(|packages| packages.as_sequence())
-            .flatten()
-            .any(|listed| listed.as_str() == Some(package))
-    })
-    .collect();
+    let test_packages = required_packages(&nodes, &operations, provider_kind.package_system())
+        .into_iter()
+        .filter(|package| {
+            !listed
+                .iter()
+                .filter_map(|packages| packages.as_sequence())
+                .flatten()
+                .any(|listed| listed.as_str() == Some(package))
+        })
+        .collect();
     // Programs that no test uses are not saved with the run.
     let used: BTreeSet<_> = operations
         .values()
@@ -504,9 +526,11 @@ fn compile_resolved(
         .iter()
         .chain(operations.values().flat_map(|operation| &operation.risks))
         .filter(|risk| match risk.when {
+            // The local platform shows its own warning, which includes the network.
             RiskCondition::StudentNetworkAllowed => {
-                source.settings.value["platform"]["network"]["student_tests"].as_str()
-                    == Some("allow")
+                guest_network != GuestNetwork::Host
+                    && source.settings.value["platform"]["network"]["student_tests"].as_str()
+                        == Some("allow")
             }
             RiskCondition::StudentInternetAllowed => guest_network == GuestNetwork::UserNat,
             RiskCondition::GuestCredentialsAllowed => {
@@ -531,6 +555,15 @@ fn compile_resolved(
             install.saved_origins(&source.root, document.origins.clone())?,
         );
     }
+    let notes = operations
+        .keys()
+        .filter_map(|id| {
+            Some(format!(
+                "{id}: {}",
+                catalog.operations.get(id)?.notes.get(provider_kind.id())?
+            ))
+        })
+        .collect();
     let plan = Plan {
         schema_version: "thot.plan/v1",
         snapshots: BTreeMap::from([
@@ -574,7 +607,33 @@ fn compile_resolved(
         evaluation_digest,
         plan,
         files,
+        notes,
     })
+}
+
+/// Refuse the tests that cannot work on the platform, with the reason.
+fn require_compatible_tests(
+    assessment: &Document,
+    catalog: &InstallationCatalog,
+    provider: &str,
+) -> Result<()> {
+    let tests = assessment.value["platforms"][0]["tests"].as_sequence();
+    for (index, test) in tests.into_iter().flatten().enumerate() {
+        let Some(operation) = test["test"].as_str() else {
+            continue;
+        };
+        if let Some(reason) = catalog
+            .operations
+            .get(operation)
+            .and_then(|operation| operation.incompatible.get(provider))
+        {
+            return Err(format!(
+                "{}: {operation} does not work on {provider}: {reason}",
+                assessment.location(&format!("platforms[0].tests[{index}].test"))
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Resolve preparation scripts, verify their pins, and describe them for the plan.
@@ -743,7 +802,15 @@ fn is_network_operation(operation: &str) -> bool {
     )
 }
 
-fn resolve_guest_network(nodes: &[Node], settings: &Document) -> Result<GuestNetwork> {
+/// Choose the network of the tests.
+fn resolve_guest_network(
+    kind: ProviderKind,
+    nodes: &[Node],
+    settings: &Document,
+) -> Result<GuestNetwork> {
+    if kind == ProviderKind::Local {
+        return Ok(GuestNetwork::Host);
+    }
     let policy = settings.value["platform"]["network"]["student_tests"]
         .as_str()
         .unwrap_or("deny");
@@ -808,15 +875,17 @@ fn resolve_guest_network(nodes: &[Node], settings: &Document) -> Result<GuestNet
 /// Check the network policy and the settings that the selected tests need.
 ///
 /// # Parameters
+/// - `kind`: platform of the run.
 /// - `nodes`: compiled workflow nodes with provider-resolved operation IDs.
 /// - `operations`: contracts of the operations available on the platform.
 /// - `settings`: effective project and platform settings.
 fn validate_operation_requirements(
+    kind: ProviderKind,
     nodes: &[Node],
     operations: &BTreeMap<String, Operation>,
     settings: &Document,
 ) -> Result<()> {
-    resolve_guest_network(nodes, settings)?;
+    resolve_guest_network(kind, nodes, settings)?;
     for node in nodes {
         for path in &operations[&node.operation].required_settings {
             let value = path
@@ -979,7 +1048,12 @@ fn saved_guest_network(plan: &FrozenPlan) -> Result<GuestNetwork> {
             _ => Ok(GuestNetwork::Disabled),
         };
     };
+    let local = plan.profile.kind == ProviderKind::Local.id();
+    if local != (*saved == GuestNetwork::Host) {
+        return Err("the network in the plan does not belong to its platform".into());
+    }
     match (saved, policy.unwrap_or("deny")) {
+        (GuestNetwork::Host, "allow" | "internet") => {}
         (GuestNetwork::UserNat, "internet") => {
             if named.is_some()
                 || plan.settings.host.allow_internet == Some(false)
@@ -1021,11 +1095,12 @@ pub fn provider_configuration(
 ) -> Result<ProviderConfiguration> {
     require_dispatchable_interfaces(plan)?;
     let guest_network = saved_guest_network(plan)?;
-    let image = saved_image(plan)?;
     let settings = &plan.settings;
     let platform = &settings.platform;
     let kind = ProviderKind::from_id(&plan.profile.kind).map_err(|error| error.to_string())?;
+    let image = kind.uses_image().then(|| saved_image(plan)).transpose()?;
     let provider_settings = match kind {
+        ProviderKind::Local => ProviderSettings::Local,
         ProviderKind::KvmAlpine => ProviderSettings::Alpine { no_kvmapf: true },
         ProviderKind::KvmDebian => ProviderSettings::Debian {
             nested_libvirt: true,

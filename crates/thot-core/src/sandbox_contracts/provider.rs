@@ -4,6 +4,7 @@
 use super::PlatformCapability;
 use super::ProviderKind;
 use crate::{
+    guest_folders::GuestFolders,
     on_demand::RelativePath,
     run_files::FileReference,
     sandbox_protocol::{MAX_NATIVE_MODULE_BYTES, StepError},
@@ -26,8 +27,8 @@ use std::{
 pub struct ProviderConfiguration {
     pub kind: ProviderKind,
     pub provider_settings: ProviderSettings,
-    /// Image chosen for the run. See [`SandboxProvider::resolve_image`].
-    pub image: ResolvedImage,
+    /// Image chosen for the run. See [`SandboxProvider::resolve_image`]. The local platform has none.
+    pub image: Option<ResolvedImage>,
     pub cpus: u32,
     pub memory_mib: u32,
     pub disk_gib: u32,
@@ -112,7 +113,11 @@ impl ResolvedImage {
 pub enum GuestNetwork {
     Disabled,
     UserNat,
-    Isolated { name: String },
+    Isolated {
+        name: String,
+    },
+    /// Network of the computer, which Thot cannot limit.
+    Host,
 }
 
 /// Provider-specific controls kept separate from configuration shared by the engine.
@@ -121,6 +126,7 @@ pub enum GuestNetwork {
 pub enum ProviderSettings {
     Alpine { no_kvmapf: bool },
     Debian { nested_libvirt: bool },
+    Local,
 }
 
 /// A preparation script, saved with the run and named in its plan.
@@ -143,6 +149,13 @@ pub struct PreparationContext {
 }
 
 impl ProviderConfiguration {
+    /// Return the image of the run, or an error on a platform without one.
+    pub fn image(&self) -> Result<&ResolvedImage, String> {
+        self.image
+            .as_ref()
+            .ok_or_else(|| "the plan has no image".into())
+    }
+
     /// Read a preparation script and check that it is the one in the plan.
     pub fn script(&self, script: &FrozenPreparationScript) -> Result<Vec<u8>, String> {
         script
@@ -157,10 +170,14 @@ impl ProviderConfiguration {
     /// - `self`: effective configuration created from the frozen plan.
     pub fn validate(&self) -> Result<(), String> {
         super::validate_sha256(&self.agent_sha256).map_err(|error| error.to_string())?;
-        self.image.validate()?;
+        if self.kind.uses_image() {
+            self.image()?.validate()?;
+        } else if self.image.is_some() || !self.preparation_scripts.is_empty() {
+            return Err("this platform has no image and runs no preparation scripts".into());
+        }
         if self.cpus == 0
             || self.memory_mib < 512
-            || self.disk_gib < 4
+            || self.disk_gib < minimum_disk_gib(self.kind)
             || self.build.is_empty()
             || [
                 self.host_timeout_seconds,
@@ -190,10 +207,16 @@ impl ProviderConfiguration {
         match (&self.kind, &self.provider_settings) {
             (ProviderKind::KvmAlpine, ProviderSettings::Alpine { no_kvmapf: true }) => {}
             (ProviderKind::KvmDebian, ProviderSettings::Debian { .. }) => {}
+            (ProviderKind::Local, ProviderSettings::Local) if self.input_mode == "transfer" => {}
             _ => return Err("provider kind and provider-specific settings do not match".into()),
         }
         Ok(())
     }
+}
+
+/// Smallest disk accepted for a platform. A virtual machine also keeps its system there.
+pub fn minimum_disk_gib(kind: ProviderKind) -> u32 {
+    if kind.uses_image() { 4 } else { 1 }
 }
 
 /// A prepared system from which the guests of a run start.
@@ -350,6 +373,10 @@ impl Disconnect for File {
 pub trait Guest: Send {
     /// Return the authenticated connection with the agent of the guest.
     fn channel(&mut self) -> &mut dyn Channel;
+    /// Folders that this guest uses.
+    fn folders(&self) -> GuestFolders {
+        GuestFolders::default()
+    }
     /// Return platform capabilities authenticated during guest handshake.
     ///
     /// # Parameters
@@ -496,6 +523,7 @@ mod guest_network_tests {
         for (network, expected) in [
             (GuestNetwork::Disabled, r#"{"mode":"disabled"}"#),
             (GuestNetwork::UserNat, r#"{"mode":"user_nat"}"#),
+            (GuestNetwork::Host, r#"{"mode":"host"}"#),
             (
                 GuestNetwork::Isolated { name: "lab".into() },
                 r#"{"mode":"isolated","name":"lab"}"#,

@@ -28,3 +28,4 @@ To change a decision, correct its record and its status, or write a new record a
 | [0016](0016-standalone-test-cli.md) | Standalone test executables and infrastructure exit codes | Current |
 | [0017](0017-automated-instance-preparation.md) | Automated instance preparation and student JSONPath bindings | Current |
 | [0018](0018-image-selection.md) | Choose the platform image for each run | Current |
+| [0019](0019-local-platform.md) | Run tests directly on the computer | Current |

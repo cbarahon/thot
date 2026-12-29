@@ -23,6 +23,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use thot_core::guest_folders::GuestFolders;
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
 use thot_test_sdk::{TestContext, parameters, serve, standalone};
 
@@ -289,14 +290,12 @@ struct Disk {
 /// - `parameters`: Value consumed by this function.
 fn resolve_disk(parameters: DiskParameters) -> Result<Disk, ModuleError> {
     let path = parameters.disk_path;
-    let Some(root) = [Path::new("/work"), Path::new("/run/thot/inputs")]
-        .into_iter()
-        .find(|root| path.starts_with(root))
-    else {
+    let folders = GuestFolders::of_this_test();
+    if !folders.holds_input(&path) {
         return invalid(
             "disk_path must resolve to a guest-local file in a staged guest input directory",
         );
-    };
+    }
     if parameters.disk_name.as_ref().is_some_and(|name| {
         Path::new(name).components().count() != 1
             || Path::new(name).file_name().and_then(|v| v.to_str()) != Some(name)
@@ -327,7 +326,7 @@ fn resolve_disk(parameters: DiskParameters) -> Result<Disk, ModuleError> {
                 path.display()
             ),
         })?;
-    if !canonical.starts_with(root) {
+    if !folders.holds_input(&canonical) {
         return invalid("disk_path resolves outside its guest input directory");
     }
     let extension = canonical

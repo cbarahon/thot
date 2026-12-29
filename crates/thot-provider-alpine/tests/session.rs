@@ -69,7 +69,7 @@ fn closed_and_interrupted_guests_leave_no_vm_or_storage_pool() {
     let config = ProviderConfiguration {
         kind: ProviderKind::KvmAlpine,
         provider_settings: ProviderSettings::Alpine { no_kvmapf: true },
-        image,
+        image: Some(image),
         cpus: 1,
         memory_mib: 512,
         disk_gib: 4,

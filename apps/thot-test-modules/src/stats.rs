@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt,
     process::ExitCode,
 };
+use thot_core::guest_folders::GuestFolders;
 use thot_test_logic::{aggregation, csv_import, statistics};
 use thot_test_sdk::standalone;
 
@@ -77,6 +78,7 @@ fn run(operation: &str, args: &[String]) -> Result<(i32, String, String), String
     if operation == "import/csv" {
         let result = csv_import::import_process_result(
             standalone::one(&options, "filepath").map_err(invalid_invocation)?,
+            |path| GuestFolders::of_this_test().holds_input(path),
             optional_one(&options, "external_id")?,
             optional_one(&options, "delivery_name")?,
         )?;

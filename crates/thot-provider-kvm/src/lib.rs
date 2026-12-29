@@ -105,6 +105,7 @@ pub fn verify_guest_network(config: &ProviderConfiguration) -> Result<(), String
     use thot_core::sandbox_contracts::provider::GuestNetwork;
     match &config.guest_network {
         GuestNetwork::Disabled => Ok(()),
+        GuestNetwork::Host => Err("a virtual machine cannot use the host network directly".into()),
         GuestNetwork::Isolated { name } => verify_isolated_network(config, name),
         GuestNetwork::UserNat => {
             let qemu = run(config, "qemu-system-x86_64", &["-netdev", "help"])

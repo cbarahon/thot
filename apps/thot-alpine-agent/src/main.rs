@@ -22,6 +22,7 @@ fn guest_network_ready() -> bool {
 }
 mod capture;
 mod executor;
+mod layout;
 mod native_plan;
 mod output;
 mod virtiofs;
@@ -41,18 +42,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+    if args.get(1).is_some_and(|mode| mode == "local") {
+        let [_, _, root, secret, run, student] = args.as_slice() else {
+            return Err("usage: agent local FOLDER SECRET RUN STUDENT".into());
+        };
+        layout::use_folder(std::path::Path::new(root))?;
+        executor::configure_provider("local")?;
+        let token = read_secret(secret)?;
+        let result = serve(inherited_socket()?, &token, run, student).await;
+        // The connection ends when the engine closes it, cancels the run or dies.
+        layout::stop_descendants();
+        return result;
+    }
     if args.len() != 6 && args.len() != 7 {
         return Err("usage: agent HOST_CID PORT SECRET RUN STUDENT [PROVIDER]".into());
     }
     executor::configure_provider(args.get(6).map(String::as_str).unwrap_or("kvm-alpine"))?;
+    let token = read_secret(&args[3])?;
+    let socket = vsock::connect_to_vsock(args[1].parse()?, args[2].parse()?)?;
+    serve(socket, &token, &args[4], &args[5]).await
+}
+
+/// Read the secret of the session from a file that only this account can read.
+fn read_secret(path: &str) -> Result<String, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
-    if fs::metadata(&args[3])?.permissions().mode() & 0o077 != 0 {
+    if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
         return Err("agent session secret must be owner-only".into());
     }
-    let token = fs::read_to_string(&args[3])?.trim().to_owned();
-    let run = &args[4];
-    let student = &args[5];
-    let mut socket = vsock::connect_to_vsock(args[1].parse()?, args[2].parse()?)?;
+    Ok(fs::read_to_string(path)?.trim().to_owned())
+}
+
+/// Take the connection that the engine gave as standard input, so that no test inherits it.
+fn inherited_socket() -> std::io::Result<fs::File> {
+    use std::os::fd::AsFd;
+    let socket = std::io::stdin().as_fd().try_clone_to_owned()?;
+    let nothing = fs::File::open("/dev/null")?;
+    if unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&nothing), 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(socket.into())
+}
+
+/// Authenticate the engine and answer its requests until the connection ends.
+///
+/// # Parameters
+/// - `socket`: connection with the engine.
+/// - `token`: secret that the engine has to know.
+/// - `run`, `student`: the only run and student that this agent accepts.
+async fn serve(
+    mut socket: fs::File,
+    token: &str,
+    run: &str,
+    student: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut authenticated = false;
     if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
         return Err(std::io::Error::last_os_error().into());
@@ -68,8 +110,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             AgentRequest::Handshake(h) => {
                 if authenticated
                     || h.protocol_version != ALPINE_PROTOCOL_VERSION
-                    || h.run_id != *run
-                    || h.student_unit_id != *student
+                    || h.run_id != run
+                    || h.student_unit_id != student
                     || h.expected_peer_cid != "2"
                     || !constant_time_eq(h.secret.as_bytes(), token.as_bytes())
                 {
@@ -94,8 +136,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 task_id,
                 delivery,
                 source,
-                run_id: run.clone(),
-                student_id: student.clone(),
+                run_id: run.to_owned(),
+                student_id: student.to_owned(),
             },
             AgentRequest::PublishInput(input) => match virtiofs::publish_input(input, run, student)
             {
@@ -105,7 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             AgentRequest::DetachInputs {
                 run_id,
                 student_unit_id,
-            } if run_id == *run && student_unit_id == *student => match virtiofs::detach_inputs() {
+            } if run_id == run && student_unit_id == student => match virtiofs::detach_inputs() {
                 Ok(()) => AgentResponse::InputsDetached {
                     run_id,
                     student_unit_id,
@@ -150,7 +192,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             AgentRequest::ExecuteTaskWithProgress(task) | AgentRequest::ExecuteTask(task) => {
-                if task.run_id != *run || task.student_unit_id != *student {
+                if task.run_id != run || task.student_unit_id != student {
                     return Err("task outside authenticated clone".into());
                 }
                 let standalone = plan.check_task(&task)?;

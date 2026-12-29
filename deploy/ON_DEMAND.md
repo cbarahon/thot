@@ -43,6 +43,8 @@ host:
   allow_internet: false
 ```
 
+To run tests [directly on the computer](../docs/configuration.md#local-platform), add `local` to `providers`; it is not compatible with `allow_internet: false`. Thot can then install packages with `sudo`, only after the professor accepts it. Removing Thot does not remove them.
+
 See [all the settings](../docs/configuration.md#system-configuration).
 
 ## Update
