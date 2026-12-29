@@ -30,6 +30,8 @@ result_value:
 
 Named sessions use the private workspace cookie jar described in [HTTP operations](http-request.md). They are shared between HTTP and REST nodes for one student and platform, and cookie values are absent from facts.
 
-## HandTime v1 example
+## HandTime example
 
-[`examples/handtime/project.yaml`](../../../examples/handtime/project.yaml) selects the v1 assessment at `definition/assessment.yaml`; the `demo` instance supplies only a synthetic `handtime_url` student property and no file assignment. The workflow retains 26 one-point checks. Every fixture session, cart-add, order and contact write supplies a stable `idempotency_key`; real services must provide matching idempotency semantics, or an ambiguous write must be reconciled before retry. The local fixture's loopback address is intentionally incompatible with production networking, so use its documented responses and injected transport tests during development.
+[HandTime](../../../examples/handtime/README.md) uses these operations to assess a shop with sessions, a cart and orders. A project program chooses the product to buy from the first answer, and the next requests receive it with `from_result`.
+
+It sends no `idempotency_key`. The key is the same in every run of a project, so a service that remembers it would answer a new run with the order of an earlier one. Use a key only when that is what you want.

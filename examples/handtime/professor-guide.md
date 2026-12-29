@@ -1,48 +1,79 @@
-# HandTime professor guide
+# HandTime: guide for the professor
 
-## Prepare the assessment host
+Read the [professor guide of Thot](../../docs/guides/professor.md) first.
 
-Use an approved KVM host and isolated network. Install the CLI, Alpine guest
-agent and native HTTP and REST modules from one compatible build. The
-`network.student_tests: allow` setting and an explicit network are both
-required. The default profile does not make loopback or port 8080 reachable
-from the guest. The fixture's local server is for direct service testing; the
-module's fake transport covers client behavior without relaxing address
-policy.
+## 1. Ask the students for three addresses
 
-## Prepare the project
+| Column | Address | Example |
+| --- | --- | --- |
+| `web_url` | The website, without a page | `http://ec2-1-2-3-4.compute-1.amazonaws.com` |
+| `api_url` | The base URL of the contract, **with `/api/v1`** | `https://abc123.execute-api.us-east-1.amazonaws.com/prod/api/v1` |
+| `contact_url` | The address before `/contact` | `https://abc123.execute-api.us-east-1.amazonaws.com/prod` |
 
-The project is a v1 assessment in `definition/assessment.yaml`, selected through
-`project.yaml`. The demo instance contains one synthetic student. In a real
-private instance, supply an instructor-approved `properties.handtime_url` for
-each student:
+The website must open with this exact address, without changing the `hosts` file. Only the standard ports are accepted: 80 for HTTP and 443 for HTTPS.
 
-```yaml
-students:
-  - student_id: student-01
-    name: Example Student
-    properties:
-      handtime_url: https://handtime.com
+Each shop needs at least two products, one of them with 5 units or more.
+
+## 2. Prepare the class
+
+Create `instances/autumn/students.csv`:
+
+```csv
+student_id,name,email,web_url,api_url,contact_url
+ana,Ana Example,ana@example.org,http://ec2-1-2-3-4.compute-1.amazonaws.com,https://abc123.execute-api.us-east-1.amazonaws.com/prod/api/v1,https://abc123.execute-api.us-east-1.amazonaws.com/prod
 ```
 
-The planner accepts this property only as an HTTP(S) URL without credentials,
-query or fragment. It is an instructor-managed property, not submitted by the
-student. Keep the assessment's paths, allowed hosts, methods, expected results
-and network policy fixed. A URL-only activity requires no delivery assignment.
+```sh
+thot instance prepare --instance autumn
+thot validate --instance autumn
+```
 
-The workflow collects pages, reads the catalog, creates separate named
-sessions, mutates disposable cart state, creates and reads one test order, and
-submits one synthetic contact. Use disposable data. Before retrying a real
-write after interruption, reconcile its result with the service. The included
-fixture uses deterministic idempotency for cart, order and contact writes.
+**An empty address gives 0 in the parts that need it.** `thot validate` lists the students without one: ask them before the run.
 
-## Run and inspect
+## 3. Run
 
-From the project directory, run `thot validate`, `thot run`, `thot status`
-and `thot report`. Collections publish `response.body` and redacted
-`response.json` artifacts, bounded to 8 MiB and 1 MiB respectively. Keep
-response artifacts private because they can contain application data.
+**The AWS Academy laboratory of each student must be started**, and it stops after some hours. A shop that does not answer in time loses the points, because Thot cannot know the reason.
 
-The [coverage table](README.md) lists the automated checks. The [REST
-reference](../../docs/reference/tests/rest-request.md) describes request
-construction and deferred result values.
+```sh
+thot run --instance autumn --student ana    # try one first
+thot run --instance autumn
+thot status --watch
+```
+
+Thot asks for permission to use the Internet.
+
+**The tests write in the databases of the students.** Each run sends one contact message and buys 2 units of one product. The customer is always `Thot Assessment`. Tell the students, and repeat the run as many times as you need: each one opens new sessions.
+
+If the laboratory of one student was stopped, assess that student again in a new run:
+
+```sh
+thot run --instance autumn --student ana
+```
+
+## 4. Answer the six questions
+
+Use the [worksheet](review_worksheet.md) and write one answer for each student and question:
+
+```sh
+thot review RUN_ID ana review-shop pass "Order confirmed in the browser"
+```
+
+An answer cannot be changed.
+
+## 5. Read the results
+
+```sh
+thot report
+thot report grades --all
+```
+
+If a check is not met, look at the output of its test in `runs/RUN_ID/`. For the amounts and the fields of the catalogue, `problems` says what is wrong, for example `total is 129.90, expected 259.80`.
+
+| You see | Probable cause |
+| --- | --- |
+| Every test of the API fails with 403 or 404 | `api_url` is wrong: the stage or `/api/v1` is missing |
+| `session-current` fails, and the cart too | The cookie is not accepted: look at its `Path` and `Domain`, or `Secure` on an HTTP address |
+| `product` prints no `id` | No product has 5 units |
+| Everything ends with code 6 | The laboratory is stopped, or a security group blocks the port |
+| Pending, with code 102 or 103 | The address does not exist or refuses the connection. After solving it, use `thot run retry` |
+| Pending in every student | The Internet connection of your computer |

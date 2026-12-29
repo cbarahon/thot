@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Describe a product catalogue and choose one product to buy.
+
+Usage: read-catalogue --catalogue JSON
+
+Prints one JSON object. `id` and `price` belong to the first active product with
+enough stock for the other tests, and are missing if there is none. Without any
+product the exit code is 4, so the tests that need a catalogue do not run.
+"""
+import json
+import re
+import sys
+import traceback
+
+NEEDED_STOCK = 5  # The tests never keep more than 3 units in a cart.
+
+
+def is_text(value):
+    return isinstance(value, str) and value != ""
+
+
+def is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def is_money(value):
+    return isinstance(value, str) and re.fullmatch(r"\d+\.\d\d", value) is not None
+
+
+# Section 3.1 of the API contract.
+FIELDS = {
+    "id": (is_text, "text"),
+    "name": (is_text, "text"),
+    "description": (is_text, "text"),
+    "category": (is_text, "text"),
+    "price": (is_money, 'text with two decimals, such as "129.90"'),
+    "currency": (lambda value: value == "EUR", '"EUR"'),
+    "stock": (is_count, "a whole number"),
+    "active": (lambda value: value is True, "true"),
+}
+
+
+def describe(catalogue):
+    items = catalogue.get("items") if isinstance(catalogue, dict) else None
+    if not isinstance(items, list):
+        items = []
+    products = [item for item in items if isinstance(item, dict)]
+    problems = []
+    if not products:
+        problems.append("there are no products in items")
+    if len(products) != len(items):
+        problems.append("some items are not objects")
+    for number, product in enumerate(products, 1):
+        for field, (valid, expected) in FIELDS.items():
+            if field not in product:
+                problems.append(f"product {number}: {field} is missing")
+            elif not valid(product[field]):
+                problems.append(f"product {number}: {field} is not {expected}")
+        if "image_url" not in product:
+            problems.append(f"product {number}: image_url is missing")
+    result = {
+        "products": len(products),
+        "fields_match": not problems,
+        "problems": problems[:20],
+    }
+    # A wrong field must not prevent the tests of the cart: only id and price are needed.
+    for product in products:
+        stock = product.get("stock", NEEDED_STOCK)
+        if (
+            product.get("id") not in (None, "")
+            and product.get("price") is not None
+            and product.get("active", True)
+            and (not is_count(stock) or stock >= NEEDED_STOCK)
+        ):
+            result["id"] = str(product["id"])
+            result["price"] = str(product["price"])
+            break
+    return result
+
+
+def main(args):
+    if len(args) != 2 or args[0] != "--catalogue":
+        print("usage: read-catalogue --catalogue JSON", file=sys.stderr)
+        return 2
+    try:
+        catalogue = json.loads(args[1])
+    except ValueError:
+        print("the catalogue is not JSON", file=sys.stderr)
+        return 4
+    result = describe(catalogue)
+    print(json.dumps(result))
+    return 0 if result["products"] else 4
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except Exception:
+        traceback.print_exc()
+        code = 115
+    sys.exit(code)

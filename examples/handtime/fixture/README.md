@@ -1,29 +1,35 @@
-# HandTime synthetic HTTP and REST fixture
+# Invented HandTime shops
 
-This standard-library server provides disposable synthetic responses for the
-26-node HandTime workflow. Start it with:
+[`server.py`](server.py) needs only Python. It keeps everything in memory and uses no AWS service. It contains three shops:
+
+| Address | Shop | `automatic` grade |
+| --- | --- | ---: |
+| `/complete` | Follows the whole contract | 10 |
+| `/faulty` | Works, with the seven mistakes listed in `FAULTS` | 7.69 |
+| `/contact` | Only the website and the contact form | 1.25 |
+
+## Look at it
 
 ```sh
 python3 examples/handtime/fixture/server.py
+curl http://127.0.0.1:8080/faulty/api/v1/products
 ```
 
-The default listener is `127.0.0.1:8080`. It intentionally remains loopback;
-production HTTP policy rejects loopback and port 8080. Use the injected
-transport tests for module verification and the server's own direct tests for
-route semantics. No AWS service or student data is used. Process memory is the
-entire database; restarting it resets all sessions, carts, orders and counters.
+## Use it with Thot
 
-| Request | Behavior |
-| --- | --- |
-| `GET /`, `/product.html`, `/contact.html`, `/cart.html` | Deterministic HTML pages containing HandTime text. |
-| `GET /api/v1/products` | Product listing with `limit`, `page` and `q` query fields. |
-| `GET /api/v1/products/{id}` | Product detail or a structured 404. |
-| `POST /api/v1/sessions`, `GET /api/v1/sessions/current` | Creates a synthetic cookie session; named client jars remain independent. |
-| `GET /api/v1/cart` | Reads the cookie session's cart and totals. |
-| `POST /api/v1/cart/items` | Adds/replaces one product quantity; repeated identical writes are idempotent. Quantity below one returns 422. |
-| `PATCH` or `DELETE /api/v1/cart/items/{id}` | Updates or removes one cart product. |
-| `POST /api/v1/orders`, `GET /api/v1/orders/{id}` | Creates a deterministic order ID from the cart and request body. Repeating the same order returns it without creating another record. |
-| `POST /contact` | Uses a deterministic payload digest so an ambiguous retry reuses its synthetic submission. |
-| `/fixture/timeout`, `/fixture/oversized`, `/fixture/malformed-json`, `/fixture/requests` | Timeout, over-limit, malformed JSON and request-count fixtures. |
+Thot only calls public addresses on ports 80 and 443, so it refuses `127.0.0.1:8080`. Start the server on a disposable computer with a public address, such as an EC2 instance, and close it afterwards:
 
-Committed expected response examples are in [`responses.json`](responses.json).
+```sh
+sudo python3 server.py --host 0.0.0.0 --port 80
+```
+
+Use this `students.csv`, with the address of your computer:
+
+```csv
+student_id,name,web_url,api_url,contact_url
+complete,Complete,http://ADDRESS/complete,http://ADDRESS/complete/api/v1,http://ADDRESS/complete
+faulty,Faulty,http://ADDRESS/faulty,http://ADDRESS/faulty/api/v1,http://ADDRESS/faulty
+contact,Contact only,http://ADDRESS/contact,http://ADDRESS/contact/api/v1,http://ADDRESS/contact
+```
+
+`automatic` is the grade without your reviews. The cookie has no `Secure` attribute because the server uses HTTP. The shops of the students use HTTPS and need it.

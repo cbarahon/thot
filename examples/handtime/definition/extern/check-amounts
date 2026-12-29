@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Calculate again the amounts of a cart or an order.
+
+Usage: check-amounts --document JSON --price PRICE --product ID
+
+`document` is the cart, or the `order` object. `price` and `product` come from
+the catalogue. Prints one JSON object with what was found.
+"""
+import json
+import re
+import sys
+import traceback
+from decimal import Decimal, InvalidOperation
+
+
+def amount(value):
+    """Return a decimal amount, or None. Numbers are accepted here; `money_is_text` reports them."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, Decimal)):
+        return None
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and abs(number) < 10**12 else None
+
+
+def compare(document, product, price):
+    problems = []
+    lines = document.get("items") if isinstance(document, dict) else None
+    if not isinstance(lines, list) or not lines:
+        lines = []
+        problems.append("there are no lines in items")
+    money, expected_total, units, price_matches = [], Decimal(0), 0, False
+    for number, line in enumerate(lines, 1):
+        if not isinstance(line, dict):
+            problems.append(f"line {number} is not an object")
+            continue
+        quantity = line.get("quantity")
+        unit_price, subtotal = amount(line.get("unit_price")), amount(line.get("subtotal"))
+        money += [line.get("unit_price"), line.get("subtotal")]
+        if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
+            problems.append(f"line {number}: quantity is not a positive whole number")
+            continue
+        units += quantity
+        if str(line.get("product_id")) == product:
+            price_matches = unit_price is not None and unit_price == amount(price)
+        if unit_price is None or subtotal is None:
+            problems.append(f"line {number}: unit_price or subtotal is not an amount")
+            continue
+        expected_total += unit_price * quantity
+        if subtotal != unit_price * quantity:
+            problems.append(f"line {number}: subtotal is {subtotal}, expected {unit_price * quantity}")
+    if lines:
+        total = document.get("total")
+        money.append(total)
+        if amount(total) != expected_total:
+            problems.append(f"total is {total}, expected {expected_total}")
+        if "total_items" in document and document["total_items"] != units:
+            problems.append(f"total_items is {document['total_items']}, expected {units}")
+    return {
+        "amounts_match": not problems,
+        "price_matches": price_matches,
+        "money_is_text": bool(money)
+        and all(isinstance(value, str) and re.fullmatch(r"\d+\.\d\d", value) for value in money),
+        "units": units,
+        "problems": problems[:20],
+    }
+
+
+def main(args):
+    values = dict(zip(args[::2], args[1::2]))
+    if len(args) != 6 or set(values) != {"--document", "--price", "--product"}:
+        print("usage: check-amounts --document JSON --price PRICE --product ID", file=sys.stderr)
+        return 2
+    try:
+        document = json.loads(values["--document"], parse_float=Decimal)
+    except ValueError:
+        print("the document is not JSON", file=sys.stderr)
+        return 4
+    print(json.dumps(compare(document, values["--product"], values["--price"]), default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except Exception:
+        traceback.print_exc()
+        code = 115
+    sys.exit(code)

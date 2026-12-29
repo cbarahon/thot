@@ -1,7 +1,25 @@
-schema_version: thot.instance/v1
-group_id: demo
+assignments: []
+instance_id: demo
+schema_version: thot.instance/v2
 students:
-- student_id: synthetic-01
-  name: Synthetic assessment student
+- email: student01@example.invalid
+  name: Student One
   properties:
-    handtime_url: https://handtime.com
+    api_url: https://api-01.example.invalid/api/v1
+    contact_url: https://api-01.example.invalid
+    web_url: https://shop-01.example.invalid
+  student_id: student-01
+- email: student02@example.invalid
+  name: Student Two
+  properties:
+    api_url: https://api-02.example.invalid/prod/api/v1
+    contact_url: https://contact-02.example.invalid/prod
+    web_url: https://shop-02.example.invalid
+  student_id: student-02
+- email: student03@example.invalid
+  name: Student Three
+  properties:
+    api_url: null
+    contact_url: https://contact-03.example.invalid
+    web_url: https://shop-03.example.invalid
+  student_id: student-03

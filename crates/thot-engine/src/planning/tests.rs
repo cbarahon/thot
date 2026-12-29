@@ -1503,10 +1503,13 @@ checks:
 #[test]
 fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
     let fixture = Fixture::new();
+    fs::create_dir_all(fixture.root.join("definition/extern")).unwrap();
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "project.yaml",
         "definition/assessment.yaml",
+        "definition/extern/check-amounts",
+        "definition/extern/read-catalogue",
         "instances/demo/instance.yaml",
     ] {
         fs::copy(
@@ -1517,8 +1520,8 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
     }
     let instance = fixture.root.join("instances/demo/instance.yaml");
     let source = fs::read_to_string(&instance).unwrap().replace(
-        "handtime_url: https://handtime.com",
-        "handtime_url: 'https://handtime.com/'\n    base_url: 'not an origin/  '\n    Arbitrary name: '  preserved exactly  '",
+        "web_url: https://shop-01.example.invalid",
+        "web_url: 'https://shop-01.example.invalid/'\n    base_url: 'not an origin/  '\n    Arbitrary name: '  preserved exactly  '",
     );
     fs::write(instance, source).unwrap();
     let registry = thot_core::sandbox_contracts::planning::standalone_contracts().unwrap();
@@ -1577,17 +1580,17 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
     .unwrap();
 
     let plan = serde_json::to_value(fixture.compile().unwrap()).unwrap();
-    assert_eq!(plan["plan"]["nodes"].as_array().unwrap().len(), 26);
+    assert_eq!(plan["plan"]["nodes"].as_array().unwrap().len(), 37);
     assert_eq!(
         plan["plan"]["evaluation"]["checks"]
             .as_object()
             .unwrap()
             .len(),
-        26
+        38
     );
     assert_eq!(
-        plan["plan"]["students"][0]["properties"]["handtime_url"],
-        "https://handtime.com/"
+        plan["plan"]["students"][0]["properties"]["web_url"],
+        "https://shop-01.example.invalid/"
     );
     assert_eq!(
         plan["plan"]["students"][0]["properties"]["base_url"],
@@ -1599,11 +1602,17 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
     );
     assert_eq!(
         plan["plan"]["nodes"][0]["parameters"]["base_url"],
-        json!({"student_property":"handtime_url"})
+        json!({"student_property":"web_url"})
     );
+    let detail = plan["plan"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "product-detail")
+        .unwrap();
     assert_eq!(
-        plan["plan"]["nodes"][7]["parameters"]["result_value"]["from_result"]["jsonpath"],
-        "$.json.items[0].id"
+        detail["parameters"]["result_value"]["from_result"]["jsonpath"],
+        "$.id"
     );
     for file in [
         "project.yaml",

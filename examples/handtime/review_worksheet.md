@@ -1,25 +1,58 @@
-# HandTime instructor review worksheet
+# HandTime review worksheet
 
-Record one worksheet per student and activity run. Store screenshots or
-exports in a course controlled location and refer to them by artifact ID; do
-not place credentials, complete student identifiers or database records here.
+These are the parts that Thot cannot see from outside. Each section is one question of the assessment. Decide `pass` or `fail`, and write the reason in the note:
 
-| Review area | Evidence reference | Verdict / notes |
-| --- | --- | --- |
-| Elastic IP remains stable after restart |  |  |
-| RDS creation and private EC2 connectivity |  |  |
-| Lambda/API Gateway configuration |  |  |
-| Contact PoC persistence demonstrated with synthetic data |  |  |
-| CloudWatch API Gateway metrics and dashboard |  |  |
-| Nginx exporter restricted to loopback |  |  |
-| CloudWatch Agent metrics and log groups |  |  |
-| Dashboard includes API Gateway, Lambda and Nginx metrics |  |  |
-| Explanation: metrics versus logs |  |  |
-| Explanation: cumulative counter versus instantaneous gauge |  |  |
-| Explanation: exporter and CloudWatch Agent roles |  |  |
-| Explanation: why Nginx and API Gateway request counts differ |  |  |
+```sh
+thot review RUN_ID STUDENT_ID review-shop pass "Order confirmed in the browser"
+```
 
-Automated POST checks in the synthetic fixture are reset by restarting the
-fixture. Do not enable contact or order POST checks against student endpoints
-until the activity owner approves payloads, idempotency, reset/cleanup and
-permitted side effects.
+Do not write passwords, keys or data of real customers in the notes: they are saved with the run.
+
+## `review-shop` (3 points)
+
+In the browser, on the student's website:
+
+- [ ] The catalogue shows name, description and price, and keeps the design of HandTime
+- [ ] The cart keeps its products on another page, and shows subtotals and total
+- [ ] The purchase shows a summary, asks for contact and delivery data, and confirms the order
+- [ ] The contact form shows a message after SEND
+- [ ] Errors are clear and show no Python, SQL or AWS details
+
+## `review-database` (2 points)
+
+In MySQL:
+
+- [ ] The contact message of `Thot Assessment` is stored, with the date set by the server
+- [ ] The order is stored with its lines and prices
+- [ ] A price changed in MySQL appears in the catalogue, and the old order keeps its price
+
+## `review-infrastructure` (1 point)
+
+In the AWS console:
+
+- [ ] The Elastic IP is the same after restarting EC2
+- [ ] RDS accepts connections only from EC2 and Lambda
+- [ ] The API operations go through API Gateway and Lambda, and the browser never connects to MySQL
+
+## `review-monitoring` (2 points)
+
+In CloudWatch:
+
+- [ ] The dashboard shows API Gateway requests, Lambda invocations, and Nginx connections and requests
+- [ ] The log groups `HandTime/Nginx/Access` and `HandTime/Nginx/Error` receive data
+- [ ] `/nginx_status` and port 9113 do not answer from the Internet
+
+## `review-documentation` (1 point)
+
+- [ ] It has the data model, architecture, endpoints, Lambda functions, sessions, tests and problems found
+- [ ] It has no passwords, keys or other secrets, also in the code
+
+## `review-explanation` (1 point)
+
+Ask the student to explain some of these:
+
+- [ ] The path of a request from the browser to MySQL and back
+- [ ] How a session is created and kept
+- [ ] The difference between metrics and logs, and between a counter and a current value
+- [ ] What the exporter and CloudWatch Agent do
+- [ ] Why Nginx and API Gateway count different numbers of requests
