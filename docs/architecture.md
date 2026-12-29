@@ -22,8 +22,8 @@ flowchart LR
   CLI <-->|status, approval, cancel| ENGINE
   ENGINE -->|requests to save| AGENT
   AGENT --> RUN["runs/&lt;run ID&gt;/"]
-  ENGINE --> PROVIDER["Platform<br/>kvm-alpine or kvm-debian"]
-  PROVIDER --> VM["VM of one student"]
+  ENGINE --> PROVIDER["Platform<br/>kvm-alpine, kvm-debian or local"]
+  PROVIDER --> VM["VM of one student<br/>(local: a private folder)"]
   ENGINE <-->|tests and results| GUEST["Guest agent<br/>inside the VM"]
   CLI -->|reads| RUN
 ```
@@ -36,7 +36,8 @@ flowchart LR
 | Project model | `crates/thot-core` | Reads and checks configuration, and defines the data shared by all parts |
 | Submissions | `crates/thot-delivery` | Reads local folders and Google Drive, and matches files to students |
 | Platforms | `crates/thot-provider-kvm`, `-alpine`, `-debian` | Prepare the system image, and create and delete the VMs |
-| Guest agent | `apps/thot-alpine-agent` | Runs inside the VM, starts the test programs and returns their output. Debian uses the same program with the name `thot-debian-agent` |
+| Local platform | `crates/thot-provider-local` | Creates and deletes the folder of each student, limits and stops its processes, and installs missing packages |
+| Guest agent | `apps/thot-alpine-agent` | Runs inside the VM, starts the test programs and returns their output. Debian uses the same program with the name `thot-debian-agent`. On the platform `local` it runs on the computer, as a normal user |
 | Internal tests | `apps/thot-test-modules` | Programs for the [tests included in Thot](reference/tests-reference.md) |
 | Reports | `crates/thot-reporting` | Reads saved runs and creates tables, CSV, YAML, JSON and PDF. It needs neither the engine nor the project definition |
 
@@ -63,7 +64,7 @@ The engine does not know how a platform works. It only uses the contracts `Sandb
 | --- | --- |
 | `kvm-alpine` | Works. Small and fast; for scripts and most programs |
 | `kvm-debian` | Works. For submitted VMs in OVA format, which run inside the student's VM |
-| `local` | Planned: tests directly on the computer, with a warning on each use |
+| `local` | Works. Tests directly on the computer, with a warning on each use. Only for tests that do not run student programs, or when Thot is inside a VM. See [ADR 0019](decisions/0019-local-platform.md) |
 | `container` | Planned |
 | `kvm-custom` | Planned: a VM prepared by the professor |
 

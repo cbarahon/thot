@@ -1,0 +1,11 @@
+#!/bin/sh
+# Write the number of pages and the text of a PDF. Usage: read-report --report FILE
+[ "$1" = "--report" ] && [ -n "$2" ] || { echo "usage: read-report --report FILE" >&2; exit 2; }
+command -v pdftotext > /dev/null || { echo "pdftotext is not installed" >&2; exit 101; }
+if ! information=$(pdfinfo "$2" 2> /dev/null); then
+    echo "Readable: no"
+    exit 0
+fi
+echo "Readable: yes"
+echo "$information" | grep '^Pages:'
+pdftotext -layout "$2" -

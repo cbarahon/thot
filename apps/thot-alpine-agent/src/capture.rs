@@ -1,25 +1,22 @@
+use crate::layout::layout;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::Path,
 };
 use thot_core::sandbox_protocol::{AgentResponse, CaptureReference};
 pub fn directory(id: &str) -> Result<std::path::PathBuf, String> {
     if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid capture handle".into());
     }
-    Ok(Path::new("/work/.thot/captures").join(id))
+    Ok(layout().folders.captures().join(id))
 }
 pub fn prepare() -> Result<(String, String), String> {
     let id = uuid_id()?;
     let path = directory(&id)?;
     fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-    if unsafe { libc::chown(name.as_ptr(), 1001, 1001) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
+    crate::layout::give(&path).map_err(|error| error.to_string())?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
     Ok((id, path.display().to_string()))
@@ -56,10 +53,7 @@ pub fn seal(
     };
     let (stdout_bytes, stdout_sha256) = inspect("stdout", limits.stdout_bytes)?;
     let (stderr_bytes, stderr_sha256) = inspect("stderr", limits.stderr_bytes)?;
-    let path = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
-    if unsafe { libc::chown(path.as_ptr(), 0, 0) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
+    crate::layout::take_back(&root).map_err(|error| error.to_string())?;
     fs::set_permissions(root, fs::Permissions::from_mode(0o500))
         .map_err(|error| error.to_string())?;
     Ok(CaptureReference {

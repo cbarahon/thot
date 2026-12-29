@@ -9,6 +9,7 @@ Thot is a Rust Cargo workspace. Reusable crates live in `crates/`:
 - `thot-delivery`: submission sources and matching.
 - `thot-reporting`: terminal tables and PDF reports.
 - `thot-provider-kvm`: code shared by the KVM platforms; `thot-provider-alpine` and `thot-provider-debian` implement each one.
+- `thot-provider-local`: the platform that runs tests directly on the computer.
 - `thot-test-sdk` and `thot-test-logic`: support code for tests.
 
 Applications live in `apps/`: `thot-cli` (the `thot` command), `thot-alpine-agent` (guest agent, also built as `thot-debian-agent`) and `thot-test-modules` (internal tests). Tests are mainly colocated in source modules. Documentation, examples, deployment assets, release packaging and development tooling live in `docs/`, `examples/`, `deploy/`, `packaging/` and `dev/`. Code in `retired/` is historical and is not built. Documents in `docs/history/` are finished plans and are not updated.
@@ -42,4 +43,4 @@ Recent commits use short, direct subject lines, usually phrased as an action (fo
 
 ## Configuration and Sensitive Data
 
-Do not commit credentials, real student data, or machine-specific VM paths. Never run student programs, or project test programs, directly on the host: they belong in the virtual machine. Keep runtime and host setup changes documented in `deploy/` or the relevant application README.
+Do not commit credentials, real student data, or machine-specific VM paths. Never run student programs, or project test programs, directly on the host: they belong in the virtual machine. The `local` platform is an exception that each professor chooses; try it only on a test computer that can be discarded. Keep runtime and host setup changes documented in `deploy/` or the relevant application README.

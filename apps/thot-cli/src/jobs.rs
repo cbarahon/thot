@@ -15,6 +15,7 @@ use thot_engine::{
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 mod authorization;
+mod local;
 
 /// Exit code of a completed run in which some students need attention.
 const NEEDS_ATTENTION: u8 = 3;
@@ -110,13 +111,15 @@ struct RunSelection<'a> {
     /// Student IDs. Empty means the whole class.
     students: Vec<String>,
     plan: bool,
+    /// Install missing packages without asking. Only for the local platform.
+    yes: bool,
 }
 
 /// Parse project, instance, students and planning flags from command arguments.
 ///
 /// # Parameters
 /// - `args`: CLI argument slice to parse.
-/// - `allow_plan`: accept the arguments of `thot run`: `--plan` and `--student`.
+/// - `allow_plan`: accept the arguments of `thot run`: `--plan`, `--student` and `--yes`.
 fn selection(args: &[String], allow_plan: bool) -> Result<RunSelection<'_>> {
     let mut args = args.iter();
     let mut selected = RunSelection::default();
@@ -134,6 +137,7 @@ fn selection(args: &[String], allow_plan: bool) -> Result<RunSelection<'_>> {
                 selected.students.push(id.clone());
             }
             "--plan" if allow_plan && !selected.plan => selected.plan = true,
+            "--yes" if allow_plan => selected.yes = true,
             path if !path.starts_with('-') && selected.project.is_none() => {
                 selected.project = Some(Path::new(path));
             }
@@ -283,7 +287,10 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
         let mut plan = offline_plan(&selected)?;
         let image = planned_image(&mut plan);
         print!("{}", serde_yaml::to_string(&plan)?);
-        eprintln!("{image}");
+        if let Some(image) = image {
+            eprintln!("{image}");
+        }
+        local::describe(&plan)?;
         if !plan.test_packages().is_empty() {
             let packages = plan.test_packages().iter().map(String::as_str);
             eprintln!(
@@ -292,7 +299,7 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
             );
         }
         eprintln!(
-            "Longest possible time per student: {} ({} selected), plus the time to save results and remove the VM.",
+            "Longest possible time per student: {} ({} selected), plus the time to copy files and save results.",
             readable(plan.longest_student_time()),
             plan.student_count(),
         );
@@ -310,12 +317,14 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
         )?)
     })?;
     eprintln!("Thot: plan ready; checking launch requirements.");
+    local::describe(&plan)?;
     if calculates_digest(&plan) {
         eprintln!(
             "Thot: platform.image_sha512 is not set. The image is downloaded before the run starts, unless it has not changed since the last run."
         );
     }
     ensure_drive(&plan)?;
+    local::ensure_packages(&plan, selected.yes)?;
     let root = thot_core::on_demand::discover(start, project.is_some())?;
     eprintln!("Thot: starting the run engine.");
     let active = control::launch(Launch {
@@ -349,6 +358,7 @@ struct RetrySelection {
     students: Vec<String>,
     tests: Vec<String>,
     plan: bool,
+    yes: bool,
 }
 
 /// Parse the arguments that follow `thot run retry`.
@@ -366,12 +376,13 @@ fn retry_selection(args: &[String]) -> Result<RetrySelection> {
                 selected.tests.push(id.clone());
             }
             "--plan" if !selected.plan => selected.plan = true,
+            "--yes" => selected.yes = true,
             id if !id.starts_with('-') && selected.run.is_none() => {
                 selected.run = Some(id.to_owned());
             }
             _ => {
                 return Err(
-                    "usage: thot run retry [RUN_ID] [--plan] [--student ID]... [--test ID]..."
+                    "usage: thot run retry [RUN_ID] [--plan] [--student ID]... [--test ID]... [--yes]"
                         .into(),
                 );
             }
@@ -460,13 +471,16 @@ fn retry(args: &[String]) -> Result<ExitCode> {
     }
     match &prepared.image {
         Some(image) => eprintln!("{}", image.summary()),
+        None if !plan.provider_kind()?.uses_image() => {}
         None => eprintln!(
             "Warning: the project asks for another image than the run used, so these tests run on another system."
         ),
     }
+    local::describe(&plan)?;
     if selected.plan {
         return Ok(ExitCode::SUCCESS);
     }
+    local::ensure_packages(&plan, selected.yes)?;
     eprintln!("Thot: starting the run engine.");
     let active = control::launch_retry(
         run,
@@ -703,12 +717,16 @@ fn calculates_digest(plan: &thot_engine::planning::CompiledPlan) -> bool {
 ///
 /// # Returns
 /// Text for the professor. A plan can be read without Internet access, so this is not an error.
-fn planned_image(plan: &mut thot_engine::planning::CompiledPlan) -> String {
+/// Nothing on a platform without images.
+fn planned_image(plan: &mut thot_engine::planning::CompiledPlan) -> Option<String> {
+    if !plan.provider_kind().is_ok_and(|kind| kind.uses_image()) {
+        return None;
+    }
     if calculates_digest(plan) {
-        return format!(
+        return Some(format!(
             "Image: {}\nWarning: platform.image_sha512 is not set. The run downloads the image to calculate its digest, and shows it.",
             plan.image_request().url.unwrap_or_default()
-        );
+        ));
     }
     let found = (|| {
         let (_, _, cache) = control::paths()?;
@@ -722,7 +740,7 @@ fn planned_image(plan: &mut thot_engine::planning::CompiledPlan) -> String {
         plan.set_image(image)?;
         Ok::<_, String>(summary)
     })();
-    found.unwrap_or_else(|error| format!("Image: not known. {error}"))
+    Some(found.unwrap_or_else(|error| format!("Image: not known. {error}")))
 }
 
 /// Read the image of a run, once its plan has been saved.
@@ -861,7 +879,7 @@ mod run_selection_tests {
 
     #[test]
     fn students_can_be_repeated_and_belong_only_to_run() {
-        let line = args("course --instance demo --student ana --student bo --plan");
+        let line = args("course --instance demo --student ana --student bo --plan --yes");
         assert_eq!(
             selection(&line, true).unwrap(),
             RunSelection {
@@ -869,6 +887,7 @@ mod run_selection_tests {
                 instance: Some("demo"),
                 students: vec!["ana".into(), "bo".into()],
                 plan: true,
+                yes: true,
             }
         );
         assert!(selection(&line, false).is_err());
@@ -878,7 +897,7 @@ mod run_selection_tests {
 
     #[test]
     fn retry_accepts_one_run_and_several_students_and_tests() {
-        let line = args("run_1 --student ana --test divide --test invalid --plan");
+        let line = args("run_1 --student ana --test divide --test invalid --plan --yes");
         assert_eq!(
             retry_selection(&line).unwrap(),
             RetrySelection {
@@ -886,6 +905,7 @@ mod run_selection_tests {
                 students: vec!["ana".into()],
                 tests: vec!["divide".into(), "invalid".into()],
                 plan: true,
+                yes: true,
             }
         );
         for wrong in ["run_1 run_2", "--group a", "--test", "--plan --plan"] {

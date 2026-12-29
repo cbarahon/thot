@@ -134,13 +134,13 @@ esac"#,
     let configuration = ProviderConfiguration {
         kind: ProviderKind::KvmAlpine,
         provider_settings: ProviderSettings::Alpine { no_kvmapf: true },
-        image: thot_core::sandbox_contracts::provider::ResolvedImage {
+        image: Some(thot_core::sandbox_contracts::provider::ResolvedImage {
             url: "https://example.invalid/image".into(),
             version: "test".into(),
             sha512: "b".repeat(128),
             source: thot_core::sandbox_contracts::provider::ImageSource::ProjectUrl,
             notice: None,
-        },
+        }),
         cpus: 1,
         memory_mib: 512,
         disk_gib: 8,

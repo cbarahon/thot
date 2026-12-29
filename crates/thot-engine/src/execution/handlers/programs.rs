@@ -7,6 +7,7 @@ use std::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thot_core::{
+    guest_folders::GuestFolders,
     native_test::{
         AttemptKey, OUTPUT_ABI_VERSION, TestRequest, VERSION, standalone_exit_meaning,
         standalone_transfer_specs,
@@ -25,6 +26,7 @@ use crate::{
             INTERNAL_TIMEOUT_EXIT_CODE, pull_capture, pull_native_outputs, standalone_outcome,
         },
         session::wait_until,
+        transfer::guest_path,
     },
     sandbox_repository::on_demand::encode_id,
 };
@@ -85,8 +87,10 @@ impl OperationHandler for Program {
             &node.id,
             step.attempt,
         );
-        let output_dir =
-            produces_files(operation).then(|| format!("/run/thot/outputs/attempts/{output_id}"));
+        let folders = context.session.folders()?;
+        let output_dir = produces_files(operation)
+            .then(|| guest_path(&folders.outputs().join(&output_id)))
+            .transpose()?;
         let limits = context.limits();
         let argv = if operation.interface.is_some() {
             standalone_arguments(
@@ -95,6 +99,7 @@ impl OperationHandler for Program {
                 &parameters,
                 &context.values.repeated,
                 output_dir.as_deref(),
+                &folders,
             )?
         } else {
             let mut request = context.request(parameters);
@@ -240,11 +245,12 @@ impl StepContext<'_, '_> {
         let node = self.step.node;
         let configuration = &self.run.configuration;
         let (run_id, student_id) = (&self.run.active.run_id, &self.student.student_id);
+        let folders = self.session.folders()?;
         let task = ExecuteTaskRequest {
             task_id: node.id.clone(),
             run_id: run_id.clone(),
             student_unit_id: student_id.clone(),
-            working_dir: "/work/student".into(),
+            working_dir: folders.student(),
             argv,
             limits: ExecutionLimits {
                 cpu_time_limit: limits.cpu_seconds,
@@ -263,7 +269,7 @@ impl StepContext<'_, '_> {
                 module_id: offered.module_id.clone(),
                 version: offered.version.clone(),
                 package_sha256: offered.executable_sha256.clone(),
-                package_path: offered.guest_path(),
+                package_path: offered.guest_path(&folders),
                 capabilities: offered.capabilities.clone(),
             }),
         };
@@ -453,11 +459,11 @@ fn send_results(context: &mut StepContext<'_, '_>, parameters: &mut Parameters) 
         parameters,
         &context.evidence.results,
     )?;
-    let path = format!(
-        "/work/.thot/results/{}-{}.json",
+    let path = guest_path(&context.session.folders()?.results().join(format!(
+        "{}-{}.json",
         encode_id(&node.id),
         context.step.attempt
-    );
+    )))?;
     let digest = format!("{:x}", Sha256::digest(&fixture));
     thot_core::sandbox_transfer::stage_stream(
         context.session.channel()?,
@@ -485,12 +491,14 @@ fn scope_idempotency_key(key: &str, project: &str, student: &str, platform: &str
 /// - `parameters`: values to pass.
 /// - `repeated`: parameters that accept one value but received several.
 /// - `output_dir`: folder for the files that the test produces.
+/// - `folders`: folders of the guest.
 pub(crate) fn standalone_arguments(
     operation: &Operation,
     flags: &[String],
     parameters: &Parameters,
     repeated: &BTreeSet<String>,
     output_dir: Option<&str>,
+    folders: &GuestFolders,
 ) -> Result<Vec<String>> {
     let many = |name: &str| {
         repeated.contains(name)
@@ -578,7 +586,7 @@ pub(crate) fn standalone_arguments(
             insertion..insertion,
             [
                 "--session_dir".to_owned(),
-                "/work/student/.thot/http-sessions".to_owned(),
+                guest_path(&folders.student().join(".thot/http-sessions"))?,
             ],
         );
     }
@@ -746,6 +754,7 @@ mod tests {
             &parameters,
             &BTreeSet::new(),
             Some("/run/thot/outputs/attempts/abc"),
+            &thot_core::guest_folders::GuestFolders::default(),
         )
         .unwrap();
         let session = argv
@@ -765,6 +774,7 @@ mod tests {
             &parameters,
             &BTreeSet::new(),
             Some("/run/thot/outputs/attempts/abc"),
+            &thot_core::guest_folders::GuestFolders::default(),
         )
         .unwrap();
         assert!(!argv.iter().any(|arg| arg == "--session_dir"));

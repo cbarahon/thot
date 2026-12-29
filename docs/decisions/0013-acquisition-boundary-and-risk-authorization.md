@@ -21,7 +21,7 @@ The engine must identify sensitive operations before assessment execution become
    | `student-network` | Tests use a private network of the computer (`student_tests: allow` with a named network) |
    | `guest-credentials` | `ssh/get_host_info` reads keys stored in the VM |
 
-5. The **local platform**, planned for `v1.0.0`, does not ask for approval. Thot shows this warning each time it is used: "Tests run directly on this computer. Do not use this platform to run student programs unless Thot is inside a VM." The professor is responsible for choosing it only when tests do not run student programs, or when Thot itself runs inside a VM.
+5. The **local platform** ([ADR 0019](0019-local-platform.md)) does not ask for approval. Thot shows this warning each time it is used: "Tests run directly on this computer. Do not use this platform to run student programs unless Thot is inside a VM." The professor is responsible for choosing it only when tests do not run student programs, or when Thot itself runs inside a VM.
 
 ## Consequences
 

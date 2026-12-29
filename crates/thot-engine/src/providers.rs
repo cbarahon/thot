@@ -5,6 +5,7 @@ use std::{path::Path, sync::Arc};
 
 use thot_core::sandbox_contracts::{ProviderKind, provider::*};
 pub use thot_provider_kvm::images::CachedBaseline;
+pub use thot_provider_local::{WARNING as LOCAL_WARNING, packages as local_packages};
 
 /// Return the installed implementation for a provider kind.
 ///
@@ -18,7 +19,7 @@ pub fn provider_for(kind: ProviderKind) -> Result<Arc<dyn SandboxProvider>, Stri
         ProviderKind::KvmAlpine => Ok(Arc::new(thot_provider_alpine::AlpineProvider)),
         ProviderKind::KvmDebian => Ok(Arc::new(thot_provider_debian::DebianProvider)),
         ProviderKind::Docker => Err("docker provider is not installed and qualified".into()),
-        ProviderKind::Host => Err("host provider is not installed and qualified".into()),
+        ProviderKind::Local => Ok(Arc::new(thot_provider_local::LocalProvider)),
     }
 }
 
@@ -147,17 +148,17 @@ mod tests {
                 ProviderKind::KvmDebian => ProviderSettings::Debian {
                     nested_libvirt: true,
                 },
-                ProviderKind::Docker | ProviderKind::Host => ProviderSettings::Debian {
+                ProviderKind::Docker | ProviderKind::Local => ProviderSettings::Debian {
                     nested_libvirt: true,
                 },
             },
-            image: thot_core::sandbox_contracts::provider::ResolvedImage {
+            image: Some(thot_core::sandbox_contracts::provider::ResolvedImage {
                 url: "https://example.invalid/image.qcow2".into(),
                 version: "test".into(),
                 sha512: "a".repeat(128),
                 source: thot_core::sandbox_contracts::provider::ImageSource::ProjectUrl,
                 notice: None,
-            },
+            }),
             cpus: 2,
             memory_mib: 2048,
             disk_gib: 32,
@@ -183,6 +184,7 @@ mod tests {
     fn provider_lookup_rejects_unqualified_provider_kinds() {
         assert!(provider_for(ProviderKind::KvmAlpine).is_ok());
         assert!(provider_for(ProviderKind::KvmDebian).is_ok());
+        assert!(provider_for(ProviderKind::Local).is_ok());
         assert!(provider_for(ProviderKind::Docker).is_err());
     }
 

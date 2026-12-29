@@ -1,0 +1,50 @@
+schema_version: thot.assessment/v1
+name: Written report
+deliveries:
+  report: {kind: file}
+extern:
+  read-report:
+    path: definition/extern/read-report
+    parameters:
+      report: {kind: file, required: true}
+platforms:
+  - id: computer
+    # The tests only read the PDF. Nothing written by a student is executed.
+    profile: local
+    platform:
+      preparation: {packages: [poppler-utils]}
+    tests:
+      - id: acquire
+        test: delivery/acquire
+        parameters: {delivery: report}
+      - id: copy
+        test: delivery/transfer
+        requires: [{delivery: report}]
+        parameters: {delivery: report}
+      - id: read
+        test: extern/read-report
+        requires: [copy]
+        parameters:
+          report: {delivery: report}
+checks:
+  readable:
+    tests: [read]
+    operation: regex
+    parameters: {pattern: '^Readable: yes'}
+  two-pages:
+    tests: [read]
+    operation: regex
+    parameters: {pattern: 'Pages: +2\b'}
+  conclusion:
+    tests: [read]
+    operation: regex
+    parameters: {pattern: 'Conclusion'}
+rubrics:
+  format:
+    calculation: weighted_sum
+    criteria:
+      - {input: readable, weight: 2}
+      - {input: two-pages, weight: 3}
+      - {input: conclusion, weight: 5}
+grades:
+  final: {rubrics: [format]}

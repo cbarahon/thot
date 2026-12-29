@@ -466,7 +466,7 @@ Platform disk capacity is independent of delivery limits. Generic defaults reser
 
 | Property | Rule and fallback | Values and use |
 | --- | --- | --- |
-| `host.providers` | O `[kvm-alpine]` | Nonempty unique list of `kvm-alpine`, `kvm-debian`. Add `kvm-debian` to use Debian |
+| `host.providers` | O `[kvm-alpine]` | Nonempty unique list of `kvm-alpine`, `kvm-debian`, `local`. Add `kvm-debian` to use Debian, and `local` to run tests [directly on the computer](#local-platform) |
 | `host.max_cpus` | O host logical CPU count | Positive integer, maximum vCPUs per guest |
 | `host.max_memory_mib` | O half physical RAM rounded down | Positive integer MiB ceiling per guest. Also check currently available RAM |
 | `host.max_disk_gib` | O 128 | Positive integer GiB ceiling per writable guest disk. This is a platform capacity ceiling; delivery limits are separate project settings |
@@ -481,7 +481,7 @@ Only system and user files set supervisor preferences. The service must read the
 
 | Profile property | Rule and fallback | Values and use |
 | --- | --- | --- |
-| `kind` | R | `kvm-alpine` or `kvm-debian`, selects an installed provider |
+| `kind` | R | `kvm-alpine`, `kvm-debian` or `local`, selects an installed provider. With `local`, only `settings` can be added |
 | `image` | R | Mapping that describes the guest system |
 | `image.distribution` | R | Label identifying the guest OS, consistent with kind |
 | `image.architecture` | R | `x86_64` |
@@ -514,6 +514,66 @@ settings:
 ```
 
 The image must be for the system of the profile and start with BIOS and cloud-init, as the official ones do. Packages come from the servers of the distribution, so their versions can still change. See [ADR 0018](decisions/0018-image-selection.md).
+
+### Local platform
+
+The platform `local` runs the tests on the computer itself, without a virtual machine. It needs no KVM and starts at once. Its profile is `local`:
+
+```yaml
+platforms:
+  - id: computer
+    profile: local
+    platform:
+      preparation: {packages: [poppler-utils]}
+```
+
+**Use it only in these cases:**
+
+- The tests do not run anything written by a student. For example, they read a PDF.
+- Thot is already inside a virtual machine that you can discard.
+
+In any other case, use `kvm-alpine` or `kvm-debian`. The tests have **the same permissions as you**: they can read, change or delete your files, including the saved access to Google Drive and the work of other students. Each run shows this warning:
+
+```text
+Warning: Tests run directly on this computer. Do not use this platform to run
+student programs unless Thot is inside a VM.
+```
+
+The administrator has to allow it first, with `providers: [kvm-alpine, local]` in `/etc/thot/system.yaml`. The computer needs systemd, which Debian and most Linux systems use. The [example with PDF files](../examples/pdf-report-local/README.md) is a complete project.
+
+**Packages.** If the tests need packages that are not installed, Thot lists them and asks:
+
+```text
+These packages will be installed on this computer: poppler-utils
+Administrator permission is required. Continue? [y/N]
+```
+
+- Thot uses `sudo` for this step only. It does not remove the packages afterwards.
+- If you do not accept, or the installation fails, the run does not start. Thot shows the command to install them yourself.
+- `thot run --yes` accepts the warning and the installation without asking, for use in scripts. If `sudo` needs a password, it still asks for it.
+- On systems that are not Debian or derived from it, Thot only lists the packages.
+
+**Limits.**
+
+| Limit | Setting | Applies to |
+| --- | --- | --- |
+| Time | `timeout_seconds` | Each test |
+| Memory and processor | `resources.memory_mib`, `resources.cpus` | All the processes of a student together |
+| Processes | 4096, fixed | All the processes of a student together |
+| Disk | `resources.disk_gib` | **Not a limit.** This space must be free before each student, but a test can write more |
+
+A result file larger than its `max_bytes` is refused, as in the virtual machines, but only after the test has written it.
+
+**Files.** Each student has a private folder in the run, `runtime/local/ID`. Thot stops all the processes of the student and deletes the folder when the tests end. A file that a test writes in another place stays there. A project program finds its input through its arguments, as always. Its temporary folder is in `TMPDIR`; do not use fixed paths such as `/work` or `/tmp`.
+
+**What is different from the virtual machines:**
+
+- The tests use the network of the computer, and Thot cannot block it. `network.student_tests: deny`, a named network and `host.allow_internet: false` are therefore refused.
+- Images, preparation scripts and `input_mode: share` are refused too.
+- `libvirt/*` tests do not work here. Use `kvm-debian`.
+- Results depend on the programs installed on the computer, so another computer can give different results.
+
+[ADR 0019](decisions/0019-local-platform.md) explains the reasons.
 
 ### Platform settings
 

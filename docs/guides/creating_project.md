@@ -94,12 +94,13 @@ Omit `deliveries` if the students publish a service instead of submitting files.
 | --- | --- | --- |
 | `alpine` | Alpine Linux | Scripts, programs and web services. It is small and fast |
 | `debian-libvirt` | Debian | Submitted virtual machines (OVA) and disk inspection |
+| `local` | Your computer, without a virtual machine | Tests that only read files, such as PDF. **Not for running student programs.** See [local platform](../configuration.md#local-platform) |
 
-`alpine` is the only one available in a new installation. To use `debian-libvirt`, the administrator adds it to `/etc/thot/system.yaml`:
+`alpine` is the only one available in a new installation. To use another one, the administrator adds it to `/etc/thot/system.yaml`:
 
 ```yaml
 schema_version: thot.system/v1
-host: {providers: [kvm-alpine, kvm-debian]}
+host: {providers: [kvm-alpine, kvm-debian, local]}
 ```
 
 Set the size and the packages of the VM under `platform`:

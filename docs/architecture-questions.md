@@ -4,7 +4,6 @@ This page lists what is **not decided yet**. When a question is decided, it move
 
 | Question | Decide before | Notes |
 | --- | --- | --- |
-| **Local platform.** How are time, memory and disk limited when tests run directly on the computer? | [Sprint 11](v1.0.0-sprint-plan.md#sprint-11-local-platform) | Already decided: a warning on each use instead of an approval |
 | **Containers.** Podman, Docker or both? What stops a student program from leaving the container? | [Sprint 12](v1.0.0-sprint-plan.md#sprint-12-container-platform) | A container separates less than a VM |
 | **`kvm-custom`.** What must the professor's VM contain, and how does Thot check it? | [Sprint 13](v1.0.0-sprint-plan.md#sprint-13-kvm-custom-platform) | It starts from an OVA file |
 | **VirtualBox.** How are its tests kept away from the professor's own VMs? | [Sprint 14](v1.0.0-sprint-plan.md#sprint-14-virtualbox-tests) | The four operations are documented but not available |

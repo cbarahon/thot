@@ -16,6 +16,7 @@ use std::{
     process::{Command, Output, Stdio},
     thread,
 };
+use thot_core::guest_folders::GuestFolders;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 25 * GIB;
@@ -31,7 +32,13 @@ type Result<T> = std::result::Result<T, OvaError>;
 /// Prefer the project-prepared disk-backed scratch area. `/var/tmp` may be a
 /// small private tmpfs in the cloud-init namespace used to launch the guest
 /// agent, even when the guest root disk has ample free space.
+///
+/// Without a virtual machine, everything stays in the folder of the student.
 pub(crate) fn scratch_parent() -> PathBuf {
+    let folders = GuestFolders::of_this_test();
+    if folders != GuestFolders::default() {
+        return folders.student();
+    }
     let candidates = [
         Path::new("/var/lib/thot-ova-scratch"),
         Path::new("/opt/thot-ova-scratch"),
@@ -639,13 +646,7 @@ pub(crate) struct ExtractedOva {
 /// - `staged`: canonical host path to the read-only delivery exposed in the guest.
 /// - `scratch_parent`: directory used for bounded temporary extraction.
 pub(crate) fn open_ova(staged: &Path, scratch_parent: &Path) -> Result<ExtractedOva> {
-    if ![
-        Path::new("/work"),
-        Path::new("/run/thot/inputs"),
-        Path::new("/run/thot-inputs"),
-    ]
-    .iter()
-    .any(|root| staged.starts_with(root))
+    if !GuestFolders::of_this_test().holds_input(staged)
         || staged.canonicalize().map_err(|error| {
             OvaError::Platform(format!(
                 "resolve staged OVA path {}: {error}",

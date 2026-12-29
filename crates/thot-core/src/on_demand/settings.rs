@@ -27,6 +27,9 @@ supervisor: {authorization_timeout_seconds: 300, restart_attempts: 5}
 host: {providers: [kvm-alpine], max_disk_gib: 128, allow_sharing: false, allow_guest_credentials: false, allow_internet: true}
 ";
 
+/// Platforms that can be used, as the configuration names them.
+const PLATFORMS: [&str; 3] = ["kvm-alpine", "kvm-debian", "local"];
+
 /// Merge reference defaults, installed configuration, user project layers, and platform overrides.
 ///
 /// # Parameters
@@ -140,11 +143,18 @@ pub(super) fn reject_removed_student_timeout(doc: &Document) -> Result<()> {
 fn validate_profile(doc: &Document) -> Result<()> {
     let profile = &doc.value;
     let kind = string(&profile["kind"], &doc.location("kind"))?;
-    one_of(
-        &profile["kind"],
-        &doc.location("kind"),
-        &["kvm-alpine", "kvm-debian"],
-    )?;
+    one_of(&profile["kind"], &doc.location("kind"), &PLATFORMS)?;
+    if kind == "local" {
+        for key in ["image", "firmware", "template_packages"] {
+            if profile.get(key).is_some() {
+                return Err(format!(
+                    "{}: the local platform uses this computer as it is; delete this setting",
+                    doc.location(key)
+                ));
+            }
+        }
+        return Ok(());
+    }
     if let Some(firmware) = profile.get("firmware") {
         let firmware_choices: &[&str] = if kind == "kvm-debian" {
             &["bios", "uefi"]
@@ -395,7 +405,7 @@ fn validate_providers(value: &Value, field: &str) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
     for provider in providers {
         let provider = string(provider, field)?;
-        one_of(&Value::from(provider), field, &["kvm-alpine", "kvm-debian"])?;
+        one_of(&Value::from(provider), field, &PLATFORMS)?;
         if !seen.insert(provider) {
             return Err(format!("{field}: duplicate provider {provider}"));
         }
@@ -521,7 +531,7 @@ pub fn validate_effective(settings: &Document, profile: &Document) -> Result<()>
     });
     if !configured {
         return Err(format!(
-            "{}: provider {kind} is not enabled by host.providers",
+            "{}: provider {kind} is not enabled by host.providers; add it to the list in /etc/thot/system.yaml",
             settings.location("host.providers")
         ));
     }
@@ -547,7 +557,11 @@ pub fn validate_effective(settings: &Document, profile: &Document) -> Result<()>
             512,
             host["max_memory_mib"].as_u64().or(physical_memory),
         ),
-        ("disk_gib", 4, host["max_disk_gib"].as_u64()),
+        (
+            "disk_gib",
+            if kind == "local" { 1 } else { 4 },
+            host["max_disk_gib"].as_u64(),
+        ),
     ] {
         let value = resources[field].as_u64().expect("resolved resource");
         if value < minimum || limit.is_some_and(|limit| value > limit) {
@@ -574,6 +588,9 @@ pub fn validate_effective(settings: &Document, profile: &Document) -> Result<()>
             settings.location("host.allow_internet")
         ));
     }
+    if kind == "local" {
+        validate_local(settings)?;
+    }
     let disk_limit = host["max_disk_gib"].as_u64().unwrap_or(128);
     let requested_disk = resources["disk_gib"]
         .as_u64()
@@ -583,6 +600,69 @@ pub fn validate_effective(settings: &Document, profile: &Document) -> Result<()>
             "{}: value {requested_disk} exceeds host disk ceiling {disk_limit}",
             settings.location("platform.resources.disk_gib")
         ));
+    }
+    Ok(())
+}
+
+/// Refuse the settings that the local platform could not respect, instead of ignoring them.
+fn validate_local(settings: &Document) -> Result<()> {
+    let platform = &settings.value["platform"];
+    let network = &platform["network"];
+    let named = network["default"]
+        .as_str()
+        .is_some_and(|name| name != "disconnected");
+    let scripts = platform["preparation"]["scripts"]
+        .as_sequence()
+        .is_some_and(|scripts| !scripts.is_empty());
+    let mapped = network["mappings"]
+        .as_mapping()
+        .is_some_and(|mappings| !mappings.is_empty());
+    let shared = platform["input_mode"].as_str() == Some("share");
+    let deny = network["student_tests"].as_str() == Some("deny");
+    let no_internet = settings.value["host"]["allow_internet"].as_bool() == Some(false);
+    for (found, field, reason) in [
+        (
+            platform.get("image_url").is_some(),
+            "platform.image_url",
+            "it uses this computer instead of an image",
+        ),
+        (
+            scripts,
+            "platform.preparation.scripts",
+            "preparation scripts need administrator permission; install what they do by hand",
+        ),
+        (
+            shared,
+            "platform.input_mode",
+            "the submissions are always copied; use transfer",
+        ),
+        (
+            deny,
+            "platform.network.student_tests",
+            "the tests use the network of this computer and Thot cannot block it; use allow, or a KVM platform",
+        ),
+        (
+            no_internet,
+            "host.allow_internet",
+            "the tests use the network of this computer and Thot cannot block it; use a KVM platform",
+        ),
+        (
+            named,
+            "platform.network.default",
+            "the tests use the network of this computer; delete this line, or use a KVM platform",
+        ),
+        (
+            mapped,
+            "platform.network.mappings",
+            "the tests use the network of this computer; delete this line, or use a KVM platform",
+        ),
+    ] {
+        if found {
+            return Err(format!(
+                "{}: not available on the local platform: {reason}",
+                settings.location(field)
+            ));
+        }
     }
     Ok(())
 }
@@ -605,6 +685,63 @@ mod tests {
             )).unwrap(),
             Path::new("profile.yaml"),
         )
+    }
+
+    fn effective(kind: &str, yaml: &str) -> Result<()> {
+        let profile = Document::new(
+            serde_yaml::from_str(&format!("kind: {kind}")).unwrap(),
+            Path::new("local.yaml"),
+        );
+        validate_profile(&profile)?;
+        let mut settings = Document::new(
+            serde_yaml::from_str(FALLBACKS).unwrap(),
+            Path::new("<reference defaults>"),
+        );
+        settings.merge(Document::new(
+            serde_yaml::from_str("host: {providers: [local]}").unwrap(),
+            Path::new("thot.yaml"),
+        ));
+        settings.merge(Document::new(
+            serde_yaml::from_str(yaml).unwrap(),
+            Path::new("project.yaml"),
+        ));
+        validate_effective(&settings, &profile)
+    }
+
+    #[test]
+    fn local_platform_has_no_image_and_must_be_enabled() {
+        assert_eq!(
+            effective("local", "platform: {resources: {disk_gib: 1}}"),
+            Ok(())
+        );
+        let error = effective("local", "host: {providers: [kvm-alpine]}").unwrap_err();
+        assert!(error.contains("local is not enabled"), "{error}");
+        for key in ["image: {}", "firmware: bios", "template_packages: []"] {
+            let profile = Document::new(
+                serde_yaml::from_str(&format!("kind: local\n{key}")).unwrap(),
+                Path::new("local.yaml"),
+            );
+            assert!(validate_profile(&profile).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn local_platform_refuses_what_it_could_not_respect() {
+        for setting in [
+            "platform: {image_url: 'https://example.invalid/a.qcow2'}",
+            "platform: {preparation: {scripts: [{path: definition/a.sh}]}}",
+            "platform: {input_mode: share}\nhost: {allow_sharing: true}",
+            "platform: {network: {student_tests: deny}}",
+            "platform: {network: {default: lab}}",
+            "platform: {network: {mappings: {a: b}}}",
+            "host: {allow_internet: false}",
+        ] {
+            let error = effective("local", setting).unwrap_err();
+            assert!(
+                error.contains("not available on the local platform"),
+                "{error}"
+            );
+        }
     }
 
     /// Keep reference disk capacity at the platform default, independent of delivery limits.

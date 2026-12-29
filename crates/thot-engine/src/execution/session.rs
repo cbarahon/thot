@@ -5,6 +5,7 @@ use std::{
 };
 
 use thot_core::{
+    guest_folders::GuestFolders,
     on_demand::frozen::Student,
     sandbox_contracts::provider::{Baseline, Channel, Guest, Ownership, StudentEnvironment},
     sandbox_protocol::OfferedOperation,
@@ -82,6 +83,10 @@ impl<'a> Session<'a> {
 
     pub(super) fn channel(&mut self) -> Result<&mut dyn Channel> {
         Ok(self.guest()?.channel())
+    }
+
+    pub(super) fn folders(&mut self) -> Result<GuestFolders> {
+        Ok(self.guest()?.folders())
     }
 
     /// Remember where a delivery is in the guest.

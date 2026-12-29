@@ -13,6 +13,7 @@ const MAX_CSV_BYTES: u64 = 16 * 1024 * 1024;
 
 pub fn import_process_result(
     filepath: &str,
+    is_input: impl Fn(&Path) -> bool,
     external_id: Option<&str>,
     delivery_name: Option<&str>,
 ) -> Result<ProcessObservation, String> {
@@ -20,7 +21,7 @@ pub fn import_process_result(
         return Err("import/csv requires exactly one of external_id or delivery_name".into());
     }
     let path = Path::new(filepath);
-    if !path.is_absolute() || !(path.starts_with("/work") || path.starts_with("/run/thot/inputs")) {
+    if !path.is_absolute() || !is_input(path) {
         return Err("import/csv filepath must be a staged guest input path".into());
     }
     let metadata =
@@ -31,7 +32,7 @@ pub fn import_process_result(
     let canonical = path
         .canonicalize()
         .map_err(|error| format!("cannot resolve CSV input: {error}"))?;
-    if !(canonical.starts_with("/work") || canonical.starts_with("/run/thot/inputs")) {
+    if !is_input(&canonical) {
         return Err("CSV input resolves outside guest input roots".into());
     }
     let mut file = OpenOptions::new()

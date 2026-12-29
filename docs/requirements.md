@@ -72,7 +72,7 @@ This page says what Thot must do. Requirements that are not met yet are marked *
 
 - **On-demand engine lifecycle**: Frontends (the `thot` command and the planned web interface) launch the assessment engine only for operations that require orchestration (such as `thot run`). The engine persists state incrementally, cleans up disposable environments, and exits when done.
 - **Long-running supervision and detachability**: Launchers must supervise the engine process, forward progress, support cooperative cancellation, prevent orphaned child processes, and allow long-running runs to detach while remaining inspectable and resumable independently of the terminal or GUI session.
-- **Platform independence**: Execute tests inside disposable, isolated sandbox environments (`kvm-alpine` and `kvm-debian`; `local`, `container` and `kvm-custom` are planned for `v1.0.0`) managed by platform providers and in-sandbox platform agents, keeping the core assessment model independent of virtualization internals.
+- **Platform independence**: Execute tests inside disposable, isolated sandbox environments (`kvm-alpine` and `kvm-debian`; `container` and `kvm-custom` are planned for `v1.0.0`), or directly on the computer (`local`) when the tests do not run student programs, managed by platform providers and in-sandbox platform agents, keeping the core assessment model independent of virtualization internals.
 - **Typed parameter binding and dependencies**: Support `$.student` JSONPath selectors, explicit `{literal: ...}` escapes, `requires` execution gates, and deferred `from_result` bindings against earlier observations in the same platform/student run. A test runs without a value that was not found; `requires` is the only way to make it depend on an earlier success. An assessment uses exactly one platform.
 
 ### 3.4. Tests, Observations, and Error Classification
@@ -147,6 +147,7 @@ This page says what Thot must do. Requirements that are not met yet are marked *
 | `kvm-debian` and OVA tests | Complete runs with test VMs and one real OVA | Recovery and isolation |
 | HTTP and REST tests | Simulated services | Real services |
 | Google Drive | Simulated server | Expired access, interrupted downloads, large files |
-| VirtualBox, `local`, `container`, `kvm-custom`, web interface | Not built | Build and test |
+| `local` | Complete runs on a Debian 13 computer, with interruptions, cancellation and package installation | Repeat on the final version, and on another Debian derivative |
+| VirtualBox, `container`, `kvm-custom`, web interface | Not built | Build and test |
 
 The [sprint plan](v1.0.0-sprint-plan.md#sprint-17-qualification-and-release) describes the final tests. PDF reports use built-in fonts, so some characters of non-Latin alphabets are not shown.

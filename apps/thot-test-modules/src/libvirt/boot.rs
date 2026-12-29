@@ -19,6 +19,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use thot_core::guest_folders::GuestFolders;
 use thot_core::native_test::{ModuleError, Observation, TestRequest};
 
 #[derive(Deserialize)]
@@ -445,7 +446,7 @@ fn output_root(request: &TestRequest) -> Result<Option<PathBuf>> {
             root.display()
         ))
     })?;
-    if !canonical.starts_with("/run/thot/outputs/attempts") {
+    if !canonical.starts_with(GuestFolders::of_this_test().outputs()) {
         return Err(invalid("unsafe output directory"));
     }
     for (role, path) in [

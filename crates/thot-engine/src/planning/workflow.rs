@@ -924,6 +924,7 @@ mod result_binding_tests {
             .unwrap(),
         )]);
         super::super::validate_operation_requirements(
+            thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
             &[requirement_node(operation)],
             &operations,
             settings,
@@ -961,24 +962,42 @@ mod result_binding_tests {
         settings.value["platform"]["network"]["default"] = Value::String("disconnected".into());
         assert_eq!(check_requirements("http/request", &settings), Ok(()));
         assert_eq!(
-            super::super::resolve_guest_network(std::slice::from_ref(&http), &settings).unwrap(),
+            super::super::resolve_guest_network(
+                thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+                std::slice::from_ref(&http),
+                &settings
+            )
+            .unwrap(),
             thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
         );
         let bash = requirement_node("bash/run");
         assert_eq!(
-            super::super::resolve_guest_network(std::slice::from_ref(&bash), &settings).unwrap(),
+            super::super::resolve_guest_network(
+                thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+                std::slice::from_ref(&bash),
+                &settings
+            )
+            .unwrap(),
             thot_core::sandbox_contracts::provider::GuestNetwork::UserNat
         );
         assert!(
-            super::super::resolve_guest_network(std::slice::from_ref(&nmap), &settings)
-                .unwrap_err()
-                .contains("isolated lab")
+            super::super::resolve_guest_network(
+                thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+                std::slice::from_ref(&nmap),
+                &settings
+            )
+            .unwrap_err()
+            .contains("isolated lab")
         );
         settings.value["platform"]["network"]["default"] = Value::String("lab".into());
         assert!(
-            super::super::resolve_guest_network(std::slice::from_ref(&http), &settings)
-                .unwrap_err()
-                .contains("cannot be combined")
+            super::super::resolve_guest_network(
+                thot_core::sandbox_contracts::ProviderKind::KvmAlpine,
+                std::slice::from_ref(&http),
+                &settings
+            )
+            .unwrap_err()
+            .contains("cannot be combined")
         );
     }
 

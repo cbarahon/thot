@@ -20,7 +20,8 @@ pub enum ProviderKind {
     KvmDebian,
     KvmAlpine,
     Docker,
-    Host,
+    /// The computer itself, without a sandbox.
+    Local,
 }
 
 impl ProviderKind {
@@ -33,7 +34,21 @@ impl ProviderKind {
             Self::KvmDebian => "kvm-debian",
             Self::KvmAlpine => "kvm-alpine",
             Self::Docker => "docker",
-            Self::Host => "host",
+            Self::Local => "local",
+        }
+    }
+
+    /// Whether each student gets a system started from an image. Without one, the tests use the
+    /// programs, the network and the account of this computer.
+    pub const fn uses_image(self) -> bool {
+        !matches!(self, Self::Local)
+    }
+
+    /// Name of the system in the package lists of the catalogue.
+    pub const fn package_system(self) -> &'static str {
+        match self {
+            Self::KvmAlpine => "alpine",
+            Self::KvmDebian | Self::Docker | Self::Local => "debian",
         }
     }
 
@@ -46,7 +61,7 @@ impl ProviderKind {
             "kvm-debian" => Ok(Self::KvmDebian),
             "kvm-alpine" => Ok(Self::KvmAlpine),
             "docker" => Ok(Self::Docker),
-            "host" => Ok(Self::Host),
+            "local" => Ok(Self::Local),
             _ => Err(ContractError::Invalid(format!(
                 "unknown provider kind {id}"
             ))),

@@ -241,9 +241,9 @@ pub fn build_debian(
         packages: config.packages.clone(),
         package_versions,
         scripts,
-        release: config.image.version.clone(),
-        image_url: config.image.url.clone(),
-        image_sha512: config.image.sha512.clone(),
+        release: config.image()?.version.clone(),
+        image_url: config.image()?.url.clone(),
+        image_sha512: config.image()?.sha512.clone(),
     })
 }
 

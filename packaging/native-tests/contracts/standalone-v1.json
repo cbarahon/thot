@@ -99,7 +99,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -137,7 +138,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -156,6 +158,9 @@
     "packages": {
       "alpine": [
         "bash"
+      ],
+      "debian": [
+        "bash"
       ]
     },
     "parameters": {
@@ -172,9 +177,13 @@
       }
     },
     "providers": [
-      "kvm-alpine"
+      "kvm-alpine",
+      "local"
     ],
-    "risks": []
+    "risks": [],
+    "notes": {
+      "local": "it runs scripts of the students with your account"
+    }
   },
   "http/collect": {
     "capability": "module.standalone-cli/v1",
@@ -244,7 +253,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": [
       {
@@ -308,7 +318,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": [
       {
@@ -337,7 +348,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -366,7 +378,8 @@
       }
     },
     "providers": [
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -410,7 +423,8 @@
       }
     },
     "providers": [
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -439,7 +453,8 @@
       }
     },
     "providers": [
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -485,7 +500,8 @@
       }
     },
     "providers": [
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -929,7 +945,10 @@
     "providers": [
       "kvm-debian"
     ],
-    "risks": []
+    "risks": [],
+    "incompatible": {
+      "local": "it creates virtual machines outside the folder of the student, so Thot could not remove them after an interruption; use kvm-debian"
+    }
   },
   "libvirt/destroy_vm": {
     "capability": "module.standalone-cli/v1",
@@ -955,7 +974,10 @@
     "providers": [
       "kvm-debian"
     ],
-    "risks": []
+    "risks": [],
+    "incompatible": {
+      "local": "it creates virtual machines outside the folder of the student, so Thot could not remove them after an interruption; use kvm-debian"
+    }
   },
   "libvirt/import_ova": {
     "capability": "module.standalone-cli/v1",
@@ -999,7 +1021,10 @@
     "providers": [
       "kvm-debian"
     ],
-    "risks": []
+    "risks": [],
+    "incompatible": {
+      "local": "it creates virtual machines outside the folder of the student, so Thot could not remove them after an interruption; use kvm-debian"
+    }
   },
   "libvirt/start_vm": {
     "capability": "module.standalone-cli/v1",
@@ -1025,7 +1050,10 @@
     "providers": [
       "kvm-debian"
     ],
-    "risks": []
+    "risks": [],
+    "incompatible": {
+      "local": "it creates virtual machines outside the folder of the student, so Thot could not remove them after an interruption; use kvm-debian"
+    }
   },
   "libvirt/stop_vm": {
     "capability": "module.standalone-cli/v1",
@@ -1051,7 +1079,10 @@
     "providers": [
       "kvm-debian"
     ],
-    "risks": []
+    "risks": [],
+    "incompatible": {
+      "local": "it creates virtual machines outside the folder of the student, so Thot could not remove them after an interruption; use kvm-debian"
+    }
   },
   "network/nmap": {
     "capability": "module.standalone-cli/v1",
@@ -1089,7 +1120,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": [
       {
@@ -1139,7 +1171,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "required_settings": [
       "host.allow_guest_credentials",
@@ -1154,7 +1187,10 @@
         "id": "guest-credentials",
         "when": "guest_credentials_allowed"
       }
-    ]
+    ],
+    "notes": {
+      "local": "it reads the keys in /etc/thot/credentials, which only the group thot-credentials can read"
+    }
   },
   "ova/inspect_disks": {
     "capability": "module.standalone-cli/v1",
@@ -1182,7 +1218,8 @@
       }
     },
     "providers": [
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -1288,7 +1325,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": [
       {
@@ -1386,7 +1424,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": [
       {
@@ -1505,7 +1544,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": [
       {
@@ -1546,7 +1586,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -1582,7 +1623,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   },
@@ -1609,7 +1651,8 @@
     },
     "providers": [
       "kvm-alpine",
-      "kvm-debian"
+      "kvm-debian",
+      "local"
     ],
     "risks": []
   }

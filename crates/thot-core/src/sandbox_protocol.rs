@@ -1,7 +1,9 @@
 //! Purpose: Define framed host-to-guest protocol messages for authenticated Thot sessions.
 //! Author: Carlos; created 2026-12-12; last edited 2026-12-13.
 
-use crate::{native_test::OutputManifest, sandbox_contracts::PlatformCapability};
+use crate::{
+    guest_folders::GuestFolders, native_test::OutputManifest, sandbox_contracts::PlatformCapability,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -245,8 +247,10 @@ pub struct OfferedOperation {
 }
 
 impl OfferedOperation {
-    pub fn guest_path(&self) -> PathBuf {
-        PathBuf::from("/work/.thot/modules")
+    /// Location of the program in a guest with these folders.
+    pub fn guest_path(&self, folders: &GuestFolders) -> PathBuf {
+        folders
+            .modules()
             .join(&self.executable_sha256)
             .join("module")
     }
@@ -325,7 +329,7 @@ pub struct ModuleLaunch {
     pub module_id: String,
     pub version: String,
     pub package_sha256: String,
-    /// Relative module package path under /work/.thot/modules/.
+    /// Location of the program in the guest. See [`OfferedOperation::guest_path`].
     pub package_path: PathBuf,
     pub capabilities: Vec<PlatformCapability>,
 }

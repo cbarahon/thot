@@ -1,5 +1,7 @@
 //! Verified module negotiation and digest-checked streaming reused by delivery transfer.
-use crate::{sandbox_contracts::provider::Channel, sandbox_protocol::*};
+use crate::{
+    guest_folders::GuestFolders, sandbox_contracts::provider::Channel, sandbox_protocol::*,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,6 +12,7 @@ use std::{
 pub fn negotiate_modules(
     stream: &mut dyn Channel,
     offer: ModuleOffer,
+    folders: &GuestFolders,
     blobs: &BTreeMap<String, Vec<u8>>,
     deadline: Instant,
 ) -> Result<(), StepError> {
@@ -56,7 +59,7 @@ pub fn negotiate_modules(
             stream,
             bytes.as_slice(),
             operation
-                .guest_path()
+                .guest_path(folders)
                 .to_str()
                 .ok_or("invalid module path")?,
             operation.length,

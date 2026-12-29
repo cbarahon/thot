@@ -284,6 +284,13 @@ pub(super) fn verify_retained_delivery(acquired: &Value, deadline: Instant) -> R
     Ok(file)
 }
 
+/// Write a location of the guest for a message.
+pub(super) fn guest_path(path: &std::path::Path) -> Result<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{}: the path is not UTF-8", path.display()))
+}
+
 #[allow(clippy::too_many_arguments)] // Transfer policy and identity are frozen at each caller.
 pub(super) fn stage_delivery(
     session: &mut dyn Guest,
@@ -300,10 +307,12 @@ pub(super) fn stage_delivery(
     file.rewind().map_err(|error| error.to_string())?;
     let bytes = acquired["bytes"].as_u64().ok_or("staged size missing")?;
     let hash = acquired["sha256"].as_str().ok_or("staged digest missing")?;
-    let target = format!(
-        "/work/.thot/inputs/{}",
-        crate::sandbox_repository::on_demand::encode_id(delivery)
-    );
+    let target = guest_path(
+        &session
+            .folders()
+            .inputs()
+            .join(crate::sandbox_repository::on_demand::encode_id(delivery)),
+    )?;
     let destination = if is_directory {
         format!("{target}.tar")
     } else {

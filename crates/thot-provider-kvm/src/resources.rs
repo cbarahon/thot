@@ -55,7 +55,7 @@ pub fn cache_folder(kind: ProviderKind) -> Result<&'static str, String> {
     match kind {
         ProviderKind::KvmAlpine => Ok("alpine"),
         ProviderKind::KvmDebian => Ok("debian"),
-        ProviderKind::Docker | ProviderKind::Host => Err("unsupported KVM provider kind".into()),
+        ProviderKind::Docker | ProviderKind::Local => Err("unsupported KVM provider kind".into()),
     }
 }
 

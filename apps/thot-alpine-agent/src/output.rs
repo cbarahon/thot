@@ -1,13 +1,14 @@
 //! Purpose: Read declared native output files from one completed guest attempt.
 //! Author: Carlos; created 2026-12-13; last edited 2026-12-14.
 
+use crate::layout::layout;
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
-use thot_core::sandbox_protocol::AgentResponse;
+use thot_core::{guest_folders::remove_tree, sandbox_protocol::AgentResponse};
 
 const MAX_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
@@ -20,17 +21,16 @@ const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 /// # Parameters
 /// - `output_id`: 64-character hexadecimal identity bound to the native attempt.
 pub fn prepare(output_id: &str) -> Result<(), String> {
-    prepare_at(Path::new("/run/thot"), output_id, 1001, 1001)
+    prepare_at(&layout().folders.runtime, output_id, layout().user)
 }
 
-/// Prepare an output directory below a private runtime root for a specified owner.
+/// Prepare an output directory below a private runtime root for the account of the tests.
 ///
 /// # Parameters
 /// - `base`: trusted Thot runtime root.
 /// - `output_id`: 64-character hexadecimal identity bound to the native attempt.
-/// - `uid`: owner UID assigned to the student module process.
-/// - `gid`: owner GID assigned to the student module process.
-fn prepare_at(base: &Path, output_id: &str, uid: u32, gid: u32) -> Result<(), String> {
+/// - `user`: account of the tests, if it is not the one of the agent.
+fn prepare_at(base: &Path, output_id: &str, user: Option<u32>) -> Result<(), String> {
     if output_id.len() != 64 || !output_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid native output directory identity".into());
     }
@@ -54,12 +54,8 @@ fn prepare_at(base: &Path, output_id: &str, uid: u32, gid: u32) -> Result<(), St
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
-    let encoded = std::ffi::CString::new(directory.as_os_str().as_encoded_bytes())
-        .map_err(|error| error.to_string())?;
-    if unsafe { libc::chown(encoded.as_ptr(), uid, gid) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
+    user.map_or(Ok(()), |user| crate::layout::own(&directory, user))
+        .map_err(|error| error.to_string())
 }
 
 /// Read a bounded chunk from one previously declared native output file.
@@ -76,7 +72,7 @@ pub fn read(
     max_bytes: u64,
 ) -> Result<AgentResponse, String> {
     read_from(
-        Path::new("/run/thot/outputs/attempts"),
+        &layout().folders.outputs(),
         output_id,
         path,
         offset,
@@ -169,7 +165,10 @@ fn read_from(
     })
 }
 
-/// A quota-limited guest filesystem writable for the lifetime of one process.
+/// Folder where one process can write its files.
+///
+/// In a virtual machine it is a small file system, so the process cannot write more than it
+/// declared. A normal user cannot mount one: the size is then checked when the process ends.
 pub struct AttemptOutput {
     root: PathBuf,
     retained: bool,
@@ -182,10 +181,13 @@ impl AttemptOutput {
         max_files: u64,
     ) -> Result<Self, String> {
         prepare(id)?;
-        let root = Path::new("/run/thot/outputs/attempts").join(id);
+        let root = layout().folders.outputs().join(id);
         let output = Self {
             root,
             retained: false,
+        };
+        let Some(user) = layout().user else {
+            return Ok(output);
         };
         let path = std::ffi::CString::new(output.root.as_os_str().as_encoded_bytes())
             .map_err(|e| e.to_string())?;
@@ -194,7 +196,7 @@ impl AttemptOutput {
             .map(|spec| spec.max_bytes.next_multiple_of(4096))
             .sum::<u64>();
         let options = std::ffi::CString::new(format!(
-            "size={bytes},nr_inodes={},mode=0700,uid=1001,gid=1001",
+            "size={bytes},nr_inodes={},mode=0700,uid={user},gid={user}",
             max_files + 128
         ))
         .map_err(|e| e.to_string())?;
@@ -231,20 +233,22 @@ impl AttemptOutput {
     ) -> Result<thot_core::native_test::OutputManifest, String> {
         let path = std::ffi::CString::new(self.root.as_os_str().as_encoded_bytes())
             .map_err(|e| e.to_string())?;
-        // Freeze what the process produced before inspecting any pathname.
-        if unsafe {
-            libc::mount(
-                std::ptr::null(),
-                path.as_ptr(),
-                std::ptr::null(),
-                libc::MS_REMOUNT
-                    | libc::MS_RDONLY
-                    | libc::MS_NOSUID
-                    | libc::MS_NODEV
-                    | libc::MS_NOEXEC,
-                std::ptr::null(),
-            )
-        } != 0
+        // Freeze what the process produced before inspecting any pathname. Without a mounted
+        // folder nothing changes it either, because all its processes have been stopped.
+        if layout().user.is_some()
+            && unsafe {
+                libc::mount(
+                    std::ptr::null(),
+                    path.as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_REMOUNT
+                        | libc::MS_RDONLY
+                        | libc::MS_NOSUID
+                        | libc::MS_NODEV
+                        | libc::MS_NOEXEC,
+                    std::ptr::null(),
+                )
+            } != 0
         {
             return Err(std::io::Error::last_os_error().to_string());
         }
@@ -263,11 +267,13 @@ impl Drop for AttemptOutput {
 }
 
 pub fn discard(path: &Path) {
-    if let Ok(name) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) {
+    if layout().user.is_some()
+        && let Ok(name) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+    {
         unsafe { libc::umount2(name.as_ptr(), libc::MNT_DETACH) };
     }
-    let _ = fs::remove_dir_all(path);
-    let _ = fs::remove_dir_all(path.with_extension("archives"));
+    let _ = remove_tree(path);
+    let _ = remove_tree(&path.with_extension("archives"));
 }
 
 fn collect(
@@ -451,7 +457,7 @@ mod tests {
         let uid = unsafe { libc::geteuid() };
         let gid = unsafe { libc::getegid() };
 
-        prepare_at(&base, &output_id, uid, gid).unwrap();
+        prepare_at(&base, &output_id, None).unwrap();
 
         assert_eq!(
             fs::metadata(&base).unwrap().permissions().mode() & 0o777,
@@ -477,7 +483,7 @@ mod tests {
     /// This test takes no parameters.
     #[test]
     fn rejects_invalid_output_directory_identity() {
-        assert!(prepare_at(Path::new("/tmp"), "../outside", 1001, 1001).is_err());
+        assert!(prepare_at(Path::new("/tmp"), "../outside", None).is_err());
     }
 
     /// Read output files in bounded chunks while preserving their offset identity.

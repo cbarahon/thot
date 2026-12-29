@@ -212,6 +212,7 @@ impl Fixture {
         let contract = &registry["bash/run"];
         bash["interface"] = json!(contract.interface);
         bash["packages"] = json!(contract.packages);
+        bash["notes"] = json!(contract.notes);
         bash["parameters"] = json!(contract.parameters);
         bash["output_specs"] = json!(contract.output_specs);
         bash["implementations"]["kvm-alpine"]["capability"] = json!(contract.capability);
@@ -271,6 +272,73 @@ impl Fixture {
             .unwrap()
             .push(json!("module.native-args-context/v1"));
         fs::write(platforms_path, serde_json::to_vec(&platforms).unwrap()).unwrap();
+    }
+
+    /// Use the platform `local`, for which `bash/run` is available and `libvirt/boot_capture` is not.
+    fn configure_local_fixture(&self) {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::copy(
+            repository.join("deploy/platforms/local.yaml"),
+            self.install.system.join("platforms/local.yaml"),
+        )
+        .unwrap();
+        fs::write(
+            self.install.system.join("system.yaml"),
+            "schema_version: thot.system/v1\nhost:\n  providers: [local]\n",
+        )
+        .unwrap();
+        self.replace(
+            "definition/assessment.yaml",
+            "profile: alpine",
+            "profile: local",
+        );
+        self.replace(
+            "definition/assessment.yaml",
+            "student_tests: deny",
+            "student_tests: allow",
+        );
+        let path = self.install.catalog.join("tests.json");
+        let mut tests: JsonValue = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let entries = tests["entries"].as_array_mut().unwrap();
+        for entry in entries.iter_mut() {
+            let implementation = entry["implementations"]["kvm-alpine"].clone();
+            entry["implementations"]["local"] = implementation;
+            if entry["id"] == "bash/run" {
+                entry["packages"] = json!({"alpine": ["bash"], "debian": ["bash-debian"]});
+                entry["notes"] = json!({"local": "do not run student scripts"});
+            }
+        }
+        let id = "libvirt/boot_capture";
+        let contract = &thot_core::sandbox_contracts::planning::standalone_contracts().unwrap()[id];
+        let program = self.install.catalog.join(&contract.package);
+        fs::write(&program, b"test executable").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        entries.push(json!({
+            "id": id, "interface": contract.interface,
+            "parameters": contract.parameters, "flags": contract.flags,
+            "outputs": {"exit_code": "integer", "stdout": "bytes", "stderr": "bytes"},
+            "output_specs": contract.output_specs, "risks": contract.risks,
+            "packages": contract.packages, "required_settings": contract.required_settings,
+            "incompatible": contract.incompatible, "notes": contract.notes,
+            "implementations": {"kvm-debian": {
+                "implementation": "native", "capability": contract.capability, "abi": 1,
+                "binary": {"package": contract.package, "build": env!("CARGO_PKG_VERSION"),
+                    "sha256": format!("{:x}", Sha256::digest(b"test executable"))}
+            }}
+        }));
+        fs::write(&path, tests.to_string()).unwrap();
+
+        let path = self.install.catalog.join("platforms.json");
+        let mut platforms: JsonValue = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut local = platforms["entries"][0].clone();
+        local["id"] = json!("local");
+        local["agent"] = platforms["entries"][1]["agent"].clone();
+        platforms["entries"][1]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("module.standalone-cli/v1"));
+        platforms["entries"].as_array_mut().unwrap().push(local);
+        fs::write(&path, platforms.to_string()).unwrap();
     }
 
     /// Install the real OVA example files and matching synthetic verified native catalog.
@@ -485,7 +553,7 @@ fn resumed_run_keeps_its_image() {
     let saved = serde_json::to_value(&plan).unwrap();
     assert_eq!(execution_plan_digest(&saved).unwrap(), plan.digest());
     let resumed = |plan: &JsonValue| fixture.saved_configuration(plan);
-    assert_eq!(resumed(&saved["plan"]).unwrap().image, test_image());
+    assert_eq!(resumed(&saved["plan"]).unwrap().image, Some(test_image()));
     let mut changed = saved.clone();
     changed["plan"]["image"]["sha512"] = json!("b".repeat(128));
     assert_ne!(execution_plan_digest(&changed).unwrap(), plan.digest());
@@ -496,7 +564,53 @@ fn resumed_run_keeps_its_image() {
     assert!(resumed(&earlier).unwrap_err().contains("no image"));
     earlier["profile"]["image"] = json!({"url": "https://example.invalid/old.qcow2",
         "sha512": "c".repeat(128), "release": "3.24.1"});
-    assert_eq!(resumed(&earlier).unwrap().image.version, "3.24.1");
+    assert_eq!(resumed(&earlier).unwrap().image.unwrap().version, "3.24.1");
+}
+
+#[test]
+fn local_plan_has_no_image_and_uses_the_network_of_the_computer() {
+    let fixture = Fixture::new();
+    fixture.configure_local_fixture();
+    let plan = fixture.compile().unwrap();
+    assert_eq!(plan.provider_kind().unwrap(), ProviderKind::Local);
+    assert_eq!(
+        plan.needed_packages(),
+        BTreeSet::from(["bash-debian".into()])
+    );
+    assert_eq!(plan.notes(), ["bash/run: do not run student scripts"]);
+    // Its own warning replaces the approval of the network.
+    assert!(plan.plan.risks.is_empty());
+
+    let saved = serde_json::to_value(&plan).unwrap();
+    assert!(saved["plan"].get("image").is_none());
+    assert!(saved["plan"]["profile"].get("firmware").is_none());
+    assert!(!saved.to_string().contains("do not run student scripts"));
+    let configuration = fixture.saved_configuration(&saved["plan"]).unwrap();
+    configuration.validate().unwrap();
+    assert_eq!(configuration.image, None);
+    assert_eq!(configuration.guest_network, GuestNetwork::Host);
+    assert_eq!(configuration.packages, ["bash-debian"]);
+
+    // A virtual machine cannot be given the network of the computer, nor the opposite.
+    let mut changed = saved["plan"].clone();
+    changed["guest_network"] = json!({"mode": "disabled"});
+    assert!(fixture.saved_configuration(&changed).is_err());
+}
+
+#[test]
+fn tests_that_cannot_work_on_the_platform_are_refused_with_the_reason() {
+    let fixture = Fixture::new();
+    fixture.configure_local_fixture();
+    fixture.replace(
+        "definition/assessment.yaml",
+        "test: bash/run",
+        "test: libvirt/boot_capture",
+    );
+    let error = fixture.compile().unwrap_err();
+    assert!(
+        error.contains("libvirt/boot_capture does not work on local: it "),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1030,6 +1144,7 @@ checks:
         parameters.as_object().unwrap(),
         &Default::default(),
         Some("/run/thot/outputs/attempts/run-student-01-count-lines-1"),
+        &thot_core::guest_folders::GuestFolders::default(),
     )
     .unwrap();
     assert_eq!(
@@ -1199,6 +1314,7 @@ checks:
             .clone(),
         &Default::default(),
         None,
+        &thot_core::guest_folders::GuestFolders::default(),
     )
     .unwrap();
     assert_eq!(
@@ -1299,7 +1415,8 @@ fn standalone_catalog_resolves_schema_fixtures_before_building_nodes() {
             "parameters": contract.parameters, "flags": contract.flags,
             "outputs": {"exit_code":"integer", "stdout":"bytes", "stderr":"bytes"},
             "output_specs": contract.output_specs, "risks": contract.risks,
-            "packages": contract.packages,
+            "packages": contract.packages, "incompatible": contract.incompatible,
+            "notes": contract.notes,
             "implementations": {provider: {
                 "implementation":"native", "capability":contract.capability, "abi":1,
                 "binary":{"package":contract.package, "build":env!("CARGO_PKG_VERSION"),
@@ -1366,6 +1483,7 @@ checks:
         parameters.as_object().unwrap(),
         &Default::default(),
         Some("/work/output"),
+        &thot_core::guest_folders::GuestFolders::default(),
     )
     .unwrap();
     assert_eq!(

@@ -103,6 +103,12 @@ pub struct CatalogOperation {
     /// Settings that must be `true` before the test can be used.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub required_settings: BTreeSet<String>,
+    /// Platforms where the test cannot work, with the reason.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub incompatible: BTreeMap<String, String>,
+    /// What the professor should know before using the test, by platform.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<Interface>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -188,11 +194,7 @@ impl InstallationCatalog {
         for platform in platforms.values() {
             let kind = crate::sandbox_contracts::ProviderKind::from_id(&platform.id)
                 .map_err(|error| error.to_string())?;
-            if !matches!(
-                kind,
-                crate::sandbox_contracts::ProviderKind::KvmAlpine
-                    | crate::sandbox_contracts::ProviderKind::KvmDebian
-            ) {
+            if kind == crate::sandbox_contracts::ProviderKind::Docker {
                 return Err(format!(
                     "catalog platforms.{}: unsupported provider",
                     platform.id
@@ -209,7 +211,8 @@ impl InstallationCatalog {
                 || platform.agent.package
                     != match kind {
                         crate::sandbox_contracts::ProviderKind::KvmAlpine => "thot-alpine-agent",
-                        crate::sandbox_contracts::ProviderKind::KvmDebian => "thot-debian-agent",
+                        crate::sandbox_contracts::ProviderKind::KvmDebian
+                        | crate::sandbox_contracts::ProviderKind::Local => "thot-debian-agent",
                         _ => unreachable!(),
                     }
             {
@@ -523,10 +526,13 @@ impl InstallationCatalog {
             .operations
             .get(id)
             .ok_or_else(|| format!("unknown test operation {id}"))?;
-        let selected = declaration
-            .implementations
-            .get(kind.id())
-            .ok_or_else(|| format!("test {id} is not available on provider {}", kind.id()))?;
+        let selected =
+            declaration.implementations.get(kind.id()).ok_or_else(|| {
+                match declaration.incompatible.get(kind.id()) {
+                    Some(reason) => format!("{id} does not work on {}: {reason}", kind.id()),
+                    None => format!("test {id} is not available on provider {}", kind.id()),
+                }
+            })?;
         Ok(Operation {
             id: declaration.id.clone(),
             implementation: selected.implementation.clone(),
@@ -565,6 +571,12 @@ pub struct StandaloneContract {
     /// Settings that must be `true` before the test can be used.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub required_settings: BTreeSet<String>,
+    /// Platforms where the test cannot work, with the reason.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub incompatible: BTreeMap<String, String>,
+    /// What the professor should know before using the test, by platform.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, String>,
     #[serde(default)]
     pub flags: Vec<String>,
 }
@@ -589,6 +601,8 @@ impl StandaloneContract {
             || operation.risks != self.risks
             || operation.packages != self.packages
             || operation.required_settings != self.required_settings
+            || operation.incompatible != self.incompatible
+            || operation.notes != self.notes
             || operation.outputs.len() != 3
             || ["exit_code", "stdout", "stderr"]
                 .into_iter()

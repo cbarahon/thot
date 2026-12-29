@@ -146,7 +146,7 @@ pub struct Prepared {
     /// Plan for the whole run, as it will be saved.
     pub saved: SavedPlan,
     pub plan: RetryPlan,
-    /// Image to use again. Without it, one has to be chosen.
+    /// Image to use again. Without it, one has to be chosen, if the platform uses them.
     pub image: Option<ResolvedImage>,
     /// Whether the run ended normally. Another one has to be graded and completed even if every
     /// test has a result.
@@ -202,7 +202,11 @@ pub fn prepare(
     warnings.append(&mut plan.warnings);
     warnings.extend(repeated_reviews(run, merged.document(), &evidence, &plan)?);
     plan.warnings = warnings;
-    let image = same_image(&frozen.plan, &project.image_request())?;
+    let image = if project.provider_kind()?.uses_image() {
+        same_image(&frozen.plan, &project.image_request())?
+    } else {
+        None
+    };
     let status = crate::sandbox_repository::on_demand::read_status(run)?;
     let state = status
         .before_retry
