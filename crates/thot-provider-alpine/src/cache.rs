@@ -17,7 +17,10 @@ const POLICY: &str = include_str!("../../../deploy/native/alpine-kernel-policy.s
 /// Programs that Thot itself needs in the guest.
 const BASE_PACKAGES: [&str; 3] = ["bash", "busybox-suid", "cloud-init"];
 /// Remaining preparation inside the image, after its packages are installed.
-const SETUP: &str = r#"sh /tmp/thot-kernel.sh; command -v bash; command -v awk; apk info -v > /var/lib/thot-preparation/packages.txt; rm -f /tmp/thot-kernel.sh; mkdir -p /etc/cloud/cloud.cfg.d; printf 'datasource_list: [NoCloud]\nnetwork: {config: enabled}\n' > /etc/cloud/cloud.cfg.d/90-thot.cfg; cloud-init clean --logs"#;
+///
+/// It must not configure the network: cloud-init would use that instead of the settings that
+/// each VM receives, and a VM with Internet access would start without a network.
+const SETUP: &str = r#"sh /tmp/thot-kernel.sh; command -v bash; command -v awk; apk info -v > /var/lib/thot-preparation/packages.txt; rm -f /tmp/thot-kernel.sh; mkdir -p /etc/cloud/cloud.cfg.d; printf 'datasource_list: [NoCloud]\n' > /etc/cloud/cloud.cfg.d/90-thot.cfg; cloud-init clean --logs"#;
 /// End of an enlarged partition. The 33 sectors after it hold the copy of the partition table.
 const LAST_SECTOR: &str = "-34";
 
@@ -42,7 +45,7 @@ pub(super) fn key(config: &ProviderConfiguration) -> Result<String, String> {
         "preparation_scripts":config.preparation_scripts.iter().map(|script|(&script.path,&script.content.sha256,script.timeout_seconds)).collect::<Vec<_>>(),
         "build":config.build,"agent_protocol":thot_core::sandbox_protocol::ALPINE_PROTOCOL_VERSION,
         "native_abi":thot_core::native_test::PROCESS_ABI,"target":thot_core::sandbox_protocol::ALPINE_NATIVE_TARGET,
-        "boot_policy":POLICY,"preparation_revision":5
+        "boot_policy":POLICY,"preparation_revision":6
     });
     Ok(format!(
         "{:x}",
@@ -360,6 +363,13 @@ fn build(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_image_leaves_the_network_settings_to_each_vm() {
+        assert!(SETUP.contains("datasource_list: [NoCloud]"));
+        assert!(!SETUP.contains("network:"));
+    }
+
     /// Create a provider configuration that uses the supplied guest agent fixture.
     ///
     /// # Parameters
