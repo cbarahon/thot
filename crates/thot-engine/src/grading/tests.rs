@@ -552,10 +552,7 @@ fn only_missing_or_altered_evidence_leaves_its_checks_pending() {
         let fixture = Fixture::new();
         let mut writer = writer(&fixture);
         reference_student(&mut writer, "student-01");
-        let file = writer
-            .path()
-            .join(repository::encode_id("student-01"))
-            .join("runtime.yaml");
+        let file = writer.path().join("student-01").join("runtime.yaml");
         let mut expedient: Expedient = serde_yaml::from_slice(&fs::read(&file).unwrap()).unwrap();
         let stream = &mut expedient.tests.get_mut("divide").unwrap()[0].stdout;
         let path = writer.path().join(&stream.path);

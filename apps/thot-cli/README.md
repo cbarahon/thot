@@ -18,7 +18,7 @@ This crate builds the `thot` command. To learn how to use it, follow the [profes
 
 `thot --help` has the complete syntax.
 
-- **Choosing a group.** With more than one instance, add `--instance ID`. `--group` is an older name of the same option.
+- **Choosing a group.** With more than one instance, add `--instance ID` or run the command inside `instances/ID/`. There, `thot status`, `thot report` and the other commands also take the latest run of that instance. `--group` is an older name of the same option.
 - **Exit codes** of `thot run` and `thot status --watch`: 0 completed; 1 error, failed or cancelled; 3 completed, but some students need attention. `thot run` returns 0 when it leaves the run working in the background. See [how a run ends](../../docs/guides/professor.md#how-a-run-ends).
 - **Approval.** See [run authorization](../../docs/development-and-operations.md#run-authorization).
 - **Older projects,** with `configuration.thot.yaml` or `configuration.yaml`, are refused with a message.

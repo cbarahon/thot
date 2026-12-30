@@ -181,7 +181,7 @@ Place the YAML list items from these pages under `platforms[].tests` in `definit
 
 ## Shared node settings
 
-Supply `id`, `test` and a `parameters` map. Standalone contracts can declare allowed short switches. Select them in order using the node’s optional `flags` list. Unknown parameters fail planning. Optional `name` and `description` describe the node. In `requires`, list distinct earlier test IDs on the same platform or availability gates such as `{delivery: ova}`. A result source must appear earlier in the list; add it to `requires` only if the test needs it to succeed. Optional `filter_grep` takes a Rust regex and `filter_jsonpath` must begin with `$.`. Keep the original streams for diagnosis.
+Supply `id`, `test` and a `parameters` map. Standalone contracts can declare allowed short switches. Select them in order using the node’s optional `flags` list. Unknown parameters fail planning. Optional `name` and `description` describe the node. In `requires`, list distinct earlier test IDs on the same platform or availability gates such as `{delivery: ova}`. A result source must appear earlier in the list; add it to `requires` only if the test needs it to succeed. Optional `stdout_grep`, `stdout_jsonpath`, `stderr_grep` and `stderr_jsonpath` choose [what the student file shows](student-expedient-reference.md#output-of-a-test). They never change the saved output or the checks.
 
 Override these integers directly on the node or set inherited values under `test` at platform level. Values below are [built-in fallbacks](../../crates/thot-core/src/on_demand/settings.rs) before profile and project overrides. All ranges are inclusive.
 
@@ -191,6 +191,8 @@ Override these integers directly on the node or set inherited values under `test
 | `retries` | 0 | 0–10 additional attempts for retryable failures. Must be 0 while an [imported VM](../configuration.md#retries) is needed |
 | `stdout_bytes` | 16,384 | 1–67,108,864 bytes of standard output |
 | `stderr_bytes` | 16,384 | 1–67,108,864 bytes of standard error |
+| `stdout_max_bytes` | 1,024 | 1–1,048,576 bytes of standard output shown in the student file |
+| `stderr_max_bytes` | 1,024 | 1–1,048,576 bytes of standard error shown in the student file |
 
 Text literals accept strings, booleans and finite numbers converted to text, up to 65,536 UTF-8 bytes each with no NUL. Quote numbers to preserve leading zeroes. Wrap text starting with `$.student` in `{literal: ...}` to pass it literally. Use actual integers and booleans for typed parameters.
 

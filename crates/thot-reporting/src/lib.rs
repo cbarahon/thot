@@ -2,6 +2,7 @@
 //! Author: Codex; created and last edited 2026-12-15.
 
 mod grades;
+pub mod progress;
 mod projection;
 mod saved;
 mod statistics;
@@ -42,6 +43,8 @@ pub fn handle(cwd: &Path, args: &[String]) -> Result<()> {
     }
     let (report, run_id, format) = tables::parse_args(&filtered)?;
     let value = if report == tables::Report::Runs {
+        let nested = saved::enclosing_instance(cwd)?;
+        let instance = instance.or(nested.as_deref());
         let (paths, others): (Vec<_>, Vec<_>) = saved::paths(cwd)?
             .into_iter()
             .partition(|path| saved::readable(path));
@@ -77,7 +80,7 @@ pub fn handle(cwd: &Path, args: &[String]) -> Result<()> {
                 serde_json::json!({"run_id": null, "deliveries": [], "test_names": [], "check_names": []})
             }
             None => {
-                return Err("no runs are available; create a run before requesting reports".into());
+                return Err(saved::no_runs(cwd));
             }
         }
     };

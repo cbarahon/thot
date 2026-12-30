@@ -101,10 +101,7 @@ pub(super) fn read_expedient_revision(
         .ok()
         .and_then(|value| value["student"]["student_id"].as_str().map(str::to_owned))
         .or_else(|| decode_id(encoded_id).ok());
-    let runtime = student_id
-        .as_deref()
-        .map(|id| runtime_student_path(run, &encode_id(id)))
-        .unwrap_or_else(|| runtime_student_path(run, encoded_id));
+    let runtime = runtime_student_path(run, student_id.as_deref().unwrap_or(encoded_id));
     let mut student: Expedient = if runtime.is_file() {
         read_yaml(&runtime).map_err(|error| format!("{}: {error}", runtime.display()))
     } else {

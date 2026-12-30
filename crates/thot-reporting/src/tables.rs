@@ -349,6 +349,12 @@ fn compact_delivery_timestamp(value: &Value) -> String {
 
 /// Read the terminal width, with a fallback for redirected output.
 fn terminal_width() -> usize {
+    terminal_size().0
+}
+
+/// Read the columns and lines of the terminal. Redirected output has 120 columns and no lines.
+pub(crate) fn terminal_size() -> (usize, Option<usize>) {
+    let mut lines = None;
     #[cfg(target_os = "linux")]
     if io::stdout().is_terminal() {
         let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
@@ -358,20 +364,19 @@ fn terminal_width() -> usize {
             unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) };
         if result == 0 {
             // SAFETY: ioctl returned success and initialized the winsize structure.
-            let columns = unsafe { size.assume_init() }.ws_col as usize;
-            if columns >= 40 {
-                return columns;
+            let size = unsafe { size.assume_init() };
+            lines = Some(usize::from(size.ws_row)).filter(|lines| *lines > 0);
+            if size.ws_col >= 40 {
+                return (size.ws_col.into(), lines);
             }
         }
     }
-    if let Some(width) = std::env::var("COLUMNS")
+    let columns = std::env::var("COLUMNS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|width| *width >= 40)
-    {
-        return width;
-    }
-    120
+        .unwrap_or(120);
+    (columns, lines)
 }
 
 /// Size `headers` and `rows` for the report `layout` within `terminal_width`.
@@ -959,7 +964,7 @@ fn write_table_row(output: &mut impl Write, row: &[String], widths: &[usize]) ->
 }
 
 /// Fit the text `value` within a display `width`.
-fn truncate(value: &str, width: usize) -> String {
+pub(crate) fn truncate(value: &str, width: usize) -> String {
     let mut chars = value.chars();
     let prefix = chars.by_ref().take(width).collect::<String>();
     if chars.next().is_some() && width > 0 {

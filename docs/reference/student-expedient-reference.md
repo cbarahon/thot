@@ -1,8 +1,8 @@
 # Student expedient reference
 
-A student expedient is the instructor-facing record for one student in an assessment run. It has a YAML summary file named `<student-id>.yaml`. Detailed runtime data and evidence live under a companion directory whose name uses the filesystem-safe encoded student ID. Here, `student-id` means the student's identifier itself; it does not mean an ID prefix followed by the identifier. The summary filename is encoded only when needed to make the name safe.
+A student expedient is the instructor-facing record for one student in an assessment run. It has a YAML summary file named `<student-id>.yaml`. Detailed runtime data and evidence live in a companion directory named `<student-id>/`. Both names are the student's identifier itself. A few IDs that a run uses for its own files, such as `status` or `runtime`, get the prefix `id-`. In runs made with Thot 0.3.2 or earlier, the directories of all the students and tests have that prefix.
 
-The summary gives the instructor the information needed to review an assessment: student details, assigned deliveries, test outcomes, and evaluation results. The companion directory holds supporting evidence. The summary names the evidence files instead of repeating their content. Instructors can usually review the summary alone and open the evidence when results are unclear or suspicious, or when explaining a grade to a student. Evidence can include captured program output, files produced by tests, screenshots, and other artifacts.
+The summary gives the instructor the information needed to review an assessment: student details, assigned deliveries, test outcomes, and evaluation results. The companion directory holds supporting evidence. The summary shows the beginning of what each test wrote; the directory has all of it. Instructors can usually review the summary alone and open the evidence when results are unclear or suspicious, or when explaining a grade to a student. Evidence can include captured program output, files produced by tests, screenshots, and other artifacts.
 
 The summary does not include the extra columns of `students.csv`. When a required value is unavailable, inspect the dependent item's reason in `runtime.yaml`. A blank cell alone cannot establish non-submission.
 
@@ -41,17 +41,36 @@ A list containing the latest recorded attempt for each test that has an attempt.
 - `name`: the configured display name, when present.
 - `description`: the configured description, when present.
 - `outcome`: execution outcome, such as `completed`, `timed_out`, `cancelled`, or an infrastructure-related outcome.
-- `diagnosis`: one short line when execution failed or returned a non-zero exit code; otherwise null. It does not repeat what the test wrote: read `stderr` for that. For `blocked`, this identifies the required test or delivery that did not pass or become available.
+- `diagnosis`: one short line when execution failed or returned a non-zero exit code; otherwise null. It does not repeat what the test wrote: `stderr` shows it. For `blocked`, this identifies the required test or delivery that did not pass or become available.
 - `output_cut`: which outputs were longer than their limit, as a list with `stdout`, `stderr` or both. Only the first part was saved. The field is absent when nothing was cut. `diagnosis` says the same for people, for example `stdout was cut at 16384 bytes; test timed out`.
 - `exit_code`: process exit code, or null when a standalone process did not exit normally.
 - `signal`: terminating signal number when the observed process was killed by a signal.
 - `runner_exit_code` and `runner_signal`: standalone runner termination, when available. Bash checks and the compatibility `exit_code` field use the submitted process status.
 - `diagnosis`: a process, supervisor, prerequisite, or infrastructure diagnostic. A blocked test names its unmet prerequisite. Captured stderr remains separate.
-- `stdout` and `stderr`: files with the captured output of the last attempt. An empty output has an empty file.
-- `stdout_filtered`: file with the part of the output selected by `filter_jsonpath` or `filter_grep`. Present only when the test has one of them.
+- `stdout` and `stderr`: what the test wrote, as text. See [output of a test](#output-of-a-test).
+- `stdout_note` and `stderr_note`: why the text is not the complete output, and where the complete one is. Present only when the text was shortened or a filter found nothing.
 - `artifacts`: files produced by the test and retained as evidence.
 
-**Paths are relative to the run folder**, so they stay correct when the project is moved. For the example below, open `runs/<run ID>/id-s-1042/id-run_solution/stdout`. The folder names start with `id-` so that no ID can be confused with a file of Thot.
+#### Output of a test
+
+The text is prepared to be read:
+
+- It has at most 1 KiB. Change it with [`stdout_max_bytes` and `stderr_max_bytes`](../configuration.md#ordered-workflow-and-test-settings).
+- With `stdout_grep` or `stderr_grep`, it has only the lines that match. With `stdout_jsonpath` or `stderr_jsonpath`, it has only that part of a JSON output.
+- JSON is written on several lines. Colours, control characters and the last line break are removed.
+
+**The complete output is always in the files** `<student-id>/<test-id>/stdout` and `stderr` of the run folder, exactly as the test wrote it. Only [`stdout_bytes` and `stderr_bytes`](../configuration.md#ordered-workflow-and-test-settings) can cut them. The checks use these files, never the text of the summary.
+
+For example, this test shows only the errors of a long log:
+
+```yaml
+- id: import_data
+  test: extern/import_data
+  stdout_grep: "^ERROR"
+  stdout_max_bytes: 4096
+```
+
+Paths in the summary are relative to the run folder, so they stay correct when the project is moved.
 
 The test list is a readable summary. Raw stdout and stderr bytes, attempt history, timestamps, prerequisites, truncation metadata, and artifact metadata are retained in the evidence directory and runtime records. Consult those files when the summary is insufficient. Filters never change the captured output.
 
@@ -105,8 +124,10 @@ tests:
     outcome: completed
     diagnosis: null
     exit_code: 0
-    stdout: id-s-1042/id-run_solution/stdout
-    stderr: id-s-1042/id-run_solution/stderr
+    stdout: |-
+      Reading 3 numbers
+      Total: 42
+    stderr: ''
     artifacts: []
 evaluation:
   checks:

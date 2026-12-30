@@ -108,7 +108,23 @@ thot run
 thot status --watch
 ```
 
-`thot run` prints the run ID and continues in the background, so you can close the terminal. `thot status --watch` shows the progress until the end; you can use it at any time. The first run takes longer, because Thot downloads and prepares the system of the VMs.
+`thot run` prints the run ID and continues in the background: when it returns, the run has not stopped. `thot status --watch` shows the progress until the end; you can use it at any time:
+
+```text
+Run run_20261230_095824_629 of demo: running, 8 of 25 tests ended
+
+Student    acquire-script transfer-script divide divide-by-zero invalid-format Min
+──────────────────────────────────────────────────────────────────────────────────
+student-01       ✔               ✔          ✔          ✘              ✘        0.3
+student-02       ✔               ✔          ✔          ▶              ·        0.2
+student-03       ·               ·          ·          ·              ·          -
+```
+
+A `✘` only means an exit code other than 0, which can be the right answer. `!` is an infrastructure error. `Min` is the time used by the tests of the student. Without a UTF-8 terminal, the symbols are `Ok`, `Ko`, `!`, `R` (running) and `P` (pending).
+
+You can close the terminal while you stay logged in to the computer. If you connect with SSH, closing the connection logs you out and [the run stops until you log in again](#continue-after-a-restart).
+
+The first run takes longer, because Thot downloads and prepares the system of the VMs.
 
 `thot cancel` stops a run. To finish it later, use `thot run retry`.
 
@@ -126,18 +142,18 @@ The grades of the example must be 10, 9, 5, 8 and 0.
 
 In the first table, `X` only means that the program ended with an exit code other than 0. That can be the right answer: dividing by zero must end with code 2, so every student has an `X` there. The second table shows if each answer is right.
 
-To see why a student has a grade, open `runs/<run ID>/<student ID>.yaml`. It lists the result of each test and check, and the files with everything the program printed:
+To see why a student has a grade, open `runs/<run ID>/<student ID>.yaml`. It lists the result of each test and check, with what the program printed:
 
 ```yaml
 - id: divide-by-zero
   outcome: completed
   diagnosis: test exited with code 2
   exit_code: 2
-  stdout: id-student-02/id-divide-by-zero/stdout
-  stderr: id-student-02/id-divide-by-zero/stderr
+  stdout: ''
+  stderr: Division by 0
 ```
 
-The paths start in the run folder. [All the fields](../reference/student-expedient-reference.md) are in the reference.
+Only the first 1 KiB of each output is shown. The complete output is in `runs/<run ID>/<student ID>/`. [All the fields](../reference/student-expedient-reference.md) are in the reference, with the filters that choose what is shown.
 
 ### What gives a mark and what stays pending
 
@@ -373,7 +389,7 @@ Run the assessment once with Internet access before the exam. Thot then uses the
 
 ### Continue after a restart
 
-An interrupted run continues when you log in again. To let it continue without logging in, enable *lingering* for your account: `loginctl enable-linger "$USER"`. Thot never changes this setting. [More about interrupted runs](../../deploy/ON_DEMAND.md#interrupted-runs).
+A run also stops when you log out, for example when you close an SSH connection. An interrupted run continues when you log in again. To let it continue without logging in, enable *lingering* for your account: `loginctl enable-linger "$USER"`. Thot never changes this setting. [More about interrupted runs](../../deploy/ON_DEMAND.md#interrupted-runs).
 
 ## Problems
 
@@ -382,7 +398,7 @@ An interrupted run continues when you log in again. To let it continue without l
 | `/dev/kvm` does not exist | Enable virtualization (VT-x or AMD-V) in the settings of the computer. In a virtual machine, enable nested virtualization |
 | `/dev/kvm` or `/dev/vhost-vsock` exists, but section 2 does not print `ready` | Check that `groups` contains `kvm`. If not, repeat `usermod` in section 1 and restart |
 | `guest agent did not connect over VSOCK within 180 seconds`, for every student | The VMs start too slowly. This happens if the computer is a virtual machine inside another one: use a physical computer. If they are only a little slow, increase [`runtime.guest_boot_timeout_seconds`](../configuration.md#shared-settings) |
-| `select an instance with --instance` | The project has several classes: add `--instance <name>` |
+| `select an instance with --instance` | The project has several classes: add `--instance <name>`, or run the command inside `instances/<name>/` |
 | `no project.yaml found` | Enter the folder of the project |
 | A run is already active | Thot executes one run at a time per account. Wait, or stop it with `thot cancel` |
 | The run does not advance after the disk was full | Free some space. Use `thot cancel` and then `thot run retry` |

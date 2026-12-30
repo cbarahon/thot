@@ -74,18 +74,54 @@ pub fn read_status(path: &Path) -> Result<Status> {
     Ok(status)
 }
 
+/// Find a run of a project: the given one or the latest.
+///
+/// # Parameters
+/// - `project`: project folder.
+/// - `id`: run ID.
 pub fn select(project: &Path, id: Option<&str>) -> Result<PathBuf> {
-    let runs = project.join("runs");
     if let Some(id) = id {
         if !valid_run_id(id) {
             return Err("invalid run ID".into());
         }
-        let path = runs.join(id);
+        let path = project.join("runs").join(id);
         read_status(&path)?;
         return Ok(path);
     }
+    saved_runs(project)?
+        .pop()
+        .ok_or("this project has no runs yet; start one with thot run".into())
+}
+
+/// Find the latest run of one instance. Runs of other versions of Thot are not considered.
+///
+/// # Parameters
+/// - `project`: project folder.
+/// - `instance`: instance ID.
+pub fn latest_of(project: &Path, instance: &str) -> Result<PathBuf> {
+    saved_runs(project)?
+        .into_iter()
+        .rev()
+        .find(|run| {
+            read_status(run).is_ok_and(|status| status.group.as_deref() == Some(instance))
+        })
+        .ok_or_else(|| {
+            format!(
+                "instance {instance:?} has no runs; use the project folder to see those of other instances"
+            )
+        })
+}
+
+/// List the runs of a project, the oldest first.
+fn saved_runs(project: &Path) -> Result<Vec<PathBuf>> {
+    let runs = project.join("runs");
     let mut paths = Vec::new();
-    for entry in io(fs::read_dir(&runs))? {
+    let entries = match fs::read_dir(&runs) {
+        // The first run creates the folder.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        entries => io(entries)?,
+    };
+    for entry in entries {
         let entry = io(entry)?;
         if entry.file_name().to_str().is_some_and(valid_run_id)
             && entry.path().join("status.yaml").is_file()
@@ -100,7 +136,7 @@ pub fn select(project: &Path, id: Option<&str>) -> Result<PathBuf> {
             name.get(24..).and_then(|suffix| suffix.parse::<u64>().ok()),
         )
     });
-    paths.pop().ok_or("no persisted run found".into())
+    Ok(paths)
 }
 
 impl RunWriter {

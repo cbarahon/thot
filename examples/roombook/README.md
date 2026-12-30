@@ -62,8 +62,7 @@ when the execution inputs still match the saved run.
 ## Troubleshooting
 
 Open `runs/<run-id>/<student-id>.yaml` and inspect `evaluation`. The
-`id-<student-id>/` directory holds detailed evidence for simple IDs. Prefer the
-plain YAML summary when both plain and prefixed summaries exist. A completed
+`<student-id>/` directory next to it holds the detailed evidence. A completed
 test means the collector ran. HTML 404 responses from the frontend have
 `json: null` and fail REST checks. Inspect `effective_url`, `status` and
 `json_valid` in captured stdout. Correct a target, check the

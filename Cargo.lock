@@ -1696,6 +1696,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "serde_json_path",
  "sha2",
  "tempfile",
  "thot-core",

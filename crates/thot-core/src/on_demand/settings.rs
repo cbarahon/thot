@@ -22,10 +22,20 @@ platform:
   network: {template_install: mirrors, preparation: mirrors, student_tests: allow, mappings: {}}
   input_mode: transfer
   guest_credentials: false
-test: {timeout_seconds: 60, retries: 0, stdout_bytes: 16384, stderr_bytes: 16384}
+test: {timeout_seconds: 60, retries: 0, stdout_bytes: 16384, stderr_bytes: 16384, stdout_max_bytes: 1024, stderr_max_bytes: 1024}
 supervisor: {authorization_timeout_seconds: 300, restart_attempts: 5}
 host: {providers: [kvm-alpine], max_disk_gib: 128, allow_sharing: false, allow_guest_credentials: false, allow_internet: true}
 ";
+
+/// Limits of the tests, valid in the shared settings and in each test.
+pub const TEST_SETTINGS: [&str; 6] = [
+    "timeout_seconds",
+    "retries",
+    "stdout_bytes",
+    "stderr_bytes",
+    "stdout_max_bytes",
+    "stderr_max_bytes",
+];
 
 /// Platforms that can be used, as the configuration names them.
 const PLATFORMS: [&str; 3] = ["kvm-alpine", "kvm-debian", "local"];
@@ -286,7 +296,7 @@ fn validate(value: &Value, path: &str, doc: &Document) -> Result<()> {
             "mappings",
             "default",
         ],
-        "test" => &["timeout_seconds", "retries", "stdout_bytes", "stderr_bytes"],
+        "test" => &TEST_SETTINGS,
         "host" => &[
             "providers",
             "max_cpus",
@@ -369,6 +379,7 @@ fn leaf(value: &Value, path: &str, field: &str, doc: &Document) -> Result<()> {
                 "test.retries" => (0, 10),
                 "supervisor.restart_attempts" => (0, 20),
                 "test.stdout_bytes" | "test.stderr_bytes" => (1, 67_108_864),
+                "test.stdout_max_bytes" | "test.stderr_max_bytes" => (1, 1_048_576),
                 "delivery.max_bytes" => (1, 68_719_476_736),
                 "delivery.max_files" => (1, 100_000),
                 "platform.resources.cpus"

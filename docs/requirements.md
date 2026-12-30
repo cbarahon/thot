@@ -92,7 +92,7 @@ This page says what Thot must do. Requirements that are not met yet are marked *
 ### 3.5. Assessment, Reporting, and Archival
 
 - **Observation vs. evaluation separation**: Checks, marks, rubrics, and grades operate exclusively on previously collected observations and never execute tests themselves.
-- **Output processing**: A test can declare `filter_jsonpath` or `filter_grep` to save the relevant part of its output in another file. The complete output is always kept.
+- **Output processing**: The student file shows the output of each test as text, up to 1 KiB by default (`stdout_max_bytes`, `stderr_max_bytes`). A test can declare `stdout_grep`, `stdout_jsonpath`, `stderr_grep` or `stderr_jsonpath` to show only the relevant part. The complete output is always kept in its own file.
 - **Four-level assessment hierarchy**:
   1. **Checks (`0` or `1`)**: exit code, text pattern, JSON value, time limit, cut output, or the professor's opinion (`review`).
   2. **Marks (`0..1`)**: a formula with values from tests and student properties.

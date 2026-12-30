@@ -19,7 +19,7 @@ use std::{
 pub use relative::RelativePath;
 use serde_yaml::Value;
 pub use settings::{
-    resolve_settings, validate_effective, validate_image_url, validate_sha512,
+    TEST_SETTINGS, resolve_settings, validate_effective, validate_image_url, validate_sha512,
     validate_test_settings,
 };
 pub use yaml::{Document, keys, list, map, string};
@@ -253,14 +253,26 @@ pub fn discover(start: &Path, explicit: bool) -> Result<PathBuf> {
     Err(format!("{}: no project.yaml found", root.display()))
 }
 
-pub fn select_instance(root: &Path, start: &Path, requested: Option<&str>) -> Result<String> {
-    let start = start.canonicalize().map_err(|e| e.to_string())?;
-    let nested = start
+/// Return the instance whose folder contains `start`, if there is one.
+///
+/// # Parameters
+/// - `root`: project folder, as `discover` returns it.
+/// - `start`: folder where the command runs.
+pub fn enclosing_instance(root: &Path, start: &Path) -> Result<Option<String>> {
+    let start = start
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", start.display()))?;
+    Ok(start
         .strip_prefix(root.join("instances"))
         .ok()
-        .and_then(|p| p.iter().next())
-        .and_then(|s| s.to_str());
-    select_group(root, requested.or(nested))
+        .and_then(|path| path.iter().next())
+        .and_then(|name| name.to_str())
+        .map(str::to_owned))
+}
+
+pub fn select_instance(root: &Path, start: &Path, requested: Option<&str>) -> Result<String> {
+    let nested = enclosing_instance(root, start)?;
+    select_group(root, requested.or(nested.as_deref()))
 }
 
 fn select_group(root: &Path, requested: Option<&str>) -> Result<String> {

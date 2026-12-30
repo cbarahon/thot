@@ -16,6 +16,8 @@ use thot_engine::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 mod authorization;
 mod local;
+mod status;
+pub use status::{show, watch};
 
 /// Exit code of a completed run in which some students need attention.
 const NEEDS_ATTENTION: u8 = 3;
@@ -153,15 +155,29 @@ fn selection(args: &[String], allow_plan: bool) -> Result<RunSelection<'_>> {
 
 /// Choose a run: the given one, the one in progress in this project, or the latest.
 ///
-/// The run in progress is not always the latest, because an older one can be completed.
-fn chosen_run(project: &Path, id: Option<&str>) -> Result<std::path::PathBuf> {
-    let root = thot_core::on_demand::discover(project, false)?;
-    if id.is_none()
-        && let Some(run) = running_in(&root)
-    {
-        return Ok(run);
+/// The run in progress is not always the latest, because an older one can be completed. Inside
+/// the folder of an instance, only the runs of that instance are considered.
+///
+/// # Parameters
+/// - `start`: folder where the command runs.
+/// - `id`: run ID, if one was given.
+pub fn chosen_run(start: &Path, id: Option<&str>) -> Result<std::path::PathBuf> {
+    let root = thot_core::on_demand::discover(start, false)?;
+    if id.is_some() {
+        return Ok(repository::select(&root, id)?);
     }
-    Ok(repository::select(&root, id)?)
+    let instance = thot_core::on_demand::enclosing_instance(&root, start)?;
+    if let Some(run) = running_in(&root) {
+        // A run that has just started may not know its instance yet.
+        let of_run = repository::read_status(&run)?.group;
+        if instance.is_none() || of_run.is_none() || of_run == instance {
+            return Ok(run);
+        }
+    }
+    Ok(match instance {
+        Some(instance) => repository::latest_of(&root, &instance)?,
+        None => repository::select(&root, None)?,
+    })
 }
 
 /// Find the run in progress of one project.
@@ -210,14 +226,12 @@ pub fn authorize(approve: bool) -> Result<()> {
     authorization::submit(&active, &decision, approve)?;
     Ok(())
 }
-/// Print live status when available or the durable terminal status from disk.
+/// Print as YAML the live status when available or the durable terminal status from disk.
 ///
 /// # Parameters
 /// - `project`: selected v1 project root.
 /// - `id`: optional run ID, defaulting to the selected run.
-/// - `_verbose`: reserved compatibility flag; currently unused.
-/// - `_follow`: reserved compatibility flag; use `watch` instead.
-pub fn inspect(project: &Path, id: Option<&str>, _verbose: bool, _follow: bool) -> Result<()> {
+pub fn inspect(project: &Path, id: Option<&str>) -> Result<()> {
     let path = chosen_run(project, id)?;
     let status = repository::read_status(&path)?;
     if !status.state.terminal()
@@ -230,25 +244,6 @@ pub fn inspect(project: &Path, id: Option<&str>, _verbose: bool, _follow: bool) 
     print!("{}", serde_yaml::to_string(&status)?);
     print_attention(status.attention.as_ref());
     Ok(())
-}
-/// Poll and print a selected run until its durable state becomes terminal.
-///
-/// The exit code tells how the run ended: 0 completed, 1 failed or cancelled, 3 completed
-/// with students who need attention.
-///
-/// # Parameters
-/// - `project`: selected v1 project root.
-/// - `id`: optional run ID, defaulting to the selected run.
-pub fn watch(project: &Path, id: Option<&str>) -> Result<ExitCode> {
-    let path = chosen_run(project, id)?;
-    loop {
-        let status = repository::read_status(&path)?;
-        inspect(project, Some(&status.run_id), false, false)?;
-        if status.state.terminal() {
-            return Ok(finished(&status));
-        }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
 }
 /// Plan a selected v1 project, verify host authorization, and launch its detached engine.
 ///
@@ -268,13 +263,16 @@ pub fn run(args: &[String]) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["list"] {
-        let root = thot_core::on_demand::discover(Path::new("."), false)?;
+        let start = Path::new(".");
+        let root = thot_core::on_demand::discover(start, false)?;
+        let instance = thot_core::on_demand::enclosing_instance(&root, start)?;
         for entry in fs::read_dir(root.join("runs"))? {
             let entry = entry?;
             if let Some(id) = entry.file_name().to_str()
-                && repository::select(&root, Some(id)).is_ok()
+                && let Ok(run) = repository::select(&root, Some(id))
+                && (instance.is_none() || repository::read_status(&run)?.group == instance)
             {
-                inspect(&root, Some(id), false, false)?;
+                inspect(&root, Some(id))?;
             }
         }
         return Ok(ExitCode::SUCCESS);
@@ -553,6 +551,7 @@ fn supervise(active: &Active) -> Result<ExitCode> {
                         if !image_shown && let Some(image) = saved_image(&active.run) {
                             eprintln!("{}", image.summary());
                         }
+                        eprintln!("{}", background_hint(&active.run_id, lingering()));
                         return Ok(ExitCode::SUCCESS);
                     }
                     if status.state == State::AwaitingAuthorization && !submitted {
@@ -649,6 +648,31 @@ fn supervise(active: &Active) -> Result<ExitCode> {
     }
 }
 
+/// Tell that a run continues without this command, and how to follow it.
+///
+/// # Parameters
+/// - `run`: run ID.
+/// - `lingering`: whether the services of this account continue after it logs out, if known.
+fn background_hint(run: &str, lingering: Option<bool>) -> String {
+    let mut hint = format!(
+        "\nRun {run} continues in the background.\n  Follow it:  thot status --watch\n  Stop it:    thot cancel"
+    );
+    if lingering == Some(false) {
+        hint.push_str(
+            "\nStay logged in until it ends. If you log out, for example when you close an SSH \
+             connection, the run stops, and it continues when you log in again. To avoid it: \
+             loginctl enable-linger \"$USER\"",
+        );
+    }
+    hint
+}
+
+/// Tell whether systemd keeps the services of this account when it logs out.
+fn lingering() -> Option<bool> {
+    let user = std::env::var("USER").ok().filter(|user| !user.is_empty())?;
+    fs::exists(Path::new("/var/lib/systemd/linger").join(user)).ok()
+}
+
 /// Prepare the selected CSV-backed instance before compiling a new run.
 ///
 /// Prepared legacy instances without a roster continue through the existing path.
@@ -674,8 +698,7 @@ fn reevaluate_checks(args: &[String]) -> Result<()> {
     if args.len() > 1 || args.first().is_some_and(|id| id.starts_with('-')) {
         return Err("usage: thot run checks [RUN_ID]".into());
     }
-    let root = thot_core::on_demand::discover(Path::new("."), false)?;
-    let run = repository::select(&root, args.first().map(String::as_str))?;
+    let run = chosen_run(Path::new("."), args.first().map(String::as_str))?;
     let (runtime, _, cache) = control::paths()?;
     let mut writer = repository::RunWriter::reopen(&run, &cache, &runtime)?;
     writer.require_regradable()?;
@@ -931,6 +954,56 @@ mod run_selection_tests {
         assert_eq!(finished(&status("completed", Some(1))), ExitCode::from(3));
         assert_eq!(finished(&status("failed", None)), ExitCode::FAILURE);
         assert_eq!(finished(&status("cancelled", None)), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn background_hint_warns_only_when_the_run_stops_at_logout() {
+        let hint = background_hint("run_1", Some(false));
+        assert!(hint.contains("Run run_1 continues in the background"));
+        assert!(hint.contains("thot status --watch"));
+        assert!(hint.contains("loginctl enable-linger"));
+        for lingering in [Some(true), None] {
+            assert!(!background_hint("run_1", lingering).contains("linger"));
+        }
+    }
+
+    #[test]
+    fn instance_folder_selects_its_own_latest_run() {
+        let root = std::env::temp_dir().join(format!("thot-chosen-{}", uuid::Uuid::new_v4()));
+        for instance in ["a", "b", "empty"] {
+            fs::create_dir_all(root.join("instances").join(instance).join("deliveries")).unwrap();
+        }
+        fs::write(root.join("project.yaml"), "").unwrap();
+        let error = chosen_run(&root, None).unwrap_err().to_string();
+        assert!(error.contains("has no runs yet"), "{error}");
+        let runs = [
+            ("run_20261230_100000_000", "a"),
+            ("run_20261230_110000_000", "a"),
+            ("run_20261230_120000_000", "b"),
+        ];
+        for (id, instance) in runs {
+            fs::create_dir_all(root.join("runs").join(id)).unwrap();
+            let status = serde_json::json!({
+                "schema_version":thot_core::run_files::STATUS_SCHEMA, "run_id":id,
+                "group":instance, "state":"completed", "updated_at":"2026-12-30T10:00:00Z",
+                "committed_attempts":0, "error":null
+            });
+            let file = root.join("runs").join(id).join("status.yaml");
+            fs::write(file, serde_yaml::to_string(&status).unwrap()).unwrap();
+        }
+        let chosen = |folder: &str, id| {
+            chosen_run(&root.join(folder), id)
+                .map(|run| run.file_name().unwrap().to_str().unwrap().to_owned())
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(chosen("", None).unwrap(), runs[2].0);
+        assert_eq!(chosen("instances", None).unwrap(), runs[2].0);
+        assert_eq!(chosen("instances/a", None).unwrap(), runs[1].0);
+        assert_eq!(chosen("instances/a/deliveries", None).unwrap(), runs[1].0);
+        assert_eq!(chosen("instances/a", Some(runs[2].0)).unwrap(), runs[2].0);
+        let error = chosen("instances/empty", None).unwrap_err();
+        assert!(error.contains("\"empty\" has no runs"), "{error}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
