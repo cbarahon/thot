@@ -27,10 +27,10 @@ platforms:
       # Website and contact form (phases 1 and 2)
       - id: home
         test: http/collect
-        parameters: {base_url: $.student.properties.web_url, path: /, timeout_ms: 20000, max_body_bytes: 262144}
+        parameters: {host_header: handtime.com, base_url: $.student.properties.web_url, path: /, timeout_ms: 20000, max_body_bytes: 262144}
       - id: contact-page
         test: http/collect
-        parameters: {base_url: $.student.properties.web_url, path: /contact.html, timeout_ms: 20000, max_body_bytes: 262144}
+        parameters: {host_header: handtime.com, base_url: $.student.properties.web_url, path: /contact.html, timeout_ms: 20000, max_body_bytes: 262144}
       - id: contact-send
         test: rest/collect
         parameters:
