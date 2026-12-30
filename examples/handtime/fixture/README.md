@@ -27,9 +27,11 @@ Use this `students.csv`, with the address of your computer:
 
 ```csv
 student_id,name,web_url,api_url,contact_url
-complete,Complete,http://ADDRESS/complete,http://ADDRESS/complete/api/v1,http://ADDRESS/complete
-faulty,Faulty,http://ADDRESS/faulty,http://ADDRESS/faulty/api/v1,http://ADDRESS/faulty
-contact,Contact only,http://ADDRESS/contact,http://ADDRESS/contact/api/v1,http://ADDRESS/contact
+complete,Complete,http://ADDRESS/complete,http://ADDRESS/complete/api/v1,http://ADDRESS/complete/contact
+faulty,Faulty,http://ADDRESS/faulty,http://ADDRESS/faulty/api/v1,http://ADDRESS/faulty/contact
+contact,Contact only,http://ADDRESS/contact,http://ADDRESS/contact/api/v1,http://ADDRESS/contact/contact
 ```
+
+The form also works in `/contacto`. Write that route in a `contact_url` to see the points that a student loses: `complete` goes from 10 to 9.75.
 
 `automatic` is the grade without your reviews. The cookie has no `Secure` attribute because the server uses HTTP. The shops of the students use HTTPS and need it.

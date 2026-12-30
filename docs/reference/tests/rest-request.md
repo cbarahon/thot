@@ -4,7 +4,7 @@
 
 ## Request construction
 
-Supply either `url`, or `base_url` and an origin-relative `path`. Use `allowed_hosts` for exact hostnames when using an absolute URL; a base URL defaults to its own hostname. Only HTTP(S) ports 80 and 443 are accepted. URL credentials are rejected. Optional `query` must be a JSON object; string, number and Boolean values are URL encoded as query pairs.
+Supply either `url`, or `base_url` with an optional origin-relative `path`. Without `path`, the request uses `base_url` exactly as written. Use `allowed_hosts` for exact hostnames when using an absolute URL; a base URL defaults to its own hostname. Only HTTP(S) ports 80 and 443 are accepted. URL credentials are rejected. `host_header` selects a [virtual host](http-request.md#virtual-hosts) of the server. Optional `query` must be a JSON object; string, number and Boolean values are URL encoded as query pairs.
 
 `method` accepts `GET`, `HEAD`, `POST`, `PATCH` and `DELETE`. Supply `body` and `body_format` together only for `POST` or `PATCH`. `body_format` is `json` or `form`. JSON bodies are compactly serialized; form bodies must be objects whose values are strings, numbers or Booleans. The serialized body is limited to 65,536 bytes after deferred substitutions. `timeout_ms` is 1–30,000 (default 10,000) and `max_body_bytes` is 1–1,048,576 (default 65,536). State-changing requests can supply a 1–128 byte visible ASCII `idempotency_key`, sent as the standard `Idempotency-Key` request header. At runtime Thot adds an opaque stable project/student/platform suffix. Assessment authors may supply up to 110 bytes to leave room for that suffix; a direct CLI caller may use all 128 bytes.
 

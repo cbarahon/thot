@@ -81,6 +81,10 @@ fn parse_and_run<T: HttpTransport>(
         (Some(u), None, None) => {
             Url::parse(u).map_err(|_| (2, "invalid_invocation", "invalid URL".into()))?
         }
+        // Without a path, the base URL is the complete address, used as written.
+        (None, Some(b), None) => {
+            Url::parse(b).map_err(|_| (2, "invalid_invocation", "invalid base_url".into()))?
+        }
         (None, Some(b), Some(p))
             if p.starts_with('/') && !p.starts_with("//") && !p.contains('\\') =>
         {
@@ -102,7 +106,7 @@ fn parse_and_run<T: HttpTransport>(
             return Err((
                 2,
                 "invalid_invocation",
-                "provide url or base_url and path".into(),
+                "provide url, or base_url with an optional path starting with /".into(),
             ));
         }
     };
@@ -289,7 +293,7 @@ fn parse_and_run<T: HttpTransport>(
     }
     let headers = HeaderMap::new();
     let host_header = one("host_header")
-        .map(|raw| http::validate_host_header(raw, &allowed_hosts))
+        .map(http::validate_host_header)
         .transpose()?;
     let session = one("session");
     let session_dir = one("session_dir").map(PathBuf::from);
@@ -703,6 +707,25 @@ mod tests {
             fixture.1[0].headers.get("idempotency-key").unwrap(),
             "stable-operation"
         );
+    }
+
+    #[test]
+    fn base_url_without_path_is_requested_exactly_as_written() {
+        for address in [
+            "https://shop.example/prod/contact",
+            "https://shop.example/Contact",
+            "https://shop.example/contacto/",
+        ] {
+            let mut fixture = Fixture(VecDeque::from([Ok(response(200, b"{}"))]), Vec::new());
+            let (_, stdout, _) = parse_and_run(
+                &args(&["rest/request", "--base_url", address]),
+                &mut fixture,
+            )
+            .unwrap();
+            assert_eq!(fixture.1[0].url.as_str(), address);
+            let observation: Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(observation["effective_url"], address);
+        }
     }
 
     #[test]

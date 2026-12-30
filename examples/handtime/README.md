@@ -12,7 +12,7 @@ You need KVM and the public addresses of the students. The addresses in the `dem
 
 | Part | Points in the final grade | What is checked |
 | --- | ---: | --- |
-| Website and contact form | 10% | The site is published; a complete message is accepted and an incomplete one is refused |
+| Website and contact form | 10% | The site is published; a complete message is accepted and an incomplete one is refused; the form uses the route `/contact` |
 | Catalogue | 15% | List, fields, pages, search, category, one product, unknown product |
 | Sessions | 10% | Cookie `handtime_session`, answer 401 without it, separate carts |
 | Cart | 15% | Add, change, remove; subtotals and total calculated with the catalogue price |
@@ -28,7 +28,7 @@ Change the points in `rubrics` and the percentages in `grades`, at the end of th
 
 - **Error codes.** The contract does not list them all, so any text in `error.code` is accepted. The HTTP status and `error.message` are checked.
 - **400 or 422.** Both are accepted for wrong data. An empty cart can also give 409.
-- **Contact form.** It is described before the contract, so any JSON answer with status 200 or 201 is accepted.
+- **Contact form.** It is described before the contract, so any JSON answer with status 200 or 201 is accepted. A form that works in a route other than `/contact` loses 2 of the 10 points of its part.
 - **Pages of the website.** Only `/` and `/contact.html` are requested, because the activity does not name the others. You see the rest in the browser.
 - **Product.** The tests buy the first product with at least 5 units. Its identifier is not fixed.
 - **Repeated orders.** The contract recommends `Idempotency-Key`. Thot does not send it: its key would be the same in every run, so a shop that remembers it would return the order of an earlier run.

@@ -225,9 +225,7 @@ fn parse_options(args: &[String]) -> Result<Options, Failure> {
             "allowed_hosts cannot be empty".into(),
         ));
     }
-    let host_header = one("host_header")
-        .map(|value| validate_host_header(value, &allowed_hosts))
-        .transpose()?;
+    let host_header = one("host_header").map(validate_host_header).transpose()?;
     let timeout_ms = integer(
         one("timeout_ms"),
         DEFAULT_TIMEOUT_MS,
@@ -321,11 +319,15 @@ fn parse_url(url: Option<&str>, base: Option<&str>, path: Option<&str>) -> Resul
         (
             2,
             "invalid_invocation",
-            "provide an absolute HTTP(S) url or base_url with an origin-relative path".into(),
+            "provide an absolute HTTP(S) url, or base_url with an optional origin-relative path"
+                .into(),
         )
     };
     let parsed = match (url, base, path) {
-        (Some(value), None, None) => Url::parse(value).map_err(|_| bad())?,
+        // Without a path, the base URL is the complete address, used as written.
+        (Some(value), None, None) | (None, Some(value), None) => {
+            Url::parse(value).map_err(|_| bad())?
+        }
         (None, Some(base), Some(path))
             if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') =>
         {
@@ -405,7 +407,17 @@ pub fn normalize_allowed_host(value: &str) -> Result<String, Failure> {
     Ok(host)
 }
 
-pub fn validate_host_header(value: &str, allowed: &[String]) -> Result<HeaderValue, Failure> {
+/// Return the hostname of a checked `Host` header, without its port.
+fn virtual_host(header: &HeaderValue) -> Option<String> {
+    let url = Url::parse(&format!("http://{}/", header.to_str().ok()?)).ok()?;
+    normalize_allowed_host(url.host_str()?).ok()
+}
+
+/// Check the name of a virtual host.
+///
+/// It can be any name, also without DNS. The connection still goes to the approved address of the
+/// URL: the header only tells the server which of its sites is requested.
+pub fn validate_host_header(value: &str) -> Result<HeaderValue, Failure> {
     let header = HeaderValue::from_str(value)
         .ok()
         .filter(|header| !header.is_empty())
@@ -421,16 +433,15 @@ pub fn validate_host_header(value: &str, allowed: &[String]) -> Result<HeaderVal
             "host_header must contain a hostname and optional standard port".into(),
         )
     })?;
-    let host = normalize_allowed_host(parsed.host_str().unwrap_or_default()).map_err(|_| {
+    normalize_allowed_host(parsed.host_str().unwrap_or_default()).map_err(|_| {
         (
             2,
             "invalid_invocation",
-            "host_header must identify an approved host".into(),
+            "host_header must be an exact hostname, with no path and no port except 80".into(),
         )
     })?;
     if !parsed.username().is_empty()
         || parsed.password().is_some()
-        || !allowed.iter().any(|allowed| allowed == &host)
         || parsed.port().is_some_and(|port| port != 80)
         || parsed.path() != "/"
         || parsed.query().is_some()
@@ -439,7 +450,7 @@ pub fn validate_host_header(value: &str, allowed: &[String]) -> Result<HeaderVal
         return Err((
             2,
             "invalid_invocation",
-            "host_header must identify an approved host".into(),
+            "host_header must be an exact hostname, with no path and no port except 80".into(),
         ));
     }
     Ok(header)
@@ -472,6 +483,14 @@ fn integer(
     Ok(parsed)
 }
 
+/// Return the hostname or address of a checked URL.
+fn destination(url: &Url) -> String {
+    url.host_str()
+        .unwrap_or_default()
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase()
+}
+
 fn execute<T: HttpTransport>(
     options: Options,
     transport: &mut T,
@@ -484,6 +503,8 @@ fn execute<T: HttpTransport>(
         _ => None,
     };
     let initial_origin = options.url.origin();
+    let initial_host = destination(&options.url);
+    let virtual_host = options.host_header.as_ref().and_then(virtual_host);
     let mut current = options.url.clone();
     let mut redirects = Vec::new();
     let mut cookie_names_sent = BTreeSet::new();
@@ -491,13 +512,16 @@ fn execute<T: HttpTransport>(
     let mut response;
     loop {
         validate_url_shape(&current)?;
-        let host = current
-            .host_str()
-            .unwrap()
-            .trim_matches(['[', ']'])
-            .to_ascii_lowercase();
-        if !options.allowed_hosts.iter().any(|allowed| allowed == &host) {
-            return Err((2, "policy_denied", "request host is not approved".into()));
+        let mut host = destination(&current);
+        if !options.allowed_hosts.contains(&host) {
+            // A virtual host often redirects to its own name, which may not exist in DNS. It is
+            // the same server, so the request goes to the approved address.
+            if virtual_host.as_ref() != Some(&host)
+                || !options.allowed_hosts.contains(&initial_host)
+            {
+                return Err((2, "policy_denied", "request host is not approved".into()));
+            }
+            host.clone_from(&initial_host);
         }
         let port = current.port_or_known_default().unwrap();
         let addresses = transport.resolve(&host, port).map_err(map_transport)?;
@@ -802,15 +826,30 @@ mod tests {
         assert_eq!(target.as_str(), "https://example.test/prod/rooms");
     }
 
+    #[test]
+    fn base_url_without_path_is_the_complete_address() {
+        for address in [
+            "https://example.test/prod/Contact",
+            "http://example.test/a/",
+        ] {
+            let target = parse_url(None, Some(address), None).unwrap();
+            assert_eq!(target.as_str(), address);
+        }
+        assert!(parse_url(None, None, Some("/rooms")).is_err());
+        assert!(parse_url(None, Some("example.test/rooms"), None).is_err());
+    }
+
     struct FixtureTransport {
         responses: VecDeque<Result<HttpResponse, TransportError>>,
         requests: Vec<(String, Option<String>)>,
+        destinations: Vec<(Vec<SocketAddr>, Option<String>)>,
     }
     impl FixtureTransport {
         fn new(responses: Vec<HttpResponse>) -> Self {
             Self {
                 responses: responses.into_iter().map(Ok).collect(),
                 requests: Vec::new(),
+                destinations: Vec::new(),
             }
         }
     }
@@ -822,6 +861,11 @@ mod tests {
         fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
             self.requests
                 .push((request.url.to_string(), request.cookie_header));
+            let host = request.host_header;
+            self.destinations.push((
+                request.addresses,
+                host.map(|host| host.to_str().unwrap().to_owned()),
+            ));
             self.responses
                 .pop_front()
                 .unwrap_or(Err(TransportError::Other))
@@ -899,6 +943,7 @@ mod tests {
         let mut fixture = FixtureTransport {
             responses: VecDeque::from([Err(TransportError::Timeout)]),
             requests: vec![],
+            destinations: vec![],
         };
         let (code, out, err) =
             run_fixture(options("http/request", "/timeout"), &mut fixture).unwrap();
@@ -1011,6 +1056,55 @@ mod tests {
         input.allowed_hosts = vec!["100.64.1.1".into()];
         let mut fixture = FixtureTransport::new(vec![]);
         assert!(run_fixture(input, &mut fixture).is_err());
+    }
+    #[test]
+    fn virtual_host_without_dns_is_requested_from_the_address_of_the_url() {
+        let parse = |header: &str| {
+            parse_options(&[
+                "http/request".into(),
+                "--base_url".into(),
+                "http://52.1.2.3".into(),
+                "--path".into(),
+                "/".into(),
+                "--host_header".into(),
+                header.into(),
+            ])
+        };
+        for refused in ["", "*.example", "a/b", "user@a.example", "a.example:8080"] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+        let options = parse("handtime.example").unwrap();
+
+        // The server redirects to its own name, first with it and then to another site.
+        let mut fixture = FixtureTransport::new(vec![
+            response(301, b"", &[("location", "http://handtime.example/shop")]),
+            response(200, b"ok", &[]),
+        ]);
+        let (code, output, _) = run_fixture(options.clone(), &mut fixture).unwrap();
+        assert_eq!(code, 0);
+        assert!(output.contains("handtime.example/shop"), "{output}");
+        let sent: Vec<_> = fixture
+            .destinations
+            .iter()
+            .map(|(addresses, host)| (addresses[0].ip().to_string(), host.as_deref()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("52.1.2.3".to_owned(), Some("handtime.example")),
+                ("52.1.2.3".to_owned(), None)
+            ]
+        );
+
+        let mut fixture = FixtureTransport::new(vec![response(
+            301,
+            b"",
+            &[("location", "http://other.example/")],
+        )]);
+        assert_eq!(
+            run_fixture(options, &mut fixture).unwrap_err().1,
+            "policy_denied"
+        );
     }
     #[test]
     fn local_addresses_and_nonstandard_ports_are_rejected_before_transport() {

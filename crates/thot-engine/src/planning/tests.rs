@@ -1586,7 +1586,7 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
             .as_object()
             .unwrap()
             .len(),
-        38
+        39
     );
     assert_eq!(
         plan["plan"]["students"][0]["properties"]["web_url"],
