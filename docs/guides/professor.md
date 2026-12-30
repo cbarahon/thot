@@ -29,12 +29,12 @@ sudo usermod -aG kvm "$USER"
 Download the installer of the version you want from the [releases page](https://github.com/cbarahon/thot/releases) and run it:
 
 ```sh
-version=v0.3.2   # replace with the version you want
+version=v0.3.3   # replace with the version you want
 curl -fLO "https://github.com/cbarahon/thot/releases/download/$version/thot-install.sh"
 sudo THOT_VERSION="$version" bash thot-install.sh
 ```
 
-- This guide is for version `v0.3.2` and later. If that version is not on the releases page yet, [build it from the source](../development-and-operations.md#install-a-local-build). Versions `v0.1.x` are a different, older product.
+- This guide is for version `v0.3.3` and later. If that version is not on the releases page yet, [build it from the source](../development-and-operations.md#install-a-local-build). Versions `v0.1.x` are a different, older product.
 - Versions `v0.x` are test releases. Always give the version: without `THOT_VERSION`, the installer does not find them.
 - Before you install another version, export the reports you need and let any run finish. Thot may not read runs saved by an earlier test release.
 
