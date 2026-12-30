@@ -949,7 +949,7 @@ fn acquired_copy_is_saved_without_the_location_of_the_project() {
     let mut class = Class::new(&["acquire"]);
     let result = class.execute(Provider::default());
     assert_eq!(result, Ok(RunOutcome::Completed));
-    let output = class.run().join("id-student-01/id-acquire/stdout");
+    let output = class.run().join("student-01/acquire/stdout");
     let summary = fs::read_to_string(output).unwrap();
     assert!(
         summary.contains(r#""path":"runtime/staging/copy""#),

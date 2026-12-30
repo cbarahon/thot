@@ -1,9 +1,10 @@
 schema_version: thot.assessment/v1
 name: HandTime online shop
 # The addresses come from students.csv:
-#   web_url      the website, without a page: http://ec2-1-2-3-4.compute-1.amazonaws.com
+#   web_url      the web server, without a page: http://1.2.3.4
+#                host_header asks it for the virtual host handtime.com, which is not in DNS
 #   api_url      the base URL of the API contract, with /api/v1 at the end
-#   contact_url  the address before /contact
+#   contact_url  the complete address that receives the contact form, used as written
 extern:
   read-catalogue:
     path: definition/extern/read-catalogue
@@ -27,15 +28,14 @@ platforms:
       # Website and contact form (phases 1 and 2)
       - id: home
         test: http/collect
-        parameters: {base_url: $.student.properties.web_url, path: /, timeout_ms: 20000, max_body_bytes: 262144}
+        parameters: {host_header: handtime.com, base_url: $.student.properties.web_url, path: /, timeout_ms: 20000, max_body_bytes: 262144}
       - id: contact-page
         test: http/collect
-        parameters: {base_url: $.student.properties.web_url, path: /contact.html, timeout_ms: 20000, max_body_bytes: 262144}
+        parameters: {host_header: handtime.com, base_url: $.student.properties.web_url, path: /contact.html, timeout_ms: 20000, max_body_bytes: 262144}
       - id: contact-send
         test: rest/collect
         parameters:
           base_url: $.student.properties.contact_url
-          path: /contact
           timeout_ms: 20000
           method: POST
           body_format: json
@@ -44,7 +44,6 @@ platforms:
         test: rest/collect
         parameters:
           base_url: $.student.properties.contact_url
-          path: /contact
           timeout_ms: 20000
           method: POST
           body_format: json
@@ -335,6 +334,13 @@ checks:
     tests: [contact-send]
     operation: regex
     parameters: {pattern: '"json":\{".*"json_valid":true,"status":20[01]\}\s*$'}
+  # The two tests above use the address of the student, whatever its route is.
+  # This check asks for the required one, and only if the form works.
+  contact-route:
+    name: The contact form uses the required route, /contact
+    tests: [contact-send]
+    operation: regex
+    parameters: {pattern: '"effective_url":"[^"]*/contact/?",.*"json":\{".*"json_valid":true,"status":20[01]\}\s*$'}
   contact-incomplete:
     name: An incomplete message is refused, with a JSON answer
     tests: [contact-incomplete]
@@ -524,7 +530,9 @@ rubrics:
     criteria:
       - {input: home, weight: 1}
       - {input: contact-page, weight: 1}
-      - {input: contact-send, weight: 5}
+      - {input: contact-send, weight: 3}
+      # Lost by a form that works in another route, such as /contacto.
+      - {input: contact-route, weight: 2}
       - {input: contact-incomplete, weight: 3}
   catalogue:
     name: Catalogue

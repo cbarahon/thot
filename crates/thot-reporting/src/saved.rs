@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 use thot_core::native_test::RESERVED_EXIT_CODES;
 use thot_core::run_files::{
     RUN_PLAN_SCHEMA, ReasonCode, STATUS_SCHEMA, decode_id, encode_id, execution_plan_digest,
-    require_supported_schema, student_expedient_filename, valid_run_id,
+    require_supported_schema, saved_student_folder, student_expedient_filename, student_folder,
+    test_folder, valid_run_id,
 };
 
 use crate::Result;
@@ -199,6 +200,8 @@ pub(crate) fn paths(cwd: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Read the run selected by `id` from the project containing `cwd`, or the newest run.
+///
+/// Inside the folder of an instance, the newest run is the one of that instance.
 pub(crate) fn select_optional(cwd: &Path, id: Option<&str>) -> Result<Option<Run>> {
     if let Some(id) = id
         && !valid_run_id(id)
@@ -212,7 +215,27 @@ pub(crate) fn select_optional(cwd: &Path, id: Option<&str>) -> Result<Option<Run
             .ok_or_else(|| format!("run {id:?} was not found"))?;
         return Ok(Some(Run::open(path)?));
     }
+    if let Some(instance) = enclosing_instance(cwd)? {
+        return select_instance(cwd, None, &instance);
+    }
     paths.next().map(Run::open).transpose()
+}
+
+/// Return the instance whose folder contains `cwd`: its runs are the ones reported by default.
+pub(crate) fn enclosing_instance(cwd: &Path) -> Result<Option<String>> {
+    let root = thot_core::on_demand::discover(cwd, false)?;
+    Ok(thot_core::on_demand::enclosing_instance(&root, cwd)?)
+}
+
+/// Explain that there is nothing to report from `cwd`.
+pub(crate) fn no_runs(cwd: &Path) -> Box<dyn std::error::Error> {
+    match enclosing_instance(cwd) {
+        Ok(Some(instance)) => format!(
+            "instance {instance:?} has no runs; use the project folder to see those of other instances"
+        ),
+        _ => "no runs are available; create a run before requesting reports".into(),
+    }
+    .into()
 }
 
 /// Select the newest saved run for one instance, optionally pinned by run ID.
@@ -255,8 +278,7 @@ pub(crate) fn readable(path: &Path) -> bool {
 
 /// Require a saved run selected by `id` from the project containing `cwd`.
 pub(crate) fn select(cwd: &Path, id: Option<&str>) -> Result<Run> {
-    select_optional(cwd, id)?
-        .ok_or_else(|| "no runs are available; create a run before requesting reports".into())
+    select_optional(cwd, id)?.ok_or_else(|| no_runs(cwd))
 }
 
 impl Run {
@@ -349,7 +371,7 @@ impl Run {
             if filename != student_expedient_filename(student_id) && filename != encoded {
                 continue;
             }
-            let runtime = Path::new(&encoded).join("runtime.yaml");
+            let runtime = Path::new(&saved_student_folder(&path, student_id)).join("runtime.yaml");
             let mut student: Student = match yaml(&path, &runtime)? {
                 Some(student) => student,
                 None => serde_json::from_value(summary)
@@ -492,7 +514,7 @@ impl Student {
 
 impl Attempt {
     /// Tell whether the infrastructure or a cancellation prevented the result.
-    fn without_result(&self) -> bool {
+    pub(crate) fn without_result(&self) -> bool {
         thot_core::run_files::without_result(
             &self.outcome,
             self.reason_code,
@@ -691,9 +713,11 @@ pub(crate) fn read_stream(
     test_id: &str,
     stream: &Stream,
 ) -> Result<Vec<u8>> {
-    let prefix = PathBuf::from(encode_id(student_id)).join(encode_id(test_id));
     let path = Path::new(&stream.path);
-    if !path.starts_with(&prefix) {
+    let plain = Path::new(&student_folder(student_id)).join(test_folder(test_id));
+    // Runs of Thot 0.3.2 and earlier have encoded names.
+    let encoded = Path::new(&encode_id(student_id)).join(encode_id(test_id));
+    if !path.starts_with(plain) && !path.starts_with(encoded) {
         return Err(format!("stream is outside its test directory: {}", path.display()).into());
     }
     let file = file(run, path)?.ok_or_else(|| format!("missing stream {}", path.display()))?;

@@ -352,7 +352,10 @@ fn merge(
 ) {
     let parts: Vec<_> = path.split('.').collect();
     let atomic = matches!(parts.as_slice(), ["sources", _] | [.., "parameters", _])
-        || matches!(parts.last(), Some(&("filter_grep" | "filter_jsonpath")));
+        || matches!(
+            parts.last(),
+            Some(&("stdout_grep" | "stdout_jsonpath" | "stderr_grep" | "stderr_jsonpath"))
+        );
     if !atomic && let (Some(base), Some(next)) = (base.as_mapping_mut(), next.as_mapping()) {
         for (key, value) in next {
             let next_path = child(path, key.as_str().unwrap());

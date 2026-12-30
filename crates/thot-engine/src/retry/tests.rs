@@ -400,7 +400,7 @@ fn new_test_runs_with_its_required_tests_for_every_student() {
 fn changed_submission_repeats_the_student_and_removes_old_results() {
     let mut world = World::new(&[], |_, _| ("completed", 1));
     // The first run stopped at the transfer, so the old outputs are of blocked tests.
-    let output = world.run.join("id-student-01/id-divide/attempt-1/stderr");
+    let output = world.run.join("student-01/divide/attempt-1/stderr");
     assert!(output.exists());
     let before = fs::metadata(&output).unwrap().modified().unwrap();
     deliver(&world.fixture, "student-01", "second version");

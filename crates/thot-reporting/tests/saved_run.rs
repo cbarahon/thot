@@ -550,3 +550,28 @@ fn retried_run_shows_the_good_result_and_the_date_of_the_retry() {
         "{table}"
     );
 }
+
+/// Verify that a run whose folders have plain IDs gives the same reports.
+#[test]
+fn reports_read_plain_and_encoded_folders() {
+    let fixture = Fixture::new();
+    let old = fixture.json(&["expedients", "--json"]);
+    let run = fixture.run();
+    fs::rename(run.join("id-s01"), run.join("s01")).unwrap();
+    fs::rename(run.join("s01/id-inventory"), run.join("s01/inventory")).unwrap();
+    let runtime = run.join("s01/runtime.yaml");
+    let text = fs::read_to_string(&runtime).unwrap();
+    assert!(text.contains("id-s01/id-inventory/"));
+    fs::write(
+        &runtime,
+        text.replace("id-s01/id-inventory/", "s01/inventory/"),
+    )
+    .unwrap();
+    assert_eq!(fixture.json(&["expedients", "--json"]), old);
+    let grades = fixture.report(&["grades", "--students", "--pdf"]);
+    assert!(
+        grades.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grades.stderr)
+    );
+}

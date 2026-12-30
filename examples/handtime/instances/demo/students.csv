@@ -1,4 +1,4 @@
 student_id,name,email,web_url,api_url,contact_url
-student-01,Student One,student01@example.invalid,https://shop-01.example.invalid,https://api-01.example.invalid/api/v1,https://api-01.example.invalid
-student-02,Student Two,student02@example.invalid,https://shop-02.example.invalid,https://api-02.example.invalid/prod/api/v1,https://contact-02.example.invalid/prod
-student-03,Student Three,student03@example.invalid,https://shop-03.example.invalid,,https://contact-03.example.invalid
+student-01,Student One,student01@example.invalid,https://shop-01.example.invalid,https://api-01.example.invalid/api/v1,https://api-01.example.invalid/contact
+student-02,Student Two,student02@example.invalid,https://shop-02.example.invalid,https://api-02.example.invalid/prod/api/v1,https://contact-02.example.invalid/prod/contact
+student-03,Student Three,student03@example.invalid,https://shop-03.example.invalid,,https://contact-03.example.invalid/contact

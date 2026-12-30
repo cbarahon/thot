@@ -250,9 +250,10 @@ impl RunWriter {
                 serde_yaml::to_value(crate::grading::only_reviews(id, digests, reviews))
                     .map_err(|error| error.to_string())?
             };
-            let folder = self.path.join(encode_id(id));
+            let name = saved_student_folder(&self.path, id);
+            let folder = self.path.join(&name);
             directory(&folder)?;
-            self.yaml(&format!("{}/runtime.yaml", encode_id(id)), &student)?;
+            self.yaml(&format!("{name}/runtime.yaml"), &student)?;
             let summary = format!("{}.yaml", student_expedient_filename(id));
             if !self.path.join(&summary).exists() {
                 // Enough to find the student. The complete file is written below.

@@ -6,11 +6,15 @@ Read the [professor guide of Thot](../../docs/guides/professor.md) first.
 
 | Column | Address | Example |
 | --- | --- | --- |
-| `web_url` | The website, without a page | `http://ec2-1-2-3-4.compute-1.amazonaws.com` |
+| `web_url` | The address of the web server, **with `http://`** and without a page | `http://1.2.3.4` or `http://ec2-1-2-3-4.compute-1.amazonaws.com` |
 | `api_url` | The base URL of the contract, **with `/api/v1`** | `https://abc123.execute-api.us-east-1.amazonaws.com/prod/api/v1` |
-| `contact_url` | The address before `/contact` | `https://abc123.execute-api.us-east-1.amazonaws.com/prod` |
+| `contact_url` | The complete address that receives the contact form | `https://abc123.execute-api.us-east-1.amazonaws.com/prod/contact` |
 
-The website must open with this exact address, without changing the `hosts` file. Only the standard ports are accepted: 80 for HTTP and 443 for HTTPS.
+The website is a virtual host called `handtime.com`, which is not in DNS. Thot connects to `web_url` and asks for that site, so the `server_name` of nginx must be `handtime.com`. To check it: `curl -H "Host: handtime.com" http://1.2.3.4/`. If your class uses another name, change `host_header` in `definition/assessment.yaml`.
+
+Thot calls `contact_url` exactly as you write it. The activity requires the route `/contact`, in lower case. If a student used another one, such as `/contacto`, write that address: the form is tested in the same way and the student loses only 2 of the 10 points of this part. To change them, see `contact-route` in `definition/assessment.yaml`.
+
+Only the standard ports are accepted: 80 for HTTP and 443 for HTTPS.
 
 Each shop needs at least two products, one of them with 5 units or more.
 
@@ -20,7 +24,7 @@ Create `instances/autumn/students.csv`:
 
 ```csv
 student_id,name,email,web_url,api_url,contact_url
-ana,Ana Example,ana@example.org,http://ec2-1-2-3-4.compute-1.amazonaws.com,https://abc123.execute-api.us-east-1.amazonaws.com/prod/api/v1,https://abc123.execute-api.us-east-1.amazonaws.com/prod
+ana,Ana Example,ana@example.org,http://ec2-1-2-3-4.compute-1.amazonaws.com,https://abc123.execute-api.us-east-1.amazonaws.com/prod/api/v1,https://abc123.execute-api.us-east-1.amazonaws.com/prod/contact
 ```
 
 ```sh

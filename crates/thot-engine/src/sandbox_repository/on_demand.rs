@@ -7,6 +7,7 @@
 mod deliveries;
 mod evidence;
 mod files;
+mod output;
 mod ownership;
 mod retries;
 mod revisions;
@@ -23,6 +24,7 @@ pub use evidence::{
 use evidence::{as_document, read_expedient, runtime_student_path, verify_stream};
 pub use files::preflight;
 use files::{atomic, directory, io, read_yaml, refresh, sync, writer_lock};
+use output::{ShownOutputs, readable_yaml};
 pub(crate) use ownership::require_no_resources;
 use retries::PENDING_RETRY;
 pub use retries::{Ended, retries};
@@ -31,8 +33,8 @@ pub(crate) use revisions::{
     expedients_at_revision, revision_roster,
 };
 use revisions::{evaluation_revision_student_path, read_expedient_revision};
-pub use status::{State, Status, project_of, read_status, select};
-use summary::{FILTERED_STDOUT, expedient_summary, filtered_stdout, has_filter};
+pub use status::{State, Status, latest_of, project_of, read_status, select};
+use summary::expedient_summary;
 
 use crate::{attention::Attention, planning::CompiledPlan, retry::RetryRecord};
 use chrono::{DateTime, Utc};
@@ -52,8 +54,8 @@ use thot_core::on_demand::frozen::{
     ACQUIRE, DeliveryKind, FrozenPlan, Node, RELEASE, SavedPlan, Source,
 };
 use thot_core::run_files::{
-    RUN_PLAN_SCHEMA, ReasonCode, STATUS_SCHEMA, require_supported_schema,
-    student_expedient_filename, valid_run_id,
+    RUN_PLAN_SCHEMA, ReasonCode, STATUS_SCHEMA, require_supported_schema, saved_student_folder,
+    saved_test_folder, student_expedient_filename, valid_run_id,
 };
 pub use thot_core::run_files::{decode_id, encode_id};
 use thot_core::sandbox_contracts::provider::{OwnedResource, SandboxProvider};
@@ -80,6 +82,7 @@ struct RunCache {
     students: BTreeMap<String, Expedient>,
     /// Digest of the plan, once it has been checked.
     execution_digest: Option<String>,
+    shown: ShownOutputs,
 }
 
 /// Part of a student's data that changed and has to be written.
@@ -208,6 +211,7 @@ impl RunWriter {
                 active,
                 students,
                 execution_digest: None,
+                shown: ShownOutputs::default(),
             };
             if self.status.state == State::Running {
                 for student in cache.students.values() {
@@ -344,7 +348,7 @@ pub(crate) fn running_for_test(project: &Path, student: &str) -> RunWriter {
             &crate::planning::evaluation_plan_snapshot(&plan).unwrap(),
         )
         .unwrap();
-    directory(&writer.path.join(encode_id(student))).unwrap();
+    directory(&writer.path.join(student)).unwrap();
     writer
         .yaml(
             &format!("{}.yaml", encode_id(student)),
@@ -357,7 +361,7 @@ pub(crate) fn running_for_test(project: &Path, student: &str) -> RunWriter {
     }}))
     .unwrap();
     writer
-        .yaml(&format!("{}/runtime.yaml", encode_id(student)), &expedient)
+        .yaml(&format!("{student}/runtime.yaml"), &expedient)
         .unwrap();
     writer.transition(State::Running, None, None).unwrap();
     writer

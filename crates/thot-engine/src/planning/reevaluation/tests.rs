@@ -307,6 +307,32 @@ fn output_limit_change_blocks_only_when_saved_output_is_affected() {
 }
 
 #[test]
+fn text_shown_to_the_professor_can_change_without_running_tests() {
+    let fixture = Fixture::new();
+    let run = run(&fixture, |_| {});
+    fixture.replace(
+        ASSESSMENT,
+        "- id: divide\n",
+        "- id: divide\n        stdout_grep: '[0-9]'\n        stderr_max_bytes: 10\n",
+    );
+    assert_eq!(
+        locations(&regrade(&fixture, &run).unwrap().accepted),
+        ["tests.divide.stdout_grep", "tests.divide.stderr_max_bytes"]
+    );
+}
+
+#[test]
+fn run_saved_before_the_limits_of_the_shown_text_reports_no_changes() {
+    let old = json!({"nodes":[{"id":"t", "settings":{"retries":0}}]});
+    let new = json!({"nodes":[{"id":"t", "settings":{
+        "retries":0, "stdout_max_bytes":1024, "stderr_max_bytes":1024
+    }}]});
+    let mut report = ChangeReport::default();
+    compare_tests(&old, &new, &[], &mut report).unwrap();
+    assert!(report.accepted.is_empty() && report.blocking.is_empty());
+}
+
+#[test]
 fn late_student_is_listed_as_not_executed() {
     let fixture = Fixture::new();
     let run = run(&fixture, |_| {});

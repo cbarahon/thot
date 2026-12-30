@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "thot-alpine-agent"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "serde",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "thot-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "chrono",
  "libc",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "thot-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "chrono",
  "libc",
@@ -1668,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "thot-delivery"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "thot-engine"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "axum",
  "chrono",
@@ -1696,6 +1696,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "serde_json_path",
  "sha2",
  "tempfile",
  "thot-core",
@@ -1712,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "thot-provider-alpine"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "serde",
@@ -1725,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "thot-provider-debian"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1740,7 +1741,7 @@ dependencies = [
 
 [[package]]
 name = "thot-provider-kvm"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "reqwest",
@@ -1754,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "thot-provider-local"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "serde",
@@ -1767,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "thot-reporting"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "chrono",
  "flate2",
@@ -1783,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "thot-test-logic"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "chrono",
  "libc",
@@ -1795,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "thot-test-modules"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "flate2",
  "image",
@@ -1817,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "thot-test-sdk"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "serde",

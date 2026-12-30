@@ -197,7 +197,7 @@ fn yaml_files(folder: &Path) -> Vec<PathBuf> {
 #[test]
 fn plan_and_student_yaml_contain_no_file_bytes() {
     let mut filtered = node("calculate", EXTERNAL, &[]);
-    filtered["filter_grep"] = json!("^kept");
+    filtered["stdout_grep"] = json!("^kept");
     let mut class = class_with_program(
         vec![filtered],
         json!({"zero":exit_code("calculate", 0)}),
@@ -215,11 +215,10 @@ fn plan_and_student_yaml_contain_no_file_bytes() {
     }
     let test = student_file(&class, "calculate");
     assert_eq!(test["diagnosis"], "test exited with code 3");
-    let read = |field: &str| fs::read(class.run().join(test[field].as_str().unwrap())).unwrap();
-    assert_eq!(test["stdout"], "id-student-01/id-calculate/stdout");
-    assert_eq!(read("stdout"), b"MARK-OUTPUT\nkept line\n");
-    assert_eq!(read("stdout_filtered"), b"kept line");
-    assert_eq!(read("stderr"), b"");
+    assert_eq!(test["stdout"], "kept line");
+    assert_eq!(test["stderr"], "");
+    let saved = fs::read(class.run().join("student-01/calculate/stdout")).unwrap();
+    assert_eq!(saved, b"MARK-OUTPUT\nkept line\n");
 }
 
 #[test]

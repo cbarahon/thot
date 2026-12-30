@@ -70,7 +70,7 @@ Use UTF-8 YAML 1.2, one mapping per file. Reject custom tags, merge keys, aliase
 
 `thot instance prepare` reads the student list and the submissions, and writes `instance.yaml`. See [ADR 0017](decisions/0017-automated-instance-preparation.md) for the reasons.
 
-Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclosing instance directory, then by a unique candidate. Include directories containing only `students.csv`. Report ambiguity with the available IDs. `--group` is an older name of `--instance`. Read v1 `group_id` and require the effective ID to match the directory. Write `schema_version: thot.instance/v2` and `instance_id` for newly generated documents. Keep existing hand-authored v1 projects usable without a CSV.
+Select `instances/<instance-id>/` by explicit `--instance ID`, then by the enclosing instance directory, then by a unique candidate. Include directories containing only `students.csv`. Report ambiguity with the available IDs. Inside an instance directory, commands that use a saved run take the latest run of that instance, unless a run ID is given. `--group` is an older name of `--instance`. Read v1 `group_id` and require the effective ID to match the directory. Write `schema_version: thot.instance/v2` and `instance_id` for newly generated documents. Keep existing hand-authored v1 projects usable without a CSV.
 
 | Input | Resolution |
 | --- | --- |
@@ -681,12 +681,16 @@ For example, given an executable declaring `h`, `c` and an integer `min_lines`, 
 | `tests[].parameters` | O `{}` | Map of declared parameter names to bindings. Supply every required parameter |
 | `tests[].flags` | O `[]` | Executable tests only. Ordered list of distinct declared ASCII letters, case-sensitive. `[h, c]` emits `-h -c`. No dashes, bundles or attached values. |
 | `tests[].requires` | O `[]` | List of prerequisites, all must hold |
-| `tests[].filter_jsonpath`, `tests[].filter_grep` | O each absent | Select the part of the output worth reading. Thot saves it in `stdout.filtered`, next to the complete output, and the student file refers to both. Each accepts one expression |
+| `tests[].stdout_grep`, `tests[].stderr_grep` | O each absent | Regular expression. The [student file](reference/student-expedient-reference.md#output-of-a-test) shows only the lines of the output that match |
+| `tests[].stdout_jsonpath`, `tests[].stderr_jsonpath` | O each absent | JSONPath, such as `$.items[0].name`. The student file shows only that part of a JSON output. With both filters, the lines are selected first |
 | `timeout_seconds` | O 60 | Maximum time that the test itself may run on each attempt. See [time limits](#time-limits-and-cut-output). For `delivery/acquire` and `delivery/transfer`, it limits that step |
 | `retries` | O 0 | 0–10 additional attempts after a lost connection. See [retries](#retries). Keep attempt history |
 | `stdout_bytes`, `stderr_bytes` | O each 16384 | 1–67108864 bytes per captured stream. The first part is saved and the rest is discarded; the program continues. Reported separately for each |
+| `stdout_max_bytes`, `stderr_max_bytes` | O each 1024 | 1–1048576 bytes of each output shown in the student file, after the filters. The files of the output and the checks are not affected |
 
-The four timeout, retry and stream-limit properties are legal in `settings.test`, `platforms[].test` and directly on each test. A catalog operation may supply its own timeout and retry fallback before configuration layers are applied. A configured release-wide value therefore overrides that fallback. Capture bounded raw streams separately. Filters read the saved output and write their result in another file. A failed filter records a processing diagnostic. Preserve original evidence.
+The six timeout, retry, stream-limit and shown-text properties are legal in `settings.test`, `platforms[].test` and directly on each test. A catalog operation may supply its own timeout and retry fallback before configuration layers are applied. A configured release-wide value therefore overrides that fallback. Capture bounded raw streams separately. Filters only choose what the student file shows. If a filter finds nothing or cannot be applied, `stdout_note` or `stderr_note` says so. Preserve original evidence.
+
+Thot 0.3.2 and earlier called two of these properties `filter_grep` and `filter_jsonpath`. They are now `stdout_grep` and `stdout_jsonpath`, and the old names are refused with a message. The file `stdout.filtered` is no longer written.
 
 #### Retries
 
@@ -836,7 +840,7 @@ For a terminal run, `thot run checks [RUN_ID]` recomputes all checks, marks, rub
 | --- | --- |
 | Another project or instance ID | Project moved to another folder (nothing to record) |
 | Another submission for a student with results | Name or email changed |
-| Operation, parameters, flags or requirements of a test changed | Test name, description, filters or `retries` changed |
+| Operation, parameters, flags or requirements of a test changed | Test name, description, filters, `stdout_max_bytes`, `stderr_max_bytes` or `retries` changed |
 | New test (use `thot run retry`) | Test removed; its saved results are kept |
 | `timeout_seconds` changed, if the test timed out for a student | `timeout_seconds` changed, if no student reached it |
 | `stdout_bytes` or `stderr_bytes` changed, if a saved output was cut or is longer than the new limit | Output limit changed, if no saved output is affected |
@@ -861,7 +865,7 @@ Changes since the run that do not affect its saved results:
 - A student added after the run appears in the reports with every test as `Not run` and pending grades.
 - A student who left the roster no longer appears. The results are kept, and appear again if the student returns to the roster.
 - A run made with `--student` is graded only for the students who were chosen.
-- Reports use the names and emails of the last regrading. Test names and filters stay as they were in the run.
+- Reports use the names and emails of the last regrading. Test names, filters and the text shown in the student files stay as they were in the run.
 - A cancelled run cannot be regraded, because some tests were not run. Complete it with `thot run retry`.
 
 Each regrading saves the students it used in `evaluation-revisions/<id>/roster.yaml` and the accepted changes in `changes.yaml`. The second file names the changed fields but never contains the old or new values.

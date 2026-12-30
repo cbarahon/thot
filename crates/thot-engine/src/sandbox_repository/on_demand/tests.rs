@@ -61,25 +61,6 @@ fn expedients_loads_summaries_named_with_plain_student_ids() {
     assert_eq!(records[0].student_id, "s01");
 }
 
-/// Confirms summary filters leave the stored raw output independent from its view.
-#[test]
-fn stdout_filters_select_json_fields_and_matching_lines() {
-    assert_eq!(
-        filtered_stdout(
-            "{\"status\":\"ok\",\"count\":3}",
-            &crate::test_plan::node(serde_json::json!({"id":"test", "filter_jsonpath":"$.count"}))
-        ),
-        "3"
-    );
-    assert_eq!(
-        filtered_stdout(
-            "skip\nkeep this\nskip too",
-            &crate::test_plan::node(serde_json::json!({"id":"test", "filter_grep":"keep"}))
-        ),
-        "keep this"
-    );
-}
-
 /// Confirms only infrastructure outcomes retain a null exit code.
 #[test]
 fn every_non_infrastructure_outcome_has_a_nonzero_exit_code() {
@@ -253,18 +234,15 @@ fn interrupted_save_is_recovered_with_the_correct_count() {
     atomic(&run.join("status.yaml"), &status).unwrap();
     atomic(&run.join("s0.yaml"), &summary).unwrap();
     for file in ["stdout", "stderr", "t1.log"] {
-        fs::remove_file(run.join("id-s0/id-t1").join(file)).unwrap();
+        fs::remove_file(run.join("s0/t1").join(file)).unwrap();
     }
 
     let mut writer = RunWriter::reopen_for_test(&run).unwrap();
     assert_eq!(writer.status.committed_attempts, 2);
     assert_eq!(read_status(&run).unwrap().committed_attempts, 2);
     assert_eq!(fs::read(run.join("s0.yaml")).unwrap(), complete);
-    assert_eq!(
-        fs::read(run.join("id-s0/id-t1/stdout")).unwrap(),
-        commit().stdout
-    );
-    assert!(run.join("id-s0/id-t1/t1.log").is_file());
+    assert_eq!(fs::read(run.join("s0/t1/stdout")).unwrap(), commit().stdout);
+    assert!(run.join("s0/t1/t1.log").is_file());
     writer.commit_attempt(result_of("s0", "t1")).unwrap();
     assert_eq!(writer.status.committed_attempts, 2);
     writer.commit_attempt(result_of("s1", "t0")).unwrap();
@@ -297,13 +275,37 @@ fn saving_a_result_does_not_read_or_write_other_results() {
     let mut writer = class(&fixture, 2, 2);
     writer.commit_attempt(result_of("s0", "t0")).unwrap();
     // Any use of these files would now fail or restore them.
-    let other = writer.path().join("id-s1/runtime.yaml");
+    let other = writer.path().join("s1/runtime.yaml");
     fs::remove_file(&other).unwrap();
-    fs::remove_dir_all(writer.path().join("id-s0/id-t0")).unwrap();
+    fs::remove_dir_all(writer.path().join("s0/t0")).unwrap();
     writer.commit_attempt(result_of("s0", "t1")).unwrap();
     assert_eq!(writer.status.committed_attempts, 2);
     assert!(!other.exists());
-    assert!(!writer.path().join("id-s0/id-t0").exists());
+    assert!(!writer.path().join("s0/t0").exists());
+}
+
+#[test]
+fn run_with_encoded_student_folders_continues_in_them() {
+    let fixture = Fixture::new();
+    let mut writer = class(&fixture, 2, 2);
+    let run = writer.path().to_owned();
+    assert!(run.join("s0/runtime.yaml").is_file());
+    drop(writer);
+    // Thot 0.3.2 and earlier saved the results of a student in `id-<student ID>`.
+    fs::rename(run.join("s0"), run.join("id-s0")).unwrap();
+
+    writer = RunWriter::reopen_for_test(&run).unwrap();
+    writer.commit_attempt(result_of("s0", "t0")).unwrap();
+    writer.commit_attempt(result_of("s1", "t0")).unwrap();
+    assert!(run.join("id-s0/id-t0/stdout").is_file());
+    assert!(!run.join("s0").exists());
+    assert!(run.join("s1/t0/stdout").is_file());
+    let students = expedients(&run).unwrap();
+    assert_eq!(students.len(), 2);
+    assert_eq!(
+        students[0].tests["t0"][0].stdout.path,
+        "id-s0/id-t0/attempt-1/stdout"
+    );
 }
 
 /// Measure how long one result takes to save. Run it in release mode with `--nocapture`.
@@ -571,12 +573,10 @@ fn commits_are_durable_idempotent_and_preserve_raw_bytes() {
             "artifacts"
         ]
     );
-    assert_eq!(
-        summary["tests"][0]["stdout"],
-        "id-%2E%2E%2Fstatus%2F%C3%B1/id-divide/stdout"
-    );
+    assert_eq!(summary["tests"][0]["stdout"], "\u{fffd}\u{fffd}\u{fffd}");
+    assert_eq!(summary["tests"][0]["stderr"], "Division by 0");
     let student_directory = writer.path().join(encode_id(&commit().student));
-    let test_directory = student_directory.join(encode_id(&commit().test));
+    let test_directory = student_directory.join(&commit().test);
     assert_eq!(
         fs::read(test_directory.join("stdout")).unwrap(),
         commit().stdout
@@ -664,7 +664,7 @@ fn declared_artifacts_are_durable_and_undeclared_outputs_are_rejected() {
     assert_eq!(
         public["tests"][0]["artifacts"][0],
         format!(
-            "{}/id-capture/id-capture_diagnostics.attempt-1.json",
+            "{}/capture/id-capture_diagnostics.attempt-1.json",
             encode_id("../status/ñ")
         )
     );
@@ -674,14 +674,14 @@ fn declared_artifacts_are_durable_and_undeclared_outputs_are_rejected() {
     let attempt_dir = writer
         .path()
         .join(&student)
-        .join(encode_id("capture"))
+        .join("capture")
         .join("attempt-2");
     directory(&attempt_dir).unwrap();
     atomic(
         &writer
             .path()
             .join(&student)
-            .join(encode_id("capture"))
+            .join("capture")
             .join("capture_diagnostics.attempt-2.json"),
         b"partial publication",
     )
@@ -730,7 +730,7 @@ fn orphan_streams_are_ignored_and_progress_can_be_reconciled() {
     let directory_path = writer.path.join(encode_id(&commit().student));
     directory(&directory_path).unwrap();
     atomic(&directory_path.join(".partial-orphan"), b"interrupted").unwrap();
-    let test_path = directory_path.join(encode_id("divide"));
+    let test_path = directory_path.join("divide");
     directory(&test_path).unwrap();
     let orphan_attempt = test_path.join("attempt-1");
     directory(&orphan_attempt).unwrap();

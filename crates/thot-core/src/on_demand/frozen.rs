@@ -213,10 +213,23 @@ pub struct Node {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Parts of the output that the student file shows. Older runs have other names for stdout.
+    #[serde(
+        default,
+        alias = "filter_grep",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stdout_grep: Option<String>,
+    #[serde(
+        default,
+        alias = "filter_jsonpath",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stdout_jsonpath: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filter_jsonpath: Option<String>,
+    pub stderr_grep: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filter_grep: Option<String>,
+    pub stderr_jsonpath: Option<String>,
     pub operation: String,
     pub parameters: BTreeMap<String, Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -234,6 +247,15 @@ pub struct TestSettings {
     pub retries: u32,
     pub stdout_bytes: usize,
     pub stderr_bytes: usize,
+    /// Longest text of each output in the student file. Older runs do not have these limits.
+    #[serde(default = "default_shown_bytes")]
+    pub stdout_max_bytes: usize,
+    #[serde(default = "default_shown_bytes")]
+    pub stderr_max_bytes: usize,
+}
+
+fn default_shown_bytes() -> usize {
+    1024
 }
 
 /// Where the value of a parameter comes from.

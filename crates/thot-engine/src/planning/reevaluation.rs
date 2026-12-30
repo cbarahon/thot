@@ -223,7 +223,14 @@ fn compare_tests(
                 report.changed_test(id, field);
             }
         }
-        for field in ["name", "description", "filter_jsonpath", "filter_grep"] {
+        for field in [
+            "name",
+            "description",
+            "stdout_grep",
+            "stdout_jsonpath",
+            "stderr_grep",
+            "stderr_jsonpath",
+        ] {
             if old[field] != new[field] {
                 report.accept(
                     format!("tests.{id}.{field}"),
@@ -261,7 +268,9 @@ fn compare_settings(
     let old = old["settings"].as_object().unwrap_or(&empty);
     let new = new["settings"].as_object().unwrap_or(&empty);
     for field in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
-        if old.get(field) == new.get(field) {
+        // Runs saved before these two limits existed do not have them.
+        let shown = matches!(field.as_str(), "stdout_max_bytes" | "stderr_max_bytes");
+        if old.get(field) == new.get(field) || shown && old.get(field).is_none() {
             continue;
         }
         let location = format!("tests.{id}.{field}");
@@ -284,6 +293,7 @@ fn compare_settings(
             }
             "timeout_seconds" => Ok("no saved result reached the limit"),
             "retries" => Ok("retries do not change saved results"),
+            _ if shown => Ok("it does not change the results; the run keeps the saved text"),
             "stdout_bytes" => output(|result| &result.stdout),
             "stderr_bytes" => output(|result| &result.stderr),
             _ => Err("the saved results were obtained with another value"),

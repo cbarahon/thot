@@ -7,6 +7,8 @@ The first part of the path chooses the shop:
   /faulty    works, but with the mistakes listed in FAULTS
   /contact   has only the website and the contact form (phases 1 and 2)
 
+The contact form also works in /contacto, a route that the contract does not have.
+
 Everything is kept in memory and is lost when the program stops.
 """
 
@@ -154,7 +156,7 @@ class Shop:
 
     def answer(self, method, path, query, body, token, key):
         """Return the status, the JSON answer and the new cookie of one request."""
-        if (method, path) == ("POST", "/contact"):
+        if method == "POST" and path in ("/contact", "/contacto"):
             if not all(is_text(body.get(field)) for field in ("name", "phone", "email", "message")):
                 raise ApiError(400, "INVALID_CONTACT", "Name, phone, email and message are necessary.")
             self.messages.append({**body, "received_at": now()})

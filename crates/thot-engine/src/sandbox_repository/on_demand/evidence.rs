@@ -109,9 +109,9 @@ impl Expedient {
 ///
 /// # Parameters
 /// - `run`: durable assessment run directory.
-/// - `encoded_id`: filesystem-safe student ID used for this run's student directory.
-pub(super) fn runtime_student_path(run: &Path, encoded_id: &str) -> PathBuf {
-    run.join(encoded_id).join("runtime.yaml")
+/// - `id`: student ID.
+pub(super) fn runtime_student_path(run: &Path, id: &str) -> PathBuf {
+    run.join(saved_student_folder(run, id)).join("runtime.yaml")
 }
 
 /// Enforce the persisted OS-style exit-code rule for an attempt summary.
@@ -385,9 +385,9 @@ impl RunWriter {
         {
             return Err("invalid attempt or run state".into());
         }
-        let student = encode_id(&commit.student);
-        let test = encode_id(&commit.test);
-        let relative = format!("{student}/{test}/attempt-{}", commit.number);
+        let student = saved_student_folder(&self.path, &commit.student);
+        let folder = saved_test_folder(&self.path, &commit.student, &commit.test);
+        let relative = format!("{folder}/attempt-{}", commit.number);
         let plan = self.load()?.plan.clone();
         let mut expedient = self.student(&commit.student)?;
         let stream = |name: &str, bytes: &[u8], truncated| Stream {
@@ -465,7 +465,7 @@ impl RunWriter {
                 return Err("attempt numbers must increase".into());
             }
             directory(&self.path.join(&student))?;
-            directory(&self.path.join(&student).join(&test))?;
+            directory(&self.path.join(&folder))?;
             // Files left before the expedient commit are orphans and can be republished.
             directory(&self.path.join(&relative))?;
             atomic(&self.path.join(&relative).join("stdout"), &commit.stdout)?;
@@ -498,10 +498,10 @@ impl RunWriter {
     pub(super) fn save_expedient(&mut self, student: Expedient, change: Change) -> Result<()> {
         self.load()?;
         let mut cache = self.cache.take().ok_or("the run is not loaded")?;
-        let encoded = encode_id(&student.student_id);
-        directory(&self.path.join(&encoded))?;
+        let folder = saved_student_folder(&self.path, &student.student_id);
+        directory(&self.path.join(&folder))?;
         atomic(
-            &runtime_student_path(&self.path, &encoded),
+            &runtime_student_path(&self.path, &student.student_id),
             serde_yaml::to_string(&student)
                 .map_err(|error| error.to_string())?
                 .as_bytes(),
@@ -527,10 +527,9 @@ impl RunWriter {
         if change == Change::Progress {
             return Ok(());
         }
-        let student_directory = self.path.join(encode_id(&student.student_id));
         for (test, attempts) in &student.tests {
             if change == Change::Everything || change == Change::Test(test) {
-                self.publish_test(cache, &student_directory, test, attempts)?;
+                self.publish_test(&student.student_id, test, attempts)?;
             }
         }
         let summary = expedient_summary(&self.path, cache, student)?;
@@ -539,9 +538,7 @@ impl RunWriter {
                 "{}.yaml",
                 student_expedient_filename(&student.student_id)
             )),
-            serde_yaml::to_string(&summary)
-                .map_err(|error| error.to_string())?
-                .as_bytes(),
+            readable_yaml(&summary)?.as_bytes(),
         )?;
         if change == Change::Evaluation
             && !student.evaluation.is_null()
@@ -562,26 +559,18 @@ impl RunWriter {
     }
 
     /// Write the output of the attempt that gives the result of a test and the list of all its attempts.
-    fn publish_test(
-        &self,
-        cache: &RunCache,
-        student_directory: &Path,
-        test: &str,
-        attempts: &[Attempt],
-    ) -> Result<()> {
-        let folder = student_directory.join(encode_id(test));
+    fn publish_test(&self, student: &str, test: &str, attempts: &[Attempt]) -> Result<()> {
+        let folder = self.path.join(saved_test_folder(&self.path, student, test));
         directory(&folder)?;
         if let Some(latest) = crate::recovery::result_of(attempts) {
-            let stdout = read_stream(&self.path, &latest.stdout)?;
-            refresh(&folder.join("stdout"), &stdout)?;
+            refresh(
+                &folder.join("stdout"),
+                &read_stream(&self.path, &latest.stdout)?,
+            )?;
             refresh(
                 &folder.join("stderr"),
                 &read_stream(&self.path, &latest.stderr)?,
             )?;
-            if let Some(node) = cache.plan.node(test).filter(|node| has_filter(node)) {
-                let selected = filtered_stdout(&String::from_utf8_lossy(&stdout), node);
-                refresh(&folder.join(FILTERED_STDOUT), selected.as_bytes())?;
-            }
         }
         let history = attempts
             .iter()

@@ -298,6 +298,66 @@ pub fn student_expedient_filename(id: &str) -> String {
     }
 }
 
+/// Folders that a run keeps next to those of the students.
+const RUN_FOLDERS: [&str; 4] = ["evaluation-revisions", "files", "runtime", "snapshots"];
+
+/// Return the name of the folder with the detailed results of a student.
+///
+/// It is the student ID itself. An ID that is not safe, that the run uses, or that looks like an
+/// encoded one is encoded, so two students never share a folder.
+pub fn student_folder(id: &str) -> String {
+    if id.starts_with("id-") || RUN_FOLDERS.contains(&id) {
+        encode_id(id)
+    } else {
+        student_expedient_filename(id)
+    }
+}
+
+/// Return the name of the folder that a student has in a saved run.
+///
+/// Runs saved by Thot 0.3.2 and earlier always have encoded names, and keep them.
+///
+/// # Parameters
+/// - `run`: run folder.
+/// - `id`: student ID.
+pub fn saved_student_folder(run: &Path, id: &str) -> String {
+    let encoded = encode_id(id);
+    if std::fs::symlink_metadata(run.join(&encoded)).is_ok_and(|entry| entry.is_dir()) {
+        encoded
+    } else {
+        student_folder(id)
+    }
+}
+
+/// Return the folder of one test of a student, below the folder of a saved run.
+///
+/// It is `<student ID>/<test ID>`, or both encoded in runs saved by Thot 0.3.2 and earlier.
+///
+/// # Parameters
+/// - `run`: run folder.
+/// - `student`: student ID.
+/// - `test`: test ID.
+pub fn saved_test_folder(run: &Path, student: &str, test: &str) -> String {
+    let folder = saved_student_folder(run, student);
+    let encoded = encode_id(test);
+    let old = folder != student_folder(student)
+        || std::fs::symlink_metadata(run.join(&folder).join(&encoded))
+            .is_ok_and(|entry| entry.is_dir());
+    format!("{folder}/{}", if old { encoded } else { test_folder(test) })
+}
+
+/// Return the name of the folder of a test: its ID, encoded only if it is not a safe name.
+pub fn test_folder(id: &str) -> String {
+    let safe = id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    if safe && !id.is_empty() && !id.starts_with("id-") {
+        id.to_owned()
+    } else {
+        encode_id(id)
+    }
+}
+
 /// Check the syntax of a run directory name, including its optional collision suffix.
 ///
 /// `id` is the proposed run identifier.
@@ -389,7 +449,38 @@ mod file_reference_tests {
 
 #[cfg(test)]
 mod student_expedient_filename_tests {
-    use super::student_expedient_filename;
+    use super::{
+        encode_id, saved_student_folder, saved_test_folder, student_expedient_filename,
+        student_folder,
+    };
+
+    #[test]
+    fn student_folder_is_the_id_unless_it_can_be_confused() {
+        assert_eq!(student_folder("student-42"), "student-42");
+        for reserved in ["files", "runtime", "snapshots", "evaluation-revisions"] {
+            assert_eq!(student_folder(reserved), format!("id-{reserved}"));
+        }
+        assert_eq!(student_folder("id-files"), "id-id-files");
+        assert_eq!(student_folder("../student"), "id-%2E%2E%2Fstudent");
+    }
+
+    #[test]
+    fn saved_run_keeps_the_encoded_folder_that_it_has() {
+        let run = std::env::temp_dir().join(format!("thot-folders-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(run.join(encode_id("old"))).unwrap();
+        assert_eq!(saved_student_folder(&run, "old"), "id-old");
+        assert_eq!(saved_student_folder(&run, "new"), "new");
+        assert_eq!(saved_test_folder(&run, "old", "divide"), "id-old/id-divide");
+        assert_eq!(saved_test_folder(&run, "new", "divide"), "new/divide");
+        assert_eq!(saved_test_folder(&run, "new", "id-a"), "new/id-id-a");
+        // This student folder has the same name in all the versions.
+        std::fs::create_dir_all(run.join("id-files/id-divide")).unwrap();
+        assert_eq!(
+            saved_test_folder(&run, "files", "divide"),
+            "id-files/id-divide"
+        );
+        std::fs::remove_dir_all(run).unwrap();
+    }
 
     #[test]
     fn keeps_simple_student_ids_and_encodes_unsafe_or_reserved_names() {

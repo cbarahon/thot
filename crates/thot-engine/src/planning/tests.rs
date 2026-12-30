@@ -1586,7 +1586,7 @@ fn activity_properties_compile_unchanged_with_deferred_rest_inputs() {
             .as_object()
             .unwrap()
             .len(),
-        38
+        39
     );
     assert_eq!(
         plan["plan"]["students"][0]["properties"]["web_url"],
@@ -1756,4 +1756,47 @@ fn reevaluation_keeps_the_student_selection() {
         candidate["plan"]["students"],
         frozen.document()["plan"]["students"]
     );
+}
+
+#[test]
+fn output_filters_are_frozen_and_checked() {
+    let compile = |lines: &str| {
+        let fixture = Fixture::new();
+        fixture.replace(
+            "definition/assessment.yaml",
+            "- id: divide\n",
+            &format!("- id: divide\n        {lines}\n"),
+        );
+        fixture
+            .compile()
+            .map(|plan| serde_json::to_value(plan).unwrap()["plan"]["nodes"].clone())
+    };
+    let nodes = compile(
+        "stdout_jsonpath: \"$.items[?@.id == 1].name\"\n        stderr_grep: ^Error\n        stdout_max_bytes: 2048",
+    )
+    .unwrap();
+    let nodes = nodes.as_array().unwrap();
+    let node = nodes.iter().find(|node| node["id"] == "divide").unwrap();
+    assert_eq!(node["stdout_jsonpath"], "$.items[?@.id == 1].name");
+    assert_eq!(node["stderr_grep"], "^Error");
+    assert!(node.get("stdout_grep").is_none());
+    assert_eq!(node["settings"]["stdout_max_bytes"], 2048);
+    assert_eq!(node["settings"]["stderr_max_bytes"], 1024);
+
+    for (line, reason) in [
+        ("stdout_grep: '('", "stdout_grep: regex parse error"),
+        ("stderr_jsonpath: name", "stderr_jsonpath: invalid JSONPath"),
+        ("stdout_max_bytes: 0", "expected an integer in 1..=1048576"),
+        (
+            "filter_grep: a",
+            "filter_grep: this property is now called stdout_grep",
+        ),
+        (
+            "filter_jsonpath: $.a",
+            "this property is now called stdout_jsonpath",
+        ),
+    ] {
+        let error = compile(line).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
 }

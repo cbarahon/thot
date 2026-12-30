@@ -28,7 +28,7 @@ fn first_line(text: &str) -> String {
 
 /// Explain in one line why a test has an unusual result, if it has.
 ///
-/// What the test wrote is not repeated here: the student file refers to it.
+/// What the test wrote is not repeated here: the student file shows it next to this line.
 ///
 /// # Parameters
 /// - `attempt`: last attempt of the test.
@@ -69,7 +69,7 @@ pub(super) fn diagnosis(attempt: &Attempt, explanation: &str) -> Option<String> 
 
 /// Produce the ordered instructor-facing expedient value from a complete engine state.
 ///
-/// Test output is not copied: the summary names its files, relative to the run folder.
+/// Test output is included as text, filtered and shortened. The complete one stays in its files.
 ///
 /// # Parameters
 /// - `run`: run root containing raw evidence.
@@ -124,7 +124,6 @@ pub(super) fn expedient_summary(
         } else {
             String::new()
         };
-        let files = format!("{}/{}", encode_id(&student.student_id), encode_id(id));
         let mut record = Mapping::new();
         record.insert(Value::from("id"), Value::from(id));
         if let Some(name) = node.name.as_deref() {
@@ -173,20 +172,13 @@ pub(super) fn expedient_summary(
         if let Some(signal) = attempt.runner_signal {
             record.insert(Value::from("runner_signal"), Value::from(i64::from(signal)));
         }
-        record.insert(
-            Value::from("stdout"),
-            Value::from(format!("{files}/stdout")),
-        );
-        if has_filter(node) {
-            record.insert(
-                Value::from("stdout_filtered"),
-                Value::from(format!("{files}/{FILTERED_STDOUT}")),
-            );
+        let shown = cache.shown.get(run, &student.student_id, node, attempt)?;
+        for (name, output) in ["stdout", "stderr"].into_iter().zip(shown) {
+            record.insert(Value::from(name), Value::from(output.text));
+            if let Some(note) = output.note {
+                record.insert(Value::from(format!("{name}_note")), Value::from(note));
+            }
         }
-        record.insert(
-            Value::from("stderr"),
-            Value::from(format!("{files}/stderr")),
-        );
         let artifacts = attempt
             .artifacts
             .iter()
@@ -221,47 +213,6 @@ pub(super) fn expedient_summary(
     }
     root.insert(Value::from("evaluation"), Value::Mapping(evaluation));
     Ok(Value::Mapping(root))
-}
-
-/// Name of the copy of the output that has only the part selected by the professor.
-pub(super) const FILTERED_STDOUT: &str = "stdout.filtered";
-
-pub(super) fn has_filter(node: &Node) -> bool {
-    node.filter_grep.is_some() || node.filter_jsonpath.is_some()
-}
-
-/// Select the part of the output that the professor asked to see.
-///
-/// Raw bytes remain unchanged in the test evidence directory and attempt log.
-/// Invalid JSON or a missing selected field falls back to the full captured text.
-///
-/// # Parameters
-/// - `captured`: lossy UTF-8 view of the latest captured stdout bytes.
-/// - `node`: frozen workflow node containing optional `filter_grep` or `filter_jsonpath`.
-pub(super) fn filtered_stdout(captured: &str, node: &Node) -> String {
-    let mut output = captured.to_owned();
-    if let Some(pattern) = node.filter_grep.as_deref()
-        && let Ok(regex) = regex::Regex::new(pattern)
-    {
-        output = output
-            .lines()
-            .filter(|line| regex.is_match(line))
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    if let Some(path) = node.filter_jsonpath.as_deref()
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&output)
-    {
-        let selected = path
-            .strip_prefix("$.")
-            .map(|path| path.split('.').fold(&value, |value, field| &value[field]));
-        if let Some(selected) = selected.filter(|value| !value.is_null())
-            && let Ok(rendered) = serde_json::to_string(selected)
-        {
-            output = rendered;
-        }
-    }
-    output
 }
 
 /// Build one ordered evaluation section with plain operation, result, and test IDs.

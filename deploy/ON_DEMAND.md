@@ -103,7 +103,7 @@ Do not edit or move a project during a run.
 
 | Where | What it shows |
 | --- | --- |
-| `thot status` | State of the run, and students who need attention |
+| `thot status` | State of the run, a table of students and tests, and students who need attention. `--yaml` gives only the state, for scripts |
 | `journalctl --user -u thot-local-agent` | Messages of the service and the engine |
 | `runs/<run ID>/<student>/<test>/<test>.log` | All the attempts of one test |
 | `runs/<run ID>/runtime/ownership.yaml` | VMs and disks created by the run |

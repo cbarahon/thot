@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_yaml::Value;
 use thot_core::{
     on_demand::{
-        Document, Result,
+        Document, Result, TEST_SETTINGS,
         frozen::{Binding, Delivery, DeliveryKind, Node, Requirement, ResultSelector},
         keys, list, map, standalone, string, validate_test_settings,
     },
@@ -35,7 +35,7 @@ pub(super) fn compile(
     if sequence.is_empty() {
         return Err("platforms[0].tests: expected at least one node".into());
     }
-    let test_fields = ["timeout_seconds", "retries", "stdout_bytes", "stderr_bytes"];
+    let test_fields = TEST_SETTINGS;
     let allowed: Vec<_> = [
         "id",
         "name",
@@ -44,10 +44,9 @@ pub(super) fn compile(
         "parameters",
         "flags",
         "requires",
-        "filter_jsonpath",
-        "filter_grep",
     ]
     .into_iter()
+    .chain(OUTPUT_FILTERS)
     .chain(test_fields)
     .collect();
     let mut ids = BTreeSet::<&str>::new();
@@ -57,6 +56,14 @@ pub(super) fn compile(
     let mut nodes = Vec::new();
     for (index, test) in sequence.iter().enumerate() {
         let field = format!("platforms[0].tests[{index}]");
+        for (old, new) in [
+            ("filter_grep", "stdout_grep"),
+            ("filter_jsonpath", "stdout_jsonpath"),
+        ] {
+            if test.get(old).is_some() {
+                return Err(format!("{field}.{old}: this property is now called {new}"));
+            }
+        }
         keys(test, &field, &allowed)?;
         let test_id = id(&test["id"], &format!("{field}.id"))?;
         if ids.contains(test_id) {
@@ -258,18 +265,8 @@ pub(super) fn compile(
             }
             validate_standalone_bindings(interface, contract, &flags, &parameters, &params_path)?;
         }
-        if let Some(pattern) = test.get("filter_grep") {
-            let pattern = string(pattern, &format!("{field}.filter_grep"))?;
-            regex::Regex::new(pattern).map_err(|error| format!("{field}.filter_grep: {error}"))?;
-        }
-        if let Some(path) = test.get("filter_jsonpath") {
-            let path = string(path, &format!("{field}.filter_jsonpath"))?;
-            if !path.starts_with("$.") {
-                return Err(format!(
-                    "{field}.filter_jsonpath: expected a path beginning with $."
-                ));
-            }
-        }
+        let [stdout_grep, stdout_jsonpath, stderr_grep, stderr_jsonpath] =
+            output_filters(test, &field)?;
         for binding in parameters.values() {
             let delivery = match binding {
                 Binding::DeliveryId(delivery)
@@ -377,14 +374,10 @@ pub(super) fn compile(
                 .get("description")
                 .map(|value| string(value, &format!("{field}.description")).map(str::to_owned))
                 .transpose()?,
-            filter_jsonpath: test
-                .get("filter_jsonpath")
-                .map(|value| string(value, &format!("{field}.filter_jsonpath")).map(str::to_owned))
-                .transpose()?,
-            filter_grep: test
-                .get("filter_grep")
-                .map(|value| string(value, &format!("{field}.filter_grep")).map(str::to_owned))
-                .transpose()?,
+            stdout_grep,
+            stdout_jsonpath,
+            stderr_grep,
+            stderr_jsonpath,
             operation: name.to_owned(),
             parameters,
             flags,
@@ -396,6 +389,34 @@ pub(super) fn compile(
     }
     reject_unrestorable_retries(&nodes)?;
     Ok(nodes)
+}
+
+/// Properties of a test that choose what the student file shows of its output.
+const OUTPUT_FILTERS: [&str; 4] = [
+    "stdout_grep",
+    "stdout_jsonpath",
+    "stderr_grep",
+    "stderr_jsonpath",
+];
+
+/// Read and check the output filters of one test, in the order of `OUTPUT_FILTERS`.
+fn output_filters(test: &Value, field: &str) -> Result<[Option<String>; 4]> {
+    let mut filters = [const { None }; 4];
+    for (filter, name) in filters.iter_mut().zip(OUTPUT_FILTERS) {
+        let Some(value) = test.get(name) else {
+            continue;
+        };
+        let field = format!("{field}.{name}");
+        let expression = string(value, &field)?;
+        if name.ends_with("_grep") {
+            regex::Regex::new(expression).map_err(|error| format!("{field}: {error}"))?;
+        } else {
+            serde_json_path::JsonPath::parse(expression)
+                .map_err(|error| format!("{field}: invalid JSONPath: {error}"))?;
+        }
+        *filter = Some(expression.to_owned());
+    }
+    Ok(filters)
 }
 
 /// Reject retries that would remove an imported VM which is still needed.
@@ -884,8 +905,10 @@ mod result_binding_tests {
             id: "network-test".into(),
             name: None,
             description: None,
-            filter_jsonpath: None,
-            filter_grep: None,
+            stdout_grep: None,
+            stdout_jsonpath: None,
+            stderr_grep: None,
+            stderr_jsonpath: None,
             operation: operation.into(),
             parameters: BTreeMap::new(),
             flags: Vec::new(),
@@ -895,6 +918,8 @@ mod result_binding_tests {
                 retries: 0,
                 stdout_bytes: 1024,
                 stderr_bytes: 1024,
+                stdout_max_bytes: 1024,
+                stderr_max_bytes: 1024,
             },
             origins: BTreeMap::new(),
         }
